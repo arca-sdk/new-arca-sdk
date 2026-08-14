@@ -1,0 +1,108 @@
+export interface ArcaErrorOptions {
+  cause?: unknown;
+  endpoint?: string;
+  operation?: string;
+}
+
+export class ArcaSdkError extends Error {
+  readonly endpoint?: string;
+  readonly operation?: string;
+
+  constructor(message: string, options: ArcaErrorOptions = {}) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = new.target.name;
+
+    if (options.endpoint !== undefined) {
+      this.endpoint = options.endpoint;
+    }
+
+    if (options.operation !== undefined) {
+      this.operation = options.operation;
+    }
+  }
+}
+
+export class ArcaConfigurationError extends ArcaSdkError {}
+
+export class ArcaAuthError extends ArcaSdkError {}
+
+/**
+ * Network-level failure reaching the ARCA endpoint (DNS, TLS, refused or
+ * dropped connection). The message includes the root cause that native fetch
+ * hides behind a generic "fetch failed"; the original error is in `cause`.
+ */
+export class ArcaNetworkError extends ArcaSdkError {}
+
+/**
+ * Flattens an error's `cause` chain into a readable one-line summary,
+ * e.g. "fetch failed: getaddrinfo ENOTFOUND wswhomo.afip.gov.ar".
+ */
+export function describeErrorChain(error: unknown): string {
+  const parts: string[] = [];
+  let current: unknown = error;
+
+  for (let depth = 0; depth < 8 && current !== undefined && current !== null; depth += 1) {
+    if (current instanceof Error) {
+      const code = (current as NodeJS.ErrnoException).code;
+      const message = current.message || current.name;
+      parts.push(code !== undefined && !message.includes(code) ? `${message} (${code})` : message);
+      current = current.cause;
+    } else {
+      parts.push(String(current));
+      break;
+    }
+  }
+
+  // AggregateError (e.g. Happy Eyeballs connect failures) hides details in `errors`.
+  if (error instanceof AggregateError && error.errors.length > 0) {
+    const nested = error.errors.slice(0, 3).map((inner) => describeErrorChain(inner));
+    parts.push(...nested);
+  }
+
+  const unique = [...new Set(parts.filter((part) => part.length > 0))];
+  return unique.join(": ") || "unknown error";
+}
+
+export interface ArcaSoapFaultErrorOptions extends ArcaErrorOptions {
+  faultCode?: string;
+  faultString?: string;
+}
+
+export class ArcaSoapFaultError extends ArcaSdkError {
+  readonly faultCode?: string;
+  readonly faultString?: string;
+
+  constructor(message: string, options: ArcaSoapFaultErrorOptions = {}) {
+    super(message, options);
+
+    if (options.faultCode !== undefined) {
+      this.faultCode = options.faultCode;
+    }
+
+    if (options.faultString !== undefined) {
+      this.faultString = options.faultString;
+    }
+  }
+}
+
+export interface ArcaUnexpectedResponseErrorOptions extends ArcaErrorOptions {
+  responseSnippet?: string;
+  status?: number;
+}
+
+export class ArcaUnexpectedResponseError extends ArcaSdkError {
+  readonly responseSnippet?: string;
+  readonly status?: number;
+
+  constructor(message: string, options: ArcaUnexpectedResponseErrorOptions = {}) {
+    super(message, options);
+
+    if (options.responseSnippet !== undefined) {
+      this.responseSnippet = options.responseSnippet;
+    }
+
+    if (options.status !== undefined) {
+      this.status = options.status;
+    }
+  }
+}

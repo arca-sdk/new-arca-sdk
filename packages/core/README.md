@@ -1,0 +1,212 @@
+# @arca-sdk/core
+
+Type-safe TypeScript SDK for ARCA (ex AFIP, Argentina) electronic invoicing web services: WSAA (authentication) and WSFEv1 (invoicing).
+
+## Runtime
+
+- Node.js 24+
+- ESM-only package
+- SOAP transport implemented locally on top of native `fetch` (no runtime WSDL parsing; response shapes come from static metadata generated from the WSDL)
+- Only two runtime dependencies: `node-forge` (CMS/PKCS#7 signing) and `@xmldom/xmldom` (XML parsing)
+
+## Basic usage
+
+Request a CAE for a Factura C, starting from the last authorized voucher:
+
+```ts
+import { readFileSync } from "node:fs";
+import {
+  createArcaClient,
+  createFileWsaaTicketCache,
+  createWsaaAuthProvider,
+  type ArcaEnvironment,
+  type FECAESolicitarRequest,
+} from "@arca-sdk/core";
+
+function todayYYYYMMDD(): string {
+  const date = new Date();
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+
+  return `${year}${month}${day}`;
+}
+
+const environment: ArcaEnvironment = "homologacion";
+const cuit = 20123456786;
+
+const client = createArcaClient({
+  environment,
+  cuit, // validated with the mod-11 check digit
+  auth: createWsaaAuthProvider({
+    environment,
+    service: "wsfe",
+    certificate: readFileSync("./certs/certificate.crt", "utf8"),
+    privateKey: readFileSync("./certs/private.key", "utf8"),
+    cache: createFileWsaaTicketCache("./.arca-cache"),
+  }),
+});
+
+const pointOfSale = 3;
+const voucherType = 11; // 11 = Factura C
+
+const lastVoucher = await client.wsfe.FECompUltimoAutorizado({
+  PtoVta: pointOfSale,
+  CbteTipo: voucherType,
+});
+
+const nextVoucherNumber = lastVoucher.CbteNro + 1;
+
+const request: FECAESolicitarRequest = {
+  FeCAEReq: {
+    FeCabReq: {
+      CantReg: 1,
+      PtoVta: pointOfSale,
+      CbteTipo: voucherType,
+    },
+    FeDetReq: {
+      FECAEDetRequest: [
+        {
+          Concepto: 1, // Productos
+          DocTipo: 99, // Consumidor Final
+          DocNro: 0,
+
+          CbteDesde: nextVoucherNumber,
+          CbteHasta: nextVoucherNumber,
+          CbteFch: todayYYYYMMDD(),
+
+          ImpTotal: 100,
+          ImpTotConc: 0,
+          ImpNeto: 100,
+          ImpOpEx: 0,
+          ImpTrib: 0,
+          ImpIVA: 0,
+
+          MonId: "PES",
+          MonCotiz: 1,
+
+          CondicionIVAReceptorId: 5, // Consumidor Final
+        },
+      ],
+    },
+  },
+};
+
+const response = await client.wsfe.FECAESolicitar(request);
+
+if (response.Errors?.Err?.length) {
+  console.error("ARCA rejected the invoice:", response.Errors.Err);
+  process.exit(1);
+}
+
+const detail = response.FeDetResp?.FECAEDetResponse?.[0];
+
+console.log("Invoice created:", {
+  voucherNumber: nextVoucherNumber,
+  result: detail?.Resultado,
+  cae: detail?.CAE,
+  caeExpirationDate: detail?.CAEFchVto,
+  observations: detail?.Observaciones?.Obs,
+});
+```
+
+## Environments
+
+| Environment | WSAA | WSFE |
+| --- | --- | --- |
+| `homologacion` | `https://wsaahomo.afip.gov.ar/ws/services/LoginCms` | `https://wswhomo.afip.gov.ar/wsfev1/service.asmx` |
+| `production` | `https://wsaa.afip.gov.ar/ws/services/LoginCms` | `https://servicios1.afip.gov.ar/wsfev1/service.asmx` |
+
+Both `createArcaClient` and `createWsaaAuthProvider` accept an `endpoint` override and an injectable `fetch` implementation (useful for tests and proxies).
+
+## TLS compatibility with ARCA servers
+
+ARCA's servers (notably production `servicios1.afip.gov.ar`) still negotiate DHE
+key exchange with a 1024-bit key, which OpenSSL 3 (Node.js >= 17) rejects with
+`ERR_SSL_DH_KEY_TOO_SMALL` ("dh key too small") — surfacing as a generic
+`fetch failed` with native fetch.
+
+The SDK handles this automatically: when no `fetch` is injected, SOAP calls go
+through `createArcaFetch()`, a fetch-compatible client built on `node:https`
+that offers an ECDHE-only cipher list (`ARCA_COMPATIBLE_TLS_CIPHERS`), so the
+weak DH exchange is never negotiated and no `--tls-cipher-list` Node flag is
+needed. To customize:
+
+```ts
+import { createArcaFetch } from "@arca-sdk/core";
+
+const client = createArcaClient({
+  // ...
+  fetch: createArcaFetch({ ciphers: "ECDHE-RSA-AES256-GCM-SHA384" }),
+});
+```
+
+## Authentication model
+
+The SDK injects `Auth` (Token/Sign/Cuit) automatically into authenticated WSFE calls. `FEDummy` performs no auth.
+
+### WSAA certificate authentication
+
+```ts
+const auth = createWsaaAuthProvider({
+  environment: "homologacion",
+  service: "wsfe",
+  certificate: readFileSync("./certs/certificate.crt", "utf8"),
+  privateKey: readFileSync("./certs/private.key", "utf8"),
+  // privateKeyPassphrase: "...",           // if the key is encrypted
+  cache: createFileWsaaTicketCache("./.arca-cache"),
+  // refreshMarginMs: 5 * 60_000,           // refresh this long before expiry (default)
+});
+
+const ticket = await auth(); // { token, sign, expirationTime }
+```
+
+The provider behavior:
+
+- **Single-flight**: concurrent callers share one in-flight `loginCms` request.
+- **Check order**: in-memory ticket, then the external `cache`, then `loginCms`; fresh tickets are written through to the cache.
+- WSAA rejects a second login while a TA is still valid ("El CEE ya posee un TA valido"), so on login failure the external cache is re-checked before the error is thrown. Sharing a cache (e.g. `createFileWsaaTicketCache`, or your own `WsaaTicketCache` backed by a database) across processes avoids losing TAs.
+
+Cache keys are `{ environment, service, certificateFingerprint }`, where the fingerprint is the sha256 hex of the certificate PEM (see `computeCertificateFingerprint`). Cached tickets store `token`, `sign`, `generationTime` and `expirationTime` as ISO 8601 strings, so any JSON-capable store can implement `WsaaTicketCache`.
+
+### External token/sign provider
+
+```ts
+const client = createArcaClient({
+  environment: "homologacion",
+  cuit: 20123456786,
+  auth: async () => ({
+    token: "...",
+    sign: "...",
+    expirationTime: new Date("2026-05-30T00:00:00Z"),
+  }),
+});
+```
+
+## Implemented WSFEv1 operations
+
+All operations from the WSFEv1 WSDL, with official ARCA names: `FECAESolicitar`, `FECompTotXRequest`, `FEDummy`, `FECompUltimoAutorizado`, `FECompConsultar`, `FECAEARegInformativo`, `FECAEASolicitar`, `FECAEASinMovimientoConsultar`, `FECAEASinMovimientoInformar`, `FECAEAConsultar`, `FEParamGetCotizacion`, `FEParamGetTiposTributos`, `FEParamGetTiposMonedas`, `FEParamGetTiposIva`, `FEParamGetTiposOpcional`, `FEParamGetTiposConcepto`, `FEParamGetPtosVenta`, `FEParamGetTiposCbte`, `FEParamGetCondicionIvaReceptor`, `FEParamGetTiposDoc`, `FEParamGetTiposPaises`, `FEParamGetActividades`.
+
+Convenience aliases: `client.wsfe.dummy()`, `client.wsfe.requestCAE(...)`, `client.wsfe.getLastVoucher(...)`, `client.wsfe.consultVoucher(...)`.
+
+## Errors
+
+- `ArcaSdkError` — base class.
+- `ArcaConfigurationError` — invalid configuration (bad CUIT, unknown environment, ...).
+- `ArcaAuthError` — WSAA failures, including SOAP faults from `loginCms`.
+- `ArcaSoapFaultError` — SOAP fault from WSFE; carries `faultCode` / `faultString`.
+- `ArcaUnexpectedResponseError` — non-XML or malformed responses; carries `status` and a `responseSnippet` of the raw body.
+
+**Business-level errors are not thrown**: `Errors.Err`, `Observaciones` and `Events` come back in the typed responses so callers can inspect the complete service response. Dates such as `CbteFch` and `CAEFchVto` are kept as the `yyyymmdd` strings ARCA returns.
+
+For debugging, `client.wsfe.lastRequestXml` and `client.wsfe.lastResponseXml` expose the raw XML of the most recent call.
+
+## Development
+
+```sh
+pnpm --filter @arca-sdk/core check   # typecheck
+pnpm --filter @arca-sdk/core test    # vitest (offline, mocked fetch)
+pnpm --filter @arca-sdk/core build   # vite lib build (ESM) + d.ts
+```
+
+`src/wsfe/metadata.generated.ts` is generated from `wsdl/wsfev1.homo.wsdl` by `pnpm --filter @arca-sdk/core generate:metadata` and checked in; regenerate it if the WSDL snapshot changes.

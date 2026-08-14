@@ -1,0 +1,45 @@
+# arca-sdk
+
+Monorepo for creating legal electronic invoices in Argentina against the ARCA
+(ex AFIP) web services: WSAA (authentication, 12-hour access tickets) and
+WSFEv1 (electronic invoicing, CAE authorization).
+
+## Layout
+
+- `packages/core` — `@arca-sdk/core`: type-safe SDK for WSAA + WSFEv1. SOAP
+  transport implemented with native `fetch` (no `soap` dependency), CMS signing
+  for WSAA login, typed request/response for all 22 WSFEv1 operations, and a
+  pluggable `WsaaTicketCache` for persisting the 12-hour access ticket.
+- `apps/web` — TanStack Start website (Vite, React, Tailwind v4, shadcn on
+  Base UI). Convex stores the certificate, private key, CUIT/config, cached
+  WSAA tickets, and invoice history. SOAP calls run in server functions only.
+- `docs/` — `core-api-contract.md` (the SDK's public API surface) and the
+  condensed WSFEv1 developer-manual reference.
+
+## Getting started
+
+```sh
+pnpm install
+pnpm build          # builds @arca-sdk/core, then the web app
+pnpm test
+pnpm check
+```
+
+Web app first run (Convex setup, environment variables, ARCA certificates):
+see `apps/web/README.md`.
+
+## Environments
+
+Homologación (testing) is the default; production is a per-config switch stored
+in Convex. Endpoints:
+
+| Service | Homologación | Production |
+| --- | --- | --- |
+| WSAA | `https://wsaahomo.afip.gov.ar/ws/services/LoginCms` | `https://wsaa.afip.gov.ar/ws/services/LoginCms` |
+| WSFEv1 | `https://wswhomo.afip.gov.ar/wsfev1/service.asmx` | `https://servicios1.afip.gov.ar/wsfev1/service.asmx` |
+
+## Requirements
+
+- Node.js >= 24, pnpm 11
+- An ARCA certificate + private key authorized for the `wsfe` service
+  (see apps/web/README.md for how to obtain one per environment)

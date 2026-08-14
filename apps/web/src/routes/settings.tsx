@@ -1,0 +1,298 @@
+import { useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button } from "#/components/ui/button.tsx";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "#/components/ui/card.tsx";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "#/components/ui/field.tsx";
+import { Input } from "#/components/ui/input.tsx";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "#/components/ui/select.tsx";
+import { Textarea } from "#/components/ui/textarea.tsx";
+import { settingsQueryOptions } from "#/lib/queries";
+import { checkService, saveSettings } from "#/server/functions";
+
+export const Route = createFileRoute("/settings")({ component: SettingsPage });
+
+const environmentItems = [
+  { label: "Homologación (pruebas)", value: "homologacion" },
+  { label: "Producción", value: "production" },
+];
+
+function SettingsPage() {
+  const { data: settings } = useQuery(settingsQueryOptions);
+
+  if (!settings) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+
+  return (
+    <div className="flex flex-col gap-8">
+      <SettingsForm
+        key={settings.configured ? "configured" : "empty"}
+        initial={settings}
+      />
+      {settings.configured ? <ServiceCheck /> : null}
+    </div>
+  );
+}
+
+type SettingsData =
+  | { configured: false }
+  | {
+      configured: true;
+      cuit: number;
+      environment: "production" | "homologacion";
+      pointOfSale: number;
+      hasCertificate: boolean;
+      hasPrivateKey: boolean;
+    };
+
+function SettingsForm({ initial }: { initial: SettingsData }) {
+  const queryClient = useQueryClient();
+  const configured = initial.configured;
+
+  const [cuit, setCuit] = useState(
+    configured ? String(initial.cuit) : "",
+  );
+  const [environment, setEnvironment] = useState<"production" | "homologacion">(
+    configured ? initial.environment : "homologacion",
+  );
+  const [pointOfSale, setPointOfSale] = useState(
+    configured ? String(initial.pointOfSale) : "1",
+  );
+  const [certificatePem, setCertificatePem] = useState("");
+  const [privateKeyPem, setPrivateKeyPem] = useState("");
+  const [privateKeyPassphrase, setPrivateKeyPassphrase] = useState("");
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      saveSettings({
+        data: {
+          cuit: Number(cuit.replace(/\D/g, "")),
+          environment,
+          pointOfSale: Number(pointOfSale),
+          certificatePem: certificatePem.trim() || undefined,
+          privateKeyPem: privateKeyPem.trim() || undefined,
+          privateKeyPassphrase: privateKeyPassphrase || undefined,
+        },
+      }),
+    onSuccess: () => {
+      setCertificatePem("");
+      setPrivateKeyPem("");
+      setPrivateKeyPassphrase("");
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+    },
+  });
+
+  const cuitDigits = cuit.replace(/\D/g, "");
+  const canSave =
+    cuitDigits.length === 11 &&
+    Number(pointOfSale) > 0 &&
+    (configured || (certificatePem.trim() !== "" && privateKeyPem.trim() !== ""));
+
+  function onSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canSave || mutation.isPending) return;
+    mutation.mutate();
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Configuración de ARCA</CardTitle>
+        <CardDescription>
+          Credenciales y parámetros de emisión. La clave privada nunca se
+          vuelve a mostrar una vez guardada.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={onSubmit}>
+          <FieldGroup>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <Field>
+                <FieldLabel htmlFor="cuit">CUIT</FieldLabel>
+                <Input
+                  id="cuit"
+                  inputMode="numeric"
+                  placeholder="20123456789"
+                  value={cuit}
+                  onChange={(event) => setCuit(event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Entorno</FieldLabel>
+                <Select
+                  items={environmentItems}
+                  value={environment}
+                  onValueChange={(value) =>
+                    setEnvironment(value as "production" | "homologacion")
+                  }
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {environmentItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="pointOfSale">Punto de venta</FieldLabel>
+                <Input
+                  id="pointOfSale"
+                  inputMode="numeric"
+                  placeholder="1"
+                  value={pointOfSale}
+                  onChange={(event) => setPointOfSale(event.target.value)}
+                />
+              </Field>
+            </div>
+
+            <Field>
+              <FieldLabel htmlFor="certificate">
+                Certificado (PEM)
+                {configured && initial.hasCertificate ? " — configurado" : ""}
+              </FieldLabel>
+              <Textarea
+                id="certificate"
+                rows={6}
+                spellCheck={false}
+                placeholder={
+                  configured && initial.hasCertificate
+                    ? "Dejar vacío para conservar el certificado guardado"
+                    : "-----BEGIN CERTIFICATE-----"
+                }
+                value={certificatePem}
+                onChange={(event) => setCertificatePem(event.target.value)}
+                className="font-mono text-xs"
+              />
+            </Field>
+
+            <Field>
+              <FieldLabel htmlFor="privateKey">
+                Clave privada (PEM)
+                {configured && initial.hasPrivateKey ? " — configurada" : ""}
+              </FieldLabel>
+              <Textarea
+                id="privateKey"
+                rows={6}
+                spellCheck={false}
+                placeholder={
+                  configured && initial.hasPrivateKey
+                    ? "Dejar vacío para conservar la clave guardada"
+                    : "-----BEGIN PRIVATE KEY-----"
+                }
+                value={privateKeyPem}
+                onChange={(event) => setPrivateKeyPem(event.target.value)}
+                className="font-mono text-xs"
+              />
+              <FieldDescription>
+                Solo escritura: se guarda pero nunca se vuelve a mostrar.
+              </FieldDescription>
+            </Field>
+
+            <Field>
+              <FieldLabel htmlFor="passphrase">
+                Passphrase de la clave (opcional)
+              </FieldLabel>
+              <Input
+                id="passphrase"
+                type="password"
+                autoComplete="off"
+                value={privateKeyPassphrase}
+                onChange={(event) =>
+                  setPrivateKeyPassphrase(event.target.value)
+                }
+              />
+            </Field>
+
+            <div className="flex items-center gap-3">
+              <Button type="submit" disabled={!canSave || mutation.isPending}>
+                {mutation.isPending ? "Guardando…" : "Guardar"}
+              </Button>
+              {mutation.isSuccess ? (
+                <span className="text-sm text-emerald-600 dark:text-emerald-400">
+                  Configuración guardada.
+                </span>
+              ) : null}
+              {mutation.isError ? (
+                <span className="text-sm text-destructive">
+                  {(mutation.error as Error).message}
+                </span>
+              ) : null}
+            </div>
+          </FieldGroup>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+function ServiceCheck() {
+  const mutation = useMutation({
+    mutationFn: () => checkService(),
+  });
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Estado del servicio</CardTitle>
+        <CardDescription>
+          FEDummy: verifica los servidores de ARCA sin autenticación.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <div>
+          <Button
+            variant="outline"
+            onClick={() => mutation.mutate()}
+            disabled={mutation.isPending}
+          >
+            {mutation.isPending ? "Consultando…" : "Probar conexión"}
+          </Button>
+        </div>
+        {mutation.isError ? (
+          <p className="text-sm text-destructive">
+            {(mutation.error as Error).message}
+          </p>
+        ) : null}
+        {mutation.data ? (
+          <dl className="grid grid-cols-3 gap-2 text-sm">
+            <div>
+              <dt className="text-muted-foreground">AppServer</dt>
+              <dd className="font-mono">{mutation.data.appServer}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">DbServer</dt>
+              <dd className="font-mono">{mutation.data.dbServer}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">AuthServer</dt>
+              <dd className="font-mono">{mutation.data.authServer}</dd>
+            </div>
+          </dl>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
