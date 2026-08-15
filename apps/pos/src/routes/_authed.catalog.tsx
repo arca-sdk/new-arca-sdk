@@ -21,6 +21,13 @@ import {
 } from "@arca-sdk/ui/components/field";
 import { Input } from "@arca-sdk/ui/components/input";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@arca-sdk/ui/components/select";
+import {
   Table,
   TableBody,
   TableCell,
@@ -33,10 +40,50 @@ export const Route = createFileRoute("/_authed/catalog")({
   component: CatalogPage,
 });
 
+import {
+  DEFAULT_IVA_RATE_ID,
+  IVA_RATES,
+  ivaRateLabel,
+} from "#/lib/invoice.ts";
+
 const currency = new Intl.NumberFormat("es-AR", {
   style: "currency",
   currency: "ARS",
 });
+
+const ivaItems = IVA_RATES.map((rate) => ({
+  label: rate.label,
+  value: String(rate.id),
+}));
+
+function IvaSelect({
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <Select
+      items={ivaItems}
+      value={value}
+      onValueChange={(next) => onChange(next as string)}
+    >
+      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {ivaItems.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 /** "1850", "1850.50" or "1850,50" (ARS) → integer cents, or undefined. */
 function parsePriceCents(raw: string): number | undefined {
@@ -75,6 +122,7 @@ function ProductForm() {
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
+  const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
@@ -82,6 +130,7 @@ function ProductForm() {
       setBarcode("");
       setName("");
       setPrice("");
+      setIvaRateId(String(DEFAULT_IVA_RATE_ID));
     },
   });
 
@@ -96,6 +145,7 @@ function ProductForm() {
       barcode: barcode.trim(),
       name: name.trim(),
       unitPriceCents: priceCents!,
+      ivaRateId: Number(ivaRateId),
     });
   }
 
@@ -105,13 +155,15 @@ function ProductForm() {
         <CardTitle>Producto</CardTitle>
         <CardDescription>
           El código de barras identifica al producto: guardar un código
-          existente lo actualiza en lugar de duplicarlo.
+          existente lo actualiza en lugar de duplicarlo. El precio es final
+          (IVA incluido); la alícuota solo se usa para discriminar el IVA en
+          Facturas A y B.
         </CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={onSubmit}>
           <FieldGroup>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_2fr_1fr_auto] sm:items-end">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_2fr_1fr_auto_auto] sm:items-end">
               <Field>
                 <FieldLabel htmlFor="barcode">Código de barras</FieldLabel>
                 <Input
@@ -142,6 +194,14 @@ function ProductForm() {
                   value={price}
                   onChange={(event) => setPrice(event.target.value)}
                   aria-invalid={price !== "" && priceCents === undefined}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>IVA</FieldLabel>
+                <IvaSelect
+                  value={ivaRateId}
+                  onChange={setIvaRateId}
+                  ariaLabel="Alícuota de IVA"
                 />
               </Field>
               <Button type="submit" disabled={!canSave || upsert.isPending}>
@@ -209,6 +269,7 @@ function ProductList({
                 <TableHead>Código</TableHead>
                 <TableHead>Nombre</TableHead>
                 <TableHead className="text-right">Precio</TableHead>
+                <TableHead className="text-right">IVA</TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
@@ -248,6 +309,9 @@ function ProductRow({
   const [price, setPrice] = useState(
     (product.unitPriceCents / 100).toFixed(2).replace(".", ","),
   );
+  const [ivaRateId, setIvaRateId] = useState(
+    String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
+  );
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
@@ -265,6 +329,9 @@ function ProductRow({
         <TableCell className="text-right tabular-nums">
           {currency.format(product.unitPriceCents / 100)}
         </TableCell>
+        <TableCell className="text-right text-muted-foreground">
+          {ivaRateLabel(product.ivaRateId)}
+        </TableCell>
         <TableCell className="text-right">
           <div className="flex justify-end gap-1">
             <Button
@@ -276,6 +343,7 @@ function ProductRow({
                 setPrice(
                   (product.unitPriceCents / 100).toFixed(2).replace(".", ","),
                 );
+                setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
                 setEditing(true);
               }}
             >
@@ -316,6 +384,13 @@ function ProductRow({
           aria-invalid={priceCents === undefined}
         />
       </TableCell>
+      <TableCell>
+        <IvaSelect
+          value={ivaRateId}
+          onChange={setIvaRateId}
+          ariaLabel={`IVA de ${product.barcode}`}
+        />
+      </TableCell>
       <TableCell className="text-right">
         <div className="flex justify-end gap-1">
           <Button
@@ -326,6 +401,7 @@ function ProductRow({
                 barcode: product.barcode,
                 name: name.trim(),
                 unitPriceCents: priceCents!,
+                ivaRateId: Number(ivaRateId),
               })
             }
           >

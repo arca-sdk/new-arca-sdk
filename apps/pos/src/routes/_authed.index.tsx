@@ -15,6 +15,13 @@ import {
   CardTitle,
 } from "@arca-sdk/ui/components/card";
 import { Input } from "@arca-sdk/ui/components/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@arca-sdk/ui/components/select";
 import { Separator } from "@arca-sdk/ui/components/separator";
 import {
   Table,
@@ -33,6 +40,14 @@ import {
   type CartLine,
   type ScannedProduct,
 } from "#/lib/cart.ts";
+import {
+  availableInvoiceClasses,
+  invoiceClassLabel,
+  RECEPTOR_CONDITIONS_A,
+  VOUCHER_TYPE_BY_CLASS,
+  type InvoiceClass,
+  type IssuerIvaCondition,
+} from "#/lib/invoice.ts";
 import { settingsQueryOptions } from "#/lib/queries";
 import { formatVoucher, formatYyyymmdd } from "#/lib/types";
 import {
@@ -78,12 +93,17 @@ function Home() {
   return (
     /* The catalog query needs the Clerk identity on the Convex socket. */
     <Authenticated>
-      <PosTicket />
+      <PosTicket issuerCondition={settings.issuerIvaCondition} />
     </Authenticated>
   );
 }
 
-function PosTicket() {
+function PosTicket({
+  issuerCondition,
+}: {
+  issuerCondition: IssuerIvaCondition;
+}) {
+  const classes = availableInvoiceClasses(issuerCondition);
   const { data: products } = useQuery(
     convexQuery(api.products.listProducts, {}),
   );
@@ -91,6 +111,13 @@ function PosTicket() {
   const [barcode, setBarcode] = useState("");
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
+  /* classes[0] is the issuer's default: C for Monotributo, B for RI. */
+  const [invoiceClass, setInvoiceClass] = useState<InvoiceClass>(classes[0]!);
+  const [receptorCuit, setReceptorCuit] = useState("");
+  const [receptorCondicionIVAId, setReceptorCondicionIVAId] = useState(
+    String(RECEPTOR_CONDITIONS_A[0].id),
+  );
+  const [receptorDoc, setReceptorDoc] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   const catalog = new Map<string, ScannedProduct>(
@@ -100,13 +127,36 @@ function PosTicket() {
 
   const mutation = useMutation({
     mutationFn: (items: { barcode: string; quantity: number }[]) =>
-      createInvoice({ data: { items } }),
+      createInvoice({
+        data: {
+          items,
+          invoiceClass,
+          receptorCuit:
+            invoiceClass === "A" ? receptorCuit.trim() : undefined,
+          receptorCondicionIVAId:
+            invoiceClass === "A"
+              ? Number(receptorCondicionIVAId)
+              : undefined,
+          receptorDoc:
+            invoiceClass === "B" && receptorDoc.trim() !== ""
+              ? receptorDoc.trim()
+              : undefined,
+        },
+      }),
     onSuccess: (invoice) => {
       setResult(invoice);
-      if (invoice.status === "approved") setLines([]);
+      if (invoice.status === "approved") {
+        setLines([]);
+        setReceptorCuit("");
+        setReceptorDoc("");
+      }
     },
     onSettled: () => inputRef.current?.focus(),
   });
+
+  /** Factura A needs an identified receiver before the button enables. */
+  const receptorReady =
+    invoiceClass !== "A" || receptorCuit.replaceAll(/\D/g, "").length === 11;
 
   function handleScan(event: React.FormEvent) {
     event.preventDefault();
@@ -275,13 +325,87 @@ function PosTicket() {
             </span>
           </div>
 
+          {classes.length > 1 && (
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-muted-foreground">
+                  Comprobante:
+                </span>
+                {classes.map((cls) => (
+                  <Button
+                    key={cls}
+                    variant={invoiceClass === cls ? "default" : "outline"}
+                    size="sm"
+                    onClick={() => setInvoiceClass(cls)}
+                  >
+                    {invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[cls])}
+                  </Button>
+                ))}
+              </div>
+
+              {invoiceClass === "A" && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Input
+                    inputMode="numeric"
+                    autoComplete="off"
+                    placeholder="CUIT del receptor (obligatorio)"
+                    aria-label="CUIT del receptor"
+                    value={receptorCuit}
+                    onChange={(event) => setReceptorCuit(event.target.value)}
+                    aria-invalid={receptorCuit !== "" && !receptorReady}
+                  />
+                  <Select
+                    items={RECEPTOR_CONDITIONS_A.map((c) => ({
+                      label: c.label,
+                      value: String(c.id),
+                    }))}
+                    value={receptorCondicionIVAId}
+                    onValueChange={(value) =>
+                      setReceptorCondicionIVAId(value as string)
+                    }
+                  >
+                    <SelectTrigger
+                      className="w-full"
+                      aria-label="Condición de IVA del receptor"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {RECEPTOR_CONDITIONS_A.map((c) => (
+                        <SelectItem key={c.id} value={String(c.id)}>
+                          {c.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
+              {invoiceClass === "B" && (
+                <Input
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="DNI o CUIT del receptor (opcional)"
+                  aria-label="Documento del receptor"
+                  value={receptorDoc}
+                  onChange={(event) => setReceptorDoc(event.target.value)}
+                  className="sm:max-w-xs"
+                />
+              )}
+            </div>
+          )}
+
           <div className="flex justify-end">
             <Button
               size="lg"
-              disabled={lines.length === 0 || mutation.isPending}
+              disabled={
+                lines.length === 0 || !receptorReady || mutation.isPending
+              }
               onClick={handleInvoice}
             >
-              {mutation.isPending ? "Facturando…" : "Facturar"}
+              {mutation.isPending
+                ? "Facturando…"
+                : `Facturar (${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])})`}
             </Button>
           </div>
 
@@ -316,9 +440,16 @@ function InvoiceResult({ result }: { result: CreateInvoiceResult }) {
       </CardHeader>
       <CardContent className="flex flex-col gap-2 text-sm">
         <p>
-          Factura C {formatVoucher(result.pointOfSale, result.voucherNumber)} ·{" "}
+          {invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[result.invoiceClass])}{" "}
+          {formatVoucher(result.pointOfSale, result.voucherNumber)} ·{" "}
           {formatCents(result.totalCents)}
         </p>
+        {result.invoiceClass !== "C" && (
+          <p className="text-muted-foreground">
+            Neto {formatCents(result.netCents)} · IVA{" "}
+            {formatCents(result.ivaCents)}
+          </p>
+        )}
         {result.cae && (
           <p>
             CAE <span className="font-mono">{result.cae}</span>

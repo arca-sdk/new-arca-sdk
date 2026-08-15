@@ -19,9 +19,25 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    escaneado quede siempre abajo, junto al total.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
-   del siguiente (Factura C a consumidor final). WSFEv1 autoriza totales, no
-   líneas: el detalle de items se guarda junto a la factura en Convex y vive
-   en el ticket impreso.
+   del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
+   guarda junto a la factura en Convex y vive en el ticket impreso.
+
+## Tipos de comprobante
+
+La **Condición frente al IVA** del emisor (en Configuración) decide qué
+comprobante emite la caja:
+
+- **Monotributo** → Factura C (única opción, sin discriminar IVA).
+- **Responsable Inscripto / Sociedad** → Factura **B** por defecto (consumidor
+  final, con DNI/CUIT opcional) y Factura **A** solo a pedido del cajero, que
+  exige el CUIT del receptor y su condición de IVA (RI o variantes de
+  Monotributo, según el Anexo de RG 5616).
+
+Los precios del catálogo son finales (IVA incluido). Para A/B el servidor
+deriva el neto por alícuota (21%, 10,5%, etc., configurable por producto en el
+Catálogo) con redondeo half-even, arma el array `AlicIva` y envía
+`ImpNeto`/`ImpIVA`; para C envía el total como neto sin array de IVA, tal como
+exige el manual (docs/arca-wsfev1-reference.md §4.4).
 
 ## Setup
 

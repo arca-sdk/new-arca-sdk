@@ -29,11 +29,15 @@ export const listProducts = query({
  * natural key within a user's catalog, so saving an existing code edits that
  * product instead of duplicating it.
  */
+/** AlicIva ids the POS understands (docs §3.4). */
+const VALID_IVA_RATE_IDS = [3, 4, 5, 6, 8, 9];
+
 export const upsertProduct = mutation({
   args: {
     barcode: v.string(),
     name: v.string(),
     unitPriceCents: v.number(),
+    ivaRateId: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
@@ -45,10 +49,18 @@ export const upsertProduct = mutation({
     if (!Number.isInteger(args.unitPriceCents) || args.unitPriceCents <= 0) {
       throw new Error("El precio debe ser mayor a cero.");
     }
+    const ivaRateId = args.ivaRateId ?? 5;
+    if (!VALID_IVA_RATE_IDS.includes(ivaRateId)) {
+      throw new Error("Alícuota de IVA inválida.");
+    }
 
     const existing = await productForBarcode(ctx, userId, barcode);
     if (existing) {
-      await ctx.db.patch(existing._id, { name, unitPriceCents: args.unitPriceCents });
+      await ctx.db.patch(existing._id, {
+        name,
+        unitPriceCents: args.unitPriceCents,
+        ivaRateId,
+      });
       return existing._id;
     }
     return await ctx.db.insert("products", {
@@ -56,6 +68,7 @@ export const upsertProduct = mutation({
       barcode,
       name,
       unitPriceCents: args.unitPriceCents,
+      ivaRateId,
     });
   },
 });
@@ -72,17 +85,18 @@ export const removeProduct = mutation({
   },
 });
 
+/** ivaRateId: 3 = 0%, 4 = 10,5%, 5 = 21% — illustrative rates for the demo. */
 const DEMO_PRODUCTS = [
-  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000 },
-  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000 },
-  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000 },
-  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000 },
-  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000 },
-  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000 },
-  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000 },
-  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000 },
-  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000 },
-  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000 },
+  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3 },
+  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4 },
+  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4 },
+  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4 },
+  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4 },
+  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4 },
+  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4 },
+  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5 },
+  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5 },
+  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5 },
 ];
 
 /** Fills an empty catalog with demo products so the POS can be tried immediately. */

@@ -1,7 +1,11 @@
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
 import { mutation, query } from "./_generated/server";
-import { encryptedValidator, environmentValidator } from "./schema";
+import {
+  encryptedValidator,
+  environmentValidator,
+  issuerIvaConditionValidator,
+} from "./schema";
 import type { QueryCtx } from "./_generated/server";
 
 async function configForUser(ctx: QueryCtx, userId: string) {
@@ -27,6 +31,7 @@ export const getSettings = query({
       cuit: config.cuit,
       environment: config.environment,
       pointOfSale: config.pointOfSale,
+      issuerIvaCondition: config.issuerIvaCondition ?? ("monotributo" as const),
       hasCertificate: config.certificatePem.ciphertext.length > 0,
       hasPrivateKey: config.privateKeyPem.ciphertext.length > 0,
     };
@@ -56,6 +61,7 @@ export const saveConfig = mutation({
     cuit: v.number(),
     environment: environmentValidator,
     pointOfSale: v.number(),
+    issuerIvaCondition: issuerIvaConditionValidator,
     certificatePem: v.optional(encryptedValidator),
     privateKeyPem: v.optional(encryptedValidator),
     privateKeyPassphrase: v.optional(encryptedValidator),
@@ -69,6 +75,7 @@ export const saveConfig = mutation({
         cuit: args.cuit,
         environment: args.environment,
         pointOfSale: args.pointOfSale,
+        issuerIvaCondition: args.issuerIvaCondition,
         ...(args.certificatePem !== undefined
           ? { certificatePem: args.certificatePem }
           : {}),
@@ -93,6 +100,7 @@ export const saveConfig = mutation({
       cuit: args.cuit,
       environment: args.environment,
       pointOfSale: args.pointOfSale,
+      issuerIvaCondition: args.issuerIvaCondition,
       certificatePem: args.certificatePem,
       privateKeyPem: args.privateKeyPem,
       privateKeyPassphrase: args.privateKeyPassphrase,

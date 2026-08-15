@@ -21,12 +21,24 @@ export const encryptedValidator = v.object({
   authTag: v.string(),
 });
 
+/**
+ * The issuer's condition before IVA: it decides which invoice classes can be
+ * emitted (Monotributo → C; Responsable Inscripto / sociedad → B and, on
+ * request, A).
+ */
+export const issuerIvaConditionValidator = v.union(
+  v.literal("monotributo"),
+  v.literal("responsable_inscripto"),
+);
+
 /** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
 export const invoiceItemValidator = v.object({
   barcode: v.string(),
   name: v.string(),
   unitPriceCents: v.number(),
   quantity: v.number(),
+  /** AlicIva Id (5 = 21%, …); absent on rows recorded before A/B support. */
+  ivaRateId: v.optional(v.number()),
 });
 
 export default defineSchema({
@@ -39,6 +51,8 @@ export default defineSchema({
     cuit: v.number(),
     environment: environmentValidator,
     pointOfSale: v.number(),
+    /** Absent on rows saved before invoice classes existed → monotributo. */
+    issuerIvaCondition: v.optional(issuerIvaConditionValidator),
     certificatePem: encryptedValidator,
     privateKeyPem: encryptedValidator,
     privateKeyPassphrase: v.optional(encryptedValidator),
@@ -71,6 +85,8 @@ export default defineSchema({
     barcode: v.string(),
     name: v.string(),
     unitPriceCents: v.number(),
+    /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
+    ivaRateId: v.optional(v.number()),
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"]),
@@ -89,6 +105,13 @@ export default defineSchema({
     status: v.union(v.literal("approved"), v.literal("rejected")),
     cae: v.optional(v.string()),
     caeExpiration: v.optional(v.string()),
+    /** ImpNeto / ImpIVA as sent to WSFE; absent for Factura C rows. */
+    netAmount: v.optional(v.number()),
+    ivaAmount: v.optional(v.number()),
+    /** Receiver identification (Factura A, or B above the RG 4444 threshold). */
+    receptorDocTipo: v.optional(v.number()),
+    receptorDocNro: v.optional(v.number()),
+    receptorCondicionIVAId: v.optional(v.number()),
     /** The ticket lines behind the total (WSFE itself only sees the sum). */
     items: v.optional(v.array(invoiceItemValidator)),
     observations: v.optional(

@@ -1,8 +1,16 @@
-import { describeErrorChain } from "@arca-sdk/core";
+import { describeErrorChain, normalizeCuit } from "@arca-sdk/core";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
+import {
+  availableInvoiceClasses,
+  computeInvoiceAmounts,
+  CONSUMIDOR_FINAL,
+  RECEPTOR_CONDITIONS_A,
+  VOUCHER_TYPE_BY_CLASS,
+  type InvoiceClass,
+} from "#/lib/invoice.ts";
 import { getArcaClient, loadArcaConfig } from "./arca";
 import { requireSession } from "./auth";
 import { callConvex } from "./convex";
@@ -20,12 +28,11 @@ function withErrorDetail<T>(stage: string, run: () => Promise<T>): Promise<T> {
   });
 }
 
-/** Factura C. */
-const VOUCHER_TYPE = 11;
 /** DocTipo 99 = "Sin identificar" (consumidor final without a document). */
 const DOC_TIPO_OTRO = 99;
-/** CondicionIVAReceptorId 5 = Consumidor Final. */
-const IVA_RECEPTOR_CONSUMIDOR_FINAL = 5;
+/** DocTipo 80 = CUIT, 96 = DNI (docs §3.3). */
+const DOC_TIPO_CUIT = 80;
+const DOC_TIPO_DNI = 96;
 
 export interface InvoiceDetailMessage {
   code: number;
@@ -34,9 +41,12 @@ export interface InvoiceDetailMessage {
 
 export interface CreateInvoiceResult {
   status: "approved" | "rejected";
+  invoiceClass: InvoiceClass;
   voucherNumber: number;
   pointOfSale: number;
   totalCents: number;
+  netCents: number;
+  ivaCents: number;
   cae?: string;
   /** yyyymmdd */
   caeExpiration?: string;
@@ -83,6 +93,7 @@ export type SettingsView =
       cuit: number;
       environment: "production" | "homologacion";
       pointOfSale: number;
+      issuerIvaCondition: "monotributo" | "responsable_inscripto";
       hasCertificate: boolean;
       hasPrivateKey: boolean;
     };
@@ -108,6 +119,7 @@ const saveSettingsSchema = z.object({
     .lte(99_999_999_999, "El CUIT debe tener 11 dígitos"),
   environment: z.enum(["production", "homologacion"]),
   pointOfSale: z.number().int().positive().max(99_999),
+  issuerIvaCondition: z.enum(["monotributo", "responsable_inscripto"]),
   /** Optional on update: omit to keep the stored certificate. */
   certificatePem: z.string().trim().min(1).optional(),
   /** Optional on update: omit to keep the stored private key. */
@@ -125,6 +137,7 @@ export const saveSettings = createServerFn({ method: "POST" })
           cuit: data.cuit,
           environment: data.environment,
           pointOfSale: data.pointOfSale,
+          issuerIvaCondition: data.issuerIvaCondition,
           // Key material is encrypted here, so Convex only ever sees ciphertext.
           certificatePem: data.certificatePem
             ? encrypt(data.certificatePem)
@@ -163,6 +176,7 @@ interface ProductRow {
   barcode: string;
   name: string;
   unitPriceCents: number;
+  ivaRateId?: number;
 }
 
 const createInvoiceSchema = z.object({
@@ -174,7 +188,78 @@ const createInvoiceSchema = z.object({
       }),
     )
     .min(1, "El ticket está vacío"),
+  invoiceClass: z.enum(["A", "B", "C"]),
+  /** Factura A: receiver CUIT (required for class A). */
+  receptorCuit: z.string().trim().optional(),
+  /** Factura A: receiver's IVA condition (defaults to Responsable Inscripto). */
+  receptorCondicionIVAId: z.number().int().optional(),
+  /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
+  receptorDoc: z.string().trim().optional(),
 });
+
+interface Receptor {
+  docTipo: number;
+  docNro: number;
+  condicionIVAId: number;
+}
+
+/**
+ * Resolves the receiver per class (docs §4.3): A requires an identified CUIT
+ * (DocTipo 80, valid range, not the issuer) with an A-compatible IVA
+ * condition; B defaults to consumidor final but accepts a DNI/CUIT; C stays
+ * consumidor final sin identificar.
+ */
+function resolveReceptor(
+  data: z.infer<typeof createInvoiceSchema>,
+  issuerCuit: number,
+): Receptor {
+  if (data.invoiceClass === "A") {
+    if (!data.receptorCuit) {
+      throw new Error("La Factura A requiere el CUIT del receptor.");
+    }
+    const docNro = normalizeCuit(data.receptorCuit);
+    if (docNro < 20_000_000_000 || docNro > 60_000_000_000) {
+      throw new Error("El CUIT del receptor está fuera del rango válido.");
+    }
+    if (docNro === issuerCuit) {
+      throw new Error("El receptor no puede ser el mismo emisor.");
+    }
+    const condicionIVAId = data.receptorCondicionIVAId ?? 1;
+    if (!RECEPTOR_CONDITIONS_A.some((c) => c.id === condicionIVAId)) {
+      throw new Error(
+        "Condición de IVA del receptor inválida para Factura A.",
+      );
+    }
+    return { docTipo: DOC_TIPO_CUIT, docNro, condicionIVAId };
+  }
+
+  if (data.invoiceClass === "B" && data.receptorDoc) {
+    const digits = data.receptorDoc.replaceAll(/\D/g, "");
+    if (digits.length === 11) {
+      return {
+        docTipo: DOC_TIPO_CUIT,
+        docNro: normalizeCuit(digits),
+        condicionIVAId: CONSUMIDOR_FINAL,
+      };
+    }
+    if (digits.length >= 6 && digits.length <= 9) {
+      return {
+        docTipo: DOC_TIPO_DNI,
+        docNro: Number(digits),
+        condicionIVAId: CONSUMIDOR_FINAL,
+      };
+    }
+    throw new Error(
+      "Documento del receptor inválido: se espera un DNI (6 a 9 dígitos) o un CUIT (11 dígitos).",
+    );
+  }
+
+  return {
+    docTipo: DOC_TIPO_OTRO,
+    docNro: 0,
+    condicionIVAId: CONSUMIDOR_FINAL,
+  };
+}
 
 /**
  * Issues a Factura C (voucher type 11) to an unidentified final consumer for
@@ -191,6 +276,17 @@ export const createInvoice = createServerFn({ method: "POST" })
       const session = await requireSession();
       const config = await loadArcaConfig(session);
       const client = getArcaClient(session, config);
+
+      const allowedClasses = availableInvoiceClasses(config.issuerIvaCondition);
+      if (!allowedClasses.includes(data.invoiceClass)) {
+        throw new Error(
+          config.issuerIvaCondition === "monotributo"
+            ? "Un Monotributista solo puede emitir Factura C."
+            : "Un Responsable Inscripto emite Factura A o B, no C.",
+        );
+      }
+      const voucherType = VOUCHER_TYPE_BY_CLASS[data.invoiceClass];
+      const receptor = resolveReceptor(data, config.cuit);
 
       const catalog = (await callConvex(session.convex, (convex) =>
         convex.query(api.products.listProducts, {}),
@@ -209,17 +305,15 @@ export const createInvoice = createServerFn({ method: "POST" })
           name: product.name,
           unitPriceCents: product.unitPriceCents,
           quantity: item.quantity,
+          ivaRateId: product.ivaRateId,
         };
       });
-      const totalCents = lines.reduce(
-        (sum, line) => sum + line.unitPriceCents * line.quantity,
-        0,
-      );
-      const amount = totalCents / 100;
+      const amounts = computeInvoiceAmounts(lines, data.invoiceClass);
+      const amount = amounts.totalCents / 100;
 
       const last = await client.wsfe.FECompUltimoAutorizado({
         PtoVta: config.pointOfSale,
-        CbteTipo: VOUCHER_TYPE,
+        CbteTipo: voucherType,
       });
       const lastErrors = toMessages(last.Errors?.Err);
       if (lastErrors.length > 0) {
@@ -236,26 +330,39 @@ export const createInvoice = createServerFn({ method: "POST" })
           FeCabReq: {
             CantReg: 1,
             PtoVta: config.pointOfSale,
-            CbteTipo: VOUCHER_TYPE,
+            CbteTipo: voucherType,
           },
           FeDetReq: {
             FECAEDetRequest: [
               {
                 Concepto: 1, // Productos
-                DocTipo: DOC_TIPO_OTRO,
-                DocNro: 0,
+                DocTipo: receptor.docTipo,
+                DocNro: receptor.docNro,
                 CbteDesde: voucherNumber,
                 CbteHasta: voucherNumber,
                 CbteFch: todayInBuenosAires(),
                 ImpTotal: amount,
                 ImpTotConc: 0,
-                ImpNeto: amount,
+                ImpNeto: amounts.netCents / 100,
                 ImpOpEx: 0,
                 ImpTrib: 0,
-                ImpIVA: 0, // Factura C: no VAT breakdown
+                // C: must be 0 and the Iva array must not be sent (1438/1443).
+                // A/B: one AlicIva per rate, Importe = gross − net per bucket.
+                ImpIVA: amounts.ivaCents / 100,
+                ...(amounts.buckets.length > 0
+                  ? {
+                      Iva: {
+                        AlicIva: amounts.buckets.map((bucket) => ({
+                          Id: bucket.id,
+                          BaseImp: bucket.baseCents / 100,
+                          Importe: bucket.importeCents / 100,
+                        })),
+                      },
+                    }
+                  : {}),
                 MonId: "PES",
                 MonCotiz: 1,
-                CondicionIVAReceptorId: IVA_RECEPTOR_CONSUMIDOR_FINAL,
+                CondicionIVAReceptorId: receptor.condicionIVAId,
               },
             ],
           },
@@ -277,13 +384,22 @@ export const createInvoice = createServerFn({ method: "POST" })
           environment: config.environment,
           cuit: config.cuit,
           pointOfSale: config.pointOfSale,
-          voucherType: VOUCHER_TYPE,
+          voucherType,
           voucherNumber,
           amount,
           currency: "PES",
           status,
           cae,
           caeExpiration,
+          netAmount:
+            data.invoiceClass === "C" ? undefined : amounts.netCents / 100,
+          ivaAmount:
+            data.invoiceClass === "C" ? undefined : amounts.ivaCents / 100,
+          receptorDocTipo:
+            receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
+          receptorDocNro:
+            receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
+          receptorCondicionIVAId: receptor.condicionIVAId,
           items: lines,
           observations: observations.length > 0 ? observations : undefined,
           errors: errors.length > 0 ? errors : undefined,
@@ -292,9 +408,12 @@ export const createInvoice = createServerFn({ method: "POST" })
 
       return {
         status,
+        invoiceClass: data.invoiceClass,
         voucherNumber,
         pointOfSale: config.pointOfSale,
-        totalCents,
+        totalCents: amounts.totalCents,
+        netCents: amounts.netCents,
+        ivaCents: amounts.ivaCents,
         cae,
         caeExpiration,
         errors,
