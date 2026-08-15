@@ -6,19 +6,39 @@ export const environmentValidator = v.union(
   v.literal("homologacion"),
 );
 
+/**
+ * Certificate / private key ciphertext. The plaintext PEM never reaches Convex:
+ * the TanStack Start server encrypts with AES-256-GCM before writing and
+ * decrypts after reading (see src/server/crypto.ts), so a leaked database row
+ * is useless without the server's CONFIG_ENCRYPTION_KEY.
+ */
+export const encryptedValidator = v.object({
+  /** base64 */
+  ciphertext: v.string(),
+  /** base64, 12 bytes */
+  iv: v.string(),
+  /** base64, 16 bytes */
+  authTag: v.string(),
+});
+
 export default defineSchema({
-  /** Singleton row with the ARCA credentials + emission settings. */
+  /**
+   * One row per user (the Clerk subject) with the ARCA credentials + emission
+   * settings.
+   */
   arcaConfig: defineTable({
+    userId: v.string(),
     cuit: v.number(),
     environment: environmentValidator,
     pointOfSale: v.number(),
-    certificatePem: v.string(),
-    privateKeyPem: v.string(),
-    privateKeyPassphrase: v.optional(v.string()),
-  }),
+    certificatePem: encryptedValidator,
+    privateKeyPem: encryptedValidator,
+    privateKeyPassphrase: v.optional(encryptedValidator),
+  }).index("by_user", ["userId"]),
 
   /** Cached WSAA login tickets (roughly 12h lifetime each). */
   wsaaTickets: defineTable({
+    userId: v.string(),
     environment: environmentValidator,
     service: v.string(),
     certificateFingerprint: v.string(),
@@ -26,10 +46,16 @@ export default defineSchema({
     sign: v.string(),
     generationTime: v.string(),
     expirationTime: v.string(),
-  }).index("by_key", ["environment", "service", "certificateFingerprint"]),
+  }).index("by_key", [
+    "userId",
+    "environment",
+    "service",
+    "certificateFingerprint",
+  ]),
 
   /** Every FECAESolicitar attempt, approved or rejected. */
   invoices: defineTable({
+    userId: v.string(),
     createdAt: v.number(),
     environment: environmentValidator,
     cuit: v.number(),
@@ -47,5 +73,5 @@ export default defineSchema({
     errors: v.optional(
       v.array(v.object({ code: v.number(), msg: v.string() })),
     ),
-  }).index("by_createdAt", ["createdAt"]),
+  }).index("by_user_createdAt", ["userId", "createdAt"]),
 });

@@ -27,7 +27,9 @@ import { Textarea } from "#/components/ui/textarea.tsx";
 import { settingsQueryOptions } from "#/lib/queries";
 import { checkService, saveSettings } from "#/server/functions";
 
-export const Route = createFileRoute("/settings")({ component: SettingsPage });
+export const Route = createFileRoute("/_authed/settings")({
+  component: SettingsPage,
+});
 
 const environmentItems = [
   { label: "Homologación (pruebas)", value: "homologacion" },

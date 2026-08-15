@@ -1,6 +1,9 @@
 import { createEnv } from "@t3-oss/env-core";
 import { z } from "zod";
 
+const serverProcessEnv: Record<string, string | undefined> =
+  typeof process === "undefined" ? {} : process.env;
+
 export const env = createEnv({
   server: {
     /**
@@ -8,6 +11,22 @@ export const env = createEnv({
      * Falls back to VITE_CONVEX_URL when unset.
      */
     CONVEX_URL: z.url().optional(),
+
+    /** Clerk backend API key, used by `clerkMiddleware()` and `auth()`. */
+    CLERK_SECRET_KEY: z.string().min(1),
+
+    /**
+     * 32-byte AES-256-GCM key, base64 encoded, used to encrypt the ARCA
+     * certificate and private key before they are stored in Convex. Generate
+     * one with `openssl rand -base64 32`. Rotating it makes every stored
+     * credential unreadable, so the affected users must re-upload them.
+     */
+    CONFIG_ENCRYPTION_KEY: z
+      .string()
+      .regex(
+        /^[A-Za-z0-9+/]{43}=$/,
+        "CONFIG_ENCRYPTION_KEY must be a base64-encoded 32-byte key (openssl rand -base64 32)",
+      ),
   },
 
   /**
@@ -18,6 +37,7 @@ export const env = createEnv({
 
   client: {
     VITE_CONVEX_URL: z.url(),
+    VITE_CLERK_PUBLISHABLE_KEY: z.string().min(1),
   },
 
   /**
@@ -26,8 +46,9 @@ export const env = createEnv({
    */
   runtimeEnv: {
     ...import.meta.env,
-    CONVEX_URL:
-      typeof process === "undefined" ? undefined : process.env.CONVEX_URL,
+    CONVEX_URL: serverProcessEnv.CONVEX_URL,
+    CLERK_SECRET_KEY: serverProcessEnv.CLERK_SECRET_KEY,
+    CONFIG_ENCRYPTION_KEY: serverProcessEnv.CONFIG_ENCRYPTION_KEY,
   },
 
   emptyStringAsUndefined: true,

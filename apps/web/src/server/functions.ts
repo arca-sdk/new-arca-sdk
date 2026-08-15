@@ -1,9 +1,12 @@
 import { describeErrorChain } from "@arca-sdk/core";
+import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
 import { getArcaClient, loadArcaConfig } from "./arca";
-import { callConvex, type ArcaConfigRow } from "./convex";
+import { requireSession } from "./auth";
+import { callConvex } from "./convex";
+import { encrypt } from "./crypto";
 
 /**
  * Server functions only forward `Error.message` to the browser, and native
@@ -59,27 +62,39 @@ function toMessages(
 }
 
 /**
- * Public view of the configuration: everything except the certificate and
- * private key contents (the UI only needs to know whether they are set).
+ * Whether the request carries a Clerk session. Used by the `_authed` layout to
+ * decide, on the server during SSR and over RPC on client navigations, whether
+ * to render or bounce to /sign-in.
+ */
+export const getAuthState = createServerFn({ method: "GET" }).handler(
+  async () => {
+    const { userId, getToken } = await auth()
+    const token = await getToken();
+    return { userId, token };
+  },
+);
+
+export type SettingsView =
+  | { configured: false }
+  | {
+      configured: true;
+      cuit: number;
+      environment: "production" | "homologacion";
+      pointOfSale: number;
+      hasCertificate: boolean;
+      hasPrivateKey: boolean;
+    };
+
+/**
+ * Public view of the caller's configuration: everything except the certificate
+ * and private key contents (the UI only needs to know whether they are set).
  */
 export const getSettings = createServerFn({ method: "GET" }).handler(() =>
   withErrorDetail("Lectura de configuración", async () => {
-    const config = (await callConvex((client) =>
-      client.query(api.config.getConfig, {}),
-    )) as ArcaConfigRow | null;
-
-    if (!config) {
-      return { configured: false as const };
-    }
-
-    return {
-      configured: true as const,
-      cuit: config.cuit,
-      environment: config.environment,
-      pointOfSale: config.pointOfSale,
-      hasCertificate: config.certificatePem.trim().length > 0,
-      hasPrivateKey: config.privateKeyPem.trim().length > 0,
-    };
+    const session = await requireSession();
+    return (await callConvex(session.convex, (client) =>
+      client.query(api.config.getSettings, {}),
+    )) as SettingsView;
   }),
 );
 
@@ -102,14 +117,22 @@ export const saveSettings = createServerFn({ method: "POST" })
   .validator(saveSettingsSchema)
   .handler(({ data }) =>
     withErrorDetail("Guardado de configuración", async () => {
-      await callConvex((client) =>
+      const session = await requireSession();
+      await callConvex(session.convex, (client) =>
         client.mutation(api.config.saveConfig, {
           cuit: data.cuit,
           environment: data.environment,
           pointOfSale: data.pointOfSale,
-          certificatePem: data.certificatePem,
-          privateKeyPem: data.privateKeyPem,
-          privateKeyPassphrase: data.privateKeyPassphrase,
+          // Key material is encrypted here, so Convex only ever sees ciphertext.
+          certificatePem: data.certificatePem
+            ? encrypt(data.certificatePem)
+            : undefined,
+          privateKeyPem: data.privateKeyPem
+            ? encrypt(data.privateKeyPem)
+            : undefined,
+          privateKeyPassphrase: data.privateKeyPassphrase
+            ? encrypt(data.privateKeyPassphrase)
+            : undefined,
         }),
       );
       return { ok: true as const };
@@ -119,8 +142,9 @@ export const saveSettings = createServerFn({ method: "POST" })
 /** FEDummy: checks ARCA's application, database and auth servers. */
 export const checkService = createServerFn({ method: "POST" }).handler(() =>
   withErrorDetail("Prueba de conexión", async () => {
-    const config = await loadArcaConfig();
-    const client = getArcaClient(config);
+    const session = await requireSession();
+    const config = await loadArcaConfig(session);
+    const client = getArcaClient(session, config);
     const result = await client.wsfe.FEDummy();
     return {
       environment: config.environment,
@@ -151,8 +175,9 @@ export const createInvoice = createServerFn({ method: "POST" })
   .validator(createInvoiceSchema)
   .handler(({ data }): Promise<CreateInvoiceResult> =>
     withErrorDetail("Creación de factura", async () => {
-      const config = await loadArcaConfig();
-      const client = getArcaClient(config);
+      const session = await requireSession();
+      const config = await loadArcaConfig(session);
+      const client = getArcaClient(session, config);
       const amount = Math.round(data.amount * 100) / 100;
 
       const last = await client.wsfe.FECompUltimoAutorizado({
@@ -209,7 +234,7 @@ export const createInvoice = createServerFn({ method: "POST" })
       const cae = detail?.CAE ? detail.CAE : undefined;
       const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
 
-      await callConvex((convex) =>
+      await callConvex(session.convex, (convex) =>
         convex.mutation(api.invoices.recordInvoice, {
           createdAt: Date.now(),
           environment: config.environment,

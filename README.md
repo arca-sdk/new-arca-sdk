@@ -11,8 +11,9 @@ WSFEv1 (electronic invoicing, CAE authorization).
   for WSAA login, typed request/response for all 22 WSFEv1 operations, and a
   pluggable `WsaaTicketCache` for persisting the 12-hour access ticket.
 - `apps/web` — TanStack Start website (Vite, React, Tailwind v4, shadcn on
-  Base UI). Convex stores the certificate, private key, CUIT/config, cached
-  WSAA tickets, and invoice history. SOAP calls run in server functions only.
+  Base UI), multi-user with Clerk authentication. Convex stores each user's
+  certificate and private key (encrypted at rest), CUIT/config, cached WSAA
+  tickets, and invoice history. SOAP calls run in server functions only.
 - `docs/` — `core-api-contract.md` (the SDK's public API surface) and the
   condensed WSFEv1 developer-manual reference.
 
@@ -25,8 +26,8 @@ pnpm test
 pnpm check
 ```
 
-Web app first run (Convex setup, environment variables, ARCA certificates):
-see `apps/web/README.md`.
+Web app first run (Convex setup, Clerk setup, environment variables, ARCA
+certificates): see `apps/web/README.md`.
 
 ## Environments
 

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
+import { Authenticated } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "#/components/ui/badge.tsx";
 import { Button } from "#/components/ui/button.tsx";
@@ -31,7 +32,7 @@ import {
 } from "#/lib/types";
 import { createInvoice, type CreateInvoiceResult } from "#/server/functions";
 
-export const Route = createFileRoute("/")({ component: Home });
+export const Route = createFileRoute("/_authed/")({ component: Home });
 
 function parseAmount(raw: string): number | undefined {
   const normalized = raw.trim().replace(",", ".");
@@ -69,7 +70,11 @@ function Home() {
   return (
     <div className="flex flex-col gap-8">
       <InvoiceForm pointOfSale={settings.pointOfSale} />
-      <InvoiceHistory />
+      {/* `listInvoices` requires an identity, so wait until the Convex client
+          has the Clerk token rather than firing an unauthenticated query. */}
+      <Authenticated>
+        <InvoiceHistory />
+      </Authenticated>
     </div>
   );
 }

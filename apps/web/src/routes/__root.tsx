@@ -5,14 +5,24 @@ import {
   Scripts,
   createRootRouteWithContext,
 } from "@tanstack/react-router";
+import {
+  ClerkProvider,
+  Show,
+  UserButton,
+  useAuth,
+} from "@clerk/tanstack-react-start";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { ConvexProviderWithClerk } from "convex/react-clerk";
+import type { ConvexReactClient } from "convex/react";
 import { Badge } from "#/components/ui/badge.tsx";
+import { env } from "#/env";
 import { settingsQueryOptions } from "#/lib/queries";
 
 import appCss from "../styles.css?url";
 
 interface MyRouterContext {
   queryClient: QueryClient;
+  convexClient: ConvexReactClient;
 }
 
 export const Route = createRootRouteWithContext<MyRouterContext>()({
@@ -42,7 +52,24 @@ function EnvironmentBadge() {
   );
 }
 
+/**
+ * Clerk owns the session and `ConvexProviderWithClerk` hands its token to the
+ * Convex client (refreshing it as needed), so reactive queries run as the
+ * signed-in user.
+ */
 function RootLayout() {
+  const { convexClient } = Route.useRouteContext();
+
+  return (
+    <ClerkProvider>
+      <ConvexProviderWithClerk client={convexClient} useAuth={useAuth}>
+        <AppShell />
+      </ConvexProviderWithClerk>
+    </ClerkProvider>
+  );
+}
+
+function AppShell() {
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col px-4">
       <header className="flex items-center justify-between gap-4 border-b py-4">
@@ -50,22 +77,31 @@ function RootLayout() {
           <Link to="/" className="text-base font-semibold tracking-tight">
             Facturador ARCA
           </Link>
-          <EnvironmentBadge />
+          {/* Both read the signed-in user's data, so they only mount once Clerk
+              reports a session. */}
+          <Show when="signed-in">
+            <EnvironmentBadge />
+          </Show>
         </div>
-        <nav className="flex items-center gap-1 text-sm">
-          <Link
-            to="/"
-            className="rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground"
-          >
-            Facturar
-          </Link>
-          <Link
-            to="/settings"
-            className="rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground"
-          >
-            Configuración
-          </Link>
-        </nav>
+        <Show when="signed-in">
+          <nav className="flex items-center gap-1 text-sm">
+            <Link
+              to="/"
+              className="rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground"
+            >
+              Facturar
+            </Link>
+            <Link
+              to="/settings"
+              className="rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground"
+            >
+              Configuración
+            </Link>
+            <div className="ml-2 flex items-center">
+              <UserButton />
+            </div>
+          </nav>
+        </Show>
       </header>
       <main className="flex-1 py-8">
         <Outlet />

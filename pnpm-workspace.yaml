@@ -4,3 +4,10 @@ packages:
 allowBuilds:
   esbuild: true
   lightningcss: true
+
+# Clerk's packages import `@clerk/shared/*` subpaths from bundler-generated
+# files that sit outside any package's own node_modules, so the resolver walks
+# up the tree and can pick a stray copy from a parent directory. Hoisting the
+# scope into the workspace root keeps that resolution inside the repo.
+publicHoistPattern:
+  - "@clerk/*"

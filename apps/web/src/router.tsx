@@ -1,6 +1,5 @@
 import { createRouter } from "@tanstack/react-router";
 import { ConvexQueryClient } from "@convex-dev/react-query";
-import { ConvexProvider } from "convex/react";
 import { QueryClient } from "@tanstack/react-query";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 import { routeTree } from "./routeTree.gen";
@@ -20,15 +19,15 @@ export function getRouter() {
 
   const router = createRouter({
     routeTree,
-    context: { queryClient },
+    /**
+     * The Convex client is passed through the router context because the
+     * providers live in `__root.tsx`: Clerk's `<ClerkProvider>` needs the
+     * router (it navigates on sign-in), so it cannot wrap the router itself.
+     */
+    context: { queryClient, convexClient: convexQueryClient.convexClient },
     scrollRestoration: true,
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
-    Wrap: ({ children }) => (
-      <ConvexProvider client={convexQueryClient.convexClient}>
-        {children}
-      </ConvexProvider>
-    ),
   });
 
   setupRouterSsrQueryIntegration({ router, queryClient });

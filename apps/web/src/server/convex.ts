@@ -1,6 +1,7 @@
 import { describeErrorChain } from "@arca-sdk/core";
 import { ConvexHttpClient } from "convex/browser";
 import { env } from "#/env";
+import type { EncryptedValue } from "./crypto";
 
 /**
  * Row types for the data the server reads from Convex. Kept in sync with
@@ -10,17 +11,19 @@ import { env } from "#/env";
 export interface ArcaConfigRow {
   _id: string;
   _creationTime: number;
+  userId: string;
   cuit: number;
   environment: "production" | "homologacion";
   pointOfSale: number;
-  certificatePem: string;
-  privateKeyPem: string;
-  privateKeyPassphrase?: string;
+  certificatePem: EncryptedValue;
+  privateKeyPem: EncryptedValue;
+  privateKeyPassphrase?: EncryptedValue;
 }
 
 export interface WsaaTicketRow {
   _id: string;
   _creationTime: number;
+  userId: string;
   environment: "production" | "homologacion";
   service: string;
   certificateFingerprint: string;
@@ -30,13 +33,21 @@ export interface WsaaTicketRow {
   expirationTime: string;
 }
 
-let client: ConvexHttpClient | undefined;
+function deploymentUrl(): string {
+  return env.CONVEX_URL ?? env.VITE_CONVEX_URL;
+}
 
-/** Server-side Convex client (HTTP, no websocket). */
-export function getConvexClient(): ConvexHttpClient {
-  if (!client) {
-    client = new ConvexHttpClient(env.CONVEX_URL ?? env.VITE_CONVEX_URL);
-  }
+/**
+ * A Convex client bound to one user's Clerk token.
+ *
+ * Deliberately not memoized: `setAuth` mutates the client, so a shared
+ * instance would let concurrent requests run under each other's identity.
+ * `ConvexHttpClient` is a thin wrapper over `fetch`, so per-request instances
+ * are cheap.
+ */
+export function createConvexClient(token: string): ConvexHttpClient {
+  const client = new ConvexHttpClient(deploymentUrl());
+  client.setAuth(token);
   return client;
 }
 
@@ -45,13 +56,15 @@ export function getConvexClient(): ConvexHttpClient {
  * URL and the root cause — a plain "fetch failed" here almost always means
  * the deployment is unreachable or `npx convex dev` isn't running.
  */
-export async function callConvex<T>(run: (client: ConvexHttpClient) => Promise<T>): Promise<T> {
+export async function callConvex<T>(
+  client: ConvexHttpClient,
+  run: (client: ConvexHttpClient) => Promise<T>,
+): Promise<T> {
   try {
-    return await run(getConvexClient());
+    return await run(client);
   } catch (error) {
-    const url = env.CONVEX_URL ?? env.VITE_CONVEX_URL;
     throw new Error(
-      `Convex (${url}): ${describeErrorChain(error)}. Verificá que VITE_CONVEX_URL apunte a tu deployment y que \`npx convex dev\` esté corriendo.`,
+      `Convex (${deploymentUrl()}): ${describeErrorChain(error)}. Verificá que VITE_CONVEX_URL apunte a tu deployment y que \`npx convex dev\` esté corriendo.`,
       { cause: error },
     );
   }
