@@ -1,7 +1,9 @@
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
+import { productDiscountValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
 import type { QueryCtx } from "./_generated/server";
+import type { Infer } from "convex/values";
 
 async function productForBarcode(ctx: QueryCtx, userId: string, barcode: string) {
   return await ctx.db
@@ -32,12 +34,56 @@ export const listProducts = query({
 /** AlicIva ids the POS understands (docs §3.4). */
 const VALID_IVA_RATE_IDS = [3, 4, 5, 6, 8, 9];
 
+function validateDiscount(
+  discount: Infer<typeof productDiscountValidator> | undefined,
+  unitPriceCents: number,
+) {
+  if (!discount) return;
+  if (discount.kind === "percent") {
+    if (
+      !Number.isInteger(discount.percent) ||
+      discount.percent < 1 ||
+      discount.percent > 99
+    ) {
+      throw new Error(
+        "El porcentaje de descuento debe ser un entero entre 1 y 99.",
+      );
+    }
+  }
+  if (discount.kind === "price") {
+    if (
+      !Number.isInteger(discount.salePriceCents) ||
+      discount.salePriceCents <= 0
+    ) {
+      throw new Error("El precio de oferta debe ser mayor a cero.");
+    }
+    if (discount.salePriceCents >= unitPriceCents) {
+      throw new Error("El precio de oferta debe ser menor al precio de lista.");
+    }
+  }
+  if (discount.kind === "nForM") {
+    if (
+      !Number.isInteger(discount.buy) ||
+      !Number.isInteger(discount.pay) ||
+      discount.buy < 2 ||
+      discount.pay < 1 ||
+      discount.pay >= discount.buy
+    ) {
+      throw new Error(
+        "La promo NxM debe cobrar menos unidades de las que se llevan (ej. 2x1, 3x2).",
+      );
+    }
+  }
+}
+
 export const upsertProduct = mutation({
   args: {
     barcode: v.string(),
     name: v.string(),
     unitPriceCents: v.number(),
     ivaRateId: v.optional(v.number()),
+    discount: v.optional(productDiscountValidator),
+    globalDiscountApplies: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
@@ -53,23 +99,25 @@ export const upsertProduct = mutation({
     if (!VALID_IVA_RATE_IDS.includes(ivaRateId)) {
       throw new Error("Alícuota de IVA inválida.");
     }
+    validateDiscount(args.discount, args.unitPriceCents);
 
-    const existing = await productForBarcode(ctx, userId, barcode);
-    if (existing) {
-      await ctx.db.patch(existing._id, {
-        name,
-        unitPriceCents: args.unitPriceCents,
-        ivaRateId,
-      });
-      return existing._id;
-    }
-    return await ctx.db.insert("products", {
-      userId,
-      barcode,
+    const fields = {
       name,
       unitPriceCents: args.unitPriceCents,
       ivaRateId,
-    });
+      // Undefined deletes on patch, so saving without a discount clears it;
+      // the opt-out flag is only stored when false (absent means "applies").
+      discount: args.discount,
+      globalDiscountApplies:
+        args.globalDiscountApplies === false ? false : undefined,
+    };
+
+    const existing = await productForBarcode(ctx, userId, barcode);
+    if (existing) {
+      await ctx.db.patch(existing._id, fields);
+      return existing._id;
+    }
+    return await ctx.db.insert("products", { userId, barcode, ...fields });
   },
 });
 
@@ -86,7 +134,14 @@ export const removeProduct = mutation({
 });
 
 /** ivaRateId: 3 = 0%, 4 = 10,5%, 5 = 21% — illustrative rates for the demo. */
-const DEMO_PRODUCTS = [
+const DEMO_PRODUCTS: {
+  barcode: string;
+  name: string;
+  unitPriceCents: number;
+  ivaRateId: number;
+  discount?: Infer<typeof productDiscountValidator>;
+  globalDiscountApplies?: boolean;
+}[] = [
   { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3 },
   { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4 },
   { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4 },
@@ -94,8 +149,8 @@ const DEMO_PRODUCTS = [
   { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4 },
   { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4 },
   { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4 },
-  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5 },
-  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5 },
+  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, discount: { kind: "percent", percent: 20 } },
+  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
   { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5 },
 ];
 

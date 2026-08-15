@@ -24,6 +24,7 @@ export const recordInvoice = mutation({
     receptorDocTipo: v.optional(v.number()),
     receptorDocNro: v.optional(v.number()),
     receptorCondicionIVAId: v.optional(v.number()),
+    globalDiscountPercent: v.optional(v.number()),
     items: v.optional(v.array(invoiceItemValidator)),
     observations: v.optional(detailValidator),
     errors: v.optional(detailValidator),

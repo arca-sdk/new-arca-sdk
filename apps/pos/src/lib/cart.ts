@@ -1,3 +1,5 @@
+import type { ProductDiscount } from "./discount.ts";
+
 /**
  * What a scan needs to know about a product. Structurally satisfied by the
  * Convex `Doc<"products">` rows the catalog query returns.
@@ -6,6 +8,9 @@ export interface ScannedProduct {
   barcode: string;
   name: string;
   unitPriceCents: number;
+  discount?: ProductDiscount;
+  /** Whether a whole-ticket discount also applies to this product; absent → yes. */
+  globalDiscountApplies?: boolean;
 }
 
 export interface CartLine {
@@ -13,6 +18,8 @@ export interface CartLine {
   name: string;
   unitPriceCents: number;
   quantity: number;
+  discount?: ProductDiscount;
+  globalDiscountApplies?: boolean;
 }
 
 /**
@@ -38,6 +45,8 @@ export function addScan(
           name: product.name,
           unitPriceCents: product.unitPriceCents,
           quantity: 1,
+          discount: product.discount,
+          globalDiscountApplies: product.globalDiscountApplies,
         },
   ];
 }

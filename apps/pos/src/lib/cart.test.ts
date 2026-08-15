@@ -31,6 +31,21 @@ describe("addScan", () => {
     expect(lines).toHaveLength(2);
   });
 
+  it("carries the product's discount configuration onto the line", () => {
+    const offer: ScannedProduct = {
+      barcode: "9999",
+      name: "Gaseosa",
+      unitPriceCents: 4200,
+      discount: { kind: "nForM", buy: 2, pay: 1 },
+      globalDiscountApplies: false,
+    };
+    const lines = addScan([], offer);
+    expect(lines[0]).toMatchObject({
+      discount: { kind: "nForM", buy: 2, pay: 1 },
+      globalDiscountApplies: false,
+    });
+  });
+
   it("does not mutate the previous cart", () => {
     const before = addScan([], milk);
     const snapshot = structuredClone(before);

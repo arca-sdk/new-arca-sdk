@@ -52,7 +52,7 @@ exige el manual (docs/arca-wsfev1-reference.md §4.4).
 ## Comandos
 
 ```sh
-pnpm dev    # http://localhost:3001
+pnpm dev    # http://localhost:4001
 pnpm build
 pnpm check
 pnpm test   # unit tests de la lógica del carrito (src/lib/cart.test.ts)

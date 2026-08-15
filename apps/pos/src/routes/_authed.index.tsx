@@ -33,13 +33,18 @@ import {
 } from "@arca-sdk/ui/components/table";
 import {
   addScan,
-  cartTotalCents,
   lineTotalCents,
   removeLine,
   setQuantity,
   type CartLine,
   type ScannedProduct,
 } from "#/lib/cart.ts";
+import {
+  cartTotals,
+  discountedLineTotalCents,
+  discountLabel,
+  isValidDiscountPercent,
+} from "#/lib/discount.ts";
 import {
   availableInvoiceClasses,
   invoiceClassLabel,
@@ -118,12 +123,21 @@ function PosTicket({
     String(RECEPTOR_CONDITIONS_A[0].id),
   );
   const [receptorDoc, setReceptorDoc] = useState("");
+  /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
+  const [globalDiscount, setGlobalDiscount] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   const catalog = new Map<string, ScannedProduct>(
     (products ?? []).map((p) => [p.barcode, p]),
   );
-  const totalCents = cartTotalCents(lines);
+  const globalDiscountPercent = (() => {
+    if (globalDiscount.trim() === "") return undefined;
+    const percent = Number(globalDiscount.trim());
+    return isValidDiscountPercent(percent) ? percent : undefined;
+  })();
+  const globalDiscountInvalid =
+    globalDiscount.trim() !== "" && globalDiscountPercent === undefined;
+  const totals = cartTotals(lines, globalDiscountPercent);
 
   const mutation = useMutation({
     mutationFn: (items: { barcode: string; quantity: number }[]) =>
@@ -131,6 +145,7 @@ function PosTicket({
         data: {
           items,
           invoiceClass,
+          globalDiscountPercent,
           receptorCuit:
             invoiceClass === "A" ? receptorCuit.trim() : undefined,
           receptorCondicionIVAId:
@@ -149,6 +164,9 @@ function PosTicket({
         setLines([]);
         setReceptorCuit("");
         setReceptorDoc("");
+        // The global discount is per ticket (it depends on how this customer
+        // pays), so it does not carry over to the next one.
+        setGlobalDiscount("");
       }
     },
     onSettled: () => inputRef.current?.focus(),
@@ -244,7 +262,14 @@ function PosTicket({
               <TableBody>
                 {lines.map((line) => (
                   <TableRow key={line.barcode}>
-                    <TableCell className="font-medium">{line.name}</TableCell>
+                    <TableCell className="font-medium">
+                      {line.name}
+                      {line.discount && (
+                        <Badge variant="secondary" className="ml-2">
+                          {discountLabel(line.discount)}
+                        </Badge>
+                      )}
+                    </TableCell>
                     <TableCell className="text-muted-foreground">
                       {line.barcode}
                     </TableCell>
@@ -291,7 +316,19 @@ function PosTicket({
                       </div>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatCents(lineTotalCents(line))}
+                      {discountedLineTotalCents(line) !==
+                        lineTotalCents(line) && (
+                        <span className="mr-1.5 text-muted-foreground line-through">
+                          {formatCents(lineTotalCents(line))}
+                        </span>
+                      )}
+                      {formatCents(discountedLineTotalCents(line))}
+                      {globalDiscountPercent !== undefined &&
+                        line.globalDiscountApplies === false && (
+                          <span className="block text-xs text-muted-foreground">
+                            sin desc. global
+                          </span>
+                        )}
                     </TableCell>
                     <TableCell className="text-right">
                       <Button
@@ -320,8 +357,57 @@ function PosTicket({
               {lines.reduce((count, line) => count + line.quantity, 0)}{" "}
               artículo(s)
             </span>
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="global-discount"
+                className="text-sm text-muted-foreground"
+              >
+                Desc. global % (ej. efectivo)
+              </label>
+              <Input
+                id="global-discount"
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder="0"
+                className="w-16 text-right"
+                value={globalDiscount}
+                onChange={(event) => setGlobalDiscount(event.target.value)}
+                aria-invalid={globalDiscountInvalid}
+              />
+            </div>
+          </div>
+          {globalDiscountInvalid && (
+            <p className="text-right text-sm text-destructive">
+              El descuento global debe ser un entero entre 1 y 99.
+            </p>
+          )}
+
+          {(totals.productDiscountCents > 0 ||
+            totals.globalDiscountCents > 0) && (
+            <div className="flex flex-col gap-1 text-sm text-muted-foreground tabular-nums">
+              <div className="flex items-center justify-between">
+                <span>Subtotal</span>
+                <span>{formatCents(totals.listCents)}</span>
+              </div>
+              {totals.productDiscountCents > 0 && (
+                <div className="flex items-center justify-between">
+                  <span>Descuentos por producto</span>
+                  <span>−{formatCents(totals.productDiscountCents)}</span>
+                </div>
+              )}
+              {totals.globalDiscountCents > 0 && (
+                <div className="flex items-center justify-between">
+                  <span>Descuento global ({globalDiscountPercent}%)</span>
+                  <span>−{formatCents(totals.globalDiscountCents)}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between">
+            <span className="text-sm text-muted-foreground">Total</span>
             <span className="text-2xl font-semibold tabular-nums">
-              {formatCents(totalCents)}
+              {formatCents(totals.totalCents)}
             </span>
           </div>
 
@@ -399,7 +485,10 @@ function PosTicket({
             <Button
               size="lg"
               disabled={
-                lines.length === 0 || !receptorReady || mutation.isPending
+                lines.length === 0 ||
+                !receptorReady ||
+                globalDiscountInvalid ||
+                mutation.isPending
               }
               onClick={handleInvoice}
             >
@@ -444,6 +533,13 @@ function InvoiceResult({ result }: { result: CreateInvoiceResult }) {
           {formatVoucher(result.pointOfSale, result.voucherNumber)} ·{" "}
           {formatCents(result.totalCents)}
         </p>
+        {result.discountCents > 0 && (
+          <p className="text-muted-foreground">
+            Descuento −{formatCents(result.discountCents)}
+            {result.globalDiscountPercent !== undefined &&
+              ` (incluye ${result.globalDiscountPercent}% global)`}
+          </p>
+        )}
         {result.invoiceClass !== "C" && (
           <p className="text-muted-foreground">
             Neto {formatCents(result.netCents)} · IVA{" "}

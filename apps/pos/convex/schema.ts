@@ -31,6 +31,17 @@ export const issuerIvaConditionValidator = v.union(
   v.literal("responsable_inscripto"),
 );
 
+/**
+ * A product-level discount: a percentage off (integer 1–99), a lower sale
+ * price per unit, or an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1,
+ * 3x2 is buy 3 / pay 2; leftover units pay full price).
+ */
+export const productDiscountValidator = v.union(
+  v.object({ kind: v.literal("percent"), percent: v.number() }),
+  v.object({ kind: v.literal("price"), salePriceCents: v.number() }),
+  v.object({ kind: v.literal("nForM"), buy: v.number(), pay: v.number() }),
+);
+
 /** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
 export const invoiceItemValidator = v.object({
   barcode: v.string(),
@@ -39,6 +50,15 @@ export const invoiceItemValidator = v.object({
   quantity: v.number(),
   /** AlicIva Id (5 = 21%, …); absent on rows recorded before A/B support. */
   ivaRateId: v.optional(v.number()),
+  /** The product discount in force when invoiced; absent → none. */
+  discount: v.optional(productDiscountValidator),
+  /** Whether the ticket's global discount reached this line; absent → yes. */
+  globalDiscountApplies: v.optional(v.boolean()),
+  /**
+   * What the line actually charged after every discount; absent on rows
+   * recorded before discounts existed (then it equals unitPrice × quantity).
+   */
+  totalCents: v.optional(v.number()),
 });
 
 export default defineSchema({
@@ -87,6 +107,13 @@ export default defineSchema({
     unitPriceCents: v.number(),
     /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
     ivaRateId: v.optional(v.number()),
+    /** Product-level discount; absent → sells at list price. */
+    discount: v.optional(productDiscountValidator),
+    /**
+     * Whether a whole-ticket discount (e.g. cash payment) stacks on top of
+     * this product's own discount. Only stored when opted out (false).
+     */
+    globalDiscountApplies: v.optional(v.boolean()),
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"]),
@@ -112,6 +139,8 @@ export default defineSchema({
     receptorDocTipo: v.optional(v.number()),
     receptorDocNro: v.optional(v.number()),
     receptorCondicionIVAId: v.optional(v.number()),
+    /** Whole-ticket percentage discount (integer 1–99); absent → none. */
+    globalDiscountPercent: v.optional(v.number()),
     /** The ticket lines behind the total (WSFE itself only sees the sum). */
     items: v.optional(v.array(invoiceItemValidator)),
     observations: v.optional(

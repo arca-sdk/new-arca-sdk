@@ -113,4 +113,98 @@ describe("computeInvoiceAmounts", () => {
     );
     expect(amounts.buckets[0]?.id).toBe(5);
   });
+
+  it("discounts reduce the gross before the net is derived", () => {
+    // 2x1 on 1210.00 → 1210.00 charged → net 1000.00 + IVA 210.00.
+    const amounts = computeInvoiceAmounts(
+      [
+        {
+          unitPriceCents: 121_000,
+          quantity: 2,
+          ivaRateId: 5,
+          discount: { kind: "nForM", buy: 2, pay: 1 },
+        },
+      ],
+      "B",
+    );
+    expect(amounts).toEqual({
+      totalCents: 121_000,
+      netCents: 100_000,
+      ivaCents: 21_000,
+      buckets: [{ id: 5, baseCents: 100_000, importeCents: 21_000 }],
+    });
+  });
+
+  it("the global discount skips lines that opted out", () => {
+    const amounts = computeInvoiceAmounts(
+      [
+        // Opted out: still pays the full 1000.
+        {
+          unitPriceCents: 100_000,
+          quantity: 1,
+          ivaRateId: 5,
+          globalDiscountApplies: false,
+        },
+        // 10% global: pays 900.
+        { unitPriceCents: 100_000, quantity: 1, ivaRateId: 4 },
+      ],
+      "B",
+      10,
+    );
+    expect(amounts.totalCents).toBe(190_000);
+    const at21 = amounts.buckets.find((b) => b.id === 5)!;
+    const at105 = amounts.buckets.find((b) => b.id === 4)!;
+    expect(at21.baseCents + at21.importeCents).toBe(100_000);
+    expect(at105.baseCents + at105.importeCents).toBe(90_000);
+  });
+
+  it("ImpTotal = ImpNeto + ImpIVA still holds with stacked discounts", () => {
+    for (const percent of [1, 7, 15, 50, 99]) {
+      const amounts = computeInvoiceAmounts(
+        [
+          {
+            unitPriceCents: 33_337,
+            quantity: 3,
+            ivaRateId: 5,
+            discount: { kind: "percent", percent: 20 },
+          },
+          {
+            unitPriceCents: 12_901,
+            quantity: 2,
+            ivaRateId: 4,
+            discount: { kind: "price", salePriceCents: 9_901 },
+          },
+          {
+            unitPriceCents: 777,
+            quantity: 5,
+            ivaRateId: 3,
+            discount: { kind: "nForM", buy: 2, pay: 1 },
+            globalDiscountApplies: false,
+          },
+        ],
+        "B",
+        percent,
+      );
+      expect(amounts.netCents + amounts.ivaCents).toBe(amounts.totalCents);
+    }
+  });
+
+  it("drops a rate whose lines were discounted to zero (BaseImp must be > 0)", () => {
+    // 100 cents − 99% → 1 cent; a 99% global on 1 cent rounds to 1 → 0 left.
+    const amounts = computeInvoiceAmounts(
+      [
+        {
+          unitPriceCents: 100,
+          quantity: 1,
+          ivaRateId: 5,
+          discount: { kind: "percent", percent: 99 },
+        },
+        { unitPriceCents: 100_000, quantity: 1, ivaRateId: 4 },
+      ],
+      "B",
+      99,
+    );
+    expect(amounts.buckets.map((b) => b.id)).toEqual([4]);
+    expect(amounts.netCents + amounts.ivaCents).toBe(amounts.totalCents);
+  });
 });

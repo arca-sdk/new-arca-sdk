@@ -6,6 +6,7 @@ import { Authenticated } from "convex/react";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc } from "../../convex/_generated/dataModel";
+import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
@@ -40,6 +41,12 @@ export const Route = createFileRoute("/_authed/catalog")({
   component: CatalogPage,
 });
 
+import {
+  discountLabel,
+  isValidDiscountPercent,
+  isValidNForM,
+  type ProductDiscount,
+} from "#/lib/discount.ts";
 import {
   DEFAULT_IVA_RATE_ID,
   IVA_RATES,
@@ -96,6 +103,136 @@ function parsePriceCents(raw: string): number | undefined {
   return cents;
 }
 
+type DiscountKind = "none" | ProductDiscount["kind"];
+
+const discountKindItems: { value: DiscountKind; label: string }[] = [
+  { value: "none", label: "Sin descuento" },
+  { value: "percent", label: "Porcentaje" },
+  { value: "price", label: "Precio oferta" },
+  { value: "nForM", label: "Promo NxM (2x1, 3x2…)" },
+];
+
+function DiscountKindSelect({
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  value: DiscountKind;
+  onChange: (value: DiscountKind) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <Select
+      items={discountKindItems}
+      value={value}
+      onValueChange={(next) => onChange(next as DiscountKind)}
+    >
+      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {discountKindItems.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+const yesNoItems = [
+  { value: "yes", label: "Sí" },
+  { value: "no", label: "No" },
+];
+
+function GlobalDiscountSelect({
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <Select
+      items={yesNoItems}
+      value={value}
+      onValueChange={(next) => onChange(next as string)}
+    >
+      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {yesNoItems.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/**
+ * The discount editor's state → the mutation payload. "invalid" keeps the
+ * save button disabled (bad percent, bad price, oferta ≥ precio de lista, or
+ * a malformed NxM promo).
+ */
+function parseDiscount(
+  kind: DiscountKind,
+  value: string,
+  unitPriceCents: number | undefined,
+): ProductDiscount | undefined | "invalid" {
+  switch (kind) {
+    case "none":
+      return undefined;
+    case "nForM": {
+      const match = /^(\d+)\s*[xX]\s*(\d+)$/.exec(value.trim());
+      if (!match) return "invalid";
+      const buy = Number(match[1]);
+      const pay = Number(match[2]);
+      return isValidNForM(buy, pay) ? { kind: "nForM", buy, pay } : "invalid";
+    }
+    case "percent": {
+      const percent = Number(value.trim());
+      return isValidDiscountPercent(percent) ? { kind: "percent", percent } : "invalid";
+    }
+    case "price": {
+      const cents = parsePriceCents(value);
+      if (cents === undefined) return "invalid";
+      if (unitPriceCents !== undefined && cents >= unitPriceCents) {
+        return "invalid";
+      }
+      return { kind: "price", salePriceCents: cents };
+    }
+  }
+}
+
+function discountKindOf(discount: ProductDiscount | undefined): DiscountKind {
+  return discount?.kind ?? "none";
+}
+
+/** Label and example for the value each discount kind expects. */
+const discountValueMeta: Record<
+  ProductDiscount["kind"],
+  { label: string; placeholder: string }
+> = {
+  percent: { label: "Porcentaje (1–99)", placeholder: "20" },
+  price: { label: "Precio oferta (ARS)", placeholder: "990,00" },
+  nForM: { label: "Promo (lleva x paga)", placeholder: "3x2" },
+};
+
+function discountValueOf(discount: ProductDiscount | undefined): string {
+  if (discount?.kind === "percent") return String(discount.percent);
+  if (discount?.kind === "price") {
+    return (discount.salePriceCents / 100).toFixed(2).replace(".", ",");
+  }
+  if (discount?.kind === "nForM") return `${discount.buy}x${discount.pay}`;
+  return "";
+}
+
 function CatalogPage() {
   return (
     /* The queries and mutations need the Clerk identity on the Convex socket. */
@@ -123,6 +260,9 @@ function ProductForm() {
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
+  const [discountKind, setDiscountKind] = useState<DiscountKind>("none");
+  const [discountValue, setDiscountValue] = useState("");
+  const [globalApplies, setGlobalApplies] = useState("yes");
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
@@ -131,12 +271,19 @@ function ProductForm() {
       setName("");
       setPrice("");
       setIvaRateId(String(DEFAULT_IVA_RATE_ID));
+      setDiscountKind("none");
+      setDiscountValue("");
+      setGlobalApplies("yes");
     },
   });
 
   const priceCents = parsePriceCents(price);
+  const discount = parseDiscount(discountKind, discountValue, priceCents);
   const canSave =
-    barcode.trim() !== "" && name.trim() !== "" && priceCents !== undefined;
+    barcode.trim() !== "" &&
+    name.trim() !== "" &&
+    priceCents !== undefined &&
+    discount !== "invalid";
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -146,6 +293,8 @@ function ProductForm() {
       name: name.trim(),
       unitPriceCents: priceCents!,
       ivaRateId: Number(ivaRateId),
+      discount,
+      globalDiscountApplies: globalApplies === "no" ? false : undefined,
     });
   }
 
@@ -157,7 +306,11 @@ function ProductForm() {
           El código de barras identifica al producto: guardar un código
           existente lo actualiza en lugar de duplicarlo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
-          Facturas A y B.
+          Facturas A y B. El descuento puede ser un porcentaje, un precio de
+          oferta o una promo NxM (2x1, 3x2, 3x1…); &ldquo;Aplica desc.
+          global&rdquo; decide si el
+          descuento de todo el ticket (por ejemplo, por pago en efectivo) se
+          suma al descuento propio del producto.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -207,6 +360,43 @@ function ProductForm() {
               <Button type="submit" disabled={!canSave || upsert.isPending}>
                 {upsert.isPending ? "Guardando…" : "Guardar"}
               </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:items-end">
+              <Field>
+                <FieldLabel>Descuento</FieldLabel>
+                <DiscountKindSelect
+                  value={discountKind}
+                  onChange={(kind) => {
+                    setDiscountKind(kind);
+                    setDiscountValue("");
+                  }}
+                  ariaLabel="Tipo de descuento"
+                />
+              </Field>
+              {discountKind !== "none" && (
+                <Field>
+                  <FieldLabel htmlFor="discount-value">
+                    {discountValueMeta[discountKind].label}
+                  </FieldLabel>
+                  <Input
+                    id="discount-value"
+                    inputMode={discountKind === "price" ? "decimal" : "text"}
+                    autoComplete="off"
+                    placeholder={discountValueMeta[discountKind].placeholder}
+                    value={discountValue}
+                    onChange={(event) => setDiscountValue(event.target.value)}
+                    aria-invalid={discountValue !== "" && discount === "invalid"}
+                  />
+                </Field>
+              )}
+              <Field>
+                <FieldLabel>Aplica desc. global</FieldLabel>
+                <GlobalDiscountSelect
+                  value={globalApplies}
+                  onChange={setGlobalApplies}
+                  ariaLabel="Aplica el descuento global del ticket"
+                />
+              </Field>
             </div>
             {upsert.isError && (
               <p className="text-sm text-destructive">
@@ -269,6 +459,7 @@ function ProductList({
                 <TableHead>Código</TableHead>
                 <TableHead>Nombre</TableHead>
                 <TableHead className="text-right">Precio</TableHead>
+                <TableHead className="text-right">Descuento</TableHead>
                 <TableHead className="text-right">IVA</TableHead>
                 <TableHead />
               </TableRow>
@@ -312,6 +503,15 @@ function ProductRow({
   const [ivaRateId, setIvaRateId] = useState(
     String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
   );
+  const [discountKind, setDiscountKind] = useState<DiscountKind>(
+    discountKindOf(product.discount),
+  );
+  const [discountValue, setDiscountValue] = useState(
+    discountValueOf(product.discount),
+  );
+  const [globalApplies, setGlobalApplies] = useState(
+    product.globalDiscountApplies === false ? "no" : "yes",
+  );
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
@@ -319,7 +519,9 @@ function ProductRow({
   });
 
   const priceCents = parsePriceCents(price);
-  const canSave = name.trim() !== "" && priceCents !== undefined;
+  const discount = parseDiscount(discountKind, discountValue, priceCents);
+  const canSave =
+    name.trim() !== "" && priceCents !== undefined && discount !== "invalid";
 
   if (!editing) {
     return (
@@ -328,6 +530,22 @@ function ProductRow({
         <TableCell className="font-medium">{product.name}</TableCell>
         <TableCell className="text-right tabular-nums">
           {currency.format(product.unitPriceCents / 100)}
+        </TableCell>
+        <TableCell className="text-right">
+          {product.discount ? (
+            <>
+              <Badge variant="secondary">
+                {discountLabel(product.discount)}
+              </Badge>
+              {product.globalDiscountApplies === false && (
+                <span className="block text-xs text-muted-foreground">
+                  sin desc. global
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
         </TableCell>
         <TableCell className="text-right text-muted-foreground">
           {ivaRateLabel(product.ivaRateId)}
@@ -344,6 +562,11 @@ function ProductRow({
                   (product.unitPriceCents / 100).toFixed(2).replace(".", ","),
                 );
                 setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
+                setDiscountKind(discountKindOf(product.discount));
+                setDiscountValue(discountValueOf(product.discount));
+                setGlobalApplies(
+                  product.globalDiscountApplies === false ? "no" : "yes",
+                );
                 setEditing(true);
               }}
             >
@@ -385,6 +608,35 @@ function ProductRow({
         />
       </TableCell>
       <TableCell>
+        <div className="flex flex-col gap-1">
+          <DiscountKindSelect
+            value={discountKind}
+            onChange={(kind) => {
+              setDiscountKind(kind);
+              setDiscountValue("");
+            }}
+            ariaLabel={`Descuento de ${product.barcode}`}
+          />
+          {discountKind !== "none" && (
+            <Input
+              className="text-right"
+              inputMode={discountKind === "price" ? "decimal" : "text"}
+              placeholder={discountValueMeta[discountKind].placeholder}
+              value={discountValue}
+              aria-label={`Valor del descuento de ${product.barcode}`}
+              onChange={(event) => setDiscountValue(event.target.value)}
+              aria-invalid={discount === "invalid"}
+            />
+          )}
+          <span className="text-xs text-muted-foreground">Desc. global:</span>
+          <GlobalDiscountSelect
+            value={globalApplies}
+            onChange={setGlobalApplies}
+            ariaLabel={`Descuento global de ${product.barcode}`}
+          />
+        </div>
+      </TableCell>
+      <TableCell>
         <IvaSelect
           value={ivaRateId}
           onChange={setIvaRateId}
@@ -396,14 +648,18 @@ function ProductRow({
           <Button
             size="sm"
             disabled={!canSave || upsert.isPending}
-            onClick={() =>
+            onClick={() => {
+              if (discount === "invalid") return;
               upsert.mutate({
                 barcode: product.barcode,
                 name: name.trim(),
                 unitPriceCents: priceCents!,
                 ivaRateId: Number(ivaRateId),
-              })
-            }
+                discount,
+                globalDiscountApplies:
+                  globalApplies === "no" ? false : undefined,
+              });
+            }}
           >
             {upsert.isPending ? "…" : "Guardar"}
           </Button>

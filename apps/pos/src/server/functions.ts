@@ -4,6 +4,11 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
 import {
+  finalLineTotalCents,
+  listLineTotalCents,
+  type ProductDiscount,
+} from "#/lib/discount.ts";
+import {
   availableInvoiceClasses,
   computeInvoiceAmounts,
   CONSUMIDOR_FINAL,
@@ -47,6 +52,9 @@ export interface CreateInvoiceResult {
   totalCents: number;
   netCents: number;
   ivaCents: number;
+  /** List-price total minus every discount; 0 when nothing was discounted. */
+  discountCents: number;
+  globalDiscountPercent?: number;
   cae?: string;
   /** yyyymmdd */
   caeExpiration?: string;
@@ -177,6 +185,8 @@ interface ProductRow {
   name: string;
   unitPriceCents: number;
   ivaRateId?: number;
+  discount?: ProductDiscount;
+  globalDiscountApplies?: boolean;
 }
 
 const createInvoiceSchema = z.object({
@@ -189,6 +199,8 @@ const createInvoiceSchema = z.object({
     )
     .min(1, "El ticket está vacío"),
   invoiceClass: z.enum(["A", "B", "C"]),
+  /** Whole-ticket discount (e.g. cash payment), integer percent 1–99. */
+  globalDiscountPercent: z.number().int().min(1).max(99).optional(),
   /** Factura A: receiver CUIT (required for class A). */
   receptorCuit: z.string().trim().optional(),
   /** Factura A: receiver's IVA condition (defaults to Responsable Inscripto). */
@@ -306,9 +318,23 @@ export const createInvoice = createServerFn({ method: "POST" })
           unitPriceCents: product.unitPriceCents,
           quantity: item.quantity,
           ivaRateId: product.ivaRateId,
+          // Discounts come from the catalog too, never from the browser.
+          discount: product.discount,
+          globalDiscountApplies: product.globalDiscountApplies,
         };
       });
-      const amounts = computeInvoiceAmounts(lines, data.invoiceClass);
+      const amounts = computeInvoiceAmounts(
+        lines,
+        data.invoiceClass,
+        data.globalDiscountPercent,
+      );
+      if (amounts.totalCents <= 0) {
+        throw new Error("El total con descuentos debe ser mayor a cero.");
+      }
+      const listCents = lines.reduce(
+        (sum, line) => sum + listLineTotalCents(line),
+        0,
+      );
       const amount = amounts.totalCents / 100;
 
       const last = await client.wsfe.FECompUltimoAutorizado({
@@ -400,7 +426,11 @@ export const createInvoice = createServerFn({ method: "POST" })
           receptorDocNro:
             receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
           receptorCondicionIVAId: receptor.condicionIVAId,
-          items: lines,
+          globalDiscountPercent: data.globalDiscountPercent,
+          items: lines.map((line) => ({
+            ...line,
+            totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
+          })),
           observations: observations.length > 0 ? observations : undefined,
           errors: errors.length > 0 ? errors : undefined,
         }),
@@ -414,6 +444,8 @@ export const createInvoice = createServerFn({ method: "POST" })
         totalCents: amounts.totalCents,
         netCents: amounts.netCents,
         ivaCents: amounts.ivaCents,
+        discountCents: listCents - amounts.totalCents,
+        globalDiscountPercent: data.globalDiscountPercent,
         cae,
         caeExpiration,
         errors,

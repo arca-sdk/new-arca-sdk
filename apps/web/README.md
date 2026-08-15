@@ -94,7 +94,7 @@ CUIT, certificate, point of sale, WSAA tickets and invoice history:
 5. **Run the app**:
 
    ```sh
-   pnpm dev        # vite dev on http://localhost:3000
+   pnpm dev        # vite dev on http://localhost:4000
    ```
 
 6. **Sign up** at `/sign-up`, then **configure ARCA** at `/settings`: CUIT,
@@ -170,7 +170,7 @@ same voucher number; ARCA rejects the loser. Nothing serializes that today.
 ## Scripts
 
 ```sh
-pnpm dev      # dev server on :3000
+pnpm dev      # dev server on :4000
 pnpm build    # production build (vite + nitro)
 pnpm preview  # preview the production build
 pnpm check    # tsc --noEmit
