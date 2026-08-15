@@ -4,17 +4,17 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
 import { api } from "../../convex/_generated/api";
-import { Badge } from "#/components/ui/badge.tsx";
-import { Button } from "#/components/ui/button.tsx";
+import { Badge } from "@arca-sdk/ui/components/badge";
+import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "#/components/ui/card.tsx";
-import { Input } from "#/components/ui/input.tsx";
-import { Label } from "#/components/ui/label.tsx";
+} from "@arca-sdk/ui/components/card";
+import { Input } from "@arca-sdk/ui/components/input";
+import { Label } from "@arca-sdk/ui/components/label";
 import {
   Table,
   TableBody,
@@ -22,7 +22,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "#/components/ui/table.tsx";
+} from "@arca-sdk/ui/components/table";
 import { settingsQueryOptions } from "#/lib/queries";
 import {
   formatAmount,

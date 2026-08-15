@@ -1,0 +1,354 @@
+import { useRef, useState } from "react";
+import { Link, createFileRoute } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { convexQuery } from "@convex-dev/react-query";
+import { Authenticated } from "convex/react";
+import { Minus, Plus, ScanBarcode, Trash2 } from "lucide-react";
+import { api } from "../../convex/_generated/api";
+import { Badge } from "@arca-sdk/ui/components/badge";
+import { Button } from "@arca-sdk/ui/components/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@arca-sdk/ui/components/card";
+import { Input } from "@arca-sdk/ui/components/input";
+import { Separator } from "@arca-sdk/ui/components/separator";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@arca-sdk/ui/components/table";
+import {
+  addScan,
+  cartTotalCents,
+  lineTotalCents,
+  removeLine,
+  setQuantity,
+  type CartLine,
+  type ScannedProduct,
+} from "#/lib/cart.ts";
+import { settingsQueryOptions } from "#/lib/queries";
+import { formatVoucher, formatYyyymmdd } from "#/lib/types";
+import {
+  createInvoice,
+  type CreateInvoiceResult,
+} from "#/server/functions";
+
+export const Route = createFileRoute("/_authed/")({ component: Home });
+
+const currency = new Intl.NumberFormat("es-AR", {
+  style: "currency",
+  currency: "ARS",
+});
+
+function formatCents(cents: number): string {
+  return currency.format(cents / 100);
+}
+
+function Home() {
+  const { data: settings } = useQuery(settingsQueryOptions);
+
+  if (!settings) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+
+  if (!settings.configured) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Falta configurar ARCA</CardTitle>
+          <CardDescription>
+            Antes de facturar hay que cargar el CUIT, el punto de venta, el
+            certificado y la clave privada.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button render={<Link to="/settings" />}>Ir a Configuración</Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    /* The catalog query needs the Clerk identity on the Convex socket. */
+    <Authenticated>
+      <PosTicket />
+    </Authenticated>
+  );
+}
+
+function PosTicket() {
+  const { data: products } = useQuery(
+    convexQuery(api.products.listProducts, {}),
+  );
+  const [lines, setLines] = useState<CartLine[]>([]);
+  const [barcode, setBarcode] = useState("");
+  const [scanError, setScanError] = useState<string | undefined>();
+  const [result, setResult] = useState<CreateInvoiceResult | undefined>();
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const catalog = new Map<string, ScannedProduct>(
+    (products ?? []).map((p) => [p.barcode, p]),
+  );
+  const totalCents = cartTotalCents(lines);
+
+  const mutation = useMutation({
+    mutationFn: (items: { barcode: string; quantity: number }[]) =>
+      createInvoice({ data: { items } }),
+    onSuccess: (invoice) => {
+      setResult(invoice);
+      if (invoice.status === "approved") setLines([]);
+    },
+    onSettled: () => inputRef.current?.focus(),
+  });
+
+  function handleScan(event: React.FormEvent) {
+    event.preventDefault();
+    const code = barcode.trim();
+    if (!code) return;
+
+    const product = catalog.get(code);
+    if (!product) {
+      setScanError(`Código no encontrado en el catálogo: ${code}`);
+    } else {
+      setLines((current) => addScan(current, product));
+      setScanError(undefined);
+      // A new scan starts a new ticket view; drop the previous invoice result.
+      setResult(undefined);
+      mutation.reset();
+    }
+    setBarcode("");
+    inputRef.current?.focus();
+  }
+
+  function handleInvoice() {
+    setResult(undefined);
+    mutation.mutate(
+      lines.map((line) => ({ barcode: line.barcode, quantity: line.quantity })),
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-6">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <ScanBarcode className="size-4" />
+            Escanear producto
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2">
+          <form onSubmit={handleScan} className="flex gap-2">
+            <Input
+              ref={inputRef}
+              autoFocus
+              value={barcode}
+              onChange={(event) => setBarcode(event.target.value)}
+              placeholder="Código de barras (Enter para agregar)"
+              inputMode="numeric"
+              autoComplete="off"
+              aria-label="Código de barras"
+            />
+            <Button type="submit">Agregar</Button>
+          </form>
+          {scanError && <p className="text-sm text-destructive">{scanError}</p>}
+          {products && products.length === 0 && (
+            <p className="text-sm text-muted-foreground">
+              El catálogo está vacío.{" "}
+              <Link to="/catalog" className="underline underline-offset-4">
+                Cargá productos
+              </Link>{" "}
+              antes de empezar a escanear.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Ticket</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          {lines.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Todavía no hay productos. Escaneá un código para empezar.
+            </p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Producto</TableHead>
+                  <TableHead>Código</TableHead>
+                  <TableHead className="text-right">Precio unit.</TableHead>
+                  <TableHead className="text-center">Cantidad</TableHead>
+                  <TableHead className="text-right">Subtotal</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {lines.map((line) => (
+                  <TableRow key={line.barcode}>
+                    <TableCell className="font-medium">{line.name}</TableCell>
+                    <TableCell className="text-muted-foreground">
+                      {line.barcode}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {formatCents(line.unitPriceCents)}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center justify-center gap-1">
+                        <Button
+                          variant="outline"
+                          size="icon-xs"
+                          aria-label={`Restar uno de ${line.name}`}
+                          onClick={() =>
+                            setLines((current) =>
+                              setQuantity(
+                                current,
+                                line.barcode,
+                                line.quantity - 1,
+                              ),
+                            )
+                          }
+                        >
+                          <Minus />
+                        </Button>
+                        <span className="w-8 text-center tabular-nums">
+                          {line.quantity}
+                        </span>
+                        <Button
+                          variant="outline"
+                          size="icon-xs"
+                          aria-label={`Sumar uno de ${line.name}`}
+                          onClick={() =>
+                            setLines((current) =>
+                              setQuantity(
+                                current,
+                                line.barcode,
+                                line.quantity + 1,
+                              ),
+                            )
+                          }
+                        >
+                          <Plus />
+                        </Button>
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {formatCents(lineTotalCents(line))}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Quitar ${line.name}`}
+                        onClick={() =>
+                          setLines((current) =>
+                            removeLine(current, line.barcode),
+                          )
+                        }
+                      >
+                        <Trash2 />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+
+          <Separator />
+
+          <div className="flex items-center justify-between">
+            <span className="text-sm text-muted-foreground">
+              {lines.reduce((count, line) => count + line.quantity, 0)}{" "}
+              artículo(s)
+            </span>
+            <span className="text-2xl font-semibold tabular-nums">
+              {formatCents(totalCents)}
+            </span>
+          </div>
+
+          <div className="flex justify-end">
+            <Button
+              size="lg"
+              disabled={lines.length === 0 || mutation.isPending}
+              onClick={handleInvoice}
+            >
+              {mutation.isPending ? "Facturando…" : "Facturar"}
+            </Button>
+          </div>
+
+          {mutation.isError && (
+            <p className="text-sm break-words text-destructive">
+              {(mutation.error as Error).message}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      {result && <InvoiceResult result={result} />}
+    </div>
+  );
+}
+
+function InvoiceResult({ result }: { result: CreateInvoiceResult }) {
+  const approved = result.status === "approved";
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          Resultado
+          {approved ? (
+            <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
+              Aprobada
+            </Badge>
+          ) : (
+            <Badge variant="destructive">Rechazada</Badge>
+          )}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2 text-sm">
+        <p>
+          Factura C {formatVoucher(result.pointOfSale, result.voucherNumber)} ·{" "}
+          {formatCents(result.totalCents)}
+        </p>
+        {result.cae && (
+          <p>
+            CAE <span className="font-mono">{result.cae}</span>
+            {result.caeExpiration && (
+              <span className="text-muted-foreground">
+                {" "}
+                · vence {formatYyyymmdd(result.caeExpiration)}
+              </span>
+            )}
+          </p>
+        )}
+        {result.errors.length > 0 && (
+          <ul className="list-inside list-disc text-destructive">
+            {result.errors.map((error) => (
+              <li key={error.code}>
+                [{error.code}] {error.msg}
+              </li>
+            ))}
+          </ul>
+        )}
+        {result.observations.length > 0 && (
+          <ul className="list-inside list-disc text-muted-foreground">
+            {result.observations.map((obs) => (
+              <li key={obs.code}>
+                [{obs.code}] {obs.msg}
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

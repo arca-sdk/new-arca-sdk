@@ -1,0 +1,105 @@
+import { v } from "convex/values";
+import { requireUserId } from "./auth";
+import { mutation, query } from "./_generated/server";
+import type { QueryCtx } from "./_generated/server";
+
+async function productForBarcode(ctx: QueryCtx, userId: string, barcode: string) {
+  return await ctx.db
+    .query("products")
+    .withIndex("by_user_barcode", (q) =>
+      q.eq("userId", userId).eq("barcode", barcode),
+    )
+    .unique();
+}
+
+/** The calling user's whole catalog. Catalogs are small; the POS keeps it in memory for instant barcode lookup. */
+export const listProducts = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    return await ctx.db
+      .query("products")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .collect();
+  },
+});
+
+/**
+ * Creates or updates the product with the given barcode. The barcode is the
+ * natural key within a user's catalog, so saving an existing code edits that
+ * product instead of duplicating it.
+ */
+export const upsertProduct = mutation({
+  args: {
+    barcode: v.string(),
+    name: v.string(),
+    unitPriceCents: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+
+    const barcode = args.barcode.trim();
+    const name = args.name.trim();
+    if (barcode === "") throw new Error("El código de barras es obligatorio.");
+    if (name === "") throw new Error("El nombre es obligatorio.");
+    if (!Number.isInteger(args.unitPriceCents) || args.unitPriceCents <= 0) {
+      throw new Error("El precio debe ser mayor a cero.");
+    }
+
+    const existing = await productForBarcode(ctx, userId, barcode);
+    if (existing) {
+      await ctx.db.patch(existing._id, { name, unitPriceCents: args.unitPriceCents });
+      return existing._id;
+    }
+    return await ctx.db.insert("products", {
+      userId,
+      barcode,
+      name,
+      unitPriceCents: args.unitPriceCents,
+    });
+  },
+});
+
+export const removeProduct = mutation({
+  args: { id: v.id("products") },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const product = await ctx.db.get(args.id);
+    if (!product || product.userId !== userId) {
+      throw new Error("Producto inexistente.");
+    }
+    await ctx.db.delete(args.id);
+  },
+});
+
+const DEMO_PRODUCTS = [
+  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000 },
+  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000 },
+  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000 },
+  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000 },
+  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000 },
+  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000 },
+  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000 },
+  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000 },
+  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000 },
+  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000 },
+];
+
+/** Fills an empty catalog with demo products so the POS can be tried immediately. */
+export const seedDemoProducts = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const existing = await ctx.db
+      .query("products")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first();
+    if (existing) {
+      throw new Error("El catálogo ya tiene productos.");
+    }
+    for (const product of DEMO_PRODUCTS) {
+      await ctx.db.insert("products", { userId, ...product });
+    }
+    return DEMO_PRODUCTS.length;
+  },
+});

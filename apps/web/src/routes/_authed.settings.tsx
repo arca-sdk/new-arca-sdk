@@ -1,29 +1,29 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button } from "#/components/ui/button.tsx";
+import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-} from "#/components/ui/card.tsx";
+} from "@arca-sdk/ui/components/card";
 import {
   Field,
   FieldDescription,
   FieldGroup,
   FieldLabel,
-} from "#/components/ui/field.tsx";
-import { Input } from "#/components/ui/input.tsx";
+} from "@arca-sdk/ui/components/field";
+import { Input } from "@arca-sdk/ui/components/input";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "#/components/ui/select.tsx";
-import { Textarea } from "#/components/ui/textarea.tsx";
+} from "@arca-sdk/ui/components/select";
+import { Textarea } from "@arca-sdk/ui/components/textarea";
 import { settingsQueryOptions } from "#/lib/queries";
 import { checkService, saveSettings } from "#/server/functions";
 

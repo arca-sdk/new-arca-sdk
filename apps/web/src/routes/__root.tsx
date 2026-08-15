@@ -14,8 +14,7 @@ import {
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
 import type { ConvexReactClient } from "convex/react";
-import { Badge } from "#/components/ui/badge.tsx";
-import { env } from "#/env";
+import { Badge } from "@arca-sdk/ui/components/badge";
 import { settingsQueryOptions } from "#/lib/queries";
 
 import appCss from "../styles.css?url";
