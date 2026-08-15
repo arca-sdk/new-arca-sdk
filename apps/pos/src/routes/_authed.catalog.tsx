@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
@@ -249,13 +249,17 @@ function Catalog() {
 
   return (
     <div className="flex flex-col gap-6">
-      <ProductForm />
+      <ProductForm products={products} />
       <ProductList products={products} />
     </div>
   );
 }
 
-function ProductForm() {
+function ProductForm({
+  products,
+}: {
+  products: Doc<"products">[] | undefined;
+}) {
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
@@ -263,19 +267,63 @@ function ProductForm() {
   const [discountKind, setDiscountKind] = useState<DiscountKind>("none");
   const [discountValue, setDiscountValue] = useState("");
   const [globalApplies, setGlobalApplies] = useState("yes");
+  /** Barcode whose stored values were loaded into the form by a scan. */
+  const [loadedBarcode, setLoadedBarcode] = useState<string | undefined>();
+  const barcodeRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const priceRef = useRef<HTMLInputElement>(null);
+
+  function clearFields() {
+    setName("");
+    setPrice("");
+    setIvaRateId(String(DEFAULT_IVA_RATE_ID));
+    setDiscountKind("none");
+    setDiscountValue("");
+    setGlobalApplies("yes");
+    setLoadedBarcode(undefined);
+  }
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
     onSuccess: () => {
       setBarcode("");
-      setName("");
-      setPrice("");
-      setIvaRateId(String(DEFAULT_IVA_RATE_ID));
-      setDiscountKind("none");
-      setDiscountValue("");
-      setGlobalApplies("yes");
+      clearFields();
+      // Back to the scanner: the next scan starts the next edit.
+      barcodeRef.current?.focus();
     },
   });
+
+  /** The product this barcode would update, if it already exists. */
+  const existing = products?.find((p) => p.barcode === barcode.trim());
+
+  /**
+   * A scanner types the code and sends Enter. Instead of submitting a
+   * half-empty form, Enter loads the scanned product into the form (price,
+   * IVA, discount) and jumps to the price field ready to overwrite — or, for
+   * an unknown code, jumps to the name field to create it.
+   */
+  function handleBarcodeEnter(event: React.KeyboardEvent) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    if (barcode.trim() === "") return;
+    if (existing) {
+      setName(existing.name);
+      setPrice((existing.unitPriceCents / 100).toFixed(2).replace(".", ","));
+      setIvaRateId(String(existing.ivaRateId ?? DEFAULT_IVA_RATE_ID));
+      setDiscountKind(discountKindOf(existing.discount));
+      setDiscountValue(discountValueOf(existing.discount));
+      setGlobalApplies(existing.globalDiscountApplies === false ? "no" : "yes");
+      setLoadedBarcode(existing.barcode);
+      // After the state lands in the DOM, put the cursor on the price with
+      // the current value selected, so typing replaces it directly.
+      requestAnimationFrame(() => {
+        priceRef.current?.focus();
+        priceRef.current?.select();
+      });
+    } else {
+      nameRef.current?.focus();
+    }
+  }
 
   const priceCents = parsePriceCents(price);
   const discount = parseDiscount(discountKind, discountValue, priceCents);
@@ -303,8 +351,11 @@ function ProductForm() {
       <CardHeader>
         <CardTitle>Producto</CardTitle>
         <CardDescription>
-          El código de barras identifica al producto: guardar un código
-          existente lo actualiza en lugar de duplicarlo. El precio es final
+          Escaneá un código de barras en el primer campo: si el producto ya
+          existe, el formulario se carga con sus datos y el cursor salta al
+          precio, listo para cambiarlo; si no existe, pasa al nombre para
+          crearlo. Guardar un código existente lo actualiza en lugar de
+          duplicarlo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
           Facturas A y B. El descuento puede ser un porcentaje, un precio de
           oferta o una promo NxM (2x1, 3x2, 3x1…); &ldquo;Aplica desc.
@@ -321,17 +372,33 @@ function ProductForm() {
                 <FieldLabel htmlFor="barcode">Código de barras</FieldLabel>
                 <Input
                   id="barcode"
+                  ref={barcodeRef}
+                  autoFocus
                   inputMode="numeric"
                   autoComplete="off"
-                  placeholder="7790001000101"
+                  placeholder="Escaneá o tipeá el código"
                   value={barcode}
-                  onChange={(event) => setBarcode(event.target.value)}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setBarcode(next);
+                    // The loaded values belong to the scanned product; once
+                    // the barcode diverges from it, they must not leak into
+                    // another product, so the form starts over.
+                    if (
+                      loadedBarcode !== undefined &&
+                      next.trim() !== loadedBarcode
+                    ) {
+                      clearFields();
+                    }
+                  }}
+                  onKeyDown={handleBarcodeEnter}
                 />
               </Field>
               <Field>
                 <FieldLabel htmlFor="name">Nombre</FieldLabel>
                 <Input
                   id="name"
+                  ref={nameRef}
                   placeholder="Yerba mate 1kg"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
@@ -341,6 +408,7 @@ function ProductForm() {
                 <FieldLabel htmlFor="price">Precio (ARS)</FieldLabel>
                 <Input
                   id="price"
+                  ref={priceRef}
                   inputMode="decimal"
                   autoComplete="off"
                   placeholder="8450,00"
@@ -358,9 +426,19 @@ function ProductForm() {
                 />
               </Field>
               <Button type="submit" disabled={!canSave || upsert.isPending}>
-                {upsert.isPending ? "Guardando…" : "Guardar"}
+                {upsert.isPending
+                  ? "Guardando…"
+                  : existing
+                    ? "Actualizar"
+                    : "Guardar"}
               </Button>
             </div>
+            {existing && (
+              <p className="text-sm text-muted-foreground">
+                Editando <span className="font-medium">{existing.name}</span> —
+                guardar actualiza el producto existente.
+              </p>
+            )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:items-end">
               <Field>
                 <FieldLabel>Descuento</FieldLabel>
@@ -415,6 +493,7 @@ function ProductList({
 }: {
   products: Doc<"products">[] | undefined;
 }) {
+  const [filter, setFilter] = useState("");
   const remove = useMutation({
     mutationFn: useConvexMutation(api.products.removeProduct),
   });
@@ -426,12 +505,35 @@ function ProductList({
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
 
+  const query = filter.trim().toLowerCase();
+  const visible =
+    query === ""
+      ? products
+      : products.filter(
+          (p) =>
+            p.name.toLowerCase().includes(query) || p.barcode.includes(query),
+        );
+
   return (
     <Card>
       <CardHeader>
         <CardTitle>Catálogo ({products.length})</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        {products.length > 0 && (
+          <Input
+            placeholder="Filtrar por nombre o código…"
+            aria-label="Filtrar catálogo"
+            className="sm:max-w-xs"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+          />
+        )}
+        {products.length > 0 && visible.length === 0 && (
+          <p className="text-sm text-muted-foreground">
+            Ningún producto coincide con «{filter.trim()}».
+          </p>
+        )}
         {products.length === 0 ? (
           <div className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">
@@ -465,7 +567,7 @@ function ProductList({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {products.map((product) => (
+              {visible.map((product) => (
                 <ProductRow
                   key={product._id}
                   product={product}
