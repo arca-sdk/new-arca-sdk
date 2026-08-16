@@ -1,0 +1,243 @@
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+
+export const environmentValidator = v.union(
+  v.literal("production"),
+  v.literal("homologacion"),
+);
+
+/**
+ * Certificate / private key ciphertext. The plaintext PEM never reaches Convex:
+ * the TanStack Start server encrypts with AES-256-GCM before writing and
+ * decrypts after reading (see src/server/crypto.ts), so a leaked database row
+ * is useless without the server's CONFIG_ENCRYPTION_KEY.
+ */
+export const encryptedValidator = v.object({
+  /** base64 */
+  ciphertext: v.string(),
+  /** base64, 12 bytes */
+  iv: v.string(),
+  /** base64, 16 bytes */
+  authTag: v.string(),
+});
+
+/**
+ * The issuer's condition before IVA: it decides which invoice classes can be
+ * emitted (Monotributo → C; Responsable Inscripto / sociedad → B and, on
+ * request, A).
+ */
+export const issuerIvaConditionValidator = v.union(
+  v.literal("monotributo"),
+  v.literal("responsable_inscripto"),
+);
+
+/** Where a menu item lands on the carta; "other" covers sides, extras, etc. */
+export const menuCategoryValidator = v.union(
+  v.literal("food"),
+  v.literal("drink"),
+  v.literal("dessert"),
+  v.literal("other"),
+);
+
+/**
+ * Dining table lifecycle. The state is written in the same mutation that
+ * touches the table's order, so it can never disagree with the order data:
+ * available (no open order) → occupied (open order) → bill_requested (bill
+ * asked for, unpaid) → back to available when the cashier settles. A table
+ * with the bill out can drop back to occupied if the guests order more.
+ */
+export const tableStateValidator = v.union(
+  v.literal("available"),
+  v.literal("occupied"),
+  v.literal("bill_requested"),
+);
+
+export const paymentMethodValidator = v.union(
+  v.literal("cash"),
+  v.literal("card"),
+  v.literal("transfer"),
+  v.literal("other"),
+);
+
+/**
+ * A line of an order, denormalized from the menu item so history survives
+ * carta edits. Lines are never physically deleted: a cashier removal marks
+ * `voided` instead, which keeps a loss trail of who took what off the bill.
+ */
+export const orderItemValidator = v.object({
+  /** Unique within the order (lines are append-only, so the index is stable). */
+  lineId: v.string(),
+  /** Absent when the item was created in flight and not saved to the carta. */
+  menuItemId: v.optional(v.id("menuItems")),
+  name: v.string(),
+  category: menuCategoryValidator,
+  unitPriceCents: v.number(),
+  quantity: v.number(),
+  /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
+  ivaRateId: v.optional(v.number()),
+  /** Clerk user id of the waiter/cashier who added the line. */
+  addedBy: v.string(),
+  addedAt: v.number(),
+  /** Set when a cashier voids the line; voided lines don't count nor charge. */
+  voided: v.optional(
+    v.object({
+      by: v.string(),
+      at: v.number(),
+      reason: v.optional(v.string()),
+    }),
+  ),
+});
+
+/** A line as invoiced through ARCA, denormalized from the order. */
+export const invoiceItemValidator = v.object({
+  name: v.string(),
+  unitPriceCents: v.number(),
+  quantity: v.number(),
+  /** AlicIva Id (5 = 21%, …); absent → 21%. */
+  ivaRateId: v.optional(v.number()),
+  /** What the line actually charged after the order discount. */
+  totalCents: v.optional(v.number()),
+});
+
+export default defineSchema({
+  /**
+   * A named group of tables (floor, terrace, salón…). Everything in this app
+   * is scoped by `orgId`: the restaurant is a Clerk Organization and staff
+   * reach the data through their membership, never through a personal userId.
+   */
+  sections: defineTable({
+    orgId: v.string(),
+    name: v.string(),
+  }).index("by_org", ["orgId"]),
+
+  /** A physical table, identified by a number unique within the restaurant. */
+  tables: defineTable({
+    orgId: v.string(),
+    sectionId: v.id("sections"),
+    number: v.number(),
+    state: tableStateValidator,
+    /** The open order when state ≠ available; cleared on settle/cancel. */
+    currentOrderId: v.optional(v.id("orders")),
+  })
+    .index("by_org", ["orgId"])
+    .index("by_org_number", ["orgId", "number"])
+    .index("by_section", ["sectionId"]),
+
+  /**
+   * The carta. Prices are integer cents of ARS so bill math stays exact.
+   * Items are deactivated instead of deleted so old orders keep resolving.
+   */
+  menuItems: defineTable({
+    orgId: v.string(),
+    name: v.string(),
+    category: menuCategoryValidator,
+    unitPriceCents: v.number(),
+    /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
+    ivaRateId: v.optional(v.number()),
+    active: v.boolean(),
+  }).index("by_org", ["orgId"]),
+
+  /**
+   * One visit of one table. Lives as `open` from the first seating until the
+   * cashier settles (`closed`) or voids the whole visit (`canceled`). The
+   * "bill requested" stage lives on the table state + `billRequestedAt`, not
+   * as an order status, because it is reversible.
+   */
+  orders: defineTable({
+    orgId: v.string(),
+    tableId: v.id("tables"),
+    /** Denormalized for history: the table row may be deleted later. */
+    tableNumber: v.number(),
+    sectionName: v.string(),
+    status: v.union(
+      v.literal("open"),
+      v.literal("closed"),
+      v.literal("canceled"),
+    ),
+    openedBy: v.string(),
+    openedAt: v.number(),
+    items: v.array(orderItemValidator),
+    /** Whole-bill percentage discount (integer 1–99), cashier-only; absent → none. */
+    globalDiscountPercent: v.optional(v.number()),
+    billRequestedAt: v.optional(v.number()),
+    closedAt: v.optional(v.number()),
+    closedBy: v.optional(v.string()),
+    /** Recorded on settle. `totalCents` is the amount actually charged. */
+    payment: v.optional(
+      v.object({
+        method: paymentMethodValidator,
+        totalCents: v.number(),
+      }),
+    ),
+    /** The ARCA invoice emitted on settle, when the cashier asked for one. */
+    invoiceId: v.optional(v.id("invoices")),
+  })
+    .index("by_org_status", ["orgId", "status"])
+    .index("by_table", ["tableId"]),
+
+  /**
+   * One row per restaurant (org) with the ARCA credentials + emission
+   * settings. Same shape as apps/pos but keyed by org.
+   */
+  arcaConfig: defineTable({
+    orgId: v.string(),
+    cuit: v.number(),
+    environment: environmentValidator,
+    pointOfSale: v.number(),
+    issuerIvaCondition: v.optional(issuerIvaConditionValidator),
+    certificatePem: encryptedValidator,
+    privateKeyPem: encryptedValidator,
+    privateKeyPassphrase: v.optional(encryptedValidator),
+  }).index("by_org", ["orgId"]),
+
+  /** Cached WSAA login tickets (roughly 12h lifetime each). */
+  wsaaTickets: defineTable({
+    orgId: v.string(),
+    environment: environmentValidator,
+    service: v.string(),
+    certificateFingerprint: v.string(),
+    token: v.string(),
+    sign: v.string(),
+    generationTime: v.string(),
+    expirationTime: v.string(),
+  }).index("by_key", [
+    "orgId",
+    "environment",
+    "service",
+    "certificateFingerprint",
+  ]),
+
+  /** Every FECAESolicitar attempt, approved or rejected. */
+  invoices: defineTable({
+    orgId: v.string(),
+    createdAt: v.number(),
+    environment: environmentValidator,
+    cuit: v.number(),
+    pointOfSale: v.number(),
+    voucherType: v.number(),
+    voucherNumber: v.number(),
+    amount: v.number(),
+    currency: v.string(),
+    status: v.union(v.literal("approved"), v.literal("rejected")),
+    cae: v.optional(v.string()),
+    caeExpiration: v.optional(v.string()),
+    /** ImpNeto / ImpIVA as sent to WSFE; absent for Factura C rows. */
+    netAmount: v.optional(v.number()),
+    ivaAmount: v.optional(v.number()),
+    /** Receiver identification (Factura A, or B above the RG 4444 threshold). */
+    receptorDocTipo: v.optional(v.number()),
+    receptorDocNro: v.optional(v.number()),
+    receptorCondicionIVAId: v.optional(v.number()),
+    /** Whole-bill percentage discount (integer 1–99); absent → none. */
+    globalDiscountPercent: v.optional(v.number()),
+    /** The order behind the invoice. */
+    orderId: v.optional(v.id("orders")),
+    items: v.optional(v.array(invoiceItemValidator)),
+    observations: v.optional(
+      v.array(v.object({ code: v.number(), msg: v.string() })),
+    ),
+    errors: v.optional(
+      v.array(v.object({ code: v.number(), msg: v.string() })),
+    ),
+  }).index("by_org_createdAt", ["orgId", "createdAt"]),
+});

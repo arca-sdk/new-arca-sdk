@@ -1,0 +1,500 @@
+import { useState } from "react";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
+import { Authenticated } from "convex/react";
+import { Pencil } from "lucide-react";
+import { api } from "../../convex/_generated/api";
+import type { Doc } from "../../convex/_generated/dataModel";
+import { Badge } from "@arca-sdk/ui/components/badge";
+import { Button } from "@arca-sdk/ui/components/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@arca-sdk/ui/components/card";
+import {
+  Field,
+  FieldGroup,
+  FieldLabel,
+} from "@arca-sdk/ui/components/field";
+import { Input } from "@arca-sdk/ui/components/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@arca-sdk/ui/components/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@arca-sdk/ui/components/table";
+import { formatCents, parsePriceToCents } from "#/lib/format.ts";
+import {
+  DEFAULT_IVA_RATE_ID,
+  IVA_RATES,
+  ivaRateLabel,
+} from "#/lib/invoice.ts";
+
+/**
+ * The carta is business configuration (prices, IVA, what's on offer), so the
+ * page is cashier-only; waiters manage tables and orders, not the menu. The
+ * role comes from the _authed layout's beforeLoad, so a waiter is bounced
+ * before the page ever renders.
+ */
+export const Route = createFileRoute("/_authed/catalog")({
+  beforeLoad: ({ context }) => {
+    if (context.role !== "cashier") throw redirect({ to: "/" });
+  },
+  component: CatalogPage,
+});
+
+type MenuCategory = Doc<"menuItems">["category"];
+
+/** Display order of the carta: how a menu usually reads, extras last. */
+const CATEGORIES: { value: MenuCategory; label: string }[] = [
+  { value: "food", label: "Comida" },
+  { value: "drink", label: "Bebida" },
+  { value: "dessert", label: "Postre" },
+  { value: "other", label: "Otro" },
+];
+
+const categoryLabel = (category: MenuCategory) =>
+  CATEGORIES.find((c) => c.value === category)!.label;
+
+function CategorySelect({
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  value: MenuCategory;
+  onChange: (value: MenuCategory) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <Select
+      items={CATEGORIES}
+      value={value}
+      onValueChange={(next) => onChange(next as MenuCategory)}
+    >
+      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {CATEGORIES.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+const ivaItems = IVA_RATES.map((rate) => ({
+  label: rate.label,
+  value: String(rate.id),
+}));
+
+function IvaSelect({
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <Select
+      items={ivaItems}
+      value={value}
+      onValueChange={(next) => onChange(next as string)}
+    >
+      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {ivaItems.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** The item's price as the edit field shows it ("1850,50"). */
+function priceValueOf(unitPriceCents: number): string {
+  return (unitPriceCents / 100).toFixed(2).replace(".", ",");
+}
+
+function CatalogPage() {
+  return (
+    /* The queries and mutations need the Clerk identity on the Convex socket. */
+    <Authenticated>
+      <Catalog />
+    </Authenticated>
+  );
+}
+
+function Catalog() {
+  const { data: items } = useQuery(convexQuery(api.menu.listMenu, {}));
+
+  return (
+    <div className="flex flex-col gap-6">
+      <MenuItemForm />
+      <MenuList items={items} />
+    </div>
+  );
+}
+
+function MenuItemForm() {
+  const [name, setName] = useState("");
+  const [category, setCategory] = useState<MenuCategory>("food");
+  const [price, setPrice] = useState("");
+  const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
+
+  const create = useMutation({
+    mutationFn: useConvexMutation(api.menu.createMenuItem),
+    onSuccess: () => {
+      // The category and IVA stay put: loading a carta means entering several
+      // items of the same kind in a row, so only the per-item fields reset.
+      setName("");
+      setPrice("");
+    },
+  });
+
+  const priceCents = parsePriceToCents(price);
+  const canSave = name.trim() !== "" && priceCents !== null;
+
+  function onSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canSave || create.isPending) return;
+    create.mutate({
+      name: name.trim(),
+      category,
+      unitPriceCents: priceCents!,
+      ivaRateId: Number(ivaRateId),
+    });
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Nuevo ítem</CardTitle>
+        <CardDescription>
+          Agregá platos, bebidas y postres a la carta. El precio es final (IVA
+          incluido); la alícuota solo se usa para discriminar el IVA en
+          Facturas A y B. Los ítems no se borran: se desactivan, así los
+          pedidos viejos conservan su historial.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={onSubmit}>
+          <FieldGroup>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[2fr_1fr_1fr_auto_auto] sm:items-end">
+              <Field>
+                <FieldLabel htmlFor="name">Nombre</FieldLabel>
+                <Input
+                  id="name"
+                  autoFocus
+                  placeholder="Milanesa con papas"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Categoría</FieldLabel>
+                <CategorySelect
+                  value={category}
+                  onChange={setCategory}
+                  ariaLabel="Categoría"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="price">Precio (ARS)</FieldLabel>
+                <Input
+                  id="price"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="8450,00"
+                  value={price}
+                  onChange={(event) => setPrice(event.target.value)}
+                  aria-invalid={price !== "" && priceCents === null}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>IVA (Fact. A/B)</FieldLabel>
+                <IvaSelect
+                  value={ivaRateId}
+                  onChange={setIvaRateId}
+                  ariaLabel="Alícuota de IVA"
+                />
+              </Field>
+              <Button type="submit" disabled={!canSave || create.isPending}>
+                {create.isPending ? "Guardando…" : "Agregar"}
+              </Button>
+            </div>
+            {price !== "" && priceCents === null && (
+              <p className="text-sm text-destructive">
+                El precio no es válido: usá un monto positivo, por ejemplo
+                8450 u 8450,50.
+              </p>
+            )}
+            {create.isError && (
+              <p className="text-sm text-destructive">
+                {(create.error as Error).message}
+              </p>
+            )}
+          </FieldGroup>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+function MenuList({ items }: { items: Doc<"menuItems">[] | undefined }) {
+  if (!items) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Carta ({items.length})</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-6">
+        {items.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Todavía no hay ítems en la carta. Agregá el primero con el
+            formulario de arriba. Cuando un plato deje de ofrecerse,
+            desactivalo en lugar de borrarlo: los pedidos viejos conservan su
+            historial.
+          </p>
+        ) : (
+          CATEGORIES.map(({ value, label }) => {
+            const inCategory = items.filter((item) => item.category === value);
+            if (inCategory.length === 0) return null;
+            // Actives first: the carta as served, with the retired dishes
+            // (kept for order history) at the bottom of each section.
+            const sorted = [...inCategory].sort((a, b) =>
+              a.active === b.active
+                ? a.name.localeCompare(b.name, "es")
+                : a.active
+                  ? -1
+                  : 1,
+            );
+            return <CategorySection key={value} label={label} items={sorted} />;
+          })
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function CategorySection({
+  label,
+  items,
+}: {
+  label: string;
+  items: Doc<"menuItems">[];
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="text-sm font-medium text-muted-foreground">{label}</h3>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Nombre</TableHead>
+            <TableHead>Categoría</TableHead>
+            <TableHead className="text-right">Precio</TableHead>
+            <TableHead className="text-right">IVA</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {items.map((item) => (
+            <MenuItemRow key={item._id} item={item} />
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+/**
+ * One carta row with its own edit state, like pos's product rows: the row
+ * flips between a read view and inline inputs, and each row carries its own
+ * mutation so an error shows next to the row it belongs to. Activar /
+ * Desactivar reuses the same update mutation with the flag flipped —
+ * deactivation replaces deletion so order history keeps resolving.
+ */
+function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(item.name);
+  const [category, setCategory] = useState<MenuCategory>(item.category);
+  const [price, setPrice] = useState(priceValueOf(item.unitPriceCents));
+  const [ivaRateId, setIvaRateId] = useState(
+    String(item.ivaRateId ?? DEFAULT_IVA_RATE_ID),
+  );
+
+  const update = useMutation({
+    mutationFn: useConvexMutation(api.menu.updateMenuItem),
+    onSuccess: () => setEditing(false),
+  });
+  /** Separate instance so the toggle's pending/error state is its own. */
+  const toggle = useMutation({
+    mutationFn: useConvexMutation(api.menu.updateMenuItem),
+  });
+
+  const priceCents = parsePriceToCents(price);
+  const canSave = name.trim() !== "" && priceCents !== null;
+
+  const error = update.isError
+    ? (update.error as Error).message
+    : toggle.isError
+      ? (toggle.error as Error).message
+      : undefined;
+
+  if (!editing) {
+    return (
+      <TableRow className={item.active ? undefined : "opacity-60"}>
+        <TableCell className="font-medium">
+          <span className="flex items-center gap-2">
+            {item.name}
+            {!item.active && <Badge variant="secondary">Inactivo</Badge>}
+          </span>
+        </TableCell>
+        <TableCell className="text-muted-foreground">
+          {categoryLabel(item.category)}
+        </TableCell>
+        <TableCell className="text-right tabular-nums">
+          {formatCents(item.unitPriceCents)}
+        </TableCell>
+        <TableCell className="text-right text-muted-foreground">
+          {ivaRateLabel(item.ivaRateId)}
+        </TableCell>
+        <TableCell className="text-right">
+          <div className="flex justify-end gap-1">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Editar ${item.name}`}
+              onClick={() => {
+                setName(item.name);
+                setCategory(item.category);
+                setPrice(priceValueOf(item.unitPriceCents));
+                setIvaRateId(String(item.ivaRateId ?? DEFAULT_IVA_RATE_ID));
+                setEditing(true);
+              }}
+            >
+              <Pencil />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={toggle.isPending}
+              onClick={() =>
+                toggle.mutate({
+                  menuItemId: item._id,
+                  name: item.name,
+                  category: item.category,
+                  unitPriceCents: item.unitPriceCents,
+                  ivaRateId: item.ivaRateId,
+                  active: !item.active,
+                })
+              }
+            >
+              {toggle.isPending
+                ? "…"
+                : item.active
+                  ? "Desactivar"
+                  : "Activar"}
+            </Button>
+          </div>
+          {error && (
+            <p className="mt-1 text-right text-sm text-destructive">{error}</p>
+          )}
+        </TableCell>
+      </TableRow>
+    );
+  }
+
+  return (
+    <TableRow>
+      <TableCell>
+        <Input
+          value={name}
+          aria-label={`Nombre de ${item.name}`}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </TableCell>
+      <TableCell>
+        <CategorySelect
+          value={category}
+          onChange={setCategory}
+          ariaLabel={`Categoría de ${item.name}`}
+        />
+      </TableCell>
+      <TableCell>
+        <Input
+          className="text-right"
+          inputMode="decimal"
+          value={price}
+          aria-label={`Precio de ${item.name}`}
+          onChange={(event) => setPrice(event.target.value)}
+          aria-invalid={priceCents === null}
+        />
+      </TableCell>
+      <TableCell>
+        <IvaSelect
+          value={ivaRateId}
+          onChange={setIvaRateId}
+          ariaLabel={`IVA de ${item.name}`}
+        />
+      </TableCell>
+      <TableCell className="text-right">
+        <div className="flex justify-end gap-1">
+          <Button
+            size="sm"
+            disabled={!canSave || update.isPending}
+            onClick={() =>
+              update.mutate({
+                menuItemId: item._id,
+                name: name.trim(),
+                category,
+                unitPriceCents: priceCents!,
+                ivaRateId: Number(ivaRateId),
+                active: item.active,
+              })
+            }
+          >
+            {update.isPending ? "…" : "Guardar"}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setEditing(false)}
+            disabled={update.isPending}
+          >
+            Cancelar
+          </Button>
+        </div>
+        {update.isError && (
+          <p className="mt-1 text-right text-sm text-destructive">
+            {(update.error as Error).message}
+          </p>
+        )}
+      </TableCell>
+    </TableRow>
+  );
+}

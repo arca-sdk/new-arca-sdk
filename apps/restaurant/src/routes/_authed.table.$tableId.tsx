@@ -1,0 +1,1001 @@
+import { useState } from "react";
+import { Link, createFileRoute } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
+import { Authenticated } from "convex/react";
+import { ArrowLeft, Plus } from "lucide-react";
+import { api } from "../../convex/_generated/api";
+import type { Doc, Id } from "../../convex/_generated/dataModel";
+import { Badge } from "@arca-sdk/ui/components/badge";
+import { Button } from "@arca-sdk/ui/components/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@arca-sdk/ui/components/card";
+import { Field, FieldGroup, FieldLabel } from "@arca-sdk/ui/components/field";
+import { Input } from "@arca-sdk/ui/components/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@arca-sdk/ui/components/select";
+import { Separator } from "@arca-sdk/ui/components/separator";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@arca-sdk/ui/components/table";
+import { settleTable, type SettleResult } from "#/server/settle";
+import { settingsQueryOptions } from "#/lib/queries";
+import {
+  RECEPTOR_CONDITIONS_A,
+  availableInvoiceClasses,
+  type InvoiceClass,
+} from "#/lib/invoice.ts";
+import {
+  formatCents,
+  formatTime,
+  formatVoucher,
+  parsePriceToCents,
+} from "#/lib/format";
+
+export const Route = createFileRoute("/_authed/table/$tableId")({
+  component: TablePage,
+});
+
+type OrderLine = Doc<"orders">["items"][number];
+type MenuCategory = Doc<"menuItems">["category"];
+
+const CATEGORY_LABELS: Record<MenuCategory, string> = {
+  food: "Comida",
+  drink: "Bebida",
+  dessert: "Postre",
+  other: "Otro",
+};
+
+const categoryItems = (
+  Object.entries(CATEGORY_LABELS) as [MenuCategory, string][]
+).map(([value, label]) => ({ value, label }));
+
+const PAYMENT_LABELS = {
+  cash: "Efectivo",
+  card: "Tarjeta",
+  transfer: "Transferencia",
+  other: "Otro",
+} as const;
+
+type PaymentMethod = keyof typeof PAYMENT_LABELS;
+
+const paymentItems = (
+  Object.entries(PAYMENT_LABELS) as [PaymentMethod, string][]
+).map(([value, label]) => ({ value, label }));
+
+const STATE_BADGES = {
+  available: { label: "Libre", className: "bg-emerald-600/15 text-emerald-600" },
+  occupied: { label: "Ocupada", className: "bg-rose-600/15 text-rose-600" },
+  bill_requested: {
+    label: "Cuenta pedida",
+    className: "bg-amber-500/15 text-amber-600",
+  },
+} as const;
+
+function TablePage() {
+  return (
+    <Authenticated>
+      <TableDetail />
+    </Authenticated>
+  );
+}
+
+/**
+ * One table's comanda: what the waiter uses to load items and ask for the
+ * bill, and where the cashier voids lines, applies discounts and settles
+ * (optionally emitting an ARCA invoice). Every capability the UI hides from
+ * waiters is enforced again server-side in Convex — hiding is UX, not
+ * security.
+ */
+function TableDetail() {
+  const { tableId } = Route.useParams();
+  const { data: detail } = useQuery(
+    convexQuery(api.orders.getTableDetail, {
+      tableId: tableId as Id<"tables">,
+    }),
+  );
+
+  if (!detail) {
+    return <p className="text-sm text-muted-foreground">Cargando mesa…</p>;
+  }
+
+  const isCashier = detail.role === "cashier";
+  const stateBadge = STATE_BADGES[detail.table.state];
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <Link to="/" className="text-muted-foreground hover:text-foreground">
+            <ArrowLeft className="size-5" aria-label="Volver a mesas" />
+          </Link>
+          <h1 className="text-lg font-semibold">
+            Mesa {detail.table.number}
+            <span className="ml-2 text-sm font-normal text-muted-foreground">
+              {detail.table.sectionName}
+            </span>
+          </h1>
+          <Badge className={stateBadge.className}>{stateBadge.label}</Badge>
+        </div>
+        {detail.order ? (
+          <p className="text-sm text-muted-foreground">
+            Abierta {formatTime(detail.order.openedAt)}
+          </p>
+        ) : null}
+      </div>
+
+      {detail.order === null ? (
+        <FreeTable tableId={detail.table._id} number={detail.table.number} />
+      ) : (
+        <OpenOrder
+          tableId={detail.table._id}
+          state={detail.table.state}
+          order={detail.order}
+          isCashier={isCashier}
+        />
+      )}
+    </div>
+  );
+}
+
+function FreeTable({
+  tableId,
+  number,
+}: {
+  tableId: Id<"tables">;
+  number: number;
+}) {
+  const open = useMutation({
+    mutationFn: useConvexMutation(api.orders.openTable),
+  });
+  return (
+    <Card>
+      <CardContent className="flex flex-col items-start gap-3 p-6">
+        <p className="text-sm text-muted-foreground">
+          La mesa {number} está libre. Abrila cuando se sienten los clientes
+          para empezar la comanda.
+        </p>
+        <Button onClick={() => open.mutate({ tableId })} disabled={open.isPending}>
+          Abrir mesa
+        </Button>
+        {open.error ? (
+          <p className="text-sm text-destructive">{open.error.message}</p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+interface OrderView {
+  _id: Id<"orders">;
+  openedAt: number;
+  billRequestedAt: number | null;
+  globalDiscountPercent: number | null;
+  items: OrderLine[];
+  totals: { subtotalCents: number; discountCents: number; totalCents: number };
+}
+
+function OpenOrder({
+  tableId,
+  state,
+  order,
+  isCashier,
+}: {
+  tableId: Id<"tables">;
+  state: "available" | "occupied" | "bill_requested";
+  order: OrderView;
+  isCashier: boolean;
+}) {
+  return (
+    <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
+      <div className="flex flex-col gap-6">
+        <ItemsCard tableId={tableId} order={order} isCashier={isCashier} />
+        <AddItemCard tableId={tableId} />
+      </div>
+      <div className="flex flex-col gap-6">
+        <BillCard
+          tableId={tableId}
+          state={state}
+          order={order}
+          isCashier={isCashier}
+        />
+        {isCashier ? (
+          <SettleCard tableId={tableId} order={order} />
+        ) : null}
+        {isCashier ? <CancelCard tableId={tableId} /> : null}
+      </div>
+    </div>
+  );
+}
+
+/** The comanda lines; voided ones stay visible (struck through) as the loss trail. */
+function ItemsCard({
+  tableId,
+  order,
+  isCashier,
+}: {
+  tableId: Id<"tables">;
+  order: OrderView;
+  isCashier: boolean;
+}) {
+  const [voidingLineId, setVoidingLineId] = useState<string | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  const voidItem = useMutation({
+    mutationFn: useConvexMutation(api.orders.voidItem),
+    onSuccess: () => {
+      setVoidingLineId(null);
+      setVoidReason("");
+    },
+  });
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Comanda</CardTitle>
+        <CardDescription>
+          {isCashier
+            ? "Como cajero podés anular líneas; quedan registradas con quién y por qué."
+            : "Los ítems se envían a cocina al agregarlos. Para sacar uno, pedile al cajero."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {order.items.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Todavía no hay ítems cargados.
+          </p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Ítem</TableHead>
+                <TableHead className="text-right">Cant.</TableHead>
+                <TableHead className="text-right">Precio</TableHead>
+                <TableHead className="text-right">Total</TableHead>
+                {isCashier ? <TableHead /> : null}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {order.items.map((line) => {
+                const voided = line.voided !== undefined;
+                return (
+                  <TableRow
+                    key={line.lineId}
+                    className={voided ? "opacity-50" : undefined}
+                  >
+                    <TableCell className={voided ? "line-through" : undefined}>
+                      {line.name}
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        {CATEGORY_LABELS[line.category]}
+                      </span>
+                      {voided ? (
+                        <Badge className="ml-2 bg-muted text-muted-foreground">
+                          Anulada{line.voided?.reason ? `: ${line.voided.reason}` : ""}
+                        </Badge>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {line.quantity}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {formatCents(line.unitPriceCents)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {formatCents(line.unitPriceCents * line.quantity)}
+                    </TableCell>
+                    {isCashier ? (
+                      <TableCell className="text-right">
+                        {!voided && voidingLineId !== line.lineId ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setVoidingLineId(line.lineId);
+                              setVoidReason("");
+                            }}
+                          >
+                            Anular
+                          </Button>
+                        ) : null}
+                        {voidingLineId === line.lineId ? (
+                          <div className="flex items-center justify-end gap-2">
+                            <Input
+                              className="h-8 w-36"
+                              placeholder="Motivo (opcional)"
+                              value={voidReason}
+                              onChange={(e) => setVoidReason(e.target.value)}
+                            />
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              disabled={voidItem.isPending}
+                              onClick={() =>
+                                voidItem.mutate({
+                                  tableId,
+                                  lineId: line.lineId,
+                                  reason: voidReason || undefined,
+                                })
+                              }
+                            >
+                              Confirmar
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setVoidingLineId(null)}
+                            >
+                              Cancelar
+                            </Button>
+                          </div>
+                        ) : null}
+                      </TableCell>
+                    ) : null}
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+        {voidItem.error ? (
+          <p className="mt-2 text-sm text-destructive">
+            {voidItem.error.message}
+          </p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Adding items: search the carta, or create one in flight (optionally saving
+ * it to the carta for next time). Both roles can do this.
+ */
+function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
+  const { data: menu } = useQuery(convexQuery(api.menu.listMenu, {}));
+  const addItem = useMutation({
+    mutationFn: useConvexMutation(api.orders.addItem),
+  });
+
+  const [search, setSearch] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [showNew, setShowNew] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newCategory, setNewCategory] = useState<MenuCategory>("food");
+  const [newPrice, setNewPrice] = useState("");
+  const [saveToMenu, setSaveToMenu] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const qty = Number.parseInt(quantity, 10);
+  const qtyValid = Number.isInteger(qty) && qty > 0 && qty <= 999;
+
+  const matches = (menu ?? [])
+    .filter((item) => item.active)
+    .filter((item) =>
+      search.trim().length === 0
+        ? true
+        : item.name.toLowerCase().includes(search.trim().toLowerCase()),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name, "es"))
+    .slice(0, 8);
+
+  function submitNewItem() {
+    setFormError(null);
+    const priceCents = parsePriceToCents(newPrice);
+    if (newName.trim().length === 0) {
+      setFormError("Poné un nombre para el ítem.");
+      return;
+    }
+    if (priceCents === null) {
+      setFormError("Precio inválido: usá pesos, por ejemplo 1850 o 1850,50.");
+      return;
+    }
+    if (!qtyValid) {
+      setFormError("La cantidad debe ser un entero entre 1 y 999.");
+      return;
+    }
+    addItem.mutate(
+      {
+        tableId,
+        quantity: qty,
+        newItem: {
+          name: newName.trim(),
+          category: newCategory,
+          unitPriceCents: priceCents,
+          saveToMenu,
+        },
+      },
+      {
+        onSuccess: () => {
+          setNewName("");
+          setNewPrice("");
+          setShowNew(false);
+        },
+      },
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Agregar ítems</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <div className="flex items-end gap-3">
+          <Field className="flex-1">
+            <FieldLabel htmlFor="menu-search">Buscar en la carta</FieldLabel>
+            <Input
+              id="menu-search"
+              placeholder="Milanesa, gaseosa…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </Field>
+          <Field className="w-24">
+            <FieldLabel htmlFor="quantity">Cantidad</FieldLabel>
+            <Input
+              id="quantity"
+              inputMode="numeric"
+              value={quantity}
+              onChange={(e) => setQuantity(e.target.value)}
+            />
+          </Field>
+        </div>
+
+        {menu === undefined ? (
+          <p className="text-sm text-muted-foreground">Cargando carta…</p>
+        ) : matches.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Nada en la carta con ese nombre: cargalo como ítem nuevo.
+          </p>
+        ) : (
+          <ul className="divide-y rounded-md border">
+            {matches.map((item) => (
+              <li
+                key={item._id}
+                className="flex items-center justify-between gap-3 px-3 py-2"
+              >
+                <div>
+                  <p className="text-sm">{item.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {CATEGORY_LABELS[item.category]} ·{" "}
+                    {formatCents(item.unitPriceCents)}
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!qtyValid || addItem.isPending}
+                  onClick={() =>
+                    addItem.mutate({
+                      tableId,
+                      quantity: qty,
+                      menuItemId: item._id,
+                    })
+                  }
+                >
+                  <Plus className="size-4" /> Agregar
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <Separator />
+
+        {showNew ? (
+          <FieldGroup className="gap-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="new-name">Nombre</FieldLabel>
+                <Input
+                  id="new-name"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Categoría</FieldLabel>
+                <Select
+                  items={categoryItems}
+                  value={newCategory}
+                  onValueChange={(next) => setNewCategory(next as MenuCategory)}
+                >
+                  <SelectTrigger className="w-full" aria-label="Categoría">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {categoryItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="new-price">Precio (ARS)</FieldLabel>
+                <Input
+                  id="new-price"
+                  inputMode="decimal"
+                  placeholder="1850,50"
+                  value={newPrice}
+                  onChange={(e) => setNewPrice(e.target.value)}
+                />
+              </Field>
+              <label className="flex items-center gap-2 self-end pb-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={saveToMenu}
+                  onChange={(e) => setSaveToMenu(e.target.checked)}
+                />
+                Guardar en la carta
+              </label>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                onClick={submitNewItem}
+                disabled={addItem.isPending}
+              >
+                Agregar a la comanda
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowNew(false)}
+              >
+                Cancelar
+              </Button>
+            </div>
+          </FieldGroup>
+        ) : (
+          <Button
+            variant="outline"
+            size="sm"
+            className="self-start"
+            onClick={() => setShowNew(true)}
+          >
+            Ítem nuevo (no está en la carta)
+          </Button>
+        )}
+
+        {formError ? (
+          <p className="text-sm text-destructive">{formError}</p>
+        ) : null}
+        {addItem.error ? (
+          <p className="text-sm text-destructive">{addItem.error.message}</p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Totals + the bill state machine (pedir cuenta / reabrir) + cashier discount. */
+function BillCard({
+  tableId,
+  state,
+  order,
+  isCashier,
+}: {
+  tableId: Id<"tables">;
+  state: "available" | "occupied" | "bill_requested";
+  order: OrderView;
+  isCashier: boolean;
+}) {
+  const requestBill = useMutation({
+    mutationFn: useConvexMutation(api.orders.requestBill),
+  });
+  const reopenBill = useMutation({
+    mutationFn: useConvexMutation(api.orders.reopenBill),
+  });
+  const setDiscount = useMutation({
+    mutationFn: useConvexMutation(api.orders.setDiscount),
+  });
+  const [discountInput, setDiscountInput] = useState("");
+
+  const actionError =
+    requestBill.error ?? reopenBill.error ?? setDiscount.error;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Cuenta</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3 text-sm">
+        <div className="flex justify-between">
+          <span className="text-muted-foreground">Subtotal</span>
+          <span className="tabular-nums">
+            {formatCents(order.totals.subtotalCents)}
+          </span>
+        </div>
+        {order.globalDiscountPercent ? (
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">
+              Descuento {order.globalDiscountPercent}%
+            </span>
+            <span className="tabular-nums">
+              −{formatCents(order.totals.discountCents)}
+            </span>
+          </div>
+        ) : null}
+        <Separator />
+        <div className="flex justify-between text-base font-semibold">
+          <span>Total</span>
+          <span className="tabular-nums">
+            {formatCents(order.totals.totalCents)}
+          </span>
+        </div>
+
+        {isCashier ? (
+          <div className="flex items-end gap-2">
+            <Field className="flex-1">
+              <FieldLabel htmlFor="discount">Descuento (%)</FieldLabel>
+              <Input
+                id="discount"
+                inputMode="numeric"
+                placeholder="10"
+                value={discountInput}
+                onChange={(e) => setDiscountInput(e.target.value)}
+              />
+            </Field>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={setDiscount.isPending}
+              onClick={() => {
+                const percent = Number.parseInt(discountInput, 10);
+                setDiscount.mutate({
+                  tableId,
+                  percent: Number.isInteger(percent) ? percent : null,
+                });
+                setDiscountInput("");
+              }}
+            >
+              Aplicar
+            </Button>
+            {order.globalDiscountPercent ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={setDiscount.isPending}
+                onClick={() => setDiscount.mutate({ tableId, percent: null })}
+              >
+                Quitar
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {state === "occupied" ? (
+          <Button
+            onClick={() => requestBill.mutate({ tableId })}
+            disabled={requestBill.isPending}
+          >
+            Pedir cuenta
+          </Button>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <p className="text-xs text-muted-foreground">
+              Cuenta pedida{" "}
+              {order.billRequestedAt
+                ? `a las ${formatTime(order.billRequestedAt)}`
+                : ""}
+              . Si piden algo más, la mesa vuelve a Ocupada.
+            </p>
+            <Button
+              variant="outline"
+              onClick={() => reopenBill.mutate({ tableId })}
+              disabled={reopenBill.isPending}
+            >
+              Reabrir comanda
+            </Button>
+          </div>
+        )}
+
+        {actionError ? (
+          <p className="text-sm text-destructive">{actionError.message}</p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Cashier-only: charge the table, optionally emitting an ARCA invoice. The
+ * class options come from the configured issuer condition, mirroring apps/pos
+ * (Monotributo → C; Responsable Inscripto → B, or A for an identified CUIT).
+ */
+function SettleCard({
+  tableId,
+  order,
+}: {
+  tableId: Id<"tables">;
+  order: OrderView;
+}) {
+  const { data: settings } = useQuery(settingsQueryOptions);
+  const [method, setMethod] = useState<PaymentMethod>("cash");
+  const [emitInvoice, setEmitInvoice] = useState(false);
+  const [invoiceClass, setInvoiceClass] = useState<InvoiceClass | null>(null);
+  const [receptorCuit, setReceptorCuit] = useState("");
+  const [receptorCondicion, setReceptorCondicion] = useState(
+    String(RECEPTOR_CONDITIONS_A[0]?.id ?? 1),
+  );
+  const [receptorDoc, setReceptorDoc] = useState("");
+  const [result, setResult] = useState<SettleResult | null>(null);
+
+  const settle = useMutation({
+    mutationFn: (data: Parameters<typeof settleTable>[0]["data"]) =>
+      settleTable({ data }),
+    onSuccess: setResult,
+  });
+
+  const configured = settings?.configured === true;
+  const classes = configured
+    ? availableInvoiceClasses(settings.issuerIvaCondition)
+    : [];
+  const classItems = classes.map((c) => ({
+    value: c,
+    label: `Factura ${c}`,
+  }));
+  const selectedClass =
+    invoiceClass && classes.includes(invoiceClass)
+      ? invoiceClass
+      : (classes[0] ?? null);
+
+  const hasItems = order.items.some((line) => line.voided === undefined);
+
+  if (result) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Mesa cobrada</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2 text-sm">
+          <p>
+            Se cobró <strong>{formatCents(result.totalCents)}</strong> (
+            {PAYMENT_LABELS[method]}).
+          </p>
+          {result.invoice ? (
+            <p className="text-muted-foreground">
+              Factura {formatVoucher(result.invoice.pointOfSale, result.invoice.voucherNumber)}
+              {result.invoice.cae ? ` · CAE ${result.invoice.cae}` : ""}
+            </p>
+          ) : null}
+          <Button className="mt-2 self-start" render={<Link to="/" />}>
+            Volver a mesas
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Cobrar</CardTitle>
+        <CardDescription>
+          Registra el pago, cierra la comanda y libera la mesa.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <Field>
+          <FieldLabel>Medio de pago</FieldLabel>
+          <Select
+            items={paymentItems}
+            value={method}
+            onValueChange={(next) => setMethod(next as PaymentMethod)}
+          >
+            <SelectTrigger className="w-full" aria-label="Medio de pago">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {paymentItems.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={emitInvoice}
+            disabled={!configured}
+            onChange={(e) => setEmitInvoice(e.target.checked)}
+          />
+          Emitir factura ARCA
+        </label>
+        {!configured ? (
+          <p className="text-xs text-muted-foreground">
+            Para facturar, primero cargá el CUIT y los certificados en{" "}
+            <Link to="/settings" className="underline">
+              Configuración
+            </Link>
+            .
+          </p>
+        ) : null}
+
+        {emitInvoice && configured ? (
+          <>
+            <Field>
+              <FieldLabel>Tipo de factura</FieldLabel>
+              <Select
+                items={classItems}
+                value={selectedClass ?? undefined}
+                onValueChange={(next) =>
+                  setInvoiceClass(next as InvoiceClass)
+                }
+              >
+                <SelectTrigger className="w-full" aria-label="Tipo de factura">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {classItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            {selectedClass === "A" ? (
+              <>
+                <Field>
+                  <FieldLabel htmlFor="receptor-cuit">
+                    CUIT del receptor
+                  </FieldLabel>
+                  <Input
+                    id="receptor-cuit"
+                    inputMode="numeric"
+                    placeholder="30-12345678-9"
+                    value={receptorCuit}
+                    onChange={(e) => setReceptorCuit(e.target.value)}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>Condición IVA del receptor</FieldLabel>
+                  <Select
+                    items={RECEPTOR_CONDITIONS_A.map((c) => ({
+                      value: String(c.id),
+                      label: c.label,
+                    }))}
+                    value={receptorCondicion}
+                    onValueChange={(next) =>
+                      setReceptorCondicion(next as string)
+                    }
+                  >
+                    <SelectTrigger
+                      className="w-full"
+                      aria-label="Condición IVA del receptor"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {RECEPTOR_CONDITIONS_A.map((c) => (
+                        <SelectItem key={c.id} value={String(c.id)}>
+                          {c.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </>
+            ) : null}
+            {selectedClass === "B" ? (
+              <Field>
+                <FieldLabel htmlFor="receptor-doc">
+                  DNI/CUIT del receptor (opcional)
+                </FieldLabel>
+                <Input
+                  id="receptor-doc"
+                  inputMode="numeric"
+                  value={receptorDoc}
+                  onChange={(e) => setReceptorDoc(e.target.value)}
+                />
+              </Field>
+            ) : null}
+          </>
+        ) : null}
+
+        <Button
+          disabled={!hasItems || settle.isPending}
+          onClick={() =>
+            settle.mutate({
+              tableId,
+              paymentMethod: method,
+              expectedTotalCents: order.totals.totalCents,
+              emitInvoice: emitInvoice && configured,
+              invoiceClass:
+                emitInvoice && selectedClass ? selectedClass : undefined,
+              receptorCuit: receptorCuit || undefined,
+              receptorCondicionIVAId: Number(receptorCondicion) || undefined,
+              receptorDoc: receptorDoc || undefined,
+            })
+          }
+        >
+          {settle.isPending
+            ? "Cobrando…"
+            : `Cobrar ${formatCents(order.totals.totalCents)}`}
+        </Button>
+        {settle.error ? (
+          <p className="text-sm text-destructive">{settle.error.message}</p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Cashier-only: void the whole visit without charging. */
+function CancelCard({ tableId }: { tableId: Id<"tables"> }) {
+  const [confirming, setConfirming] = useState(false);
+  const [reason, setReason] = useState("");
+  const cancel = useMutation({
+    mutationFn: useConvexMutation(api.orders.cancelOrder),
+  });
+
+  return (
+    <Card>
+      <CardContent className="flex flex-col gap-2 p-4">
+        {confirming ? (
+          <>
+            <p className="text-sm text-muted-foreground">
+              Se anulan todas las líneas y la mesa queda libre, sin cobrar.
+            </p>
+            <Input
+              placeholder="Motivo (opcional)"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+            <div className="flex gap-2">
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={cancel.isPending}
+                onClick={() =>
+                  cancel.mutate({ tableId, reason: reason || undefined })
+                }
+              >
+                Cancelar comanda
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirming(false)}
+              >
+                Volver
+              </Button>
+            </div>
+          </>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start text-destructive"
+            onClick={() => setConfirming(true)}
+          >
+            Cancelar comanda sin cobrar
+          </Button>
+        )}
+        {cancel.error ? (
+          <p className="text-sm text-destructive">{cancel.error.message}</p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}

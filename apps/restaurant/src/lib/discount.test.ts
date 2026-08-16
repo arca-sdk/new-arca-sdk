@@ -1,0 +1,196 @@
+import { describe, expect, it } from "vitest";
+import {
+  cartTotals,
+  discountedLineTotalCents,
+  finalLineTotalCents,
+  globalDiscountLineCents,
+  isValidDiscountPercent,
+  isValidNForM,
+  type DiscountableLine,
+} from "./discount.ts";
+
+describe("isValidDiscountPercent", () => {
+  it("accepts integers 1 through 99", () => {
+    expect(isValidDiscountPercent(1)).toBe(true);
+    expect(isValidDiscountPercent(99)).toBe(true);
+  });
+
+  it("rejects 0, 100, fractions and NaN", () => {
+    expect(isValidDiscountPercent(0)).toBe(false);
+    expect(isValidDiscountPercent(100)).toBe(false);
+    expect(isValidDiscountPercent(12.5)).toBe(false);
+    expect(isValidDiscountPercent(Number.NaN)).toBe(false);
+  });
+});
+
+describe("isValidNForM", () => {
+  it("accepts promos that charge fewer units than they hand over", () => {
+    expect(isValidNForM(2, 1)).toBe(true);
+    expect(isValidNForM(3, 2)).toBe(true);
+    expect(isValidNForM(3, 1)).toBe(true);
+  });
+
+  it("rejects promos that charge the same or more, or non-integers", () => {
+    expect(isValidNForM(2, 2)).toBe(false);
+    expect(isValidNForM(2, 3)).toBe(false);
+    expect(isValidNForM(1, 0)).toBe(false);
+    expect(isValidNForM(2, 0)).toBe(false);
+    expect(isValidNForM(2.5, 1)).toBe(false);
+  });
+});
+
+describe("discountedLineTotalCents", () => {
+  it("is the list total when the product has no discount", () => {
+    expect(discountedLineTotalCents({ unitPriceCents: 1850, quantity: 2 })).toBe(
+      3700,
+    );
+  });
+
+  it("percent: takes the percentage off the line total", () => {
+    const line: DiscountableLine = {
+      unitPriceCents: 1850,
+      quantity: 2,
+      discount: { kind: "percent", percent: 20 },
+    };
+    expect(discountedLineTotalCents(line)).toBe(3700 - 740);
+  });
+
+  it("percent: rounds half-even (3% of $1,50 → 4,5 cents off → 4)", () => {
+    const line: DiscountableLine = {
+      unitPriceCents: 150,
+      quantity: 1,
+      discount: { kind: "percent", percent: 3 },
+    };
+    expect(discountedLineTotalCents(line)).toBe(146);
+  });
+
+  it("price: charges the sale price per unit ($129 → $99, 3 units)", () => {
+    const line: DiscountableLine = {
+      unitPriceCents: 12_900,
+      quantity: 3,
+      discount: { kind: "price", salePriceCents: 9_900 },
+    };
+    expect(discountedLineTotalCents(line)).toBe(29_700);
+  });
+
+  it("2x1: every second unit is free", () => {
+    const at = (quantity: number) =>
+      discountedLineTotalCents({
+        unitPriceCents: 1000,
+        quantity,
+        discount: { kind: "nForM", buy: 2, pay: 1 },
+      });
+    expect(at(1)).toBe(1000);
+    expect(at(2)).toBe(1000);
+    expect(at(3)).toBe(2000);
+    expect(at(4)).toBe(2000);
+    expect(at(5)).toBe(3000);
+  });
+
+  it("3x2: each full group of 3 charges 2; leftovers pay full price", () => {
+    const at = (quantity: number) =>
+      discountedLineTotalCents({
+        unitPriceCents: 1000,
+        quantity,
+        discount: { kind: "nForM", buy: 3, pay: 2 },
+      });
+    expect(at(2)).toBe(2000);
+    expect(at(3)).toBe(2000);
+    expect(at(4)).toBe(3000);
+    expect(at(5)).toBe(4000);
+    expect(at(6)).toBe(4000);
+    expect(at(7)).toBe(5000);
+  });
+
+  it("3x1: each full group of 3 charges 1", () => {
+    const at = (quantity: number) =>
+      discountedLineTotalCents({
+        unitPriceCents: 1000,
+        quantity,
+        discount: { kind: "nForM", buy: 3, pay: 1 },
+      });
+    expect(at(3)).toBe(1000);
+    expect(at(4)).toBe(2000);
+    expect(at(6)).toBe(2000);
+  });
+});
+
+describe("globalDiscountLineCents", () => {
+  const twoForOne: DiscountableLine = {
+    unitPriceCents: 1000,
+    quantity: 2,
+    discount: { kind: "nForM", buy: 2, pay: 1 },
+  };
+
+  it("is zero when no global discount is set", () => {
+    expect(globalDiscountLineCents(twoForOne, undefined)).toBe(0);
+  });
+
+  it("applies on top of the product discount by default", () => {
+    // 2x1 leaves 1000; 10% global takes another 100.
+    expect(globalDiscountLineCents(twoForOne, 10)).toBe(100);
+    expect(finalLineTotalCents(twoForOne, 10)).toBe(900);
+  });
+
+  it("is zero for a line that opted out", () => {
+    const optedOut: DiscountableLine = {
+      ...twoForOne,
+      globalDiscountApplies: false,
+    };
+    expect(globalDiscountLineCents(optedOut, 10)).toBe(0);
+    expect(finalLineTotalCents(optedOut, 10)).toBe(1000);
+  });
+});
+
+describe("cartTotals", () => {
+  it("splits list, product discounts and the global discount", () => {
+    const lines: DiscountableLine[] = [
+      // 2x1 that opted out of the global discount: pays 1000.
+      {
+        unitPriceCents: 1000,
+        quantity: 2,
+        discount: { kind: "nForM", buy: 2, pay: 1 },
+        globalDiscountApplies: false,
+      },
+      // 20% off 5000 → 4000; then 10% global → 3600.
+      {
+        unitPriceCents: 5000,
+        quantity: 1,
+        discount: { kind: "percent", percent: 20 },
+      },
+      // No product discount; 10% global on 2000 → 1800.
+      { unitPriceCents: 2000, quantity: 1 },
+    ];
+    expect(cartTotals(lines, 10)).toEqual({
+      listCents: 9000,
+      productDiscountCents: 2000,
+      globalDiscountCents: 600,
+      totalCents: 6400,
+    });
+  });
+
+  it("without a global percent it only applies product discounts", () => {
+    const lines: DiscountableLine[] = [
+      {
+        unitPriceCents: 12_900,
+        quantity: 1,
+        discount: { kind: "price", salePriceCents: 9_900 },
+      },
+    ];
+    expect(cartTotals(lines)).toEqual({
+      listCents: 12_900,
+      productDiscountCents: 3_000,
+      globalDiscountCents: 0,
+      totalCents: 9_900,
+    });
+  });
+
+  it("is all zeros for an empty cart", () => {
+    expect(cartTotals([], 15)).toEqual({
+      listCents: 0,
+      productDiscountCents: 0,
+      globalDiscountCents: 0,
+      totalCents: 0,
+    });
+  });
+});
