@@ -2,10 +2,11 @@ import { v } from "convex/values";
 import { requireUserId } from "./auth";
 import { productDiscountValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
-import type { QueryCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import type { Infer } from "convex/values";
 
-async function productForBarcode(ctx: QueryCtx, userId: string, barcode: string) {
+export async function productForBarcode(ctx: QueryCtx, userId: string, barcode: string) {
   return await ctx.db
     .query("products")
     .withIndex("by_user_barcode", (q) =>
@@ -84,6 +85,14 @@ export const upsertProduct = mutation({
     ivaRateId: v.optional(v.number()),
     discount: v.optional(productDiscountValidator),
     globalDiscountApplies: v.optional(v.boolean()),
+    /**
+     * On create: the opening count (absent → stock not tracked). On update:
+     * an explicit correction to the counted total, `null` to stop tracking,
+     * or absent to leave stock alone — routine edits (price, discount) must
+     * not rewrite a count that concurrent sales may have moved. Day-to-day
+     * additions go through stock.receiveStock as deltas instead.
+     */
+    stockQuantity: v.optional(v.union(v.number(), v.null())),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
@@ -100,6 +109,12 @@ export const upsertProduct = mutation({
       throw new Error("Alícuota de IVA inválida.");
     }
     validateDiscount(args.discount, args.unitPriceCents);
+    if (
+      typeof args.stockQuantity === "number" &&
+      !Number.isInteger(args.stockQuantity)
+    ) {
+      throw new Error("El stock debe ser un número entero.");
+    }
 
     const fields = {
       name,
@@ -115,11 +130,55 @@ export const upsertProduct = mutation({
     const existing = await productForBarcode(ctx, userId, barcode);
     if (existing) {
       await ctx.db.patch(existing._id, fields);
+      await correctStock(ctx, existing, args.stockQuantity);
       return existing._id;
     }
-    return await ctx.db.insert("products", { userId, barcode, ...fields });
+    const productId = await ctx.db.insert("products", {
+      userId,
+      barcode,
+      ...fields,
+      stockQuantity: args.stockQuantity ?? undefined,
+    });
+    if (typeof args.stockQuantity === "number") {
+      await ctx.db.insert("stockMovements", {
+        userId,
+        productId,
+        delta: args.stockQuantity,
+        reason: "initial",
+      });
+    }
+    return productId;
   },
 });
+
+/**
+ * Applies an explicit stock correction to an existing product: sets the
+ * counted total (journaling counted − previous), `null` stops tracking, and
+ * `undefined` leaves stock untouched.
+ */
+async function correctStock(
+  ctx: MutationCtx,
+  product: Doc<"products">,
+  total: number | null | undefined,
+) {
+  if (total === undefined) return;
+  if (total === null) {
+    if (product.stockQuantity !== undefined) {
+      await ctx.db.patch(product._id, { stockQuantity: undefined });
+    }
+    return;
+  }
+  const wasTracked = product.stockQuantity !== undefined;
+  const delta = total - (product.stockQuantity ?? 0);
+  if (wasTracked && delta === 0) return;
+  await ctx.db.patch(product._id, { stockQuantity: total });
+  await ctx.db.insert("stockMovements", {
+    userId: product.userId,
+    productId: product._id,
+    delta,
+    reason: wasTracked ? "correction" : "initial",
+  });
+}
 
 export const removeProduct = mutation({
   args: { id: v.id("products") },
@@ -141,9 +200,10 @@ const DEMO_PRODUCTS: {
   ivaRateId: number;
   discount?: Infer<typeof productDiscountValidator>;
   globalDiscountApplies?: boolean;
+  stockQuantity?: number;
 }[] = [
-  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3 },
-  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4 },
+  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3, stockQuantity: 36 },
+  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, stockQuantity: 12 },
   { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4 },
   { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4 },
   { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4 },
@@ -167,7 +227,15 @@ export const seedDemoProducts = mutation({
       throw new Error("El catálogo ya tiene productos.");
     }
     for (const product of DEMO_PRODUCTS) {
-      await ctx.db.insert("products", { userId, ...product });
+      const productId = await ctx.db.insert("products", { userId, ...product });
+      if (product.stockQuantity !== undefined) {
+        await ctx.db.insert("stockMovements", {
+          userId,
+          productId,
+          delta: product.stockQuantity,
+          reason: "initial",
+        });
+      }
     }
     return DEMO_PRODUCTS.length;
   },

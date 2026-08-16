@@ -42,6 +42,18 @@ export const productDiscountValidator = v.union(
   v.object({ kind: v.literal("nForM"), buy: v.number(), pay: v.number() }),
 );
 
+/**
+ * Why a stock movement happened: the opening count ("initial"), units received
+ * or removed by hand ("received"), an approved invoice ("sale"), or an
+ * explicit set-to-counted-total after a recount ("correction").
+ */
+export const stockMovementReasonValidator = v.union(
+  v.literal("initial"),
+  v.literal("received"),
+  v.literal("sale"),
+  v.literal("correction"),
+);
+
 /** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
 export const invoiceItemValidator = v.object({
   barcode: v.string(),
@@ -114,9 +126,32 @@ export default defineSchema({
      * this product's own discount. Only stored when opted out (false).
      */
     globalDiscountApplies: v.optional(v.boolean()),
+    /**
+     * Units on hand; absent → stock is not tracked for this product. Approved
+     * invoices subtract the sold quantity (invoices.recordInvoice), so an
+     * oversell shows up as a negative count instead of blocking the sale.
+     * Every change also appends a stockMovements row in the same mutation.
+     */
+    stockQuantity: v.optional(v.number()),
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"]),
+
+  /**
+   * Audit trail of every stockQuantity change, appended in the same mutation
+   * that patches the product so the counter and its history can't diverge.
+   * Ordered by _creationTime; the counter on the product stays the fast
+   * source of truth for display.
+   */
+  stockMovements: defineTable({
+    userId: v.string(),
+    productId: v.id("products"),
+    /** Signed units applied to stockQuantity; corrections store counted − previous. */
+    delta: v.number(),
+    reason: stockMovementReasonValidator,
+    /** The approved invoice behind a "sale" row. */
+    invoiceId: v.optional(v.id("invoices")),
+  }).index("by_product", ["productId"]),
 
   /** Every FECAESolicitar attempt, approved or rejected. */
   invoices: defineTable({

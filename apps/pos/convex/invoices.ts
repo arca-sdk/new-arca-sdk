@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
+import { productForBarcode } from "./products";
 import { mutation, query } from "./_generated/server";
 import { environmentValidator, invoiceItemValidator } from "./schema";
 
@@ -31,7 +32,31 @@ export const recordInvoice = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    return await ctx.db.insert("invoices", { userId, ...args });
+    const invoiceId = await ctx.db.insert("invoices", { userId, ...args });
+
+    // An approved invoice consumes stock from every tracked product it sold;
+    // rejected attempts leave the catalog untouched. Runs in the same Convex
+    // transaction as the insert, so the invoice, the stock counter and the
+    // movement ledger never diverge.
+    if (args.status === "approved" && args.items) {
+      for (const item of args.items) {
+        const product = await productForBarcode(ctx, userId, item.barcode);
+        if (product && product.stockQuantity !== undefined) {
+          await ctx.db.patch(product._id, {
+            stockQuantity: product.stockQuantity - item.quantity,
+          });
+          await ctx.db.insert("stockMovements", {
+            userId,
+            productId: product._id,
+            delta: -item.quantity,
+            reason: "sale",
+            invoiceId,
+          });
+        }
+      }
+    }
+
+    return invoiceId;
   },
 });
 

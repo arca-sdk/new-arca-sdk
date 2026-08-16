@@ -5,7 +5,7 @@ import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
-import type { Doc } from "../../convex/_generated/dataModel";
+import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -101,6 +101,57 @@ function parsePriceCents(raw: string): number | undefined {
   const cents = Math.round(value * 100);
   if (Math.abs(value * 100 - cents) > 1e-6) return undefined;
   return cents;
+}
+
+/**
+ * Empty → no stock value; otherwise a whole number of units. Negative values
+ * are accepted: as a receive delta they remove units (breakage, expired
+ * goods), and as a correction they let an oversold count be re-entered.
+ */
+function parseStock(raw: string): number | undefined | "invalid" {
+  const trimmed = raw.trim();
+  if (trimmed === "") return undefined;
+  const value = Number(trimmed);
+  if (!Number.isInteger(value)) return "invalid";
+  return value;
+}
+
+function stockValueOf(stockQuantity: number | undefined): string {
+  return stockQuantity === undefined ? "" : String(stockQuantity);
+}
+
+const movementDate = new Intl.DateTimeFormat("es-AR", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
+
+const MOVEMENT_LABELS: Record<Doc<"stockMovements">["reason"], string> = {
+  initial: "Stock inicial",
+  received: "Recepción",
+  sale: "Venta",
+  correction: "Corrección",
+};
+
+/** The product's recent stock history, shown while it is loaded in the form. */
+function StockMovements({ productId }: { productId: Id<"products"> }) {
+  const { data: movements } = useQuery(
+    convexQuery(api.stock.listStockMovements, { productId }),
+  );
+  if (!movements || movements.length === 0) return null;
+  return (
+    <div className="text-sm text-muted-foreground">
+      <p className="font-medium">Últimos movimientos de stock</p>
+      <ul>
+        {movements.map((movement) => (
+          <li key={movement._id} className="tabular-nums">
+            {movementDate.format(movement._creationTime)} ·{" "}
+            {MOVEMENT_LABELS[movement.reason]} ·{" "}
+            {movement.delta > 0 ? `+${movement.delta}` : movement.delta}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 type DiscountKind = "none" | ProductDiscount["kind"];
@@ -263,6 +314,7 @@ function ProductForm({
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
+  const [stock, setStock] = useState("");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
   const [discountKind, setDiscountKind] = useState<DiscountKind>("none");
   const [discountValue, setDiscountValue] = useState("");
@@ -276,6 +328,7 @@ function ProductForm({
   function clearFields() {
     setName("");
     setPrice("");
+    setStock("");
     setIvaRateId(String(DEFAULT_IVA_RATE_ID));
     setDiscountKind("none");
     setDiscountValue("");
@@ -291,6 +344,9 @@ function ProductForm({
       // Back to the scanner: the next scan starts the next edit.
       barcodeRef.current?.focus();
     },
+  });
+  const receive = useMutation({
+    mutationFn: useConvexMutation(api.stock.receiveStock),
   });
 
   /** The product this barcode would update, if it already exists. */
@@ -309,6 +365,9 @@ function ProductForm({
     if (existing) {
       setName(existing.name);
       setPrice((existing.unitPriceCents / 100).toFixed(2).replace(".", ","));
+      // For an existing product the stock field is a receive delta, not the
+      // total, so it starts empty; the current count shows below the form.
+      setStock("");
       setIvaRateId(String(existing.ivaRateId ?? DEFAULT_IVA_RATE_ID));
       setDiscountKind(discountKindOf(existing.discount));
       setDiscountValue(discountValueOf(existing.discount));
@@ -326,11 +385,16 @@ function ProductForm({
   }
 
   const priceCents = parsePriceCents(price);
+  const stockInput = parseStock(stock);
+  /** For an existing product the field is a receive delta, so 0 says nothing. */
+  const stockInvalid =
+    stockInput === "invalid" || (existing !== undefined && stockInput === 0);
   const discount = parseDiscount(discountKind, discountValue, priceCents);
   const canSave =
     barcode.trim() !== "" &&
     name.trim() !== "" &&
     priceCents !== undefined &&
+    !stockInvalid &&
     discount !== "invalid";
 
   function onSubmit(event: React.FormEvent) {
@@ -343,7 +407,14 @@ function ProductForm({
       ivaRateId: Number(ivaRateId),
       discount,
       globalDiscountApplies: globalApplies === "no" ? false : undefined,
+      // Only a new product takes its opening count from this form; edits
+      // never set totals here (corrections live in the row editor).
+      stockQuantity:
+        existing || typeof stockInput !== "number" ? undefined : stockInput,
     });
+    if (existing && typeof stockInput === "number" && stockInput !== 0) {
+      receive.mutate({ productId: existing._id, delta: stockInput });
+    }
   }
 
   return (
@@ -361,13 +432,18 @@ function ProductForm({
           oferta o una promo NxM (2x1, 3x2, 3x1…); &ldquo;Aplica desc.
           global&rdquo; decide si el
           descuento de todo el ticket (por ejemplo, por pago en efectivo) se
-          suma al descuento propio del producto.
+          suma al descuento propio del producto. El stock es opcional: dejá el
+          campo vacío para no controlarlo. En un producto nuevo el campo es el
+          stock inicial; en uno existente es &ldquo;recibir stock&rdquo; y suma
+          unidades al total (negativo para restar por rotura o vencimiento).
+          Cada factura aprobada descuenta lo vendido; para corregir el total
+          tras un recuento usá el lápiz de la fila.
         </CardDescription>
       </CardHeader>
       <CardContent>
         <form onSubmit={onSubmit}>
           <FieldGroup>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_2fr_1fr_auto_auto] sm:items-end">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_2fr_1fr_5rem_auto_auto] sm:items-end">
               <Field>
                 <FieldLabel htmlFor="barcode">Código de barras</FieldLabel>
                 <Input
@@ -418,6 +494,20 @@ function ProductForm({
                 />
               </Field>
               <Field>
+                <FieldLabel htmlFor="stock">
+                  {existing ? "Recibir stock" : "Stock inicial"}
+                </FieldLabel>
+                <Input
+                  id="stock"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder={existing ? "+12" : "—"}
+                  value={stock}
+                  onChange={(event) => setStock(event.target.value)}
+                  aria-invalid={stockInvalid}
+                />
+              </Field>
+              <Field>
                 <FieldLabel>IVA</FieldLabel>
                 <IvaSelect
                   value={ivaRateId}
@@ -434,10 +524,17 @@ function ProductForm({
               </Button>
             </div>
             {existing && (
-              <p className="text-sm text-muted-foreground">
-                Editando <span className="font-medium">{existing.name}</span> —
-                guardar actualiza el producto existente.
-              </p>
+              <>
+                <p className="text-sm text-muted-foreground">
+                  Editando <span className="font-medium">{existing.name}</span>{" "}
+                  — guardar actualiza el producto existente. Stock actual:{" "}
+                  <span className="font-medium tabular-nums">
+                    {existing.stockQuantity ?? "no controlado"}
+                  </span>
+                  .
+                </p>
+                <StockMovements productId={existing._id} />
+              </>
             )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:items-end">
               <Field>
@@ -479,6 +576,11 @@ function ProductForm({
             {upsert.isError && (
               <p className="text-sm text-destructive">
                 {(upsert.error as Error).message}
+              </p>
+            )}
+            {receive.isError && (
+              <p className="text-sm text-destructive">
+                {(receive.error as Error).message}
               </p>
             )}
           </FieldGroup>
@@ -561,6 +663,7 @@ function ProductList({
                 <TableHead>Código</TableHead>
                 <TableHead>Nombre</TableHead>
                 <TableHead className="text-right">Precio</TableHead>
+                <TableHead className="text-right">Stock</TableHead>
                 <TableHead className="text-right">Descuento</TableHead>
                 <TableHead className="text-right">IVA</TableHead>
                 <TableHead />
@@ -614,6 +717,7 @@ function ProductRow({
   const [globalApplies, setGlobalApplies] = useState(
     product.globalDiscountApplies === false ? "no" : "yes",
   );
+  const [stock, setStock] = useState(stockValueOf(product.stockQuantity));
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
@@ -621,9 +725,15 @@ function ProductRow({
   });
 
   const priceCents = parsePriceCents(price);
+  const stockInput = parseStock(stock);
+  /** An untouched field must not correct stock a concurrent sale moved. */
+  const stockDirty = stock !== stockValueOf(product.stockQuantity);
   const discount = parseDiscount(discountKind, discountValue, priceCents);
   const canSave =
-    name.trim() !== "" && priceCents !== undefined && discount !== "invalid";
+    name.trim() !== "" &&
+    priceCents !== undefined &&
+    stockInput !== "invalid" &&
+    discount !== "invalid";
 
   if (!editing) {
     return (
@@ -632,6 +742,19 @@ function ProductRow({
         <TableCell className="font-medium">{product.name}</TableCell>
         <TableCell className="text-right tabular-nums">
           {currency.format(product.unitPriceCents / 100)}
+        </TableCell>
+        <TableCell className="text-right tabular-nums">
+          {product.stockQuantity === undefined ? (
+            <span className="text-muted-foreground">—</span>
+          ) : (
+            <span
+              className={
+                product.stockQuantity <= 0 ? "text-destructive" : undefined
+              }
+            >
+              {product.stockQuantity}
+            </span>
+          )}
         </TableCell>
         <TableCell className="text-right">
           {product.discount ? (
@@ -663,6 +786,7 @@ function ProductRow({
                 setPrice(
                   (product.unitPriceCents / 100).toFixed(2).replace(".", ","),
                 );
+                setStock(stockValueOf(product.stockQuantity));
                 setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
                 setDiscountKind(discountKindOf(product.discount));
                 setDiscountValue(discountValueOf(product.discount));
@@ -710,6 +834,17 @@ function ProductRow({
         />
       </TableCell>
       <TableCell>
+        <Input
+          className="text-right"
+          inputMode="numeric"
+          placeholder="—"
+          value={stock}
+          aria-label={`Corregir stock de ${product.barcode}`}
+          onChange={(event) => setStock(event.target.value)}
+          aria-invalid={stockInput === "invalid"}
+        />
+      </TableCell>
+      <TableCell>
         <div className="flex flex-col gap-1">
           <DiscountKindSelect
             value={discountKind}
@@ -751,7 +886,7 @@ function ProductRow({
             size="sm"
             disabled={!canSave || upsert.isPending}
             onClick={() => {
-              if (discount === "invalid") return;
+              if (discount === "invalid" || stockInput === "invalid") return;
               upsert.mutate({
                 barcode: product.barcode,
                 name: name.trim(),
@@ -760,6 +895,13 @@ function ProductRow({
                 discount,
                 globalDiscountApplies:
                   globalApplies === "no" ? false : undefined,
+                // Edited → correct to the counted total (empty stops
+                // tracking); untouched → leave the stock alone.
+                stockQuantity: !stockDirty
+                  ? undefined
+                  : typeof stockInput === "number"
+                    ? stockInput
+                    : null,
               });
             }}
           >
