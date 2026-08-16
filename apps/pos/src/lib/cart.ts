@@ -1,4 +1,4 @@
-import type { ProductDiscount } from "./discount.ts";
+import type { ProductDiscount } from "@arca-sdk/core/invoice";
 
 /**
  * What a scan needs to know about a product. Structurally satisfied by the

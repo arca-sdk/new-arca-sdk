@@ -14,9 +14,14 @@ export default defineConfig({
     sourcemap: true,
     copyPublicDir: false,
     lib: {
-      entry: "src/index.ts",
+      entry: {
+        index: "src/index.ts",
+        // Browser-safe subpath (@arca-sdk/core/invoice): pure invoice-class,
+        // discount and receptor logic with no Node-only imports.
+        invoice: "src/invoice.ts",
+      },
       formats: ["es"],
-      fileName: "index",
+      fileName: (_format, entryName) => `${entryName}.js`,
     },
     rollupOptions: {
       external,

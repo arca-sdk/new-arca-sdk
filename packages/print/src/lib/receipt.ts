@@ -1,5 +1,15 @@
 import { EscPosBuilder } from "./escpos";
-import { formatVoucher, formatYyyymmdd } from "./types";
+
+/** Formats a voucher as "0001-00000042". */
+export function formatVoucher(pointOfSale: number, voucherNumber: number) {
+  return `${String(pointOfSale).padStart(4, "0")}-${String(voucherNumber).padStart(8, "0")}`;
+}
+
+/** Formats a yyyymmdd string as dd/mm/yyyy. */
+export function formatYyyymmdd(value: string) {
+  if (!/^\d{8}$/.test(value)) return value;
+  return `${value.slice(6, 8)}/${value.slice(4, 6)}/${value.slice(0, 4)}`;
+}
 
 /** Everything the thermal ticket needs about one approved invoice. */
 export interface PrintableInvoice {
@@ -16,6 +26,12 @@ export interface PrintableInvoice {
   caeExpiration?: string;
   docTipo: number;
   docNro: number;
+  /** ImpNeto in pesos; printed (with ivaAmount) before the TOTAL on A/B. */
+  netAmount?: number;
+  /** ImpIVA in pesos; printed (with netAmount) before the TOTAL on A/B. */
+  ivaAmount?: number;
+  /** Ticket lines (amounts in pesos); when present they print above the totals. */
+  items?: Array<{ description: string; quantity: number; totalAmount: number }>;
 }
 
 /** Emitter data shown on the ticket header, all optional. */
@@ -189,6 +205,32 @@ export function buildFacturaTicket(
   p.line("Cliente: Consumidor Final");
   p.line("Cond. Ante IVA: Consumidor Final");
   p.line(separator);
+
+  if (invoice.items && invoice.items.length > 0) {
+    for (const item of invoice.items) {
+      for (const line of pair(
+        `${item.quantity} x ${item.description}`,
+        `$ ${item.totalAmount.toFixed(2)}`,
+        cols,
+      )) {
+        p.line(line);
+      }
+    }
+    p.line(separator);
+  }
+
+  if (invoice.netAmount !== undefined && invoice.ivaAmount !== undefined) {
+    for (const line of pair(
+      "Neto Gravado:",
+      `$ ${invoice.netAmount.toFixed(2)}`,
+      cols,
+    )) {
+      p.line(line);
+    }
+    for (const line of pair("IVA:", `$ ${invoice.ivaAmount.toFixed(2)}`, cols)) {
+      p.line(line);
+    }
+  }
 
   // Double-width halves the columns available for the total line.
   const totalSize = paperWidth === 80 ? 2 : 1;

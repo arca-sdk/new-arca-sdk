@@ -15,6 +15,8 @@ export interface ArcaConfigRow {
   cuit: number;
   environment: "production" | "homologacion";
   pointOfSale: number;
+  /** Absent on rows saved before invoice classes existed → monotributo. */
+  issuerIvaCondition?: "monotributo" | "responsable_inscripto";
   certificatePem: EncryptedValue;
   privateKeyPem: EncryptedValue;
   privateKeyPassphrase?: EncryptedValue;

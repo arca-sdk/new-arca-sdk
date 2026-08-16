@@ -19,6 +19,16 @@ export const recordInvoice = mutation({
     status: v.union(v.literal("approved"), v.literal("rejected")),
     cae: v.optional(v.string()),
     caeExpiration: v.optional(v.string()),
+    /** ImpNeto in pesos; only set for A/B (C has no IVA breakdown). */
+    netAmount: v.optional(v.number()),
+    /** ImpIVA in pesos; only set for A/B. */
+    ivaAmount: v.optional(v.number()),
+    /** DocTipo of the identified receptor; absent = 99 (sin identificar). */
+    receptorDocTipo: v.optional(v.number()),
+    /** DocNro of the identified receptor; absent = 0. */
+    receptorDocNro: v.optional(v.number()),
+    /** CondicionIVAReceptorId as sent to WSFE; absent = 5 (consumidor final). */
+    receptorCondicionIVAId: v.optional(v.number()),
     observations: v.optional(detailValidator),
     errors: v.optional(detailValidator),
   },

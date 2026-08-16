@@ -36,6 +36,14 @@ const environmentItems = [
   { label: "Producción", value: "production" },
 ];
 
+const issuerConditionItems = [
+  { label: "Monotributo", value: "monotributo" },
+  {
+    label: "Responsable Inscripto / Sociedad",
+    value: "responsable_inscripto",
+  },
+];
+
 function SettingsPage() {
   const { data: settings } = useQuery(settingsQueryOptions);
 
@@ -61,6 +69,7 @@ type SettingsData =
       cuit: number;
       environment: "production" | "homologacion";
       pointOfSale: number;
+      issuerIvaCondition: "monotributo" | "responsable_inscripto";
       hasCertificate: boolean;
       hasPrivateKey: boolean;
       businessName?: string;
@@ -82,6 +91,9 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
   const [pointOfSale, setPointOfSale] = useState(
     configured ? String(initial.pointOfSale) : "1",
   );
+  const [issuerIvaCondition, setIssuerIvaCondition] = useState<
+    "monotributo" | "responsable_inscripto"
+  >(configured ? initial.issuerIvaCondition : "monotributo");
   const [certificatePem, setCertificatePem] = useState("");
   const [privateKeyPem, setPrivateKeyPem] = useState("");
   const [privateKeyPassphrase, setPrivateKeyPassphrase] = useState("");
@@ -105,6 +117,7 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
           cuit: Number(cuit.replace(/\D/g, "")),
           environment,
           pointOfSale: Number(pointOfSale),
+          issuerIvaCondition,
           certificatePem: certificatePem.trim() || undefined,
           privateKeyPem: privateKeyPem.trim() || undefined,
           privateKeyPassphrase: privateKeyPassphrase || undefined,
@@ -189,6 +202,34 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
                 />
               </Field>
             </div>
+
+            <Field>
+              <FieldLabel>Condición frente al IVA</FieldLabel>
+              <Select
+                items={issuerConditionItems}
+                value={issuerIvaCondition}
+                onValueChange={(value) =>
+                  setIssuerIvaCondition(
+                    value as "monotributo" | "responsable_inscripto",
+                  )
+                }
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {issuerConditionItems.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <FieldDescription>
+                Monotributo emite Factura C; Responsable Inscripto / Sociedad
+                emite Factura B y, a pedido, Factura A.
+              </FieldDescription>
+            </Field>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field>

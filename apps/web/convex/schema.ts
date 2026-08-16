@@ -6,6 +6,12 @@ export const environmentValidator = v.union(
   v.literal("homologacion"),
 );
 
+/** The issuer's condition before IVA; decides which invoice classes it emits. */
+export const issuerIvaConditionValidator = v.union(
+  v.literal("monotributo"),
+  v.literal("responsable_inscripto"),
+);
+
 /**
  * Certificate / private key ciphertext. The plaintext PEM never reaches Convex:
  * the TanStack Start server encrypts with AES-256-GCM before writing and
@@ -31,6 +37,8 @@ export default defineSchema({
     cuit: v.number(),
     environment: environmentValidator,
     pointOfSale: v.number(),
+    /** Absent on rows saved before invoice classes existed → monotributo. */
+    issuerIvaCondition: v.optional(issuerIvaConditionValidator),
     certificatePem: encryptedValidator,
     privateKeyPem: encryptedValidator,
     privateKeyPassphrase: v.optional(encryptedValidator),
@@ -72,6 +80,16 @@ export default defineSchema({
     status: v.union(v.literal("approved"), v.literal("rejected")),
     cae: v.optional(v.string()),
     caeExpiration: v.optional(v.string()),
+    /** ImpNeto in pesos; only set for A/B (C has no IVA breakdown). */
+    netAmount: v.optional(v.number()),
+    /** ImpIVA in pesos; only set for A/B. */
+    ivaAmount: v.optional(v.number()),
+    /** DocTipo of the identified receptor; absent = 99 (sin identificar). */
+    receptorDocTipo: v.optional(v.number()),
+    /** DocNro of the identified receptor; absent = 0. */
+    receptorDocNro: v.optional(v.number()),
+    /** CondicionIVAReceptorId as sent to WSFE; absent = 5 (consumidor final). */
+    receptorCondicionIVAId: v.optional(v.number()),
     observations: v.optional(
       v.array(v.object({ code: v.number(), msg: v.string() })),
     ),

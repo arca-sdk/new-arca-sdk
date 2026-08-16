@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildArcaQrUrl,
+  buildFacturaTicket,
+  isoDateInBuenosAires,
+  type PrintableInvoice,
+} from "./receipt";
+
+describe("buildArcaQrUrl", () => {
+  it("reproduces the exact example from QRespecificaciones v1", () => {
+    // Input and expected Base64 taken verbatim from ARCA's spec PDF.
+    const url = buildArcaQrUrl({
+      fecha: "2020-10-13",
+      cuit: 30000000007,
+      ptoVta: 10,
+      tipoCmp: 1,
+      nroCmp: 94,
+      importe: 12100,
+      moneda: "DOL",
+      ctz: 65,
+      tipoDocRec: 80,
+      nroDocRec: 20000000001,
+      tipoCodAut: "E",
+      codAut: 70417054367476,
+    });
+    expect(url).toBe(
+      "https://www.arca.gob.ar/fe/qr/?p=eyJ2ZXIiOjEsImZlY2hhIjoiMjAyMC0xMC0xMyIsImN1aXQiOjMwMDAwMDAwMDA3LCJwdG9WdGEiOjEwLCJ0aXBvQ21wIjoxLCJucm9DbXAiOjk0LCJpbXBvcnRlIjoxMjEwMCwibW9uZWRhIjoiRE9MIiwiY3R6Ijo2NSwidGlwb0RvY1JlYyI6ODAsIm5yb0RvY1JlYyI6MjAwMDAwMDAwMDEsInRpcG9Db2RBdXQiOiJFIiwiY29kQXV0Ijo3MDQxNzA1NDM2NzQ3Nn0=",
+    );
+  });
+
+  it("decodes back to the spec's JSON", () => {
+    const url = buildArcaQrUrl({
+      fecha: "2020-10-13",
+      cuit: 30000000007,
+      ptoVta: 10,
+      tipoCmp: 1,
+      nroCmp: 94,
+      importe: 12100,
+      moneda: "DOL",
+      ctz: 65,
+      tipoDocRec: 80,
+      nroDocRec: 20000000001,
+      tipoCodAut: "E",
+      codAut: 70417054367476,
+    });
+    const encoded = new URL(url).searchParams.get("p");
+    expect(JSON.parse(atob(encoded ?? ""))).toEqual({
+      ver: 1,
+      fecha: "2020-10-13",
+      cuit: 30000000007,
+      ptoVta: 10,
+      tipoCmp: 1,
+      nroCmp: 94,
+      importe: 12100,
+      moneda: "DOL",
+      ctz: 65,
+      tipoDocRec: 80,
+      nroDocRec: 20000000001,
+      tipoCodAut: "E",
+      codAut: 70417054367476,
+    });
+  });
+});
+
+const baseInvoice: PrintableInvoice = {
+  createdAt: Date.UTC(2026, 7, 15, 13, 20, 0),
+  environment: "production",
+  cuit: 20123456789,
+  pointOfSale: 1,
+  voucherType: 11,
+  voucherNumber: 42,
+  amount: 1500.5,
+  currency: "PES",
+  cae: "70417054367476",
+  caeExpiration: "20260825",
+  docTipo: 99,
+  docNro: 0,
+};
+
+/** The printable text of the ticket (QR bytes included, control params too). */
+function ticketText(invoice: PrintableInvoice): string {
+  return new TextDecoder("latin1").decode(
+    buildFacturaTicket(invoice, { name: "Almacen" }, 80),
+  );
+}
+
+describe("buildFacturaTicket", () => {
+  it("stays byte-identical when the optional fields are absent", () => {
+    // A pre-existing caller (e.g. a Factura C without line detail) must keep
+    // producing the exact same ESC/POS stream after the API grew new fields.
+    const before = buildFacturaTicket(baseInvoice, { name: "Almacen" }, 80);
+    const after = buildFacturaTicket(
+      { ...baseInvoice, netAmount: undefined, ivaAmount: undefined, items: undefined },
+      { name: "Almacen" },
+      80,
+    );
+    expect(after).toEqual(before);
+
+    const text = ticketText(baseInvoice);
+    expect(text).not.toContain("Neto Gravado");
+    // "IVA:" alone would match "Cond. Ante IVA:", so anchor to a line start.
+    expect(text).not.toContain("\nIVA:");
+  });
+
+  it("treats an empty items array like no items", () => {
+    expect(buildFacturaTicket({ ...baseInvoice, items: [] }, {}, 58)).toEqual(
+      buildFacturaTicket(baseInvoice, {}, 58),
+    );
+  });
+
+  it("renders line items between the header and the totals", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      items: [
+        { description: "Cafe molido 500g", quantity: 2, totalAmount: 1000.5 },
+        { description: "Yerba", quantity: 1, totalAmount: 500.0 },
+      ],
+    });
+    expect(text).toContain("2 x Cafe molido 500g");
+    expect(text).toContain("$ 1000.50");
+    expect(text).toContain("1 x Yerba");
+    expect(text).toContain("$ 500.00");
+    // The item block sits after the client header and before the TOTAL.
+    expect(text.indexOf("2 x Cafe molido 500g")).toBeGreaterThan(
+      text.indexOf("Cliente: Consumidor Final"),
+    );
+    expect(text.indexOf("2 x Cafe molido 500g")).toBeLessThan(
+      text.indexOf("TOTAL:"),
+    );
+  });
+
+  it("prints Neto Gravado and IVA before the TOTAL when both are present", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      voucherType: 6,
+      netAmount: 1240.08,
+      ivaAmount: 260.42,
+    });
+    expect(text).toContain("Neto Gravado:");
+    expect(text).toContain("$ 1240.08");
+    expect(text).toContain("\nIVA:");
+    expect(text).toContain("$ 260.42");
+    expect(text.indexOf("Neto Gravado:")).toBeLessThan(text.indexOf("\nIVA:"));
+    expect(text.indexOf("\nIVA:")).toBeLessThan(text.indexOf("TOTAL:"));
+  });
+});
+
+describe("isoDateInBuenosAires", () => {
+  it("uses the UTC-3 calendar date, not the local one", () => {
+    // 2020-10-14 01:00 UTC is still 2020-10-13 22:00 in Buenos Aires.
+    expect(isoDateInBuenosAires(Date.UTC(2020, 9, 14, 1, 0, 0))).toBe(
+      "2020-10-13",
+    );
+  });
+});

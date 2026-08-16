@@ -42,16 +42,14 @@ export const Route = createFileRoute("/_authed/catalog")({
 });
 
 import {
+  DEFAULT_IVA_RATE_ID,
   discountLabel,
   isValidDiscountPercent,
   isValidNForM,
-  type ProductDiscount,
-} from "#/lib/discount.ts";
-import {
-  DEFAULT_IVA_RATE_ID,
   IVA_RATES,
   ivaRateLabel,
-} from "#/lib/invoice.ts";
+  type ProductDiscount,
+} from "@arca-sdk/core/invoice";
 
 const currency = new Intl.NumberFormat("es-AR", {
   style: "currency",

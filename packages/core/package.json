@@ -24,6 +24,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./invoice": {
+      "types": "./dist/invoice.d.ts",
+      "import": "./dist/invoice.js"
+    },
     "./package.json": "./package.json"
   },
   "main": "./dist/index.js",

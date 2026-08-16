@@ -1,21 +1,19 @@
-import { describeErrorChain, normalizeCuit } from "@arca-sdk/core";
+import { describeErrorChain } from "@arca-sdk/core";
+import {
+  availableInvoiceClasses,
+  computeInvoiceAmounts,
+  DOC_TIPO_OTRO,
+  finalLineTotalCents,
+  listLineTotalCents,
+  resolveReceptor,
+  VOUCHER_TYPE_BY_CLASS,
+  type InvoiceClass,
+  type ProductDiscount,
+} from "@arca-sdk/core/invoice";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
-import {
-  finalLineTotalCents,
-  listLineTotalCents,
-  type ProductDiscount,
-} from "#/lib/discount.ts";
-import {
-  availableInvoiceClasses,
-  computeInvoiceAmounts,
-  CONSUMIDOR_FINAL,
-  RECEPTOR_CONDITIONS_A,
-  VOUCHER_TYPE_BY_CLASS,
-  type InvoiceClass,
-} from "#/lib/invoice.ts";
 import { getArcaClient, loadArcaConfig } from "./arca";
 import { requireSession } from "./auth";
 import { callConvex } from "./convex";
@@ -33,12 +31,6 @@ function withErrorDetail<T>(stage: string, run: () => Promise<T>): Promise<T> {
   });
 }
 
-/** DocTipo 99 = "Sin identificar" (consumidor final without a document). */
-const DOC_TIPO_OTRO = 99;
-/** DocTipo 80 = CUIT, 96 = DNI (docs §3.3). */
-const DOC_TIPO_CUIT = 80;
-const DOC_TIPO_DNI = 96;
-
 export interface InvoiceDetailMessage {
   code: number;
   msg: string;
@@ -49,6 +41,13 @@ export interface CreateInvoiceResult {
   invoiceClass: InvoiceClass;
   voucherNumber: number;
   pointOfSale: number;
+  /** Emission timestamp (ms), the same one recorded in Convex. */
+  createdAt: number;
+  /** Receiver as sent to WSFE (99/0 for consumidor final sin identificar). */
+  receptorDocTipo: number;
+  receptorDocNro: number;
+  /** The ticket lines with their final charged totals, for the printed ticket. */
+  items: { name: string; quantity: number; totalCents: number }[];
   totalCents: number;
   netCents: number;
   ivaCents: number;
@@ -104,6 +103,10 @@ export type SettingsView =
       issuerIvaCondition: "monotributo" | "responsable_inscripto";
       hasCertificate: boolean;
       hasPrivateKey: boolean;
+      businessName?: string;
+      businessAddress?: string;
+      grossIncome?: string;
+      activityStart?: string;
     };
 
 /**
@@ -128,6 +131,11 @@ const saveSettingsSchema = z.object({
   environment: z.enum(["production", "homologacion"]),
   pointOfSale: z.number().int().positive().max(99_999),
   issuerIvaCondition: z.enum(["monotributo", "responsable_inscripto"]),
+  /** Emitter data for the printed ticket header, all optional. */
+  businessName: z.string().trim().min(1).max(80).optional(),
+  businessAddress: z.string().trim().min(1).max(160).optional(),
+  grossIncome: z.string().trim().min(1).max(40).optional(),
+  activityStart: z.string().trim().min(1).max(20).optional(),
   /** Optional on update: omit to keep the stored certificate. */
   certificatePem: z.string().trim().min(1).optional(),
   /** Optional on update: omit to keep the stored private key. */
@@ -146,6 +154,10 @@ export const saveSettings = createServerFn({ method: "POST" })
           environment: data.environment,
           pointOfSale: data.pointOfSale,
           issuerIvaCondition: data.issuerIvaCondition,
+          businessName: data.businessName,
+          businessAddress: data.businessAddress,
+          grossIncome: data.grossIncome,
+          activityStart: data.activityStart,
           // Key material is encrypted here, so Convex only ever sees ciphertext.
           certificatePem: data.certificatePem
             ? encrypt(data.certificatePem)
@@ -208,70 +220,6 @@ const createInvoiceSchema = z.object({
   /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
   receptorDoc: z.string().trim().optional(),
 });
-
-interface Receptor {
-  docTipo: number;
-  docNro: number;
-  condicionIVAId: number;
-}
-
-/**
- * Resolves the receiver per class (docs §4.3): A requires an identified CUIT
- * (DocTipo 80, valid range, not the issuer) with an A-compatible IVA
- * condition; B defaults to consumidor final but accepts a DNI/CUIT; C stays
- * consumidor final sin identificar.
- */
-function resolveReceptor(
-  data: z.infer<typeof createInvoiceSchema>,
-  issuerCuit: number,
-): Receptor {
-  if (data.invoiceClass === "A") {
-    if (!data.receptorCuit) {
-      throw new Error("La Factura A requiere el CUIT del receptor.");
-    }
-    const docNro = normalizeCuit(data.receptorCuit);
-    if (docNro < 20_000_000_000 || docNro > 60_000_000_000) {
-      throw new Error("El CUIT del receptor está fuera del rango válido.");
-    }
-    if (docNro === issuerCuit) {
-      throw new Error("El receptor no puede ser el mismo emisor.");
-    }
-    const condicionIVAId = data.receptorCondicionIVAId ?? 1;
-    if (!RECEPTOR_CONDITIONS_A.some((c) => c.id === condicionIVAId)) {
-      throw new Error(
-        "Condición de IVA del receptor inválida para Factura A.",
-      );
-    }
-    return { docTipo: DOC_TIPO_CUIT, docNro, condicionIVAId };
-  }
-
-  if (data.invoiceClass === "B" && data.receptorDoc) {
-    const digits = data.receptorDoc.replaceAll(/\D/g, "");
-    if (digits.length === 11) {
-      return {
-        docTipo: DOC_TIPO_CUIT,
-        docNro: normalizeCuit(digits),
-        condicionIVAId: CONSUMIDOR_FINAL,
-      };
-    }
-    if (digits.length >= 6 && digits.length <= 9) {
-      return {
-        docTipo: DOC_TIPO_DNI,
-        docNro: Number(digits),
-        condicionIVAId: CONSUMIDOR_FINAL,
-      };
-    }
-    throw new Error(
-      "Documento del receptor inválido: se espera un DNI (6 a 9 dígitos) o un CUIT (11 dígitos).",
-    );
-  }
-
-  return {
-    docTipo: DOC_TIPO_OTRO,
-    docNro: 0,
-    condicionIVAId: CONSUMIDOR_FINAL,
-  };
-}
 
 /**
  * Issues a Factura C (voucher type 11) to an unidentified final consumer for
@@ -403,10 +351,15 @@ export const createInvoice = createServerFn({ method: "POST" })
         detail?.Resultado === "A" ? "approved" : "rejected";
       const cae = detail?.CAE ? detail.CAE : undefined;
       const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
+      const createdAt = Date.now();
+      const recordedItems = lines.map((line) => ({
+        ...line,
+        totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
+      }));
 
       await callConvex(session.convex, (convex) =>
         convex.mutation(api.invoices.recordInvoice, {
-          createdAt: Date.now(),
+          createdAt,
           environment: config.environment,
           cuit: config.cuit,
           pointOfSale: config.pointOfSale,
@@ -427,10 +380,7 @@ export const createInvoice = createServerFn({ method: "POST" })
             receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
           receptorCondicionIVAId: receptor.condicionIVAId,
           globalDiscountPercent: data.globalDiscountPercent,
-          items: lines.map((line) => ({
-            ...line,
-            totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
-          })),
+          items: recordedItems,
           observations: observations.length > 0 ? observations : undefined,
           errors: errors.length > 0 ? errors : undefined,
         }),
@@ -441,6 +391,14 @@ export const createInvoice = createServerFn({ method: "POST" })
         invoiceClass: data.invoiceClass,
         voucherNumber,
         pointOfSale: config.pointOfSale,
+        createdAt,
+        receptorDocTipo: receptor.docTipo,
+        receptorDocNro: receptor.docNro,
+        items: recordedItems.map((item) => ({
+          name: item.name,
+          quantity: item.quantity,
+          totalCents: item.totalCents,
+        })),
         totalCents: amounts.totalCents,
         netCents: amounts.netCents,
         ivaCents: amounts.ivaCents,

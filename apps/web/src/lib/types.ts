@@ -13,6 +13,16 @@ export interface InvoiceRow {
   status: "approved" | "rejected";
   cae?: string;
   caeExpiration?: string;
+  /** ImpNeto in pesos; only set for A/B (C has no IVA breakdown). */
+  netAmount?: number;
+  /** ImpIVA in pesos; only set for A/B. */
+  ivaAmount?: number;
+  /** DocTipo of the identified receptor; absent = 99 (sin identificar). */
+  receptorDocTipo?: number;
+  /** DocNro of the identified receptor; absent = 0. */
+  receptorDocNro?: number;
+  /** CondicionIVAReceptorId as sent to WSFE; absent = 5 (consumidor final). */
+  receptorCondicionIVAId?: number;
   observations?: { code: number; msg: string }[];
   errors?: { code: number; msg: string }[];
 }

@@ -41,7 +41,7 @@ import {
   DEFAULT_IVA_RATE_ID,
   IVA_RATES,
   ivaRateLabel,
-} from "#/lib/invoice.ts";
+} from "@arca-sdk/core/invoice";
 
 /**
  * The carta is business configuration (prices, IVA, what's on offer), so the

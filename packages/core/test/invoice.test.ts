@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   availableInvoiceClasses,
   computeInvoiceAmounts,
+  CONSUMIDOR_FINAL,
+  DOC_TIPO_CUIT,
+  DOC_TIPO_DNI,
+  DOC_TIPO_OTRO,
+  resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
-} from "./invoice.ts";
+} from "../src/invoice";
 
 describe("availableInvoiceClasses", () => {
   it("Monotributo only issues C", () => {
@@ -206,5 +211,105 @@ describe("computeInvoiceAmounts", () => {
     );
     expect(amounts.buckets.map((b) => b.id)).toEqual([4]);
     expect(amounts.netCents + amounts.ivaCents).toBe(amounts.totalCents);
+  });
+});
+
+describe("resolveReceptor", () => {
+  const issuerCuit = 30_500_000_003;
+
+  it("A: resolves a valid CUIT with the default condition (Responsable Inscripto)", () => {
+    expect(
+      resolveReceptor(
+        { invoiceClass: "A", receptorCuit: "30-71234567-1" },
+        issuerCuit,
+      ),
+    ).toEqual({ docTipo: DOC_TIPO_CUIT, docNro: 30_712_345_671, condicionIVAId: 1 });
+  });
+
+  it("A: requires the receptor CUIT", () => {
+    expect(() => resolveReceptor({ invoiceClass: "A" }, issuerCuit)).toThrow(
+      "La Factura A requiere el CUIT del receptor.",
+    );
+  });
+
+  it("A: rejects a CUIT outside the 20e9–60e9 range", () => {
+    // Valid check digit, but the number sits below the 20e9 floor.
+    expect(() =>
+      resolveReceptor(
+        { invoiceClass: "A", receptorCuit: "10123456780" },
+        issuerCuit,
+      ),
+    ).toThrow("El CUIT del receptor está fuera del rango válido.");
+  });
+
+  it("A: rejects the issuer as its own receptor", () => {
+    expect(() =>
+      resolveReceptor(
+        { invoiceClass: "A", receptorCuit: "30500000003" },
+        issuerCuit,
+      ),
+    ).toThrow("El receptor no puede ser el mismo emisor.");
+  });
+
+  it("A: rejects conditions that are not valid for Factura A", () => {
+    expect(() =>
+      resolveReceptor(
+        {
+          invoiceClass: "A",
+          receptorCuit: "30712345671",
+          receptorCondicionIVAId: 5,
+        },
+        issuerCuit,
+      ),
+    ).toThrow("Condición de IVA del receptor inválida para Factura A.");
+  });
+
+  it("B: an 11-digit document travels as a CUIT", () => {
+    expect(
+      resolveReceptor(
+        { invoiceClass: "B", receptorDoc: "20-12345678-6" },
+        issuerCuit,
+      ),
+    ).toEqual({
+      docTipo: DOC_TIPO_CUIT,
+      docNro: 20_123_456_786,
+      condicionIVAId: CONSUMIDOR_FINAL,
+    });
+  });
+
+  it("B: a 6–9 digit document travels as a DNI", () => {
+    expect(
+      resolveReceptor(
+        { invoiceClass: "B", receptorDoc: "12.345.678" },
+        issuerCuit,
+      ),
+    ).toEqual({
+      docTipo: DOC_TIPO_DNI,
+      docNro: 12_345_678,
+      condicionIVAId: CONSUMIDOR_FINAL,
+    });
+  });
+
+  it("B: rejects a document that is neither a DNI nor a CUIT", () => {
+    expect(() =>
+      resolveReceptor({ invoiceClass: "B", receptorDoc: "12345" }, issuerCuit),
+    ).toThrow(
+      "Documento del receptor inválido: se espera un DNI (6 a 9 dígitos) o un CUIT (11 dígitos).",
+    );
+  });
+
+  it("B without a document and C always resolve to consumidor final sin identificar", () => {
+    const expected = {
+      docTipo: DOC_TIPO_OTRO,
+      docNro: 0,
+      condicionIVAId: CONSUMIDOR_FINAL,
+    };
+    expect(resolveReceptor({ invoiceClass: "B" }, issuerCuit)).toEqual(expected);
+    expect(
+      resolveReceptor(
+        { invoiceClass: "C", receptorCuit: "30712345671", receptorDoc: "123456" },
+        issuerCuit,
+      ),
+    ).toEqual(expected);
   });
 });

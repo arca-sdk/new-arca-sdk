@@ -85,6 +85,11 @@ export default defineSchema({
     pointOfSale: v.number(),
     /** Absent on rows saved before invoice classes existed → monotributo. */
     issuerIvaCondition: v.optional(issuerIvaConditionValidator),
+    /** Emitter data printed on the thermal ticket header, all optional. */
+    businessName: v.optional(v.string()),
+    businessAddress: v.optional(v.string()),
+    grossIncome: v.optional(v.string()),
+    activityStart: v.optional(v.string()),
     certificatePem: encryptedValidator,
     privateKeyPem: encryptedValidator,
     privateKeyPassphrase: v.optional(encryptedValidator),

@@ -34,6 +34,10 @@ export const getSettings = query({
       issuerIvaCondition: config.issuerIvaCondition ?? ("monotributo" as const),
       hasCertificate: config.certificatePem.ciphertext.length > 0,
       hasPrivateKey: config.privateKeyPem.ciphertext.length > 0,
+      businessName: config.businessName,
+      businessAddress: config.businessAddress,
+      grossIncome: config.grossIncome,
+      activityStart: config.activityStart,
     };
   },
 });
@@ -62,6 +66,10 @@ export const saveConfig = mutation({
     environment: environmentValidator,
     pointOfSale: v.number(),
     issuerIvaCondition: issuerIvaConditionValidator,
+    businessName: v.optional(v.string()),
+    businessAddress: v.optional(v.string()),
+    grossIncome: v.optional(v.string()),
+    activityStart: v.optional(v.string()),
     certificatePem: v.optional(encryptedValidator),
     privateKeyPem: v.optional(encryptedValidator),
     privateKeyPassphrase: v.optional(encryptedValidator),
@@ -76,6 +84,11 @@ export const saveConfig = mutation({
         environment: args.environment,
         pointOfSale: args.pointOfSale,
         issuerIvaCondition: args.issuerIvaCondition,
+        // Header fields are set as sent: omitting one clears it (same as web).
+        businessName: args.businessName,
+        businessAddress: args.businessAddress,
+        grossIncome: args.grossIncome,
+        activityStart: args.activityStart,
         ...(args.certificatePem !== undefined
           ? { certificatePem: args.certificatePem }
           : {}),
@@ -101,6 +114,10 @@ export const saveConfig = mutation({
       environment: args.environment,
       pointOfSale: args.pointOfSale,
       issuerIvaCondition: args.issuerIvaCondition,
+      businessName: args.businessName,
+      businessAddress: args.businessAddress,
+      grossIncome: args.grossIncome,
+      activityStart: args.activityStart,
       certificatePem: args.certificatePem,
       privateKeyPem: args.privateKeyPem,
       privateKeyPassphrase: args.privateKeyPassphrase,

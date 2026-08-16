@@ -1,4 +1,13 @@
 import { describeErrorChain } from "@arca-sdk/core";
+import {
+  availableInvoiceClasses,
+  computeInvoiceAmounts,
+  DEFAULT_IVA_RATE_ID,
+  DOC_TIPO_OTRO,
+  resolveReceptor,
+  VOUCHER_TYPE_BY_CLASS,
+  type InvoiceClass,
+} from "@arca-sdk/core/invoice";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -20,13 +29,6 @@ function withErrorDetail<T>(stage: string, run: () => Promise<T>): Promise<T> {
   });
 }
 
-/** Factura C. */
-const VOUCHER_TYPE = 11;
-/** DocTipo 99 = "Sin identificar" (consumidor final without a document). */
-const DOC_TIPO_OTRO = 99;
-/** CondicionIVAReceptorId 5 = Consumidor Final. */
-const IVA_RECEPTOR_CONSUMIDOR_FINAL = 5;
-
 export interface InvoiceDetailMessage {
   code: number;
   msg: string;
@@ -34,7 +36,17 @@ export interface InvoiceDetailMessage {
 
 export interface CreateInvoiceResult {
   status: "approved" | "rejected";
+  invoiceClass: InvoiceClass;
+  /** CbteTipo as sent to WSFE (1 = A, 6 = B, 11 = C). */
+  voucherType: number;
   voucherNumber: number;
+  /** Receiver identification as sent to WSFE (99 / 0 when unidentified). */
+  docTipo: number;
+  docNro: number;
+  /** ImpNeto in pesos; only set for A/B (C has no IVA breakdown). */
+  netAmount?: number;
+  /** ImpIVA in pesos; only set for A/B. */
+  ivaAmount?: number;
   cae?: string;
   /** yyyymmdd */
   caeExpiration?: string;
@@ -81,6 +93,7 @@ export type SettingsView =
       cuit: number;
       environment: "production" | "homologacion";
       pointOfSale: number;
+      issuerIvaCondition: "monotributo" | "responsable_inscripto";
       hasCertificate: boolean;
       hasPrivateKey: boolean;
       businessName?: string;
@@ -110,6 +123,7 @@ const saveSettingsSchema = z.object({
     .lte(99_999_999_999, "El CUIT debe tener 11 dígitos"),
   environment: z.enum(["production", "homologacion"]),
   pointOfSale: z.number().int().positive().max(99_999),
+  issuerIvaCondition: z.enum(["monotributo", "responsable_inscripto"]),
   /** Optional on update: omit to keep the stored certificate. */
   certificatePem: z.string().trim().min(1).optional(),
   /** Optional on update: omit to keep the stored private key. */
@@ -132,6 +146,7 @@ export const saveSettings = createServerFn({ method: "POST" })
           cuit: data.cuit,
           environment: data.environment,
           pointOfSale: data.pointOfSale,
+          issuerIvaCondition: data.issuerIvaCondition,
           businessName: data.businessName,
           businessAddress: data.businessAddress,
           grossIncome: data.grossIncome,
@@ -169,6 +184,7 @@ export const checkService = createServerFn({ method: "POST" }).handler(() =>
 );
 
 const createInvoiceSchema = z.object({
+  /** Final amount in pesos, IVA included (for A/B the 21% net is derived). */
   amount: z
     .number()
     .positive("El importe debe ser mayor a cero")
@@ -177,12 +193,24 @@ const createInvoiceSchema = z.object({
       (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
       "El importe admite hasta 2 decimales",
     ),
+  invoiceClass: z.enum(["A", "B", "C"]),
+  /** Factura A: receiver CUIT (required for class A). */
+  receptorCuit: z.string().trim().optional(),
+  /** Factura A: receiver's IVA condition (defaults to Responsable Inscripto). */
+  receptorCondicionIVAId: z.number().int().optional(),
+  /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
+  receptorDoc: z.string().trim().optional(),
 });
 
 /**
- * Creates a Factura C (voucher type 11) to an unidentified final consumer:
- * asks WSFE for the last authorized voucher number, requests a CAE for the
- * next one, records the outcome in Convex and returns a typed summary.
+ * Creates a Factura A, B or C for the typed amount: asks WSFE for the last
+ * authorized voucher number, requests a CAE for the next one, records the
+ * outcome in Convex and returns a typed summary.
+ *
+ * The amount is gross (IVA included). For A/B the whole amount is treated as
+ * carrying the standard 21% rate and the net/IVA split is derived with the
+ * shared half-even arithmetic; for C there is no IVA breakdown and the Iva
+ * array must not be sent (ARCA errors 1438/1443).
  */
 export const createInvoice = createServerFn({ method: "POST" })
   .validator(createInvoiceSchema)
@@ -191,11 +219,30 @@ export const createInvoice = createServerFn({ method: "POST" })
       const session = await requireSession();
       const config = await loadArcaConfig(session);
       const client = getArcaClient(session, config);
-      const amount = Math.round(data.amount * 100) / 100;
+
+      const allowedClasses = availableInvoiceClasses(config.issuerIvaCondition);
+      if (!allowedClasses.includes(data.invoiceClass)) {
+        throw new Error(
+          config.issuerIvaCondition === "monotributo"
+            ? "Un Monotributista solo puede emitir Factura C."
+            : "Un Responsable Inscripto emite Factura A o B, no C.",
+        );
+      }
+      const voucherType = VOUCHER_TYPE_BY_CLASS[data.invoiceClass];
+      const receptor = resolveReceptor(data, config.cuit);
+
+      const amountCents = Math.round(data.amount * 100);
+      const amount = amountCents / 100;
+      // A single gross line at the standard rate; for C the helper returns the
+      // whole amount as net with no buckets, matching the class's rules.
+      const amounts = computeInvoiceAmounts(
+        [{ unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID }],
+        data.invoiceClass,
+      );
 
       const last = await client.wsfe.FECompUltimoAutorizado({
         PtoVta: config.pointOfSale,
-        CbteTipo: VOUCHER_TYPE,
+        CbteTipo: voucherType,
       });
       const lastErrors = toMessages(last.Errors?.Err);
       if (lastErrors.length > 0) {
@@ -212,26 +259,39 @@ export const createInvoice = createServerFn({ method: "POST" })
           FeCabReq: {
             CantReg: 1,
             PtoVta: config.pointOfSale,
-            CbteTipo: VOUCHER_TYPE,
+            CbteTipo: voucherType,
           },
           FeDetReq: {
             FECAEDetRequest: [
               {
                 Concepto: 1, // Productos
-                DocTipo: DOC_TIPO_OTRO,
-                DocNro: 0,
+                DocTipo: receptor.docTipo,
+                DocNro: receptor.docNro,
                 CbteDesde: voucherNumber,
                 CbteHasta: voucherNumber,
                 CbteFch: todayInBuenosAires(),
                 ImpTotal: amount,
                 ImpTotConc: 0,
-                ImpNeto: amount,
+                ImpNeto: amounts.netCents / 100,
                 ImpOpEx: 0,
                 ImpTrib: 0,
-                ImpIVA: 0, // Factura C: no VAT breakdown
+                // C: must be 0 and the Iva array must not be sent (1438/1443).
+                // A/B: one AlicIva per rate, Importe = gross − net per bucket.
+                ImpIVA: amounts.ivaCents / 100,
+                ...(amounts.buckets.length > 0
+                  ? {
+                      Iva: {
+                        AlicIva: amounts.buckets.map((bucket) => ({
+                          Id: bucket.id,
+                          BaseImp: bucket.baseCents / 100,
+                          Importe: bucket.importeCents / 100,
+                        })),
+                      },
+                    }
+                  : {}),
                 MonId: "PES",
                 MonCotiz: 1,
-                CondicionIVAReceptorId: IVA_RECEPTOR_CONSUMIDOR_FINAL,
+                CondicionIVAReceptorId: receptor.condicionIVAId,
               },
             ],
           },
@@ -247,24 +307,49 @@ export const createInvoice = createServerFn({ method: "POST" })
       const cae = detail?.CAE ? detail.CAE : undefined;
       const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
 
+      const netAmount =
+        data.invoiceClass === "C" ? undefined : amounts.netCents / 100;
+      const ivaAmount =
+        data.invoiceClass === "C" ? undefined : amounts.ivaCents / 100;
+
       await callConvex(session.convex, (convex) =>
         convex.mutation(api.invoices.recordInvoice, {
           createdAt: Date.now(),
           environment: config.environment,
           cuit: config.cuit,
           pointOfSale: config.pointOfSale,
-          voucherType: VOUCHER_TYPE,
+          voucherType,
           voucherNumber,
           amount,
           currency: "PES",
           status,
           cae,
           caeExpiration,
+          netAmount,
+          ivaAmount,
+          receptorDocTipo:
+            receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
+          receptorDocNro:
+            receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
+          receptorCondicionIVAId: receptor.condicionIVAId,
           observations: observations.length > 0 ? observations : undefined,
           errors: errors.length > 0 ? errors : undefined,
         }),
       );
 
-      return { status, voucherNumber, cae, caeExpiration, errors, observations };
+      return {
+        status,
+        invoiceClass: data.invoiceClass,
+        voucherType,
+        voucherNumber,
+        docTipo: receptor.docTipo,
+        docNro: receptor.docNro,
+        netAmount,
+        ivaAmount,
+        cae,
+        caeExpiration,
+        errors,
+        observations,
+      };
     }),
   );

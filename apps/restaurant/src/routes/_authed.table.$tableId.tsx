@@ -39,7 +39,7 @@ import {
   RECEPTOR_CONDITIONS_A,
   availableInvoiceClasses,
   type InvoiceClass,
-} from "#/lib/invoice.ts";
+} from "@arca-sdk/core/invoice";
 import {
   formatCents,
   formatTime,

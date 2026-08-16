@@ -14,7 +14,9 @@ import {
   CardTitle,
 } from "@arca-sdk/ui/components/card";
 import { Input } from "@arca-sdk/ui/components/input";
+import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-selector";
 import { Label } from "@arca-sdk/ui/components/label";
+import { ReceptorFields } from "@arca-sdk/ui/components/receptor-fields";
 import {
   Table,
   TableBody,
@@ -23,9 +25,14 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
-import { PrintTicketButton } from "#/components/print-ticket-button";
+import {
+  availableInvoiceClasses,
+  RECEPTOR_CONDITIONS_A,
+  type InvoiceClass,
+} from "@arca-sdk/core/invoice";
+import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
+import type { BusinessInfo, PrintableInvoice } from "@arca-sdk/print/lib/receipt";
 import { settingsQueryOptions } from "#/lib/queries";
-import type { BusinessInfo, PrintableInvoice } from "#/lib/receipt";
 import {
   formatAmount,
   formatVoucher,
@@ -86,7 +93,9 @@ function Home() {
 
   return (
     <div className="flex flex-col gap-8">
-      <InvoiceForm settings={settings} />
+      {/* Keyed by issuer condition so the class state resets to the new
+          default when the settings change (e.g. monotributo → RI). */}
+      <InvoiceForm key={settings.issuerIvaCondition} settings={settings} />
       {/* `listInvoices` requires an identity, so wait until the Convex client
           has the Clerk token rather than firing an unauthenticated query. */}
       <Authenticated>
@@ -98,12 +107,35 @@ function Home() {
 
 function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   const pointOfSale = settings.pointOfSale;
+  const classes = availableInvoiceClasses(settings.issuerIvaCondition);
+  const [invoiceClass, setInvoiceClass] = useState<InvoiceClass>(classes[0]!);
+  const [receptorCuit, setReceptorCuit] = useState("");
+  const [receptorCondicionIVAId, setReceptorCondicionIVAId] = useState(
+    String(RECEPTOR_CONDITIONS_A[0].id),
+  );
+  const [receptorDoc, setReceptorDoc] = useState("");
   const [rawAmount, setRawAmount] = useState("");
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [printable, setPrintable] = useState<PrintableInvoice | undefined>();
 
   const mutation = useMutation({
-    mutationFn: (amount: number) => createInvoice({ data: { amount } }),
+    mutationFn: (amount: number) =>
+      createInvoice({
+        data: {
+          amount,
+          invoiceClass,
+          receptorCuit:
+            invoiceClass === "A" ? receptorCuit.trim() : undefined,
+          receptorCondicionIVAId:
+            invoiceClass === "A"
+              ? Number(receptorCondicionIVAId)
+              : undefined,
+          receptorDoc:
+            invoiceClass === "B" && receptorDoc.trim() !== ""
+              ? receptorDoc.trim()
+              : undefined,
+        },
+      }),
     onSuccess: (data, amount) => {
       setResult(data);
       if (data.status === "approved") setRawAmount("");
@@ -113,24 +145,30 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
           environment: settings.environment,
           cuit: settings.cuit,
           pointOfSale: settings.pointOfSale,
-          voucherType: 11, // Factura C, mirrors the server's VOUCHER_TYPE
+          voucherType: data.voucherType,
           voucherNumber: data.voucherNumber,
           amount,
           currency: "PES",
           cae: data.cae,
           caeExpiration: data.caeExpiration,
-          docTipo: 99, // consumidor final sin identificar, as sent to WSFE
-          docNro: 0,
+          // Receiver identification exactly as it was sent to WSFE.
+          docTipo: data.docTipo,
+          docNro: data.docNro,
+          netAmount: data.netAmount,
+          ivaAmount: data.ivaAmount,
         });
       }
     },
   });
 
   const amount = parseAmount(rawAmount);
+  // Factura A cannot be issued without an 11-digit receiver CUIT.
+  const receptorReady =
+    invoiceClass !== "A" || receptorCuit.replaceAll(/\D/g, "").length === 11;
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (amount === undefined || mutation.isPending) return;
+    if (amount === undefined || !receptorReady || mutation.isPending) return;
     setResult(undefined);
     setPrintable(undefined);
     mutation.mutate(amount);
@@ -139,37 +177,59 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Nueva Factura C</CardTitle>
+        <CardTitle>
+          {invoiceClass ? `Nueva Factura ${invoiceClass}` : "Nueva Factura"}
+        </CardTitle>
         <CardDescription>
-          Consumidor final, punto de venta{" "}
-          {String(pointOfSale).padStart(4, "0")}. Ingresá el importe y presioná
-          Enter.
+          {invoiceClass === "A" ? "Cliente identificado" : "Consumidor final"},
+          punto de venta {String(pointOfSale).padStart(4, "0")}. Ingresá el
+          importe y presioná Enter.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <form onSubmit={onSubmit} className="flex items-end gap-3">
-          <div className="flex flex-1 flex-col gap-2">
-            <Label htmlFor="amount">Importe (ARS)</Label>
-            <Input
-              id="amount"
-              inputMode="decimal"
-              placeholder="0,00"
-              autoComplete="off"
-              autoFocus
-              value={rawAmount}
-              onChange={(event) => setRawAmount(event.target.value)}
-              aria-invalid={rawAmount !== "" && amount === undefined}
-              className="h-12 text-2xl font-semibold md:text-2xl"
-            />
+        <form onSubmit={onSubmit} className="flex flex-col gap-3">
+          <InvoiceClassSelector
+            classes={classes}
+            value={invoiceClass}
+            onChange={setInvoiceClass}
+          />
+          <ReceptorFields
+            invoiceClass={invoiceClass}
+            receptorCuit={receptorCuit}
+            onReceptorCuitChange={setReceptorCuit}
+            receptorCuitInvalid={receptorCuit !== "" && !receptorReady}
+            receptorConditions={RECEPTOR_CONDITIONS_A}
+            receptorCondicionIVAId={receptorCondicionIVAId}
+            onReceptorCondicionIVAIdChange={setReceptorCondicionIVAId}
+            receptorDoc={receptorDoc}
+            onReceptorDocChange={setReceptorDoc}
+          />
+          <div className="flex items-end gap-3">
+            <div className="flex flex-1 flex-col gap-2">
+              <Label htmlFor="amount">Importe (ARS)</Label>
+              <Input
+                id="amount"
+                inputMode="decimal"
+                placeholder="0,00"
+                autoComplete="off"
+                autoFocus
+                value={rawAmount}
+                onChange={(event) => setRawAmount(event.target.value)}
+                aria-invalid={rawAmount !== "" && amount === undefined}
+                className="h-12 text-2xl font-semibold md:text-2xl"
+              />
+            </div>
+            <Button
+              type="submit"
+              size="lg"
+              className="h-12 px-6"
+              disabled={
+                amount === undefined || !receptorReady || mutation.isPending
+              }
+            >
+              {mutation.isPending ? "Solicitando CAE…" : "Crear factura"}
+            </Button>
           </div>
-          <Button
-            type="submit"
-            size="lg"
-            className="h-12 px-6"
-            disabled={amount === undefined || mutation.isPending}
-          >
-            {mutation.isPending ? "Solicitando CAE…" : "Crear factura"}
-          </Button>
         </form>
 
         {mutation.isError ? (
@@ -285,9 +345,11 @@ function rowToPrintable(row: InvoiceRow): PrintableInvoice | undefined {
     currency: row.currency,
     cae: row.cae,
     caeExpiration: row.caeExpiration,
-    // The app only emits to consumidor final sin identificar (99 / 0).
-    docTipo: 99,
-    docNro: 0,
+    // Rows recorded before receptor support default to sin identificar (99/0).
+    docTipo: row.receptorDocTipo ?? 99,
+    docNro: row.receptorDocNro ?? 0,
+    netAmount: row.netAmount,
+    ivaAmount: row.ivaAmount,
   };
 }
 

@@ -18,9 +18,9 @@ export function activeItems(items: OrderItem[]): OrderItem[] {
 }
 
 /**
- * Rounds n/d to the nearest integer, ties to even. Mirror of
- * src/lib/discount.ts (Convex functions can't import from src/), kept
- * identical so the charged total always matches the invoiced total.
+ * Rounds n/d to the nearest integer, ties to even. Local mirror of
+ * divideHalfEven in @arca-sdk/core/invoice, kept identical so the charged
+ * total always matches the invoiced total.
  */
 function divideHalfEven(n: number, d: number): number {
   const q = Math.floor(n / d);
@@ -32,7 +32,7 @@ function divideHalfEven(n: number, d: number): number {
 
 /**
  * Bill math in integer cents. The whole-bill discount is taken per line with
- * half-even rounding — exactly how computeInvoiceAmounts (src/lib/invoice.ts)
+ * half-even rounding — exactly how computeInvoiceAmounts (@arca-sdk/core/invoice)
  * builds the ARCA invoice — so an emitted factura never differs from the
  * charged total by a rounding cent.
  */

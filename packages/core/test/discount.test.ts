@@ -7,7 +7,7 @@ import {
   isValidDiscountPercent,
   isValidNForM,
   type DiscountableLine,
-} from "./discount.ts";
+} from "../src/invoice";
 
 describe("isValidDiscountPercent", () => {
   it("accepts integers 1 through 99", () => {

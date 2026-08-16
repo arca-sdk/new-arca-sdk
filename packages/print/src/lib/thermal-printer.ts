@@ -1,3 +1,4 @@
+/// <reference path="./webusb.d.ts" />
 /**
  * WebUSB transport for ESC/POS printers: pick the device, claim the printer
  * interface and push raw bytes to its bulk OUT endpoint. Requires Chrome or

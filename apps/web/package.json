@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
+    "@arca-sdk/print": "workspace:*",
     "@arca-sdk/ui": "workspace:*",
     "@clerk/tanstack-react-start": "^1.5.1",
     "@convex-dev/react-query": "^0.1.0",

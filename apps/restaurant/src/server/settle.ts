@@ -1,27 +1,19 @@
-import { normalizeCuit } from "@arca-sdk/core";
+import {
+  availableInvoiceClasses,
+  computeInvoiceAmounts,
+  DOC_TIPO_OTRO,
+  finalLineTotalCents,
+  resolveReceptor,
+  VOUCHER_TYPE_BY_CLASS,
+} from "@arca-sdk/core/invoice";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import { finalLineTotalCents } from "#/lib/discount.ts";
-import {
-  availableInvoiceClasses,
-  computeInvoiceAmounts,
-  CONSUMIDOR_FINAL,
-  RECEPTOR_CONDITIONS_A,
-  VOUCHER_TYPE_BY_CLASS,
-  type InvoiceClass,
-} from "#/lib/invoice.ts";
 import { getArcaClient, loadArcaConfig } from "./arca";
 import { requireCashierSession } from "./auth";
 import { callConvex } from "./convex";
 import { withErrorDetail } from "./settings";
-
-/** DocTipo 99 = "Sin identificar" (consumidor final without a document). */
-const DOC_TIPO_OTRO = 99;
-/** DocTipo 80 = CUIT, 96 = DNI (docs §3.3). */
-const DOC_TIPO_CUIT = 80;
-const DOC_TIPO_DNI = 96;
 
 interface InvoiceDetailMessage {
   code: number;
@@ -62,75 +54,6 @@ const settleSchema = z.object({
   /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
   receptorDoc: z.string().trim().optional(),
 });
-
-interface Receptor {
-  docTipo: number;
-  docNro: number;
-  condicionIVAId: number;
-}
-
-/**
- * Resolves the receiver per class (docs §4.3): A requires an identified CUIT
- * (DocTipo 80, valid range, not the issuer) with an A-compatible IVA
- * condition; B defaults to consumidor final but accepts a DNI/CUIT; C stays
- * consumidor final sin identificar.
- */
-function resolveReceptor(
-  data: {
-    invoiceClass: InvoiceClass;
-    receptorCuit?: string;
-    receptorCondicionIVAId?: number;
-    receptorDoc?: string;
-  },
-  issuerCuit: number,
-): Receptor {
-  if (data.invoiceClass === "A") {
-    if (!data.receptorCuit) {
-      throw new Error("La Factura A requiere el CUIT del receptor.");
-    }
-    const docNro = normalizeCuit(data.receptorCuit);
-    if (docNro < 20_000_000_000 || docNro > 60_000_000_000) {
-      throw new Error("El CUIT del receptor está fuera del rango válido.");
-    }
-    if (docNro === issuerCuit) {
-      throw new Error("El receptor no puede ser el mismo emisor.");
-    }
-    const condicionIVAId = data.receptorCondicionIVAId ?? 1;
-    if (!RECEPTOR_CONDITIONS_A.some((c) => c.id === condicionIVAId)) {
-      throw new Error(
-        "Condición de IVA del receptor inválida para Factura A.",
-      );
-    }
-    return { docTipo: DOC_TIPO_CUIT, docNro, condicionIVAId };
-  }
-
-  if (data.invoiceClass === "B" && data.receptorDoc) {
-    const digits = data.receptorDoc.replaceAll(/\D/g, "");
-    if (digits.length === 11) {
-      return {
-        docTipo: DOC_TIPO_CUIT,
-        docNro: normalizeCuit(digits),
-        condicionIVAId: CONSUMIDOR_FINAL,
-      };
-    }
-    if (digits.length >= 6 && digits.length <= 9) {
-      return {
-        docTipo: DOC_TIPO_DNI,
-        docNro: Number(digits),
-        condicionIVAId: CONSUMIDOR_FINAL,
-      };
-    }
-    throw new Error(
-      "Documento del receptor inválido: se espera un DNI (6 a 9 dígitos) o un CUIT (11 dígitos).",
-    );
-  }
-
-  return {
-    docTipo: DOC_TIPO_OTRO,
-    docNro: 0,
-    condicionIVAId: CONSUMIDOR_FINAL,
-  };
-}
 
 export interface SettleResult {
   /** What the table paid, in cents. */

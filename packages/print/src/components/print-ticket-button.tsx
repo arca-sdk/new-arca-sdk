@@ -13,8 +13,8 @@ import {
   type BusinessInfo,
   type PaperWidth,
   type PrintableInvoice,
-} from "#/lib/receipt";
-import { printRaw } from "#/lib/thermal-printer";
+} from "../lib/receipt";
+import { printRaw } from "../lib/thermal-printer";
 
 const WIDTH_STORAGE_KEY = "thermal-paper-width";
 

@@ -1,0 +1,405 @@
+/**
+ * Invoice-class rules, discount arithmetic and IVA math shared by the
+ * point-of-sale apps (browser UI and server functions).
+ *
+ * Browser-safe by design: this module backs the `@arca-sdk/core/invoice`
+ * subpath export and must never import Node-only modules (node-forge,
+ * xmldom, node builtins). Source: docs/arca-wsfev1-reference.md (WSFEv1
+ * manual).
+ */
+
+import { normalizeCuit } from "./cuit";
+
+/* -------------------------------------------------------------------------
+ * Discounts. All money is integer ARS cents and every percentage is an
+ * integer between 1 and 99, so a line can never be discounted down past zero
+ * and the math stays exact (half-even rounding, ARCA's own criterion, §6).
+ * ------------------------------------------------------------------------- */
+
+/**
+ * A product-level discount, stored on the catalog product:
+ * - `percent`: a percentage off the line total (e.g. 20%).
+ * - `price`: a lower sale price per unit (e.g. $129 → $99).
+ * - `nForM`: "lleva N, paga M" — every full group of `buy` units charges only
+ *   `pay` of them; leftover units pay full price. 2x1 is buy 2 / pay 1, 3x2 is
+ *   buy 3 / pay 2, 3x1 is buy 3 / pay 1.
+ */
+export type ProductDiscount =
+  | { kind: "percent"; percent: number }
+  | { kind: "price"; salePriceCents: number }
+  | { kind: "nForM"; buy: number; pay: number };
+
+/** An NxM promo must charge fewer units than it hands over. */
+export function isValidNForM(buy: number, pay: number): boolean {
+  return (
+    Number.isInteger(buy) &&
+    Number.isInteger(pay) &&
+    buy >= 2 &&
+    pay >= 1 &&
+    pay < buy
+  );
+}
+
+export interface DiscountableLine {
+  unitPriceCents: number;
+  quantity: number;
+  discount?: ProductDiscount;
+  /**
+   * Whether a whole-ticket discount (e.g. for paying cash) also applies to
+   * this line on top of its own discount. Absent → it applies; the catalog
+   * opts a product out explicitly ("this one is already 2x1").
+   */
+  globalDiscountApplies?: boolean;
+}
+
+/** Whole-ticket and per-product percentages are integer 1–99. */
+export function isValidDiscountPercent(percent: number): boolean {
+  return Number.isInteger(percent) && percent >= 1 && percent <= 99;
+}
+
+/**
+ * Rounds n/d to the nearest integer, ties to even — the service's own
+ * criterion (§6, "Round Half Even"). Exact integer arithmetic, no floats.
+ */
+export function divideHalfEven(n: number, d: number): number {
+  const q = Math.floor(n / d);
+  const r = n - q * d;
+  if (2 * r > d) return q + 1;
+  if (2 * r < d) return q;
+  return q % 2 === 0 ? q : q + 1;
+}
+
+/** List total before any discount. */
+export function listLineTotalCents(line: DiscountableLine): number {
+  return line.unitPriceCents * line.quantity;
+}
+
+/** Line total after the product's own discount, before any global discount. */
+export function discountedLineTotalCents(line: DiscountableLine): number {
+  const list = listLineTotalCents(line);
+  const discount = line.discount;
+  if (!discount) return list;
+  switch (discount.kind) {
+    case "percent":
+      return list - divideHalfEven(list * discount.percent, 100);
+    case "price":
+      return discount.salePriceCents * line.quantity;
+    case "nForM": {
+      const groups = Math.floor(line.quantity / discount.buy);
+      const chargedUnits =
+        groups * discount.pay + (line.quantity % discount.buy);
+      return line.unitPriceCents * chargedUnits;
+    }
+  }
+}
+
+/**
+ * The whole-ticket discount taken off this line: a percentage of the already
+ * product-discounted total, or zero when the line opted out. Computed per line
+ * (not on the cart sum) so lines with different IVA rates keep exact buckets.
+ */
+export function globalDiscountLineCents(
+  line: DiscountableLine,
+  globalDiscountPercent: number | undefined,
+): number {
+  if (globalDiscountPercent === undefined) return 0;
+  if (line.globalDiscountApplies === false) return 0;
+  return divideHalfEven(
+    discountedLineTotalCents(line) * globalDiscountPercent,
+    100,
+  );
+}
+
+/** What the customer pays for the line after both discounts. */
+export function finalLineTotalCents(
+  line: DiscountableLine,
+  globalDiscountPercent: number | undefined,
+): number {
+  return (
+    discountedLineTotalCents(line) -
+    globalDiscountLineCents(line, globalDiscountPercent)
+  );
+}
+
+export interface CartTotals {
+  /** Sum of list prices, before any discount. */
+  listCents: number;
+  productDiscountCents: number;
+  globalDiscountCents: number;
+  /** What the customer pays: list − product discounts − global discount. */
+  totalCents: number;
+}
+
+export function cartTotals(
+  lines: readonly DiscountableLine[],
+  globalDiscountPercent?: number,
+): CartTotals {
+  let listCents = 0;
+  let productDiscountCents = 0;
+  let globalDiscountCents = 0;
+  for (const line of lines) {
+    const list = listLineTotalCents(line);
+    const discounted = discountedLineTotalCents(line);
+    listCents += list;
+    productDiscountCents += list - discounted;
+    globalDiscountCents += globalDiscountLineCents(line, globalDiscountPercent);
+  }
+  return {
+    listCents,
+    productDiscountCents,
+    globalDiscountCents,
+    totalCents: listCents - productDiscountCents - globalDiscountCents,
+  };
+}
+
+const currency = new Intl.NumberFormat("es-AR", {
+  style: "currency",
+  currency: "ARS",
+});
+
+/** Short badge text for a discount: "-20%", "Oferta $ 99,00", "2x1", "3x2". */
+export function discountLabel(discount: ProductDiscount): string {
+  switch (discount.kind) {
+    case "percent":
+      return `-${discount.percent}%`;
+    case "price":
+      return `Oferta ${currency.format(discount.salePriceCents / 100)}`;
+    case "nForM":
+      return `${discount.buy}x${discount.pay}`;
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * Invoice classes and IVA arithmetic.
+ * ------------------------------------------------------------------------- */
+
+/** The issuer's condition before IVA, as stored in the ARCA config. */
+export type IssuerIvaCondition = "monotributo" | "responsable_inscripto";
+
+export type InvoiceClass = "A" | "B" | "C";
+
+/** CbteTipo per invoice class (§3.1: 1 = Factura A, 6 = B, 11 = C). */
+export const VOUCHER_TYPE_BY_CLASS: Record<InvoiceClass, number> = {
+  A: 1,
+  B: 6,
+  C: 11,
+};
+
+export function invoiceClassLabel(voucherType: number): string {
+  switch (voucherType) {
+    case 1:
+      return "Factura A";
+    case 6:
+      return "Factura B";
+    case 11:
+      return "Factura C";
+    default:
+      return `Comprobante ${voucherType}`;
+  }
+}
+
+/**
+ * A Monotributo issuer emits Factura C; a Responsable Inscripto (or sociedad)
+ * emits B to final consumers and A — only on request — to identified
+ * businesses. The first class is the default.
+ */
+export function availableInvoiceClasses(
+  condition: IssuerIvaCondition,
+): InvoiceClass[] {
+  return condition === "monotributo" ? ["C"] : ["B", "A"];
+}
+
+/** CondicionIVAReceptorId values valid per class (§3.6). */
+export const RECEPTOR_CONDITIONS_A = [
+  { id: 1, label: "IVA Responsable Inscripto" },
+  { id: 6, label: "Responsable Monotributo" },
+  { id: 13, label: "Monotributista Social" },
+  { id: 16, label: "Monotributo Trabajador Independiente Promovido" },
+] as const;
+
+/** 5 = Consumidor Final, the POS default for B and C tickets. */
+export const CONSUMIDOR_FINAL = 5;
+
+/**
+ * IVA rates by AlicIva Id (§3.4), in basis points of the *net* amount
+ * (21% = 2100). Catalog prices are final (IVA included); the net is derived.
+ */
+export const IVA_RATES: { id: number; basisPoints: number; label: string }[] = [
+  { id: 5, basisPoints: 2100, label: "21%" },
+  { id: 4, basisPoints: 1050, label: "10,5%" },
+  { id: 6, basisPoints: 2700, label: "27%" },
+  { id: 8, basisPoints: 500, label: "5%" },
+  { id: 9, basisPoints: 250, label: "2,5%" },
+  { id: 3, basisPoints: 0, label: "0%" },
+];
+
+/** Standard rate (21%), used when a product has no explicit rate. */
+export const DEFAULT_IVA_RATE_ID = 5;
+
+export function ivaRateLabel(id: number | undefined): string {
+  const rate = IVA_RATES.find((r) => r.id === (id ?? DEFAULT_IVA_RATE_ID));
+  return rate ? rate.label : "?";
+}
+
+export interface InvoiceLineAmounts extends DiscountableLine {
+  /** AlicIva Id; defaults to {@link DEFAULT_IVA_RATE_ID}. */
+  ivaRateId?: number;
+}
+
+/** One AlicIva entry, in cents (§2.1: totalize per alícuota, ids must not repeat). */
+export interface IvaBucket {
+  id: number;
+  baseCents: number;
+  importeCents: number;
+}
+
+export interface InvoiceAmounts {
+  totalCents: number;
+  /** ImpNeto. For C this is the whole subtotal; for A/B the derived net. */
+  netCents: number;
+  /** ImpIVA. Always 0 for C (§4.4). */
+  ivaCents: number;
+  /** AlicIva array for A/B; empty for C (the Iva array must not be sent, 1443). */
+  buckets: IvaBucket[];
+}
+
+/**
+ * Computes the FECAESolicitar amount fields for a ticket.
+ *
+ * Prices are gross (IVA included). Discounts — the product's own and the
+ * whole-ticket percentage — reduce each line's gross *before* the net is
+ * derived, because WSFE only accepts non-negative amounts (§4.1): a discount
+ * can never travel as a negative line. For A/B the discounted gross is grouped
+ * per rate and each bucket's net is gross / (1 + rate) with half-even
+ * rounding; the IVA is the exact remainder, so ImpTotal = ImpNeto + ImpIVA
+ * holds to the cent and each Importe differs from BaseImp × rate by at most
+ * half a cent — inside the service's 0.01 tolerance (§6). For C there is no
+ * IVA breakdown (§4.4).
+ */
+export function computeInvoiceAmounts(
+  lines: readonly InvoiceLineAmounts[],
+  invoiceClass: InvoiceClass,
+  globalDiscountPercent?: number,
+): InvoiceAmounts {
+  const totalCents = lines.reduce(
+    (sum, line) => sum + finalLineTotalCents(line, globalDiscountPercent),
+    0,
+  );
+
+  if (invoiceClass === "C") {
+    return { totalCents, netCents: totalCents, ivaCents: 0, buckets: [] };
+  }
+
+  const grossByRate = new Map<number, number>();
+  for (const line of lines) {
+    const id = line.ivaRateId ?? DEFAULT_IVA_RATE_ID;
+    grossByRate.set(
+      id,
+      (grossByRate.get(id) ?? 0) +
+        finalLineTotalCents(line, globalDiscountPercent),
+    );
+  }
+
+  const buckets: IvaBucket[] = [...grossByRate.entries()]
+    // A fully discounted rate contributes nothing, and BaseImp must be > 0.
+    .filter(([, grossCents]) => grossCents > 0)
+    .map(([id, grossCents]) => {
+      const rate = IVA_RATES.find((r) => r.id === id);
+      if (!rate) throw new Error(`Alícuota de IVA desconocida: ${id}`);
+      const baseCents = divideHalfEven(
+        grossCents * 10_000,
+        10_000 + rate.basisPoints,
+      );
+      return { id, baseCents, importeCents: grossCents - baseCents };
+    });
+
+  const netCents = buckets.reduce((sum, b) => sum + b.baseCents, 0);
+  const ivaCents = buckets.reduce((sum, b) => sum + b.importeCents, 0);
+  return { totalCents, netCents, ivaCents, buckets };
+}
+
+/* -------------------------------------------------------------------------
+ * Receptor resolution.
+ * ------------------------------------------------------------------------- */
+
+/** DocTipo 99 = "Sin identificar" (consumidor final without a document). */
+export const DOC_TIPO_OTRO = 99;
+/** DocTipo 80 = CUIT (docs §3.3). */
+export const DOC_TIPO_CUIT = 80;
+/** DocTipo 96 = DNI (docs §3.3). */
+export const DOC_TIPO_DNI = 96;
+
+/** The class-dependent receiver fields of a create-invoice request. */
+export interface ReceptorInput {
+  invoiceClass: InvoiceClass;
+  /** Factura A: receiver CUIT (required for class A). */
+  receptorCuit?: string | undefined;
+  /** Factura A: receiver's IVA condition (defaults to Responsable Inscripto). */
+  receptorCondicionIVAId?: number | undefined;
+  /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
+  receptorDoc?: string | undefined;
+}
+
+export interface Receptor {
+  docTipo: number;
+  docNro: number;
+  condicionIVAId: number;
+}
+
+/**
+ * Resolves the receiver per class (docs §4.3): A requires an identified CUIT
+ * (DocTipo 80, valid range, not the issuer) with an A-compatible IVA
+ * condition; B defaults to consumidor final but accepts a DNI/CUIT; C stays
+ * consumidor final sin identificar.
+ */
+export function resolveReceptor(
+  data: ReceptorInput,
+  issuerCuit: number,
+): Receptor {
+  if (data.invoiceClass === "A") {
+    if (!data.receptorCuit) {
+      throw new Error("La Factura A requiere el CUIT del receptor.");
+    }
+    const docNro = normalizeCuit(data.receptorCuit);
+    if (docNro < 20_000_000_000 || docNro > 60_000_000_000) {
+      throw new Error("El CUIT del receptor está fuera del rango válido.");
+    }
+    if (docNro === issuerCuit) {
+      throw new Error("El receptor no puede ser el mismo emisor.");
+    }
+    const condicionIVAId = data.receptorCondicionIVAId ?? 1;
+    if (!RECEPTOR_CONDITIONS_A.some((c) => c.id === condicionIVAId)) {
+      throw new Error(
+        "Condición de IVA del receptor inválida para Factura A.",
+      );
+    }
+    return { docTipo: DOC_TIPO_CUIT, docNro, condicionIVAId };
+  }
+
+  if (data.invoiceClass === "B" && data.receptorDoc) {
+    const digits = data.receptorDoc.replaceAll(/\D/g, "");
+    if (digits.length === 11) {
+      return {
+        docTipo: DOC_TIPO_CUIT,
+        docNro: normalizeCuit(digits),
+        condicionIVAId: CONSUMIDOR_FINAL,
+      };
+    }
+    if (digits.length >= 6 && digits.length <= 9) {
+      return {
+        docTipo: DOC_TIPO_DNI,
+        docNro: Number(digits),
+        condicionIVAId: CONSUMIDOR_FINAL,
+      };
+    }
+    throw new Error(
+      "Documento del receptor inválido: se espera un DNI (6 a 9 dígitos) o un CUIT (11 dígitos).",
+    );
+  }
+
+  return {
+    docTipo: DOC_TIPO_OTRO,
+    docNro: 0,
+    condicionIVAId: CONSUMIDOR_FINAL,
+  };
+}

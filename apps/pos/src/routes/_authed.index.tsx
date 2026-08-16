@@ -15,13 +15,8 @@ import {
   CardTitle,
 } from "@arca-sdk/ui/components/card";
 import { Input } from "@arca-sdk/ui/components/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@arca-sdk/ui/components/select";
+import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-selector";
+import { ReceptorFields } from "@arca-sdk/ui/components/receptor-fields";
 import { Separator } from "@arca-sdk/ui/components/separator";
 import {
   Table,
@@ -31,6 +26,11 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
+import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
+import type {
+  BusinessInfo,
+  PrintableInvoice,
+} from "@arca-sdk/print/lib/receipt";
 import {
   addScan,
   lineTotalCents,
@@ -40,27 +40,28 @@ import {
   type ScannedProduct,
 } from "#/lib/cart.ts";
 import {
+  availableInvoiceClasses,
   cartTotals,
   discountedLineTotalCents,
   discountLabel,
-  isValidDiscountPercent,
-} from "#/lib/discount.ts";
-import {
-  availableInvoiceClasses,
   invoiceClassLabel,
+  isValidDiscountPercent,
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
   type IssuerIvaCondition,
-} from "#/lib/invoice.ts";
+} from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
 import { formatVoucher, formatYyyymmdd } from "#/lib/types";
 import {
   createInvoice,
   type CreateInvoiceResult,
+  type SettingsView,
 } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
+
+type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
 
 const currency = new Intl.NumberFormat("es-AR", {
   style: "currency",
@@ -98,16 +99,13 @@ function Home() {
   return (
     /* The catalog query needs the Clerk identity on the Convex socket. */
     <Authenticated>
-      <PosTicket issuerCondition={settings.issuerIvaCondition} />
+      <PosTicket settings={settings} />
     </Authenticated>
   );
 }
 
-function PosTicket({
-  issuerCondition,
-}: {
-  issuerCondition: IssuerIvaCondition;
-}) {
+function PosTicket({ settings }: { settings: ConfiguredSettings }) {
+  const issuerCondition: IssuerIvaCondition = settings.issuerIvaCondition;
   const classes = availableInvoiceClasses(issuerCondition);
   const { data: products } = useQuery(
     convexQuery(api.products.listProducts, {}),
@@ -413,71 +411,22 @@ function PosTicket({
 
           {classes.length > 1 && (
             <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-sm text-muted-foreground">
-                  Comprobante:
-                </span>
-                {classes.map((cls) => (
-                  <Button
-                    key={cls}
-                    variant={invoiceClass === cls ? "default" : "outline"}
-                    size="sm"
-                    onClick={() => setInvoiceClass(cls)}
-                  >
-                    {invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[cls])}
-                  </Button>
-                ))}
-              </div>
-
-              {invoiceClass === "A" && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Input
-                    inputMode="numeric"
-                    autoComplete="off"
-                    placeholder="CUIT del receptor (obligatorio)"
-                    aria-label="CUIT del receptor"
-                    value={receptorCuit}
-                    onChange={(event) => setReceptorCuit(event.target.value)}
-                    aria-invalid={receptorCuit !== "" && !receptorReady}
-                  />
-                  <Select
-                    items={RECEPTOR_CONDITIONS_A.map((c) => ({
-                      label: c.label,
-                      value: String(c.id),
-                    }))}
-                    value={receptorCondicionIVAId}
-                    onValueChange={(value) =>
-                      setReceptorCondicionIVAId(value as string)
-                    }
-                  >
-                    <SelectTrigger
-                      className="w-full"
-                      aria-label="Condición de IVA del receptor"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {RECEPTOR_CONDITIONS_A.map((c) => (
-                        <SelectItem key={c.id} value={String(c.id)}>
-                          {c.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-
-              {invoiceClass === "B" && (
-                <Input
-                  inputMode="numeric"
-                  autoComplete="off"
-                  placeholder="DNI o CUIT del receptor (opcional)"
-                  aria-label="Documento del receptor"
-                  value={receptorDoc}
-                  onChange={(event) => setReceptorDoc(event.target.value)}
-                  className="sm:max-w-xs"
-                />
-              )}
+              <InvoiceClassSelector
+                classes={classes}
+                value={invoiceClass}
+                onChange={setInvoiceClass}
+              />
+              <ReceptorFields
+                invoiceClass={invoiceClass}
+                receptorCuit={receptorCuit}
+                onReceptorCuitChange={setReceptorCuit}
+                receptorCuitInvalid={receptorCuit !== "" && !receptorReady}
+                receptorConditions={RECEPTOR_CONDITIONS_A}
+                receptorCondicionIVAId={receptorCondicionIVAId}
+                onReceptorCondicionIVAIdChange={setReceptorCondicionIVAId}
+                receptorDoc={receptorDoc}
+                onReceptorDocChange={setReceptorDoc}
+              />
             </div>
           )}
 
@@ -506,13 +455,64 @@ function PosTicket({
         </CardContent>
       </Card>
 
-      {result && <InvoiceResult result={result} />}
+      {result && <InvoiceResult result={result} settings={settings} />}
     </div>
   );
 }
 
-function InvoiceResult({ result }: { result: CreateInvoiceResult }) {
+/**
+ * Assembles the thermal-ticket payload from the invoice result plus the ARCA
+ * config. Server amounts are cents; the ticket (and the ARCA QR) use pesos.
+ */
+function toPrintable(
+  result: CreateInvoiceResult,
+  settings: ConfiguredSettings,
+): PrintableInvoice | undefined {
+  if (result.status !== "approved" || !result.cae) return undefined;
+  return {
+    createdAt: result.createdAt,
+    environment: settings.environment,
+    cuit: settings.cuit,
+    pointOfSale: result.pointOfSale,
+    voucherType: VOUCHER_TYPE_BY_CLASS[result.invoiceClass],
+    voucherNumber: result.voucherNumber,
+    amount: result.totalCents / 100,
+    currency: "PES",
+    cae: result.cae,
+    caeExpiration: result.caeExpiration,
+    docTipo: result.receptorDocTipo,
+    docNro: result.receptorDocNro,
+    // Factura C authorizes the gross total only; no net/IVA split to print.
+    netAmount:
+      result.invoiceClass === "C" ? undefined : result.netCents / 100,
+    ivaAmount:
+      result.invoiceClass === "C" ? undefined : result.ivaCents / 100,
+    items: result.items.map((item) => ({
+      description: item.name,
+      quantity: item.quantity,
+      totalAmount: item.totalCents / 100,
+    })),
+  };
+}
+
+function businessInfo(settings: ConfiguredSettings): BusinessInfo {
+  return {
+    name: settings.businessName,
+    address: settings.businessAddress,
+    grossIncome: settings.grossIncome,
+    activityStart: settings.activityStart,
+  };
+}
+
+function InvoiceResult({
+  result,
+  settings,
+}: {
+  result: CreateInvoiceResult;
+  settings: ConfiguredSettings;
+}) {
   const approved = result.status === "approved";
+  const printable = toPrintable(result, settings);
   return (
     <Card>
       <CardHeader>
@@ -574,6 +574,15 @@ function InvoiceResult({ result }: { result: CreateInvoiceResult }) {
               </li>
             ))}
           </ul>
+        )}
+        {printable && (
+          <div className="pt-2">
+            <PrintTicketButton
+              invoice={printable}
+              business={businessInfo(settings)}
+              showWidthToggle
+            />
+          </div>
         )}
       </CardContent>
     </Card>
