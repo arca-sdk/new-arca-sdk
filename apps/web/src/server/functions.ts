@@ -83,6 +83,10 @@ export type SettingsView =
       pointOfSale: number;
       hasCertificate: boolean;
       hasPrivateKey: boolean;
+      businessName?: string;
+      businessAddress?: string;
+      grossIncome?: string;
+      activityStart?: string;
     };
 
 /**
@@ -111,6 +115,11 @@ const saveSettingsSchema = z.object({
   /** Optional on update: omit to keep the stored private key. */
   privateKeyPem: z.string().trim().min(1).optional(),
   privateKeyPassphrase: z.string().optional(),
+  /** Emitter data printed on the thermal ticket header. */
+  businessName: z.string().trim().min(1).max(80).optional(),
+  businessAddress: z.string().trim().min(1).max(160).optional(),
+  grossIncome: z.string().trim().min(1).max(40).optional(),
+  activityStart: z.string().trim().min(1).max(20).optional(),
 });
 
 export const saveSettings = createServerFn({ method: "POST" })
@@ -123,6 +132,10 @@ export const saveSettings = createServerFn({ method: "POST" })
           cuit: data.cuit,
           environment: data.environment,
           pointOfSale: data.pointOfSale,
+          businessName: data.businessName,
+          businessAddress: data.businessAddress,
+          grossIncome: data.grossIncome,
+          activityStart: data.activityStart,
           // Key material is encrypted here, so Convex only ever sees ciphertext.
           certificatePem: data.certificatePem
             ? encrypt(data.certificatePem)

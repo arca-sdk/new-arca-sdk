@@ -29,6 +29,10 @@ export const getSettings = query({
       pointOfSale: config.pointOfSale,
       hasCertificate: config.certificatePem.ciphertext.length > 0,
       hasPrivateKey: config.privateKeyPem.ciphertext.length > 0,
+      businessName: config.businessName,
+      businessAddress: config.businessAddress,
+      grossIncome: config.grossIncome,
+      activityStart: config.activityStart,
     };
   },
 });
@@ -59,6 +63,10 @@ export const saveConfig = mutation({
     certificatePem: v.optional(encryptedValidator),
     privateKeyPem: v.optional(encryptedValidator),
     privateKeyPassphrase: v.optional(encryptedValidator),
+    businessName: v.optional(v.string()),
+    businessAddress: v.optional(v.string()),
+    grossIncome: v.optional(v.string()),
+    activityStart: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
@@ -69,6 +77,11 @@ export const saveConfig = mutation({
         cuit: args.cuit,
         environment: args.environment,
         pointOfSale: args.pointOfSale,
+        // Ticket fields are always sent whole; `undefined` clears the field.
+        businessName: args.businessName,
+        businessAddress: args.businessAddress,
+        grossIncome: args.grossIncome,
+        activityStart: args.activityStart,
         ...(args.certificatePem !== undefined
           ? { certificatePem: args.certificatePem }
           : {}),
@@ -96,6 +109,10 @@ export const saveConfig = mutation({
       certificatePem: args.certificatePem,
       privateKeyPem: args.privateKeyPem,
       privateKeyPassphrase: args.privateKeyPassphrase,
+      businessName: args.businessName,
+      businessAddress: args.businessAddress,
+      grossIncome: args.grossIncome,
+      activityStart: args.activityStart,
     });
   },
 });

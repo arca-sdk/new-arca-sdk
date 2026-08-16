@@ -23,16 +23,33 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
+import { PrintTicketButton } from "#/components/print-ticket-button";
 import { settingsQueryOptions } from "#/lib/queries";
+import type { BusinessInfo, PrintableInvoice } from "#/lib/receipt";
 import {
   formatAmount,
   formatVoucher,
   formatYyyymmdd,
   type InvoiceRow,
 } from "#/lib/types";
-import { createInvoice, type CreateInvoiceResult } from "#/server/functions";
+import {
+  createInvoice,
+  type CreateInvoiceResult,
+  type SettingsView,
+} from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
+
+type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
+
+function businessInfo(settings: ConfiguredSettings): BusinessInfo {
+  return {
+    name: settings.businessName,
+    address: settings.businessAddress,
+    grossIncome: settings.grossIncome,
+    activityStart: settings.activityStart,
+  };
+}
 
 function parseAmount(raw: string): number | undefined {
   const normalized = raw.trim().replace(",", ".");
@@ -69,25 +86,43 @@ function Home() {
 
   return (
     <div className="flex flex-col gap-8">
-      <InvoiceForm pointOfSale={settings.pointOfSale} />
+      <InvoiceForm settings={settings} />
       {/* `listInvoices` requires an identity, so wait until the Convex client
           has the Clerk token rather than firing an unauthenticated query. */}
       <Authenticated>
-        <InvoiceHistory />
+        <InvoiceHistory settings={settings} />
       </Authenticated>
     </div>
   );
 }
 
-function InvoiceForm({ pointOfSale }: { pointOfSale: number }) {
+function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
+  const pointOfSale = settings.pointOfSale;
   const [rawAmount, setRawAmount] = useState("");
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
+  const [printable, setPrintable] = useState<PrintableInvoice | undefined>();
 
   const mutation = useMutation({
     mutationFn: (amount: number) => createInvoice({ data: { amount } }),
-    onSuccess: (data) => {
+    onSuccess: (data, amount) => {
       setResult(data);
       if (data.status === "approved") setRawAmount("");
+      if (data.status === "approved" && data.cae) {
+        setPrintable({
+          createdAt: Date.now(),
+          environment: settings.environment,
+          cuit: settings.cuit,
+          pointOfSale: settings.pointOfSale,
+          voucherType: 11, // Factura C, mirrors the server's VOUCHER_TYPE
+          voucherNumber: data.voucherNumber,
+          amount,
+          currency: "PES",
+          cae: data.cae,
+          caeExpiration: data.caeExpiration,
+          docTipo: 99, // consumidor final sin identificar, as sent to WSFE
+          docNro: 0,
+        });
+      }
     },
   });
 
@@ -97,6 +132,7 @@ function InvoiceForm({ pointOfSale }: { pointOfSale: number }) {
     event.preventDefault();
     if (amount === undefined || mutation.isPending) return;
     setResult(undefined);
+    setPrintable(undefined);
     mutation.mutate(amount);
   }
 
@@ -142,7 +178,14 @@ function InvoiceForm({ pointOfSale }: { pointOfSale: number }) {
           </p>
         ) : null}
 
-        {result ? <InvoiceResult result={result} pointOfSale={pointOfSale} /> : null}
+        {result ? (
+          <InvoiceResult
+            result={result}
+            pointOfSale={pointOfSale}
+            printable={printable}
+            business={businessInfo(settings)}
+          />
+        ) : null}
       </CardContent>
     </Card>
   );
@@ -151,9 +194,13 @@ function InvoiceForm({ pointOfSale }: { pointOfSale: number }) {
 function InvoiceResult({
   result,
   pointOfSale,
+  printable,
+  business,
 }: {
   result: CreateInvoiceResult;
   pointOfSale: number;
+  printable?: PrintableInvoice;
+  business: BusinessInfo;
 }) {
   if (result.status === "approved") {
     return (
@@ -188,6 +235,15 @@ function InvoiceResult({
             ))}
           </ul>
         ) : null}
+        {printable ? (
+          <div className="mt-4">
+            <PrintTicketButton
+              invoice={printable}
+              business={business}
+              showWidthToggle
+            />
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -216,9 +272,29 @@ function InvoiceResult({
   );
 }
 
-function InvoiceHistory() {
+function rowToPrintable(row: InvoiceRow): PrintableInvoice | undefined {
+  if (row.status !== "approved" || !row.cae) return undefined;
+  return {
+    createdAt: row.createdAt,
+    environment: row.environment,
+    cuit: row.cuit,
+    pointOfSale: row.pointOfSale,
+    voucherType: row.voucherType,
+    voucherNumber: row.voucherNumber,
+    amount: row.amount,
+    currency: row.currency,
+    cae: row.cae,
+    caeExpiration: row.caeExpiration,
+    // The app only emits to consumidor final sin identificar (99 / 0).
+    docTipo: 99,
+    docNro: 0,
+  };
+}
+
+function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
   const { data } = useQuery(convexQuery(api.invoices.listInvoices, {}));
   const invoices = (data ?? []) as InvoiceRow[];
+  const business = businessInfo(settings);
 
   return (
     <Card>
@@ -240,6 +316,7 @@ function InvoiceHistory() {
                 <TableHead className="text-right">Importe</TableHead>
                 <TableHead>Estado</TableHead>
                 <TableHead>CAE</TableHead>
+                <TableHead />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -268,6 +345,18 @@ function InvoiceHistory() {
                   </TableCell>
                   <TableCell className="font-mono">
                     {invoice.cae ?? "—"}
+                  </TableCell>
+                  <TableCell>
+                    {(() => {
+                      const printable = rowToPrintable(invoice);
+                      return printable ? (
+                        <PrintTicketButton
+                          invoice={printable}
+                          business={business}
+                          size="sm"
+                        />
+                      ) : null;
+                    })()}
                   </TableCell>
                 </TableRow>
               ))}

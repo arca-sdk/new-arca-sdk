@@ -1,0 +1,225 @@
+import { EscPosBuilder } from "./escpos";
+import { formatVoucher, formatYyyymmdd } from "./types";
+
+/** Everything the thermal ticket needs about one approved invoice. */
+export interface PrintableInvoice {
+  createdAt: number;
+  environment: "production" | "homologacion";
+  cuit: number;
+  pointOfSale: number;
+  voucherType: number;
+  voucherNumber: number;
+  amount: number;
+  currency: string;
+  cae: string;
+  /** yyyymmdd */
+  caeExpiration?: string;
+  docTipo: number;
+  docNro: number;
+}
+
+/** Emitter data shown on the ticket header, all optional. */
+export interface BusinessInfo {
+  name?: string;
+  address?: string;
+  grossIncome?: string;
+  activityStart?: string;
+}
+
+export type PaperWidth = 58 | 80;
+
+/** JSON payload of the ARCA QR, versión 1 (QRespecificaciones). */
+export interface ArcaQrPayload {
+  fecha: string;
+  cuit: number;
+  ptoVta: number;
+  tipoCmp: number;
+  nroCmp: number;
+  importe: number;
+  moneda: string;
+  ctz: number;
+  tipoDocRec?: number;
+  nroDocRec?: number;
+  tipoCodAut: "A" | "E";
+  codAut: number;
+}
+
+/**
+ * {URL}?p={DATOS_CMP en Base64}. The key order matches the spec's example so
+ * the encoded output is byte-for-byte comparable with ARCA's own documentation.
+ */
+export function buildArcaQrUrl(payload: ArcaQrPayload): string {
+  const json = JSON.stringify({
+    ver: 1,
+    fecha: payload.fecha,
+    cuit: payload.cuit,
+    ptoVta: payload.ptoVta,
+    tipoCmp: payload.tipoCmp,
+    nroCmp: payload.nroCmp,
+    importe: payload.importe,
+    moneda: payload.moneda,
+    ctz: payload.ctz,
+    ...(payload.tipoDocRec !== undefined ? { tipoDocRec: payload.tipoDocRec } : {}),
+    ...(payload.nroDocRec !== undefined ? { nroDocRec: payload.nroDocRec } : {}),
+    tipoCodAut: payload.tipoCodAut,
+    codAut: payload.codAut,
+  });
+  return `https://www.arca.gob.ar/fe/qr/?p=${btoa(json)}`;
+}
+
+/** "2026-08-15" (RFC 3339 full-date) in the Buenos Aires timezone. */
+export function isoDateInBuenosAires(timestamp: number): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(timestamp));
+}
+
+export function invoiceQrUrl(invoice: PrintableInvoice): string {
+  return buildArcaQrUrl({
+    fecha: isoDateInBuenosAires(invoice.createdAt),
+    cuit: invoice.cuit,
+    ptoVta: invoice.pointOfSale,
+    tipoCmp: invoice.voucherType,
+    nroCmp: invoice.voucherNumber,
+    importe: invoice.amount,
+    moneda: invoice.currency,
+    // The app only emits in pesos, whose cotización is 1 by definition.
+    ctz: 1,
+    tipoDocRec: invoice.docTipo,
+    nroDocRec: invoice.docNro,
+    tipoCodAut: "E",
+    codAut: Number(invoice.cae),
+  });
+}
+
+const VOUCHER_LETTERS: Record<number, string> = { 1: "A", 6: "B", 11: "C" };
+
+function formatCuit(cuit: number): string {
+  const digits = String(cuit).padStart(11, "0");
+  return `${digits.slice(0, 2)}-${digits.slice(2, 10)}-${digits.slice(10)}`;
+}
+
+/** "15/08/2026 10:20" — explicit parts so no locale-specific "a. m." sneaks in. */
+function displayDateTime(timestamp: number): string {
+  const parts = new Intl.DateTimeFormat("es-AR", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(timestamp));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("day")}/${get("month")}/${get("year")} ${get("hour")}:${get("minute")}`;
+}
+
+function wrap(text: string, cols: number): string[] {
+  const lines: string[] = [];
+  let current = "";
+  for (const word of text.split(/\s+/)) {
+    if (current === "") current = word;
+    else if (current.length + 1 + word.length <= cols) current += ` ${word}`;
+    else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current !== "") lines.push(current);
+  return lines;
+}
+
+/** "left …spaces… right" on one line, or two lines when it doesn't fit. */
+function pair(left: string, right: string, cols: number): string[] {
+  if (left.length + right.length + 1 <= cols) {
+    return [left + " ".repeat(cols - left.length - right.length) + right];
+  }
+  return [left, right.padStart(cols)];
+}
+
+/**
+ * Renders the full Factura ticket (header, emitter, totals, CAE, ARCA QR and
+ * legal footer) as an ESC/POS byte stream ready for `printRaw`.
+ */
+export function buildFacturaTicket(
+  invoice: PrintableInvoice,
+  business: BusinessInfo,
+  paperWidth: PaperWidth,
+): Uint8Array {
+  const cols = paperWidth === 80 ? 48 : 32;
+  const separator = "-".repeat(cols);
+  const letter = VOUCHER_LETTERS[invoice.voucherType] ?? "";
+  const p = new EscPosBuilder().init();
+
+  p.align(1).bold(true).size(2, 2).line(`FACTURA ${letter}`.trim());
+  p.size(1, 1)
+    .bold(false)
+    .line(`ORIGINAL   Cod.: ${String(invoice.voucherType).padStart(2, "0")}`);
+  if (invoice.environment === "homologacion") {
+    p.bold(true).line("*** HOMOLOGACION - SIN VALOR ***").bold(false);
+  }
+  p.line(separator);
+
+  p.align(0);
+  if (business.name) p.bold(true).line(business.name.toUpperCase()).bold(false);
+  for (const line of pair(
+    `CUIT: ${formatCuit(invoice.cuit)}`,
+    "Resp. Monotributo",
+    cols,
+  )) {
+    p.line(line);
+  }
+  if (business.address) for (const l of wrap(business.address, cols)) p.line(l);
+  if (business.grossIncome) p.line(`Ing. Brutos: ${business.grossIncome}`);
+  if (business.activityStart) p.line(`Inicio Actividad: ${business.activityStart}`);
+  p.line(separator);
+
+  for (const line of pair(
+    `FECHA: ${displayDateTime(invoice.createdAt)}`,
+    `Nro. T: ${formatVoucher(invoice.pointOfSale, invoice.voucherNumber)}`,
+    cols,
+  )) {
+    p.line(line);
+  }
+  p.line(separator);
+
+  p.line("Cliente: Consumidor Final");
+  p.line("Cond. Ante IVA: Consumidor Final");
+  p.line(separator);
+
+  // Double-width halves the columns available for the total line.
+  const totalSize = paperWidth === 80 ? 2 : 1;
+  p.bold(true).size(totalSize, 2);
+  for (const line of pair(
+    "TOTAL:",
+    `$ ${invoice.amount.toFixed(2)}`,
+    Math.floor(cols / totalSize),
+  )) {
+    p.line(line);
+  }
+  p.size(1, 1).bold(false);
+  p.line(separator);
+
+  for (const line of pair(
+    `CAE: ${invoice.cae}`,
+    `VTO. CAE: ${invoice.caeExpiration ? formatYyyymmdd(invoice.caeExpiration) : "-"}`,
+    cols,
+  )) {
+    p.line(line);
+  }
+
+  p.feed(1).align(1).qr(invoiceQrUrl(invoice), 5).feed(1);
+  p.bold(true).size(2, 1).line("ARCA").size(1, 1);
+  p.line("Comprobante Autorizado").bold(false);
+  for (const line of wrap(
+    "Esta Administracion Federal no se responsabiliza por los datos ingresados en el detalle de la operacion",
+    cols,
+  )) {
+    p.line(line);
+  }
+
+  return p.feed(2).cut().build();
+}

@@ -34,6 +34,11 @@ export default defineSchema({
     certificatePem: encryptedValidator,
     privateKeyPem: encryptedValidator,
     privateKeyPassphrase: v.optional(encryptedValidator),
+    /** Emitter data printed on the thermal ticket header. */
+    businessName: v.optional(v.string()),
+    businessAddress: v.optional(v.string()),
+    grossIncome: v.optional(v.string()),
+    activityStart: v.optional(v.string()),
   }).index("by_user", ["userId"]),
 
   /** Cached WSAA login tickets (roughly 12h lifetime each). */

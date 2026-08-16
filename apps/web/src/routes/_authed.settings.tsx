@@ -63,6 +63,10 @@ type SettingsData =
       pointOfSale: number;
       hasCertificate: boolean;
       hasPrivateKey: boolean;
+      businessName?: string;
+      businessAddress?: string;
+      grossIncome?: string;
+      activityStart?: string;
     };
 
 function SettingsForm({ initial }: { initial: SettingsData }) {
@@ -81,6 +85,18 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
   const [certificatePem, setCertificatePem] = useState("");
   const [privateKeyPem, setPrivateKeyPem] = useState("");
   const [privateKeyPassphrase, setPrivateKeyPassphrase] = useState("");
+  const [businessName, setBusinessName] = useState(
+    configured ? (initial.businessName ?? "") : "",
+  );
+  const [businessAddress, setBusinessAddress] = useState(
+    configured ? (initial.businessAddress ?? "") : "",
+  );
+  const [grossIncome, setGrossIncome] = useState(
+    configured ? (initial.grossIncome ?? "") : "",
+  );
+  const [activityStart, setActivityStart] = useState(
+    configured ? (initial.activityStart ?? "") : "",
+  );
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -92,6 +108,10 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
           certificatePem: certificatePem.trim() || undefined,
           privateKeyPem: privateKeyPem.trim() || undefined,
           privateKeyPassphrase: privateKeyPassphrase || undefined,
+          businessName: businessName.trim() || undefined,
+          businessAddress: businessAddress.trim() || undefined,
+          grossIncome: grossIncome.trim() || undefined,
+          activityStart: activityStart.trim() || undefined,
         },
       }),
     onSuccess: () => {
@@ -167,6 +187,52 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
                   value={pointOfSale}
                   onChange={(event) => setPointOfSale(event.target.value)}
                 />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="businessName">Razón social</FieldLabel>
+                <Input
+                  id="businessName"
+                  placeholder="Su Empresa S.A."
+                  value={businessName}
+                  onChange={(event) => setBusinessName(event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="businessAddress">Domicilio</FieldLabel>
+                <Input
+                  id="businessAddress"
+                  placeholder="Dirección 1234, Localidad - Provincia"
+                  value={businessAddress}
+                  onChange={(event) => setBusinessAddress(event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="grossIncome">
+                  Ingresos Brutos (opcional)
+                </FieldLabel>
+                <Input
+                  id="grossIncome"
+                  placeholder="27111111112"
+                  value={grossIncome}
+                  onChange={(event) => setGrossIncome(event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="activityStart">
+                  Inicio de actividades (opcional)
+                </FieldLabel>
+                <Input
+                  id="activityStart"
+                  placeholder="15/03/2005"
+                  value={activityStart}
+                  onChange={(event) => setActivityStart(event.target.value)}
+                />
+                <FieldDescription>
+                  Estos datos se imprimen en el encabezado del ticket térmico.
+                </FieldDescription>
               </Field>
             </div>
 
