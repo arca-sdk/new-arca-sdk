@@ -25,7 +25,7 @@ import {
 } from "@arca-sdk/ui/components/select";
 import { Textarea } from "@arca-sdk/ui/components/textarea";
 import { settingsQueryOptions } from "#/lib/queries";
-import { checkService, saveSettings } from "#/server/settings";
+import { checkService, lookupCuit, saveSettings } from "#/server/settings";
 
 export const Route = createFileRoute("/_authed/settings")({
   // ARCA credentials are strictly the cashier's business.
@@ -119,6 +119,20 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
     },
   });
 
+  // The padrón lookup runs with the SAVED certificate/key on the server, so
+  // it is only offered once the credentials are stored. This form has no
+  // razón social / domicilio fields, so it applies the IVA condition and
+  // shows the rest of the constancia as confirmation.
+  const canLookup =
+    configured && initial.hasCertificate && initial.hasPrivateKey;
+  const lookup = useMutation({
+    mutationFn: () => lookupCuit({ data: { cuit } }),
+    onSuccess: (persona) => {
+      if (!persona.found) return;
+      if (persona.ivaCondition) setIssuerIvaCondition(persona.ivaCondition);
+    },
+  });
+
   const cuitDigits = cuit.replace(/\D/g, "");
   const canSave =
     cuitDigits.length === 11 &&
@@ -153,6 +167,42 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
                   value={cuit}
                   onChange={(event) => setCuit(event.target.value)}
                 />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => lookup.mutate()}
+                  disabled={
+                    !canLookup || cuitDigits.length !== 11 || lookup.isPending
+                  }
+                >
+                  {lookup.isPending
+                    ? "Consultando…"
+                    : "Autocompletar desde ARCA"}
+                </Button>
+                {!canLookup ? (
+                  <FieldDescription>
+                    Autocompletar requiere el certificado y la clave ya
+                    guardados.
+                  </FieldDescription>
+                ) : null}
+                {lookup.isError ? (
+                  <p className="text-sm text-destructive">
+                    {(lookup.error as Error).message}
+                  </p>
+                ) : null}
+                {lookup.data && !lookup.data.found ? (
+                  <p className="text-sm text-destructive">
+                    {lookup.data.error ??
+                      "No se encontró constancia para ese CUIT."}
+                  </p>
+                ) : null}
+                {lookup.data?.found ? (
+                  <FieldDescription>
+                    Constancia de {lookup.data.razonSocial ?? "ARCA"}
+                    {lookup.data.address ? ` (${lookup.data.address})` : ""}:
+                    condición frente al IVA aplicada.
+                  </FieldDescription>
+                ) : null}
               </Field>
               <Field>
                 <FieldLabel>Entorno</FieldLabel>

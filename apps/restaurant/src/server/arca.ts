@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import {
   createArcaClient,
   createWsaaAuthProvider,
+  PADRON_WSAA_SERVICE,
+  PadronClient,
+  resolveArcaEndpoints,
   type ArcaClient,
 } from "@arca-sdk/core";
 import { api } from "../../convex/_generated/api";
@@ -121,4 +124,28 @@ export function getArcaClient(
   }
 
   return client;
+}
+
+/**
+ * Builds the padrón (Constancia de Inscripción) client for a restaurant's
+ * config. Unlike getArcaClient this is not memoized: lookups are rare, and the
+ * WSAA ticket for `ws_sr_constancia_inscripcion` survives in the Convex-backed
+ * cache, so a fresh client never triggers a duplicate login.
+ */
+export function getPadronClient(
+  session: StaffSession,
+  config: ArcaConfig,
+): PadronClient {
+  return new PadronClient({
+    cuit: config.cuit,
+    endpoint: resolveArcaEndpoints(config.environment).padron,
+    auth: createWsaaAuthProvider({
+      environment: config.environment,
+      service: PADRON_WSAA_SERVICE,
+      certificate: config.certificatePem,
+      privateKey: config.privateKeyPem,
+      privateKeyPassphrase: config.privateKeyPassphrase,
+      cache: new ConvexWsaaTicketCache(session.convex),
+    }),
+  });
 }

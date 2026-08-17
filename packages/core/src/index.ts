@@ -48,6 +48,10 @@ export type { LoginTicketRequestOptions } from "./wsaa/tra";
 export { parseLoginTicketResponse } from "./wsaa/login-ticket";
 export type { WsaaLoginTicket } from "./wsaa/login-ticket";
 
+// Padrón (Constancia de Inscripción)
+export { PADRON_WSAA_SERVICE, PadronClient, parsePersonaReturn } from "./padron";
+export type { PadronClientOptions, PadronPersonaResult } from "./padron";
+
 // Client
 export { createArcaClient } from "./client";
 export type { ArcaClient, CreateArcaClientOptions } from "./client";

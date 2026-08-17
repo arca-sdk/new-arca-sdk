@@ -1,0 +1,178 @@
+import { resolveAuthTicket, type ArcaAuthInput } from "./auth";
+import { normalizeCuit, type ArcaCuit } from "./cuit";
+import { SoapTransport } from "./soap/transport";
+import { childElements, directTextContent, elementLocalName, findChildElement, type Element } from "./xml";
+
+/**
+ * WSAA service id for the Constancia de Inscripción web service. Note it is
+ * NOT `wsfe`: the certificate must be linked to this service separately in
+ * ARCA's "Administrador de Relaciones de Clave Fiscal".
+ */
+export const PADRON_WSAA_SERVICE = "ws_sr_constancia_inscripcion";
+
+const PADRON_NAMESPACE = "http://a5.soap.ws.server.puc.sr/";
+
+/** Impuesto id for IVA; active in datosRegimenGeneral ⇒ responsable inscripto. */
+const IVA_IMPUESTO_ID = "30";
+
+export interface PadronClientOptions {
+  /** The caller's CUIT (`cuitRepresentada`), validated with the mod-11 check digit. */
+  cuit: ArcaCuit;
+  auth: ArcaAuthInput;
+  endpoint: string;
+  fetch?: typeof globalThis.fetch;
+}
+
+export interface PadronPersonaResult {
+  found: boolean;
+  /** `razonSocial` for juridical persons, "APELLIDO NOMBRE" for individuals. */
+  razonSocial?: string;
+  /** Fiscal address as "direccion, localidad" (CABA when provincia 0 reports no localidad). */
+  address?: string;
+  ivaCondition?: "monotributo" | "responsable_inscripto";
+  /** e.g. "ACTIVO". */
+  estadoClave?: string;
+  /** `errorConstancia` detail when the CUIT has no constancia. */
+  error?: string;
+}
+
+/**
+ * Client for the "Consulta a Padrón — Constancia de Inscripción" (A5) service.
+ * Unlike WSFE the service is rpc/literal and takes token/sign as plain
+ * parameters instead of an `Auth` wrapper, and its WSAA ticket must be issued
+ * for {@link PADRON_WSAA_SERVICE}.
+ */
+export class PadronClient {
+  private readonly cuit: number;
+  private readonly auth: ArcaAuthInput;
+  private readonly transport: SoapTransport;
+
+  constructor(options: PadronClientOptions) {
+    this.cuit = normalizeCuit(options.cuit);
+    this.auth = options.auth;
+    this.transport = new SoapTransport({
+      endpoint: options.endpoint,
+      namespace: PADRON_NAMESPACE,
+      style: "rpc",
+      soapAction: () => "",
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    });
+  }
+
+  /** Raw XML of the most recent request, for debugging. */
+  get lastRequestXml(): string | undefined {
+    return this.transport.lastRequestXml;
+  }
+
+  /** Raw XML of the most recent response, for debugging. */
+  get lastResponseXml(): string | undefined {
+    return this.transport.lastResponseXml;
+  }
+
+  /** getPersona_v2: looks up a CUIT's registered data in the padrón. */
+  async getPersona(idPersona: ArcaCuit): Promise<PadronPersonaResult> {
+    const ticket = await resolveAuthTicket(this.auth);
+    const personaReturn = await this.transport.invoke(
+      "getPersona_v2",
+      {
+        token: ticket.token,
+        sign: ticket.sign,
+        cuitRepresentada: this.cuit,
+        idPersona: normalizeCuit(idPersona),
+      },
+      "personaReturn",
+    );
+
+    return parsePersonaReturn(personaReturn);
+  }
+}
+
+/** Maps a `personaReturn` element to the minimal typed result. */
+export function parsePersonaReturn(personaReturn: Element): PadronPersonaResult {
+  const datosGenerales = findChildElement(personaReturn, "datosGenerales");
+
+  // No datosGenerales means no constancia; errorConstancia carries the reason.
+  if (!datosGenerales) {
+    const errorConstancia = findChildElement(personaReturn, "errorConstancia");
+    const error = errorConstancia
+      ? childElements(errorConstancia)
+          .filter((child) => elementLocalName(child) === "error")
+          .map((child) => directTextContent(child).trim())
+          .filter((text) => text.length > 0)
+          .join("; ")
+      : "";
+
+    return {
+      found: false,
+      error: error || "La constancia de inscripción no está disponible para ese CUIT.",
+    };
+  }
+
+  const result: PadronPersonaResult = { found: true };
+
+  // Juridical persons carry razonSocial; individuals apellido + nombre.
+  const razonSocial =
+    textOf(datosGenerales, "razonSocial") ??
+    [textOf(datosGenerales, "apellido"), textOf(datosGenerales, "nombre")]
+      .filter((part) => part !== undefined)
+      .join(" ");
+
+  if (razonSocial.length > 0) {
+    result.razonSocial = razonSocial;
+  }
+
+  const estadoClave = textOf(datosGenerales, "estadoClave");
+
+  if (estadoClave !== undefined) {
+    result.estadoClave = estadoClave;
+  }
+
+  const domicilio = findChildElement(datosGenerales, "domicilioFiscal");
+
+  if (domicilio) {
+    // CABA is reported as provincia id 0 and often without localidad.
+    const provincia =
+      textOf(domicilio, "idProvincia") === "0" ? "CABA" : textOf(domicilio, "descripcionProvincia");
+    const localidad = textOf(domicilio, "localidad") ?? provincia;
+    const address = [textOf(domicilio, "direccion"), localidad]
+      .filter((part) => part !== undefined)
+      .join(", ");
+
+    if (address.length > 0) {
+      result.address = address;
+    }
+  }
+
+  if (findChildElement(personaReturn, "datosMonotributo")) {
+    result.ivaCondition = "monotributo";
+  } else if (hasActiveIva(findChildElement(personaReturn, "datosRegimenGeneral"))) {
+    result.ivaCondition = "responsable_inscripto";
+  }
+
+  return result;
+}
+
+/** An ACTIVE impuesto 30 (IVA) in the régimen general ⇒ responsable inscripto. */
+function hasActiveIva(datosRegimenGeneral: Element | undefined): boolean {
+  if (!datosRegimenGeneral) {
+    return false;
+  }
+
+  return childElements(datosRegimenGeneral).some(
+    (child) =>
+      elementLocalName(child) === "impuesto" &&
+      textOf(child, "idImpuesto") === IVA_IMPUESTO_ID &&
+      textOf(child, "estadoImpuesto")?.toUpperCase() === "ACTIVO",
+  );
+}
+
+function textOf(parent: Element, localName: string): string | undefined {
+  const child = findChildElement(parent, localName);
+
+  if (!child) {
+    return undefined;
+  }
+
+  const text = directTextContent(child).trim();
+  return text.length > 0 ? text : undefined;
+}

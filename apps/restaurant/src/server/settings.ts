@@ -1,8 +1,13 @@
-import { describeErrorChain } from "@arca-sdk/core";
+import {
+  ArcaAuthError,
+  describeErrorChain,
+  normalizeCuit,
+  type PadronPersonaResult,
+} from "@arca-sdk/core";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
-import { getArcaClient, loadArcaConfig } from "./arca";
+import { getArcaClient, getPadronClient, loadArcaConfig } from "./arca";
 import { requireCashierSession } from "./auth";
 import { callConvex } from "./convex";
 import { encrypt } from "./crypto";
@@ -88,6 +93,53 @@ export const saveSettings = createServerFn({ method: "POST" })
         }),
       );
       return { ok: true as const };
+    }),
+  );
+
+const lookupCuitSchema = z.object({
+  cuit: z.string().trim().min(1, "Ingresá un CUIT"),
+});
+
+/**
+ * Looks up a CUIT in ARCA's padrón (Constancia de Inscripción) to autofill the
+ * settings form. Uses the SAVED certificate/key, so it only works once the
+ * credentials are configured — and the certificate must have the
+ * `ws_sr_constancia_inscripcion` service linked in ARCA's portal.
+ */
+export const lookupCuit = createServerFn({ method: "POST" })
+  .validator(lookupCuitSchema)
+  .handler(({ data }): Promise<PadronPersonaResult> =>
+    withErrorDetail("Consulta al padrón", async () => {
+      const session = await requireCashierSession();
+
+      let cuit: number;
+      try {
+        cuit = normalizeCuit(data.cuit);
+      } catch {
+        throw new Error(
+          "El CUIT ingresado no es válido (revisá el dígito verificador).",
+        );
+      }
+
+      const config = await loadArcaConfig(session);
+      const client = getPadronClient(session, config);
+
+      try {
+        return await client.getPersona(cuit);
+      } catch (error) {
+        // A WSAA login failure here almost always means the certificate is
+        // not linked to the padrón service in ARCA's portal.
+        if (error instanceof ArcaAuthError) {
+          throw new Error(
+            "ARCA rechazó la autenticación para el padrón. Vinculá el " +
+              'servicio "Consulta a Padrón — Constancia de Inscripción" ' +
+              "(ws_sr_constancia_inscripcion) a tu certificado en el " +
+              "Administrador de Relaciones de Clave Fiscal y reintentá.",
+            { cause: error },
+          );
+        }
+        throw error;
+      }
     }),
   );
 
