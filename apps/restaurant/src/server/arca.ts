@@ -93,7 +93,7 @@ export function getArcaClient(
         config.certificatePem,
         config.privateKeyPem,
         config.privateKeyPassphrase ?? "",
-      ].join(" "),
+      ].join("\u0000"),
     )
     .digest("hex");
 
