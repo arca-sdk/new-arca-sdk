@@ -73,8 +73,8 @@ const navLinkClass =
 
 function AppShell() {
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-4xl flex-col px-4">
-      <header className="flex items-center justify-between gap-4 border-b py-4">
+    <div className="mx-auto flex min-h-dvh w-full max-w-4xl flex-col px-4 print:max-w-none print:px-0">
+      <header className="flex items-center justify-between gap-4 border-b py-4 print:hidden">
         <div className="flex items-center gap-3">
           <Link to="/" className="text-base font-semibold tracking-tight">
             Caja · POS ARCA
@@ -93,6 +93,9 @@ function AppShell() {
             <Link to="/catalog" className={navLinkClass}>
               Catálogo
             </Link>
+            <Link to="/labels" className={navLinkClass}>
+              Etiquetas
+            </Link>
             <Link to="/settings" className={navLinkClass}>
               Configuración
             </Link>
@@ -102,10 +105,10 @@ function AppShell() {
           </nav>
         </Show>
       </header>
-      <main className="flex-1 py-8">
+      <main className="flex-1 py-8 print:py-0">
         <Outlet />
       </main>
-      <footer className="border-t py-4 text-xs text-muted-foreground">
+      <footer className="border-t py-4 text-xs text-muted-foreground print:hidden">
         Factura C · WSFEv1 · ARCA
       </footer>
     </div>
