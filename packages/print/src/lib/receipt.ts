@@ -26,6 +26,8 @@ export interface PrintableInvoice {
   caeExpiration?: string;
   docTipo: number;
   docNro: number;
+  /** CondicionIVAReceptorId as sent to WSFE; defaults to 5 (Consumidor Final). */
+  receptorCondicionIVAId?: number;
   /** ImpNeto in pesos; printed (with ivaAmount) before the TOTAL on A/B. */
   netAmount?: number;
   /** ImpIVA in pesos; printed (with netAmount) before the TOTAL on A/B. */
@@ -40,6 +42,8 @@ export interface BusinessInfo {
   address?: string;
   grossIncome?: string;
   activityStart?: string;
+  /** Issuer's condition before IVA; rows saved before it existed default to monotributo. */
+  ivaCondition?: "monotributo" | "responsable_inscripto";
 }
 
 export type PaperWidth = 58 | 80;
@@ -113,6 +117,23 @@ export function invoiceQrUrl(invoice: PrintableInvoice): string {
 
 const VOUCHER_LETTERS: Record<number, string> = { 1: "A", 6: "B", 11: "C" };
 
+const ISSUER_CONDITION_LABELS: Record<
+  NonNullable<BusinessInfo["ivaCondition"]>,
+  string
+> = {
+  monotributo: "Resp. Monotributo",
+  responsable_inscripto: "Resp. Inscripto",
+};
+
+/** CondicionIVAReceptorId → printed label (§3.6 plus 5 = Consumidor Final). */
+const RECEPTOR_CONDITION_LABELS: Record<number, string> = {
+  1: "IVA Responsable Inscripto",
+  5: "Consumidor Final",
+  6: "Responsable Monotributo",
+  13: "Monotributista Social",
+  16: "Monotributo Trab. Indep. Promovido",
+};
+
 function formatCuit(cuit: number): string {
   const digits = String(cuit).padStart(11, "0");
   return `${digits.slice(0, 2)}-${digits.slice(2, 10)}-${digits.slice(10)}`;
@@ -183,7 +204,7 @@ export function buildFacturaTicket(
   if (business.name) p.bold(true).line(business.name.toUpperCase()).bold(false);
   for (const line of pair(
     `CUIT: ${formatCuit(invoice.cuit)}`,
-    "Resp. Monotributo",
+    ISSUER_CONDITION_LABELS[business.ivaCondition ?? "monotributo"],
     cols,
   )) {
     p.line(line);
@@ -202,8 +223,21 @@ export function buildFacturaTicket(
   }
   p.line(separator);
 
-  p.line("Cliente: Consumidor Final");
-  p.line("Cond. Ante IVA: Consumidor Final");
+  if (invoice.docNro > 0) {
+    const docName =
+      invoice.docTipo === 80 ? "CUIT" : invoice.docTipo === 96 ? "DNI" : "Doc.";
+    const docValue =
+      invoice.docTipo === 80
+        ? formatCuit(invoice.docNro)
+        : String(invoice.docNro);
+    p.line(`Cliente: ${docName} ${docValue}`);
+  } else {
+    p.line("Cliente: Consumidor Final");
+  }
+  const receptorCondition =
+    RECEPTOR_CONDITION_LABELS[invoice.receptorCondicionIVAId ?? 5] ??
+    "Consumidor Final";
+  for (const l of wrap(`Cond. Ante IVA: ${receptorCondition}`, cols)) p.line(l);
   p.line(separator);
 
   if (invoice.items && invoice.items.length > 0) {

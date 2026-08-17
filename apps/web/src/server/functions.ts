@@ -43,6 +43,8 @@ export interface CreateInvoiceResult {
   /** Receiver identification as sent to WSFE (99 / 0 when unidentified). */
   docTipo: number;
   docNro: number;
+  /** CondicionIVAReceptorId as sent to WSFE. */
+  condicionIVAId: number;
   /** ImpNeto in pesos; only set for A/B (C has no IVA breakdown). */
   netAmount?: number;
   /** ImpIVA in pesos; only set for A/B. */
@@ -344,6 +346,7 @@ export const createInvoice = createServerFn({ method: "POST" })
         voucherNumber,
         docTipo: receptor.docTipo,
         docNro: receptor.docNro,
+        condicionIVAId: receptor.condicionIVAId,
         netAmount,
         ivaAmount,
         cae,

@@ -3,6 +3,7 @@ import {
   buildArcaQrUrl,
   buildFacturaTicket,
   isoDateInBuenosAires,
+  type BusinessInfo,
   type PrintableInvoice,
 } from "./receipt";
 
@@ -78,9 +79,12 @@ const baseInvoice: PrintableInvoice = {
 };
 
 /** The printable text of the ticket (QR bytes included, control params too). */
-function ticketText(invoice: PrintableInvoice): string {
+function ticketText(
+  invoice: PrintableInvoice,
+  business: BusinessInfo = { name: "Almacen" },
+): string {
   return new TextDecoder("latin1").decode(
-    buildFacturaTicket(invoice, { name: "Almacen" }, 80),
+    buildFacturaTicket(invoice, business, 80),
   );
 }
 
@@ -100,6 +104,44 @@ describe("buildFacturaTicket", () => {
     expect(text).not.toContain("Neto Gravado");
     // "IVA:" alone would match "Cond. Ante IVA:", so anchor to a line start.
     expect(text).not.toContain("\nIVA:");
+  });
+
+  it("defaults the emitter condition to Monotributo", () => {
+    expect(ticketText(baseInvoice)).toContain("Resp. Monotributo");
+  });
+
+  it("prints Resp. Inscripto for a responsable inscripto emitter", () => {
+    const text = ticketText(baseInvoice, {
+      name: "Los Sabios S.R.L.",
+      ivaCondition: "responsable_inscripto",
+    });
+    expect(text).toContain("Resp. Inscripto");
+    expect(text).not.toContain("Monotributo");
+  });
+
+  it("identifies the receiver on a Factura A", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      voucherType: 1,
+      docTipo: 80,
+      docNro: 30719339448,
+      receptorCondicionIVAId: 1,
+    });
+    expect(text).toContain("Cliente: CUIT 30-71933944-8");
+    expect(text).toContain("Cond. Ante IVA: IVA Responsable Inscripto");
+    expect(text).not.toContain("Consumidor Final");
+  });
+
+  it("prints the DNI when a Factura B receiver is identified", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      voucherType: 6,
+      docTipo: 96,
+      docNro: 12345678,
+      receptorCondicionIVAId: 5,
+    });
+    expect(text).toContain("Cliente: DNI 12345678");
+    expect(text).toContain("Cond. Ante IVA: Consumidor Final");
   });
 
   it("treats an empty items array like no items", () => {

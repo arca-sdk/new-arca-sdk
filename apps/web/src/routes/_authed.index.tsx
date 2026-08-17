@@ -55,6 +55,7 @@ function businessInfo(settings: ConfiguredSettings): BusinessInfo {
     address: settings.businessAddress,
     grossIncome: settings.grossIncome,
     activityStart: settings.activityStart,
+    ivaCondition: settings.issuerIvaCondition,
   };
 }
 
@@ -154,6 +155,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
           // Receiver identification exactly as it was sent to WSFE.
           docTipo: data.docTipo,
           docNro: data.docNro,
+          receptorCondicionIVAId: data.condicionIVAId,
           netAmount: data.netAmount,
           ivaAmount: data.ivaAmount,
         });
@@ -348,6 +350,7 @@ function rowToPrintable(row: InvoiceRow): PrintableInvoice | undefined {
     // Rows recorded before receptor support default to sin identificar (99/0).
     docTipo: row.receptorDocTipo ?? 99,
     docNro: row.receptorDocNro ?? 0,
+    receptorCondicionIVAId: row.receptorCondicionIVAId,
     netAmount: row.netAmount,
     ivaAmount: row.ivaAmount,
   };

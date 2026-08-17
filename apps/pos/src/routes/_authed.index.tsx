@@ -482,6 +482,7 @@ function toPrintable(
     caeExpiration: result.caeExpiration,
     docTipo: result.receptorDocTipo,
     docNro: result.receptorDocNro,
+    receptorCondicionIVAId: result.receptorCondicionIVAId,
     // Factura C authorizes the gross total only; no net/IVA split to print.
     netAmount:
       result.invoiceClass === "C" ? undefined : result.netCents / 100,
@@ -501,6 +502,7 @@ function businessInfo(settings: ConfiguredSettings): BusinessInfo {
     address: settings.businessAddress,
     grossIncome: settings.grossIncome,
     activityStart: settings.activityStart,
+    ivaCondition: settings.issuerIvaCondition,
   };
 }
 

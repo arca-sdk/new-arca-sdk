@@ -46,6 +46,8 @@ export interface CreateInvoiceResult {
   /** Receiver as sent to WSFE (99/0 for consumidor final sin identificar). */
   receptorDocTipo: number;
   receptorDocNro: number;
+  /** CondicionIVAReceptorId as sent to WSFE. */
+  receptorCondicionIVAId: number;
   /** The ticket lines with their final charged totals, for the printed ticket. */
   items: { name: string; quantity: number; totalCents: number }[];
   totalCents: number;
@@ -394,6 +396,7 @@ export const createInvoice = createServerFn({ method: "POST" })
         createdAt,
         receptorDocTipo: receptor.docTipo,
         receptorDocNro: receptor.docNro,
+        receptorCondicionIVAId: receptor.condicionIVAId,
         items: recordedItems.map((item) => ({
           name: item.name,
           quantity: item.quantity,
