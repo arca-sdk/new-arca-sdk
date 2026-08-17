@@ -33,6 +33,7 @@ export const getSettings = query({
       environment: config.environment,
       pointOfSale: config.pointOfSale,
       issuerIvaCondition: config.issuerIvaCondition ?? ("monotributo" as const),
+      facturaALeyenda: config.facturaALeyenda ?? false,
       hasCertificate: config.certificatePem.ciphertext.length > 0,
       hasPrivateKey: config.privateKeyPem.ciphertext.length > 0,
     };
@@ -63,6 +64,7 @@ export const saveConfig = mutation({
     environment: environmentValidator,
     pointOfSale: v.number(),
     issuerIvaCondition: issuerIvaConditionValidator,
+    facturaALeyenda: v.optional(v.boolean()),
     certificatePem: v.optional(encryptedValidator),
     privateKeyPem: v.optional(encryptedValidator),
     privateKeyPassphrase: v.optional(encryptedValidator),
@@ -77,6 +79,7 @@ export const saveConfig = mutation({
         environment: args.environment,
         pointOfSale: args.pointOfSale,
         issuerIvaCondition: args.issuerIvaCondition,
+        facturaALeyenda: args.facturaALeyenda,
         ...(args.certificatePem !== undefined
           ? { certificatePem: args.certificatePem }
           : {}),
@@ -102,6 +105,7 @@ export const saveConfig = mutation({
       environment: args.environment,
       pointOfSale: args.pointOfSale,
       issuerIvaCondition: args.issuerIvaCondition,
+      facturaALeyenda: args.facturaALeyenda,
       certificatePem: args.certificatePem,
       privateKeyPem: args.privateKeyPem,
       privateKeyPassphrase: args.privateKeyPassphrase,

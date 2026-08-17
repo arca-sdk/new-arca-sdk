@@ -6,6 +6,8 @@ import {
   DOC_TIPO_CUIT,
   DOC_TIPO_DNI,
   DOC_TIPO_OTRO,
+  invoiceClassLabel,
+  isFacturaAFamily,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "../src/invoice";
@@ -13,16 +15,43 @@ import {
 describe("availableInvoiceClasses", () => {
   it("Monotributo only issues C", () => {
     expect(availableInvoiceClasses("monotributo")).toEqual(["C"]);
+    // The leyenda flag is meaningless for Monotributo.
+    expect(availableInvoiceClasses("monotributo", true)).toEqual(["C"]);
   });
 
   it("Responsable Inscripto defaults to B, with A available on request", () => {
     expect(availableInvoiceClasses("responsable_inscripto")).toEqual(["B", "A"]);
   });
+
+  it("the RG 5477 authorization swaps A for A con leyenda", () => {
+    expect(availableInvoiceClasses("responsable_inscripto", true)).toEqual([
+      "B",
+      "ALEY",
+    ]);
+  });
 });
 
 describe("VOUCHER_TYPE_BY_CLASS", () => {
   it("maps to the WSFE CbteTipo ids", () => {
-    expect(VOUCHER_TYPE_BY_CLASS).toEqual({ A: 1, B: 6, C: 11 });
+    expect(VOUCHER_TYPE_BY_CLASS).toEqual({ A: 1, ALEY: 51, B: 6, C: 11 });
+  });
+});
+
+describe("isFacturaAFamily", () => {
+  it("covers A and ALEY only", () => {
+    expect(isFacturaAFamily("A")).toBe(true);
+    expect(isFacturaAFamily("ALEY")).toBe(true);
+    expect(isFacturaAFamily("B")).toBe(false);
+    expect(isFacturaAFamily("C")).toBe(false);
+  });
+});
+
+describe("invoiceClassLabel", () => {
+  it("names CbteTipo 51 as the leyenda variant", () => {
+    expect(invoiceClassLabel(51)).toBe(
+      "Factura A (Operación sujeta a retención)",
+    );
+    expect(invoiceClassLabel(1)).toBe("Factura A");
   });
 });
 
@@ -228,6 +257,18 @@ describe("resolveReceptor", () => {
 
   it("A: requires the receptor CUIT", () => {
     expect(() => resolveReceptor({ invoiceClass: "A" }, issuerCuit)).toThrow(
+      "La Factura A requiere el CUIT del receptor.",
+    );
+  });
+
+  it("ALEY: shares the class-A receiver rules", () => {
+    expect(
+      resolveReceptor(
+        { invoiceClass: "ALEY", receptorCuit: "30-71234567-1" },
+        issuerCuit,
+      ),
+    ).toEqual({ docTipo: DOC_TIPO_CUIT, docNro: 30_712_345_671, condicionIVAId: 1 });
+    expect(() => resolveReceptor({ invoiceClass: "ALEY" }, issuerCuit)).toThrow(
       "La Factura A requiere el CUIT del receptor.",
     );
   });

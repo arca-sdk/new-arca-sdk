@@ -196,10 +196,11 @@ Common item shape: `{ Id, Desc:String(250), FchDesde:String(8), FchHasta:String(
 - **FEParamGetTiposPaises** → PaisTipo[] { Id:Int(3), Desc }
 - **FEParamGetActividades** → ActividadesTipo[] { Id:Long, Orden:Short(3),
   Desc:String(180) } — emitter's registered activities.
-- **FEParamGetCondicionIvaReceptor**(Auth, ClaseCmp:string N — "A","M","B","C"
-  or "BU"/49 Bienes Usados; omitted = all) → CondicionIvaReceptor[]
+- **FEParamGetCondicionIvaReceptor**(Auth, ClaseCmp:string N — "A", "ALEY"
+  (A con leyenda "operación sujeta a retención"), "B", "C" or 49 Bienes
+  Usados; omitted = all) → CondicionIvaReceptor[]
   { Id:Int(3), Desc:String(250), Cmp_Clase:String(5) }.
-  Error 10244: ClaseCmp must be A, B, C, M or 49.
+  Error 10244: ClaseCmp must be A, ALEY, B, C or 49.
 
 ---
 
@@ -220,10 +221,10 @@ Common item shape: `{ Id, Desc:String(250), FchDesde:String(8), FchHasta:String(
 | 12 | Nota de Débito C |
 | 13 | Nota de Crédito C |
 | 15 | Recibo C |
-| 51 | Factura M |
-| 52 | Nota de Débito M |
-| 53 | Nota de Crédito M |
-| 54 | Recibo M |
+| 51 | Factura "A con leyenda operación sujeta a retención" (RG 5477; ids formerly Factura M) |
+| 52 | Nota de Débito "A con leyenda operación sujeta a retención" |
+| 53 | Nota de Crédito "A con leyenda operación sujeta a retención" |
+| 54 | Recibo "A con leyenda operación sujeta a retención" |
 | 201/202/203 | Factura / ND / NC de Crédito electrónica MiPyMEs (FCE) A |
 | 206/207/208 | Factura / ND / NC FCE B |
 | 211/212/213 | Factura / ND / NC FCE C |
@@ -327,7 +328,8 @@ every arithmetic check: relative error <= 0.01% OR absolute error <= 0.01
 ### 4.1 Amount arithmetic
 - `ImpTotal = ImpTotConc + ImpNeto + ImpOpEx + ImpTrib + ImpIVA` (obs 724).
 - `ImpIVA = Σ Iva[].Importe` (obs 725); `ImpTrib = Σ Tributos[].Importe` (1406).
-- `Σ Iva[].BaseImp = ImpNeto` — not enforced for CbteTipo 2,3,7,8 (notas D/C) (1408).
+- `Σ Iva[].BaseImp = ImpNeto` — not enforced for CbteTipo 2,3,7,8 (notas D/C)
+  nor 52,53 (A con leyenda ND/NC) (1408/obs 10061).
 - Each `AlicIva.Importe` must match `BaseImp × alícuota` (obs 1006; exempt for 2,3,7,8).
 - All amounts >= 0; Double 13 integer + 2 decimal digits (717,718,719,723,1407,1409);
   MonCotiz 4+6; Tributo.Alic 3+2.
@@ -352,7 +354,7 @@ every arithmetic check: relative error <= 0.01% OR absolute error <= 0.01
   not exceed official quote +1 (821).
 - PtoVta 1..99998 (1300), must be enabled for the emission type & not blocked (701).
 
-### 4.3 Receiver / document rules (A, B, M — incl. RG 4444 & RG 5616)
+### 4.3 Receiver / document rules (A, ALEY, B — incl. RG 4444 & RG 5616)
 - Class A (and M): `CbteDesde == CbteHasta` (no ranges) (711); `DocTipo = 80`
   (CUIT) (1403); DocNro must be a valid CUIT in 20000000000..60000000000 (1421);
   DocNro ≠ Auth.Cuit (788); receiver should be registered & ACTIVE in padrón
@@ -380,7 +382,7 @@ every arithmetic check: relative error <= 0.01% OR absolute error <= 0.01
 - `ImpTotal = ImpNeto + ImpTrib` (1439, with the standard error margin).
 - The `<Iva>` array must NOT be sent (1443).
 - Points of sale: type C requires PtoVta enabled as "Fact. Elect. (RECE) Exento
-  en IVA" or "Monotributo" (+Contingencias variants); A/B/M require RI-IVA
+  en IVA" or "Monotributo" (+Contingencias variants); A/ALEY/B require RI-IVA
   RECE points (1444).
 - Monotributo-specific observations on emission: 816 — invoice total exceeds
   the max Monotributo category cap → automatic exclusion, must register in the
@@ -400,7 +402,8 @@ every arithmetic check: relative error <= 0.01% OR absolute error <= 0.01
   no duplicates (804); Tipo > 0 (805); Cuit if sent = 11 numeric chars
   (mandatory for FCE ND/NC) (808).
 - Expected asoc types by class (obs 806): informing 2/3 (ND/NC A) → asoc 1,2,3,4,5,34,39,60,63,88,991…;
-  7/8 (B) → 6,7,8,9,10,35,40,61,64,88/991; 12/13 (C) → 11,12,13,15; 52/53 (M) → 51,52,53,54;
+  7/8 (B) → 6,7,8,9,10,35,40,61,64,88/991; 12/13 (C) → 11,12,13,15;
+  52/53 (A con leyenda) → 51,52,53,54;
   informing 1,6,51 → remitos 91,88,988,990,991,993,994,995,996,997.
 - Electronic asoc must exist in ARCA's bases (obs 801/809), be confirmed (810),
   share the same receiver (811); CbteFch of asoc required when asoc PtoVta is a
@@ -455,7 +458,7 @@ Auth & generic:
 | 10003 | Detail count exceeds max per request (see FECompTotXRequest; FCE = 1) |
 | 10016 | CbteDesde/CbteHasta: number (or date) does not match next-to-authorize — must be last authorized + 1 (FECompUltimoAutorizado) |
 | 10018 | CbteFch out of allowed range (±5 days Concepto 1, ±10 days Concepto 2/3) |
-| 10244 | ClaseCmp must be A, B, C, M or 49 (FEParamGetCondicionIvaReceptor) |
+| 10244 | ClaseCmp must be A, ALEY, B, C or 49 (FEParamGetCondicionIvaReceptor) |
 
 Shared detail-level codes (FECAEARegInformativo numbering; FECAESolicitar has
 equivalent 10xxx codes with identical texts):
@@ -494,7 +497,7 @@ equivalent 10xxx codes with identical texts):
 | 1200–1209 | FECAEASinMovimientoInformar (§2.6) |
 | 1300 | PtoVta 1..99998 |
 | 1401–1443 | MonId/amount/date/C-invoice rules (see §4) |
-| 1444 | PtoVta type must match invoice class (A/B/M ↔ RI-IVA; C ↔ Exento/Monotributo) |
+| 1444 | PtoVta type must match invoice class (A/ALEY/B ↔ RI-IVA; C ↔ Exento/Monotributo) |
 | 1445–1515 | FCE MiPyMEs rules (§4.6) + contingencia date range (obs 1445) |
 | 1516 (obs) | Receiver Monotributo on A/M: transitional-régimen legend |
 | 10100–10105 | FECAEASinMovimientoConsultar |

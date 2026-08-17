@@ -27,7 +27,10 @@ import {
 } from "@arca-sdk/ui/components/table";
 import {
   availableInvoiceClasses,
+  invoiceClassLabel,
+  isFacturaAFamily,
   RECEPTOR_CONDITIONS_A,
+  VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
 } from "@arca-sdk/core/invoice";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
@@ -94,9 +97,12 @@ function Home() {
 
   return (
     <div className="flex flex-col gap-8">
-      {/* Keyed by issuer condition so the class state resets to the new
-          default when the settings change (e.g. monotributo → RI). */}
-      <InvoiceForm key={settings.issuerIvaCondition} settings={settings} />
+      {/* Keyed by issuer condition + leyenda flag so the class state resets
+          to the new default when the settings change (e.g. A → ALEY). */}
+      <InvoiceForm
+        key={`${settings.issuerIvaCondition}:${settings.facturaALeyenda}`}
+        settings={settings}
+      />
       {/* `listInvoices` requires an identity, so wait until the Convex client
           has the Clerk token rather than firing an unauthenticated query. */}
       <Authenticated>
@@ -108,7 +114,10 @@ function Home() {
 
 function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   const pointOfSale = settings.pointOfSale;
-  const classes = availableInvoiceClasses(settings.issuerIvaCondition);
+  const classes = availableInvoiceClasses(
+    settings.issuerIvaCondition,
+    settings.facturaALeyenda,
+  );
   const [invoiceClass, setInvoiceClass] = useState<InvoiceClass>(classes[0]!);
   const [receptorCuit, setReceptorCuit] = useState("");
   const [receptorCondicionIVAId, setReceptorCondicionIVAId] = useState(
@@ -125,12 +134,12 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
         data: {
           amount,
           invoiceClass,
-          receptorCuit:
-            invoiceClass === "A" ? receptorCuit.trim() : undefined,
-          receptorCondicionIVAId:
-            invoiceClass === "A"
-              ? Number(receptorCondicionIVAId)
-              : undefined,
+          receptorCuit: isFacturaAFamily(invoiceClass)
+            ? receptorCuit.trim()
+            : undefined,
+          receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+            ? Number(receptorCondicionIVAId)
+            : undefined,
           receptorDoc:
             invoiceClass === "B" && receptorDoc.trim() !== ""
               ? receptorDoc.trim()
@@ -164,9 +173,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   });
 
   const amount = parseAmount(rawAmount);
-  // Factura A cannot be issued without an 11-digit receiver CUIT.
+  // The A family cannot be issued without an 11-digit receiver CUIT.
   const receptorReady =
-    invoiceClass !== "A" || receptorCuit.replaceAll(/\D/g, "").length === 11;
+    !isFacturaAFamily(invoiceClass) ||
+    receptorCuit.replaceAll(/\D/g, "").length === 11;
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -180,10 +190,15 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     <Card>
       <CardHeader>
         <CardTitle>
-          {invoiceClass ? `Nueva Factura ${invoiceClass}` : "Nueva Factura"}
+          {invoiceClass
+            ? `Nueva ${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])}`
+            : "Nueva Factura"}
         </CardTitle>
         <CardDescription>
-          {invoiceClass === "A" ? "Cliente identificado" : "Consumidor final"},
+          {isFacturaAFamily(invoiceClass)
+            ? "Cliente identificado"
+            : "Consumidor final"}
+          ,
           punto de venta {String(pointOfSale).padStart(4, "0")}. Ingresá el
           importe y presioná Enter.
         </CardDescription>
@@ -194,6 +209,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
             classes={classes}
             value={invoiceClass}
             onChange={setInvoiceClass}
+            labels={{ ALEY: "Factura A (Operación sujeta a retención)" }}
           />
           <ReceptorFields
             invoiceClass={invoiceClass}

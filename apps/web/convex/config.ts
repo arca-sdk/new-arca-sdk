@@ -33,6 +33,7 @@ export const getSettings = query({
       pointOfSale: config.pointOfSale,
       /** Rows saved before invoice classes existed default to monotributo. */
       issuerIvaCondition: config.issuerIvaCondition ?? ("monotributo" as const),
+      facturaALeyenda: config.facturaALeyenda ?? false,
       hasCertificate: config.certificatePem.ciphertext.length > 0,
       hasPrivateKey: config.privateKeyPem.ciphertext.length > 0,
       businessName: config.businessName,
@@ -67,6 +68,7 @@ export const saveConfig = mutation({
     environment: environmentValidator,
     pointOfSale: v.number(),
     issuerIvaCondition: issuerIvaConditionValidator,
+    facturaALeyenda: v.optional(v.boolean()),
     certificatePem: v.optional(encryptedValidator),
     privateKeyPem: v.optional(encryptedValidator),
     privateKeyPassphrase: v.optional(encryptedValidator),
@@ -85,6 +87,7 @@ export const saveConfig = mutation({
         environment: args.environment,
         pointOfSale: args.pointOfSale,
         issuerIvaCondition: args.issuerIvaCondition,
+        facturaALeyenda: args.facturaALeyenda,
         // Ticket fields are always sent whole; `undefined` clears the field.
         businessName: args.businessName,
         businessAddress: args.businessAddress,
@@ -115,6 +118,7 @@ export const saveConfig = mutation({
       environment: args.environment,
       pointOfSale: args.pointOfSale,
       issuerIvaCondition: args.issuerIvaCondition,
+      facturaALeyenda: args.facturaALeyenda,
       certificatePem: args.certificatePem,
       privateKeyPem: args.privateKeyPem,
       privateKeyPassphrase: args.privateKeyPassphrase,

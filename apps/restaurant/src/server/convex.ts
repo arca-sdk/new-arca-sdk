@@ -17,6 +17,8 @@ export interface ArcaConfigRow {
   pointOfSale: number;
   /** Absent on rows saved before invoice classes existed → monotributo. */
   issuerIvaCondition?: "monotributo" | "responsable_inscripto";
+  /** RG 1575/5477: Factura A authorized only under the retention regime. */
+  facturaALeyenda?: boolean;
   certificatePem: EncryptedValue;
   privateKeyPem: EncryptedValue;
   privateKeyPassphrase?: EncryptedValue;

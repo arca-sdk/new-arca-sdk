@@ -35,6 +35,8 @@ export type SettingsView =
       environment: "production" | "homologacion";
       pointOfSale: number;
       issuerIvaCondition: "monotributo" | "responsable_inscripto";
+      /** RG 1575/5477: Factura A authorized only under the retention regime. */
+      facturaALeyenda: boolean;
       hasCertificate: boolean;
       hasPrivateKey: boolean;
     };
@@ -62,6 +64,7 @@ const saveSettingsSchema = z.object({
   environment: z.enum(["production", "homologacion"]),
   pointOfSale: z.number().int().positive().max(99_999),
   issuerIvaCondition: z.enum(["monotributo", "responsable_inscripto"]),
+  facturaALeyenda: z.boolean().optional(),
   /** Optional on update: omit to keep the stored certificate. */
   certificatePem: z.string().trim().min(1).optional(),
   /** Optional on update: omit to keep the stored private key. */
@@ -80,6 +83,7 @@ export const saveSettings = createServerFn({ method: "POST" })
           environment: data.environment,
           pointOfSale: data.pointOfSale,
           issuerIvaCondition: data.issuerIvaCondition,
+          facturaALeyenda: data.facturaALeyenda,
           // Key material is encrypted here, so Convex only ever sees ciphertext.
           certificatePem: data.certificatePem
             ? encrypt(data.certificatePem)

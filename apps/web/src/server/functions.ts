@@ -9,6 +9,7 @@ import {
   computeInvoiceAmounts,
   DEFAULT_IVA_RATE_ID,
   DOC_TIPO_OTRO,
+  invoiceClassLabel,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
@@ -101,6 +102,8 @@ export type SettingsView =
       environment: "production" | "homologacion";
       pointOfSale: number;
       issuerIvaCondition: "monotributo" | "responsable_inscripto";
+      /** RG 1575/5477: Factura A authorized only under the retention regime. */
+      facturaALeyenda: boolean;
       hasCertificate: boolean;
       hasPrivateKey: boolean;
       businessName?: string;
@@ -131,6 +134,7 @@ const saveSettingsSchema = z.object({
   environment: z.enum(["production", "homologacion"]),
   pointOfSale: z.number().int().positive().max(99_999),
   issuerIvaCondition: z.enum(["monotributo", "responsable_inscripto"]),
+  facturaALeyenda: z.boolean().optional(),
   /** Optional on update: omit to keep the stored certificate. */
   certificatePem: z.string().trim().min(1).optional(),
   /** Optional on update: omit to keep the stored private key. */
@@ -154,6 +158,7 @@ export const saveSettings = createServerFn({ method: "POST" })
           environment: data.environment,
           pointOfSale: data.pointOfSale,
           issuerIvaCondition: data.issuerIvaCondition,
+          facturaALeyenda: data.facturaALeyenda,
           businessName: data.businessName,
           businessAddress: data.businessAddress,
           grossIncome: data.grossIncome,
@@ -247,10 +252,10 @@ const createInvoiceSchema = z.object({
       (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
       "El importe admite hasta 2 decimales",
     ),
-  invoiceClass: z.enum(["A", "B", "C"]),
-  /** Factura A: receiver CUIT (required for class A). */
+  invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
+  /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
-  /** Factura A: receiver's IVA condition (defaults to Responsable Inscripto). */
+  /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
   receptorCondicionIVAId: z.number().int().optional(),
   /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
   receptorDoc: z.string().trim().optional(),
@@ -274,12 +279,17 @@ export const createInvoice = createServerFn({ method: "POST" })
       const config = await loadArcaConfig(session);
       const client = getArcaClient(session, config);
 
-      const allowedClasses = availableInvoiceClasses(config.issuerIvaCondition);
+      const allowedClasses = availableInvoiceClasses(
+        config.issuerIvaCondition,
+        config.facturaALeyenda,
+      );
       if (!allowedClasses.includes(data.invoiceClass)) {
         throw new Error(
           config.issuerIvaCondition === "monotributo"
             ? "Un Monotributista solo puede emitir Factura C."
-            : "Un Responsable Inscripto emite Factura A o B, no C.",
+            : `Según la configuración del emisor solo se puede emitir ${allowedClasses
+                .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
+                .join(" o ")}.`,
         );
       }
       const voucherType = VOUCHER_TYPE_BY_CLASS[data.invoiceClass];

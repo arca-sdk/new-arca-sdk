@@ -171,6 +171,29 @@ describe("buildFacturaTicket", () => {
     );
   });
 
+  it("renders CbteTipo 51 as a Factura A with the RG 5477 leyenda", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      voucherType: 51,
+      docTipo: 80,
+      docNro: 30719339448,
+    });
+    expect(text).toContain("FACTURA A");
+    expect(text).toContain("Cod.: 51");
+    expect(text).toContain("OPERACION SUJETA A RETENCION");
+    // Right under the header, before the emitter block.
+    expect(text.indexOf("OPERACION SUJETA A RETENCION")).toBeLessThan(
+      text.indexOf("ALMACEN"),
+    );
+  });
+
+  it("never prints the leyenda on Factura A, B or C", () => {
+    for (const voucherType of [1, 6, 11]) {
+      const text = ticketText({ ...baseInvoice, voucherType });
+      expect(text).not.toContain("OPERACION SUJETA A RETENCION");
+    }
+  });
+
   it("prints Neto Gravado and IVA before the TOTAL when both are present", () => {
     const text = ticketText({
       ...baseInvoice,

@@ -22,7 +22,7 @@ export interface ReceptorCondition {
  * the app, so this package stays free of any dependency on @arca-sdk/core.
  */
 export interface ReceptorFieldsProps {
-  /** "A" and "B" render fields; anything else renders nothing. */
+  /** "A"/"ALEY" and "B" render fields; anything else renders nothing. */
   invoiceClass: string
   /** Factura A: the receptor CUIT as typed. */
   receptorCuit: string
@@ -50,7 +50,8 @@ function ReceptorFields({
   receptorDoc,
   onReceptorDocChange,
 }: ReceptorFieldsProps) {
-  if (invoiceClass === "A") {
+  // "ALEY" (Factura A con leyenda, RG 5477) shares the class-A receiver rules.
+  if (invoiceClass === "A" || invoiceClass === "ALEY") {
     return (
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Input

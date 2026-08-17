@@ -19,6 +19,8 @@ export interface ArcaConfig {
   environment: "production" | "homologacion";
   pointOfSale: number;
   issuerIvaCondition: "monotributo" | "responsable_inscripto";
+  /** RG 5477: class A is emitted as CbteTipo 51 "A con leyenda". */
+  facturaALeyenda: boolean;
   certificatePem: string;
   privateKeyPem: string;
   privateKeyPassphrase?: string;
@@ -46,6 +48,7 @@ export async function loadArcaConfig(
     environment: row.environment,
     pointOfSale: row.pointOfSale,
     issuerIvaCondition: row.issuerIvaCondition ?? "monotributo",
+    facturaALeyenda: row.facturaALeyenda ?? false,
     certificatePem: decrypt(row.certificatePem),
     privateKeyPem: decrypt(row.privateKeyPem),
     privateKeyPassphrase: row.privateKeyPassphrase
