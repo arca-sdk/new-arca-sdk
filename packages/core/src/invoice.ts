@@ -176,14 +176,27 @@ export function discountLabel(discount: ProductDiscount): string {
 /** The issuer's condition before IVA, as stored in the ARCA config. */
 export type IssuerIvaCondition = "monotributo" | "responsable_inscripto";
 
-export type InvoiceClass = "A" | "B" | "C";
+/**
+ * "ALEY" is Factura A con leyenda "Operación sujeta a retención" (RG 5477):
+ * its own CbteTipo family (51/52/53/54, the ids the retired Factura M used),
+ * with class-A receiver rules and the leyenda printed on the voucher.
+ */
+export type InvoiceClass = "A" | "ALEY" | "B" | "C";
 
-/** CbteTipo per invoice class (§3.1: 1 = Factura A, 6 = B, 11 = C). */
+/** CbteTipo per invoice class (§3.1: 1 = Factura A, 51 = A con leyenda, 6 = B, 11 = C). */
 export const VOUCHER_TYPE_BY_CLASS: Record<InvoiceClass, number> = {
   A: 1,
+  ALEY: 51,
   B: 6,
   C: 11,
 };
+
+/** True for the class-A family (plain A and A con leyenda), which shares receiver rules. */
+export function isFacturaAFamily(
+  invoiceClass: InvoiceClass,
+): invoiceClass is "A" | "ALEY" {
+  return invoiceClass === "A" || invoiceClass === "ALEY";
+}
 
 export function invoiceClassLabel(voucherType: number): string {
   switch (voucherType) {
@@ -193,6 +206,8 @@ export function invoiceClassLabel(voucherType: number): string {
       return "Factura B";
     case 11:
       return "Factura C";
+    case 51:
+      return "Factura A (Operación sujeta a retención)";
     default:
       return `Comprobante ${voucherType}`;
   }
@@ -200,16 +215,19 @@ export function invoiceClassLabel(voucherType: number): string {
 
 /**
  * A Monotributo issuer emits Factura C; a Responsable Inscripto (or sociedad)
- * emits B to final consumers and A — only on request — to identified
- * businesses. The first class is the default.
+ * emits B to final consumers and, to identified businesses, either A or —
+ * when ARCA granted only the RG 5477 retention regime — A con leyenda.
+ * The first class is the default.
  */
 export function availableInvoiceClasses(
   condition: IssuerIvaCondition,
+  facturaALeyenda = false,
 ): InvoiceClass[] {
-  return condition === "monotributo" ? ["C"] : ["B", "A"];
+  if (condition === "monotributo") return ["C"];
+  return facturaALeyenda ? ["B", "ALEY"] : ["B", "A"];
 }
 
-/** CondicionIVAReceptorId values valid per class (§3.6). */
+/** CondicionIVAReceptorId values valid per class (§3.6; covers ClaseCmp A and ALEY). */
 export const RECEPTOR_CONDITIONS_A = [
   { id: 1, label: "IVA Responsable Inscripto" },
   { id: 6, label: "Responsable Monotributo" },
@@ -332,9 +350,9 @@ export const DOC_TIPO_DNI = 96;
 /** The class-dependent receiver fields of a create-invoice request. */
 export interface ReceptorInput {
   invoiceClass: InvoiceClass;
-  /** Factura A: receiver CUIT (required for class A). */
+  /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit?: string | undefined;
-  /** Factura A: receiver's IVA condition (defaults to Responsable Inscripto). */
+  /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
   receptorCondicionIVAId?: number | undefined;
   /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
   receptorDoc?: string | undefined;
@@ -347,16 +365,16 @@ export interface Receptor {
 }
 
 /**
- * Resolves the receiver per class (docs §4.3): A requires an identified CUIT
- * (DocTipo 80, valid range, not the issuer) with an A-compatible IVA
- * condition; B defaults to consumidor final but accepts a DNI/CUIT; C stays
- * consumidor final sin identificar.
+ * Resolves the receiver per class (docs §4.3): the A family (A/ALEY) requires
+ * an identified CUIT (DocTipo 80, valid range, not the issuer) with an
+ * A-compatible IVA condition; B defaults to consumidor final but accepts a
+ * DNI/CUIT; C stays consumidor final sin identificar.
  */
 export function resolveReceptor(
   data: ReceptorInput,
   issuerCuit: number,
 ): Receptor {
-  if (data.invoiceClass === "A") {
+  if (isFacturaAFamily(data.invoiceClass)) {
     if (!data.receptorCuit) {
       throw new Error("La Factura A requiere el CUIT del receptor.");
     }

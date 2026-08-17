@@ -38,6 +38,7 @@ import { settingsQueryOptions } from "#/lib/queries";
 import {
   RECEPTOR_CONDITIONS_A,
   availableInvoiceClasses,
+  isFacturaAFamily,
   type InvoiceClass,
 } from "@arca-sdk/core/invoice";
 import {
@@ -745,11 +746,15 @@ function SettleCard({
 
   const configured = settings?.configured === true;
   const classes = configured
-    ? availableInvoiceClasses(settings.issuerIvaCondition)
+    ? availableInvoiceClasses(
+        settings.issuerIvaCondition,
+        settings.facturaALeyenda,
+      )
     : [];
   const classItems = classes.map((c) => ({
     value: c,
-    label: `Factura ${c}`,
+    label:
+      c === "ALEY" ? "Factura A (Operación sujeta a retención)" : `Factura ${c}`,
   }));
   const selectedClass =
     invoiceClass && classes.includes(invoiceClass)
@@ -854,7 +859,7 @@ function SettleCard({
                 </SelectContent>
               </Select>
             </Field>
-            {selectedClass === "A" ? (
+            {selectedClass !== null && isFacturaAFamily(selectedClass) ? (
               <>
                 <Field>
                   <FieldLabel htmlFor="receptor-cuit">

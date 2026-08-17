@@ -45,6 +45,7 @@ import {
   discountedLineTotalCents,
   discountLabel,
   invoiceClassLabel,
+  isFacturaAFamily,
   isValidDiscountPercent,
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
@@ -99,14 +100,22 @@ function Home() {
   return (
     /* The catalog query needs the Clerk identity on the Convex socket. */
     <Authenticated>
-      <PosTicket settings={settings} />
+      {/* Keyed so the class state resets when the issuer settings change
+          (e.g. plain A → A con leyenda). */}
+      <PosTicket
+        key={`${settings.issuerIvaCondition}:${settings.facturaALeyenda}`}
+        settings={settings}
+      />
     </Authenticated>
   );
 }
 
 function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const issuerCondition: IssuerIvaCondition = settings.issuerIvaCondition;
-  const classes = availableInvoiceClasses(issuerCondition);
+  const classes = availableInvoiceClasses(
+    issuerCondition,
+    settings.facturaALeyenda,
+  );
   const { data: products } = useQuery(
     convexQuery(api.products.listProducts, {}),
   );
@@ -144,12 +153,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           items,
           invoiceClass,
           globalDiscountPercent,
-          receptorCuit:
-            invoiceClass === "A" ? receptorCuit.trim() : undefined,
-          receptorCondicionIVAId:
-            invoiceClass === "A"
-              ? Number(receptorCondicionIVAId)
-              : undefined,
+          receptorCuit: isFacturaAFamily(invoiceClass)
+            ? receptorCuit.trim()
+            : undefined,
+          receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+            ? Number(receptorCondicionIVAId)
+            : undefined,
           receptorDoc:
             invoiceClass === "B" && receptorDoc.trim() !== ""
               ? receptorDoc.trim()
@@ -170,9 +179,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     onSettled: () => inputRef.current?.focus(),
   });
 
-  /** Factura A needs an identified receiver before the button enables. */
+  /** The A family needs an identified receiver before the button enables. */
   const receptorReady =
-    invoiceClass !== "A" || receptorCuit.replaceAll(/\D/g, "").length === 11;
+    !isFacturaAFamily(invoiceClass) ||
+    receptorCuit.replaceAll(/\D/g, "").length === 11;
 
   function handleScan(event: React.FormEvent) {
     event.preventDefault();
@@ -415,6 +425,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 classes={classes}
                 value={invoiceClass}
                 onChange={setInvoiceClass}
+                labels={{ ALEY: "Factura A (Operación sujeta a retención)" }}
               />
               <ReceptorFields
                 invoiceClass={invoiceClass}

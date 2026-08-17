@@ -74,6 +74,7 @@ type SettingsData =
       environment: "production" | "homologacion";
       pointOfSale: number;
       issuerIvaCondition: "monotributo" | "responsable_inscripto";
+      facturaALeyenda: boolean;
       hasCertificate: boolean;
       hasPrivateKey: boolean;
     };
@@ -94,6 +95,9 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
   const [issuerIvaCondition, setIssuerIvaCondition] = useState<
     "monotributo" | "responsable_inscripto"
   >(configured ? initial.issuerIvaCondition : "monotributo");
+  const [facturaALeyenda, setFacturaALeyenda] = useState(
+    configured ? initial.facturaALeyenda : false,
+  );
   const [certificatePem, setCertificatePem] = useState("");
   const [privateKeyPem, setPrivateKeyPem] = useState("");
   const [privateKeyPassphrase, setPrivateKeyPassphrase] = useState("");
@@ -106,6 +110,11 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
           environment,
           pointOfSale: Number(pointOfSale),
           issuerIvaCondition,
+          // Only meaningful for a responsable inscripto; cleared otherwise.
+          facturaALeyenda:
+            issuerIvaCondition === "responsable_inscripto" && facturaALeyenda
+              ? true
+              : undefined,
           certificatePem: certificatePem.trim() || undefined,
           privateKeyPem: privateKeyPem.trim() || undefined,
           privateKeyPassphrase: privateKeyPassphrase || undefined,
@@ -214,6 +223,26 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
                 emite Factura B y, a pedido, Factura A.
               </FieldDescription>
             </Field>
+
+            {issuerIvaCondition === "responsable_inscripto" ? (
+              <Field>
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={facturaALeyenda}
+                    onChange={(event) =>
+                      setFacturaALeyenda(event.target.checked)
+                    }
+                  />
+                  Factura A con leyenda "Operación sujeta a retención"
+                </label>
+                <FieldDescription>
+                  Marcar solo si ARCA autorizó a emitir Factura A únicamente
+                  bajo el régimen de retención (RG 1575/5477); se emiten
+                  comprobantes tipo 51 con la leyenda impresa.
+                </FieldDescription>
+              </Field>
+            ) : null}
 
             <Field>
               <FieldLabel htmlFor="certificate">

@@ -115,7 +115,13 @@ export function invoiceQrUrl(invoice: PrintableInvoice): string {
   });
 }
 
-const VOUCHER_LETTERS: Record<number, string> = { 1: "A", 6: "B", 11: "C" };
+const VOUCHER_LETTERS: Record<number, string> = { 1: "A", 6: "B", 11: "C", 51: "A" };
+
+/**
+ * CbteTipo 51/52/53/54 — the "A con leyenda" family (RG 5477, §3.1); these
+ * vouchers must carry the retention leyenda regardless of emitter settings.
+ */
+const ALEY_TYPES = new Set([51, 52, 53, 54]);
 
 const ISSUER_CONDITION_LABELS: Record<
   NonNullable<BusinessInfo["ivaCondition"]>,
@@ -195,6 +201,9 @@ export function buildFacturaTicket(
   p.size(1, 1)
     .bold(false)
     .line(`ORIGINAL   Cod.: ${String(invoice.voucherType).padStart(2, "0")}`);
+  if (ALEY_TYPES.has(invoice.voucherType)) {
+    p.bold(true).line("OPERACION SUJETA A RETENCION").bold(false);
+  }
   if (invoice.environment === "homologacion") {
     p.bold(true).line("*** HOMOLOGACION - SIN VALOR ***").bold(false);
   }
