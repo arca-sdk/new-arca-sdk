@@ -185,6 +185,12 @@ export default defineSchema({
     environment: environmentValidator,
     pointOfSale: v.number(),
     issuerIvaCondition: v.optional(issuerIvaConditionValidator),
+    /**
+     * RG 1575/5477: ARCA authorized Factura A only under the retention regime,
+     * so class-A tickets print "OPERACION SUJETA A RETENCION". Manual because
+     * no web service exposes this status. Absent → false.
+     */
+    facturaALeyenda: v.optional(v.boolean()),
     certificatePem: encryptedValidator,
     privateKeyPem: encryptedValidator,
     privateKeyPassphrase: v.optional(encryptedValidator),

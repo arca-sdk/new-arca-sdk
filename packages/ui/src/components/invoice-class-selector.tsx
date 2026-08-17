@@ -14,12 +14,15 @@ export interface InvoiceClassSelectorProps<C extends string = string> {
   /** The selected class. */
   value: C
   onChange: (invoiceClass: C) => void
+  /** Per-class button text overriding "Factura X" (e.g. the RG 5477 leyenda variant). */
+  labels?: Partial<Record<C, string>>
 }
 
 function InvoiceClassSelector<C extends string>({
   classes,
   value,
   onChange,
+  labels,
 }: InvoiceClassSelectorProps<C>) {
   if (classes.length < 2) return null
   return (
@@ -32,7 +35,7 @@ function InvoiceClassSelector<C extends string>({
           size="sm"
           onClick={() => onChange(cls)}
         >
-          Factura {cls}
+          {labels?.[cls] ?? `Factura ${cls}`}
         </Button>
       ))}
     </div>

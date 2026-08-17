@@ -3,6 +3,7 @@ import {
   computeInvoiceAmounts,
   DOC_TIPO_OTRO,
   finalLineTotalCents,
+  invoiceClassLabel,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "@arca-sdk/core/invoice";
@@ -46,10 +47,10 @@ const settleSchema = z.object({
   expectedTotalCents: z.number().int().positive(),
   emitInvoice: z.boolean(),
   /** Required when emitInvoice. */
-  invoiceClass: z.enum(["A", "B", "C"]).optional(),
-  /** Factura A: receiver CUIT (required for class A). */
+  invoiceClass: z.enum(["A", "ALEY", "B", "C"]).optional(),
+  /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
-  /** Factura A: receiver's IVA condition (defaults to Responsable Inscripto). */
+  /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
   receptorCondicionIVAId: z.number().int().optional(),
   /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
   receptorDoc: z.string().trim().optional(),
@@ -118,12 +119,17 @@ export const settleTable = createServerFn({ method: "POST" })
       const config = await loadArcaConfig(session);
       const client = getArcaClient(session, config);
 
-      const allowedClasses = availableInvoiceClasses(config.issuerIvaCondition);
+      const allowedClasses = availableInvoiceClasses(
+        config.issuerIvaCondition,
+        config.facturaALeyenda,
+      );
       if (!allowedClasses.includes(invoiceClass)) {
         throw new Error(
           config.issuerIvaCondition === "monotributo"
             ? "Un Monotributista solo puede emitir Factura C."
-            : "Un Responsable Inscripto emite Factura A o B, no C.",
+            : `Según la configuración del emisor solo se puede emitir ${allowedClasses
+                .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
+                .join(" o ")}.`,
         );
       }
       const voucherType = VOUCHER_TYPE_BY_CLASS[invoiceClass];
