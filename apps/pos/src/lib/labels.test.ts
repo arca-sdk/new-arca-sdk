@@ -1,45 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { computeInvoiceAmounts } from "@arca-sdk/core/invoice";
 import {
-  barcodeFormat,
   chunkIntoPages,
-  isValidEan13,
   netPriceCents,
   presetByKey,
   SHEET_PRESETS,
 } from "./labels.ts";
-
-describe("isValidEan13", () => {
-  it("accepts real EAN-13 codes", () => {
-    // Coca-Cola 2.25L and an Argentine 779-prefixed code.
-    expect(isValidEan13("7790895000782")).toBe(true);
-    expect(isValidEan13("7791234567898")).toBe(true);
-  });
-
-  it("rejects a wrong check digit", () => {
-    expect(isValidEan13("7790895000783")).toBe(false);
-  });
-
-  it("rejects wrong lengths and non-digits", () => {
-    expect(isValidEan13("")).toBe(false);
-    expect(isValidEan13("77908950007")).toBe(false);
-    expect(isValidEan13("77908950007821")).toBe(false);
-    expect(isValidEan13("779089500078a")).toBe(false);
-  });
-});
-
-describe("barcodeFormat", () => {
-  it("uses EAN13 for valid codes", () => {
-    expect(barcodeFormat("7790895000782")).toBe("EAN13");
-  });
-
-  it("falls back to CODE128 for internal or malformed codes", () => {
-    expect(barcodeFormat("1234")).toBe("CODE128");
-    expect(barcodeFormat("PROMO-01")).toBe("CODE128");
-    // 13 digits but bad checksum: printing it as EAN would alter the code.
-    expect(barcodeFormat("7790895000783")).toBe("CODE128");
-  });
-});
 
 describe("netPriceCents", () => {
   it("removes 21% IVA the same way the invoice math does", () => {

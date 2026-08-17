@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
 import { Printer } from "lucide-react";
-import JsBarcode from "jsbarcode";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -32,8 +31,8 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 import { ivaRateLabel } from "@arca-sdk/core/invoice";
+import { barcodeModules } from "#/lib/barcode.ts";
 import {
-  barcodeFormat,
   chunkIntoPages,
   DEFAULT_PRESET_KEY,
   netPriceCents,
@@ -335,66 +334,57 @@ function ProductLabel({
 }
 
 /**
- * Renders the barcode into an SVG sized in mm via its viewBox, keeping a
- * white background and side padding as the scanner's quiet zone. If the code
- * can't be encoded at all, the label falls back to the plain text so the
- * sheet still prints.
+ * One module (the narrowest bar) in millimetres. 0.25 mm keeps an EAN-13
+ * under 24 mm wide — near GS1's 80% minimum magnification, which common
+ * laser/CCD scanners read fine — instead of stretching across the label.
+ */
+const BAR_MODULE_MM = 0.25;
+
+/**
+ * Renders the barcode as plain SVG rects from the encoder's module string;
+ * the surrounding white label is the scanner's quiet zone. If the code can't
+ * be encoded, the label falls back to the plain text so the sheet still
+ * prints.
  */
 function BarcodeSvg({ value, heightMm }: { value: string; heightMm: number }) {
-  const ref = useRef<SVGSVGElement>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    let valid = true;
-    const render = (format: "EAN13" | "CODE128") => {
-      JsBarcode(el, value, {
-        format,
-        displayValue: false,
-        margin: 0,
-        valid: (ok) => {
-          valid = ok;
-        },
-      });
-      return valid;
-    };
-    try {
-      // An EAN that JsBarcode still rejects retries as Code 128 before
-      // giving up, so one odd product never blocks the whole sheet.
-      if (!render(barcodeFormat(value)) && !render("CODE128")) {
-        setFailed(true);
-        return;
-      }
-      // JsBarcode sizes the SVG in px; moving that into the viewBox lets
-      // CSS scale it to the label's mm box without redrawing.
-      const width = Number.parseFloat(el.getAttribute("width") ?? "");
-      const height = Number.parseFloat(el.getAttribute("height") ?? "");
-      if (Number.isFinite(width) && Number.isFinite(height)) {
-        el.setAttribute("viewBox", `0 0 ${width} ${height}`);
-        el.removeAttribute("width");
-        el.removeAttribute("height");
-      }
-      setFailed(false);
-    } catch {
-      setFailed(true);
-    }
-  }, [value]);
-
-  if (failed) {
+  const modules = barcodeModules(value);
+  if (!modules) {
     return (
       <div className="flex w-full flex-1 items-center justify-center font-mono text-[6pt]">
         {value}
       </div>
     );
   }
+  const bars: { x: number; width: number }[] = [];
+  for (let x = 0; x < modules.length; x++) {
+    if (modules[x] === "1") {
+      const start = x;
+      while (modules[x + 1] === "1") x++;
+      bars.push({ x: start, width: x - start + 1 });
+    }
+  }
   return (
     <svg
-      ref={ref}
-      className="w-full"
-      style={{ height: `${heightMm}mm` }}
+      viewBox={`0 0 ${modules.length} 10`}
       preserveAspectRatio="none"
+      className="max-w-full"
+      style={{
+        width: `${modules.length * BAR_MODULE_MM}mm`,
+        height: `${heightMm}mm`,
+      }}
+      role="img"
       aria-label={`Código de barras ${value}`}
-    />
+    >
+      {bars.map((bar) => (
+        <rect
+          key={bar.x}
+          x={bar.x}
+          y={0}
+          width={bar.width}
+          height={10}
+          fill="currentColor"
+        />
+      ))}
+    </svg>
   );
 }

@@ -68,27 +68,6 @@ export function presetByKey(key: string): SheetPreset {
   return SHEET_PRESETS.find((p) => p.key === key) ?? SHEET_PRESETS[0];
 }
 
-/** 13 digits whose last digit matches the EAN-13 check digit. */
-export function isValidEan13(code: string): boolean {
-  if (!/^\d{13}$/.test(code)) return false;
-  let sum = 0;
-  for (let i = 0; i < 12; i++) {
-    const digit = code.charCodeAt(i) - 48;
-    sum += i % 2 === 0 ? digit : digit * 3;
-  }
-  const check = (10 - (sum % 10)) % 10;
-  return check === code.charCodeAt(12) - 48;
-}
-
-/**
- * Real EAN-13 codes print in their native symbology so store scanners read
- * them as-is; anything else (internal codes, alphanumerics) falls back to
- * Code 128, which encodes any ASCII string.
- */
-export function barcodeFormat(code: string): "EAN13" | "CODE128" {
-  return isValidEan13(code) ? "EAN13" : "CODE128";
-}
-
 /**
  * Price without IVA from the stored final price. Same criterion as the
  * invoice math in @arca-sdk/core: net = gross / (1 + rate), half-even.
