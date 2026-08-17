@@ -218,7 +218,11 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
                   inputMode="numeric"
                   placeholder="20123456789"
                   value={cuit}
-                  onChange={(event) => setCuit(event.target.value)}
+                  onChange={(event) => {
+                    setCuit(event.target.value);
+                    // The lookup result describes the previous CUIT.
+                    lookup.reset();
+                  }}
                 />
                 <Button
                   type="button"
