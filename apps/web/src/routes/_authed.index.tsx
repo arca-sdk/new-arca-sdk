@@ -253,6 +253,25 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   );
 }
 
+/**
+ * ARCA rejects with error 10000 when the CUIT is not yet authorized to emit
+ * class-A vouchers (RG 1575: the issuer must file form F.856 / F.855 through
+ * the "Regímenes de Facturación y Registración" portal service). It is a
+ * purely administrative problem, so explain it instead of leaving the raw
+ * error alone.
+ */
+function classAAuthorizationHint(
+  result: CreateInvoiceResult,
+): string | undefined {
+  if (
+    result.invoiceClass === "A" &&
+    result.errors.some((err) => err.code === 10000)
+  ) {
+    return "Tu CUIT todavía no está autorizado a emitir comprobantes clase A. La autorización se tramita en el servicio 'Regímenes de Facturación y Registración (REAR/RECE/RFI)' del portal de ARCA (formulario F.856 para personas jurídicas). Mientras tanto podés emitir Factura B.";
+  }
+  return undefined;
+}
+
 function InvoiceResult({
   result,
   pointOfSale,
@@ -310,6 +329,7 @@ function InvoiceResult({
     );
   }
 
+  const authorizationHint = classAAuthorizationHint(result);
   return (
     <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
       <p className="text-sm font-medium text-destructive">
@@ -330,6 +350,11 @@ function InvoiceResult({
           <li>ARCA no devolvió detalles.</li>
         ) : null}
       </ul>
+      {authorizationHint ? (
+        <p className="mt-2 text-sm text-muted-foreground">
+          {authorizationHint}
+        </p>
+      ) : null}
     </div>
   );
 }
