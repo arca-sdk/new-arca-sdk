@@ -27,6 +27,8 @@ import {
 } from "@arca-sdk/ui/components/table";
 import {
   availableInvoiceClasses,
+  INVOICE_CLASS_BY_VOUCHER_TYPE,
+  invoiceClassLabel,
   RECEPTOR_CONDITIONS_A,
   type InvoiceClass,
 } from "@arca-sdk/core/invoice";
@@ -40,6 +42,7 @@ import {
   type InvoiceRow,
 } from "#/lib/types";
 import {
+  createCreditNote,
   createInvoice,
   type CreateInvoiceResult,
   type SettingsView,
@@ -268,7 +271,7 @@ function InvoiceResult({
     return (
       <div className="rounded-lg border border-emerald-600/30 bg-emerald-600/5 p-4">
         <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">
-          Factura aprobada
+          {invoiceClassLabel(result.voucherType)} aprobada
         </p>
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
           <div>
@@ -313,7 +316,7 @@ function InvoiceResult({
   return (
     <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
       <p className="text-sm font-medium text-destructive">
-        Factura rechazada por ARCA
+        {invoiceClassLabel(result.voucherType)} rechazada por ARCA
       </p>
       <ul className="mt-2 space-y-1 text-sm">
         {result.errors.map((err) => (
@@ -334,7 +337,22 @@ function InvoiceResult({
   );
 }
 
-function rowToPrintable(row: InvoiceRow): PrintableInvoice | undefined {
+/** The "Asociado" ticket line for a nota de crédito. */
+function asociadoRef(original: {
+  voucherType: number;
+  pointOfSale: number;
+  voucherNumber: number;
+}): { label: string; voucher: string } {
+  return {
+    label: invoiceClassLabel(original.voucherType),
+    voucher: formatVoucher(original.pointOfSale, original.voucherNumber),
+  };
+}
+
+function rowToPrintable(
+  row: InvoiceRow,
+  annulled?: InvoiceRow,
+): PrintableInvoice | undefined {
   if (row.status !== "approved" || !row.cae) return undefined;
   return {
     createdAt: row.createdAt,
@@ -353,6 +371,7 @@ function rowToPrintable(row: InvoiceRow): PrintableInvoice | undefined {
     receptorCondicionIVAId: row.receptorCondicionIVAId,
     netAmount: row.netAmount,
     ivaAmount: row.ivaAmount,
+    asociado: annulled ? asociadoRef(annulled) : undefined,
   };
 }
 
@@ -360,6 +379,58 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
   const { data } = useQuery(convexQuery(api.invoices.listInvoices, {}));
   const invoices = (data ?? []) as InvoiceRow[];
   const business = businessInfo(settings);
+  const byId = new Map(invoices.map((row) => [row._id, row]));
+  // Originals already annulled by an approved NC lose their NC button. The
+  // server re-checks against the full table, so the 20-row window is only
+  // cosmetic here.
+  const annulledIds = new Set(
+    invoices
+      .filter((row) => row.status === "approved" && row.annulsId)
+      .map((row) => row.annulsId),
+  );
+
+  const [ncResult, setNcResult] = useState<CreateInvoiceResult | undefined>();
+  const [ncPrintable, setNcPrintable] = useState<
+    PrintableInvoice | undefined
+  >();
+  const ncMutation = useMutation({
+    mutationFn: (original: InvoiceRow) =>
+      createCreditNote({ data: { invoiceId: original._id } }),
+    onSuccess: (result, original) => {
+      setNcResult(result);
+      if (result.status === "approved" && result.cae) {
+        setNcPrintable({
+          createdAt: Date.now(),
+          environment: settings.environment,
+          cuit: settings.cuit,
+          pointOfSale: settings.pointOfSale,
+          voucherType: result.voucherType,
+          voucherNumber: result.voucherNumber,
+          amount: original.amount,
+          currency: "PES",
+          cae: result.cae,
+          caeExpiration: result.caeExpiration,
+          docTipo: result.docTipo,
+          docNro: result.docNro,
+          receptorCondicionIVAId: result.condicionIVAId,
+          netAmount: result.netAmount,
+          ivaAmount: result.ivaAmount,
+          asociado: asociadoRef(original),
+        });
+      }
+    },
+  });
+
+  function onCreditNote(invoice: InvoiceRow) {
+    if (ncMutation.isPending) return;
+    const ok = window.confirm(
+      `¿Emitir una nota de crédito por ${formatAmount(invoice.amount)} para anular la ${invoiceClassLabel(invoice.voucherType)} ${formatVoucher(invoice.pointOfSale, invoice.voucherNumber)}?`,
+    );
+    if (!ok) return;
+    setNcResult(undefined);
+    setNcPrintable(undefined);
+    ncMutation.mutate(invoice);
+  }
 
   return (
     <Card>
@@ -367,7 +438,7 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
         <CardTitle>Últimas facturas</CardTitle>
         <CardDescription>Las 20 más recientes.</CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-col gap-4">
         {invoices.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             Todavía no hay facturas emitidas.
@@ -377,6 +448,7 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
             <TableHeader>
               <TableRow>
                 <TableHead>Fecha</TableHead>
+                <TableHead>Tipo</TableHead>
                 <TableHead>Comprobante</TableHead>
                 <TableHead className="text-right">Importe</TableHead>
                 <TableHead>Estado</TableHead>
@@ -385,49 +457,86 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {invoices.map((invoice) => (
-                <TableRow key={invoice._id}>
-                  <TableCell className="whitespace-nowrap">
-                    {new Date(invoice.createdAt).toLocaleString("es-AR", {
-                      dateStyle: "short",
-                      timeStyle: "short",
-                    })}
-                  </TableCell>
-                  <TableCell className="font-mono">
-                    {formatVoucher(invoice.pointOfSale, invoice.voucherNumber)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono">
-                    {formatAmount(invoice.amount)}
-                  </TableCell>
-                  <TableCell>
-                    {invoice.status === "approved" ? (
-                      <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
-                        Aprobada
-                      </Badge>
-                    ) : (
-                      <Badge variant="destructive">Rechazada</Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="font-mono">
-                    {invoice.cae ?? "—"}
-                  </TableCell>
-                  <TableCell>
-                    {(() => {
-                      const printable = rowToPrintable(invoice);
-                      return printable ? (
-                        <PrintTicketButton
-                          invoice={printable}
-                          business={business}
-                          size="sm"
-                        />
-                      ) : null;
-                    })()}
-                  </TableCell>
-                </TableRow>
-              ))}
+              {invoices.map((invoice) => {
+                const annulled = invoice.annulsId
+                  ? byId.get(invoice.annulsId)
+                  : undefined;
+                const printable = rowToPrintable(invoice, annulled);
+                const canCreditNote =
+                  invoice.status === "approved" &&
+                  invoice.voucherType in INVOICE_CLASS_BY_VOUCHER_TYPE &&
+                  !annulledIds.has(invoice._id);
+                return (
+                  <TableRow key={invoice._id}>
+                    <TableCell className="whitespace-nowrap">
+                      {new Date(invoice.createdAt).toLocaleString("es-AR", {
+                        dateStyle: "short",
+                        timeStyle: "short",
+                      })}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      {invoiceClassLabel(invoice.voucherType)}
+                    </TableCell>
+                    <TableCell className="font-mono">
+                      {formatVoucher(invoice.pointOfSale, invoice.voucherNumber)}
+                    </TableCell>
+                    <TableCell className="text-right font-mono">
+                      {formatAmount(invoice.amount)}
+                    </TableCell>
+                    <TableCell>
+                      {invoice.status === "approved" ? (
+                        <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
+                          Aprobada
+                        </Badge>
+                      ) : (
+                        <Badge variant="destructive">Rechazada</Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="font-mono">
+                      {invoice.cae ?? "—"}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex justify-end gap-2">
+                        {canCreditNote ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={ncMutation.isPending}
+                            onClick={() => onCreditNote(invoice)}
+                          >
+                            Nota de crédito
+                          </Button>
+                        ) : null}
+                        {printable ? (
+                          <PrintTicketButton
+                            invoice={printable}
+                            business={business}
+                            size="sm"
+                          />
+                        ) : null}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         )}
+
+        {ncMutation.isError ? (
+          <p className="text-sm text-destructive">
+            Error: {(ncMutation.error as Error).message}
+          </p>
+        ) : null}
+
+        {ncResult ? (
+          <InvoiceResult
+            result={ncResult}
+            pointOfSale={settings.pointOfSale}
+            printable={ncPrintable}
+            business={business}
+          />
+        ) : null}
       </CardContent>
     </Card>
   );

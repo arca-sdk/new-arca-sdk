@@ -94,7 +94,13 @@ describe("buildFacturaTicket", () => {
     // producing the exact same ESC/POS stream after the API grew new fields.
     const before = buildFacturaTicket(baseInvoice, { name: "Almacen" }, 80);
     const after = buildFacturaTicket(
-      { ...baseInvoice, netAmount: undefined, ivaAmount: undefined, items: undefined },
+      {
+        ...baseInvoice,
+        netAmount: undefined,
+        ivaAmount: undefined,
+        items: undefined,
+        asociado: undefined,
+      },
       { name: "Almacen" },
       80,
     );
@@ -169,6 +175,41 @@ describe("buildFacturaTicket", () => {
     expect(text.indexOf("2 x Cafe molido 500g")).toBeLessThan(
       text.indexOf("TOTAL:"),
     );
+  });
+
+  it("titles a nota de crédito and prints the annulled voucher reference", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      voucherType: 8,
+      asociado: { label: "Factura B", voucher: "0001-00000042" },
+    });
+    expect(text).toContain("NOTA DE CREDITO B");
+    expect(text).not.toContain("FACTURA B");
+    expect(text).toContain("ORIGINAL   Cod.: 08");
+    expect(text).toContain("Asociado: Factura B 0001-00000042");
+    // The reference sits in the receiver block, before the amounts.
+    expect(text.indexOf("Asociado:")).toBeGreaterThan(
+      text.indexOf("Cliente: Consumidor Final"),
+    );
+    expect(text.indexOf("Asociado:")).toBeLessThan(text.indexOf("TOTAL:"));
+  });
+
+  it("maps the NC letter per class (3 = A, 13 = C)", () => {
+    expect(ticketText({ ...baseInvoice, voucherType: 3 })).toContain(
+      "NOTA DE CREDITO A",
+    );
+    expect(ticketText({ ...baseInvoice, voucherType: 13 })).toContain(
+      "NOTA DE CREDITO C",
+    );
+  });
+
+  it("puts the NC CbteTipo in the ARCA QR", () => {
+    const text = ticketText({ ...baseInvoice, voucherType: 13 });
+    const match = /https:\/\/www\.arca\.gob\.ar\/fe\/qr\/\?p=([A-Za-z0-9+/=]+)/.exec(
+      text,
+    );
+    expect(match).not.toBeNull();
+    expect(JSON.parse(atob(match![1]!)).tipoCmp).toBe(13);
   });
 
   it("prints Neto Gravado and IVA before the TOTAL when both are present", () => {

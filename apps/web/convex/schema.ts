@@ -96,5 +96,9 @@ export default defineSchema({
     errors: v.optional(
       v.array(v.object({ code: v.number(), msg: v.string() })),
     ),
-  }).index("by_user_createdAt", ["userId", "createdAt"]),
+    /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
+    annulsId: v.optional(v.id("invoices")),
+  })
+    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_user_annuls", ["userId", "annulsId"]),
 });

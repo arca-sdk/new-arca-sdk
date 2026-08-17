@@ -25,6 +25,8 @@ export interface InvoiceRow {
   receptorCondicionIVAId?: number;
   observations?: { code: number; msg: string }[];
   errors?: { code: number; msg: string }[];
+  /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
+  annulsId?: string;
 }
 
 /** Formats a voucher as "0001-00000042". */

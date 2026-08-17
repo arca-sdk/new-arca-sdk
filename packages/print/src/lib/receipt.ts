@@ -34,6 +34,11 @@ export interface PrintableInvoice {
   ivaAmount?: number;
   /** Ticket lines (amounts in pesos); when present they print above the totals. */
   items?: Array<{ description: string; quantity: number; totalAmount: number }>;
+  /**
+   * Notas de crédito: the annulled voucher, printed as a reference line
+   * ("Asociado: Factura B 0002-00000005") under the receiver block.
+   */
+  asociado?: { label: string; voucher: string };
 }
 
 /** Emitter data shown on the ticket header, all optional. */
@@ -115,7 +120,17 @@ export function invoiceQrUrl(invoice: PrintableInvoice): string {
   });
 }
 
-const VOUCHER_LETTERS: Record<number, string> = { 1: "A", 6: "B", 11: "C" };
+const VOUCHER_LETTERS: Record<number, string> = {
+  1: "A",
+  6: "B",
+  11: "C",
+  3: "A",
+  8: "B",
+  13: "C",
+};
+
+/** NC CbteTipo (§3.1); these tickets title "NOTA DE CREDITO X" instead. */
+const CREDIT_NOTE_TYPES = new Set([3, 8, 13]);
 
 const ISSUER_CONDITION_LABELS: Record<
   NonNullable<BusinessInfo["ivaCondition"]>,
@@ -191,7 +206,10 @@ export function buildFacturaTicket(
   const letter = VOUCHER_LETTERS[invoice.voucherType] ?? "";
   const p = new EscPosBuilder().init();
 
-  p.align(1).bold(true).size(2, 2).line(`FACTURA ${letter}`.trim());
+  const kind = CREDIT_NOTE_TYPES.has(invoice.voucherType)
+    ? "NOTA DE CREDITO"
+    : "FACTURA";
+  p.align(1).bold(true).size(2, 2).line(`${kind} ${letter}`.trim());
   p.size(1, 1)
     .bold(false)
     .line(`ORIGINAL   Cod.: ${String(invoice.voucherType).padStart(2, "0")}`);
@@ -238,6 +256,14 @@ export function buildFacturaTicket(
     RECEPTOR_CONDITION_LABELS[invoice.receptorCondicionIVAId ?? 5] ??
     "Consumidor Final";
   for (const l of wrap(`Cond. Ante IVA: ${receptorCondition}`, cols)) p.line(l);
+  if (invoice.asociado) {
+    for (const l of wrap(
+      `Asociado: ${invoice.asociado.label} ${invoice.asociado.voucher}`,
+      cols,
+    )) {
+      p.line(l);
+    }
+  }
   p.line(separator);
 
   if (invoice.items && invoice.items.length > 0) {

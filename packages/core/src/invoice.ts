@@ -185,17 +185,34 @@ export const VOUCHER_TYPE_BY_CLASS: Record<InvoiceClass, number> = {
   C: 11,
 };
 
+/** Nota de crédito CbteTipo per class (§3.1: 3 = NC A, 8 = NC B, 13 = NC C). */
+export const CREDIT_NOTE_TYPE_BY_CLASS: Record<InvoiceClass, number> = {
+  A: 3,
+  B: 8,
+  C: 13,
+};
+
+/** Inverse of {@link VOUCHER_TYPE_BY_CLASS}; an NC keeps its original's class. */
+export const INVOICE_CLASS_BY_VOUCHER_TYPE: Record<number, InvoiceClass> = {
+  1: "A",
+  6: "B",
+  11: "C",
+};
+
+const VOUCHER_LABELS: Record<number, string> = {
+  1: "Factura A",
+  2: "Nota de Débito A",
+  3: "Nota de Crédito A",
+  6: "Factura B",
+  7: "Nota de Débito B",
+  8: "Nota de Crédito B",
+  11: "Factura C",
+  12: "Nota de Débito C",
+  13: "Nota de Crédito C",
+};
+
 export function invoiceClassLabel(voucherType: number): string {
-  switch (voucherType) {
-    case 1:
-      return "Factura A";
-    case 6:
-      return "Factura B";
-    case 11:
-      return "Factura C";
-    default:
-      return `Comprobante ${voucherType}`;
-  }
+  return VOUCHER_LABELS[voucherType] ?? `Comprobante ${voucherType}`;
 }
 
 /**

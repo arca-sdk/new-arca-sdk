@@ -3,9 +3,12 @@ import {
   availableInvoiceClasses,
   computeInvoiceAmounts,
   CONSUMIDOR_FINAL,
+  CREDIT_NOTE_TYPE_BY_CLASS,
   DOC_TIPO_CUIT,
   DOC_TIPO_DNI,
   DOC_TIPO_OTRO,
+  INVOICE_CLASS_BY_VOUCHER_TYPE,
+  invoiceClassLabel,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "../src/invoice";
@@ -23,6 +26,32 @@ describe("availableInvoiceClasses", () => {
 describe("VOUCHER_TYPE_BY_CLASS", () => {
   it("maps to the WSFE CbteTipo ids", () => {
     expect(VOUCHER_TYPE_BY_CLASS).toEqual({ A: 1, B: 6, C: 11 });
+  });
+
+  it("notas de crédito map to the CbteTipo of their class", () => {
+    expect(CREDIT_NOTE_TYPE_BY_CLASS).toEqual({ A: 3, B: 8, C: 13 });
+  });
+
+  it("inverts back to the invoice class", () => {
+    expect(INVOICE_CLASS_BY_VOUCHER_TYPE).toEqual({ 1: "A", 6: "B", 11: "C" });
+  });
+});
+
+describe("invoiceClassLabel", () => {
+  it("labels facturas, notas de débito and notas de crédito per class", () => {
+    expect(invoiceClassLabel(1)).toBe("Factura A");
+    expect(invoiceClassLabel(2)).toBe("Nota de Débito A");
+    expect(invoiceClassLabel(3)).toBe("Nota de Crédito A");
+    expect(invoiceClassLabel(6)).toBe("Factura B");
+    expect(invoiceClassLabel(7)).toBe("Nota de Débito B");
+    expect(invoiceClassLabel(8)).toBe("Nota de Crédito B");
+    expect(invoiceClassLabel(11)).toBe("Factura C");
+    expect(invoiceClassLabel(12)).toBe("Nota de Débito C");
+    expect(invoiceClassLabel(13)).toBe("Nota de Crédito C");
+  });
+
+  it("falls back to the raw CbteTipo for unknown types", () => {
+    expect(invoiceClassLabel(49)).toBe("Comprobante 49");
   });
 });
 
