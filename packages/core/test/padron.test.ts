@@ -97,7 +97,8 @@ describe("PadronClient", () => {
           "</datosGenerales>" +
           "<datosRegimenGeneral>" +
           "<impuesto><idImpuesto>10</idImpuesto><descripcionImpuesto>GANANCIAS</descripcionImpuesto><estadoImpuesto>BAJA DE OFICIO</estadoImpuesto></impuesto>" +
-          "<impuesto><idImpuesto>30</idImpuesto><descripcionImpuesto>IVA</descripcionImpuesto><estadoImpuesto>ACTIVO</estadoImpuesto></impuesto>" +
+          // The service returns the SUPA state code "AC", not "ACTIVO".
+          "<impuesto><idImpuesto>30</idImpuesto><descripcionImpuesto>IVA</descripcionImpuesto><estadoImpuesto>AC</estadoImpuesto></impuesto>" +
           "</datosRegimenGeneral>",
       ),
     );
@@ -108,6 +109,51 @@ describe("PadronClient", () => {
       address: "CALLE FALSA 123, ROSARIO",
       ivaCondition: "responsable_inscripto",
       estadoClave: "ACTIVO",
+    });
+  });
+
+  it("collects caracterizaciones and regímenes (retention-regime probe)", async () => {
+    const client = createClient(
+      personaResponse(
+        "<datosGenerales>" +
+          "<razonSocial>ACME SA</razonSocial>" +
+          "<estadoClave>ACTIVO</estadoClave>" +
+          "<caracterizacion>" +
+          "<idCaracterizacion>103</idCaracterizacion>" +
+          "<descripcionCaracterizacion>EMISOR A CON LEYENDA</descripcionCaracterizacion>" +
+          "<periodo>202605</periodo>" +
+          "</caracterizacion>" +
+          "</datosGenerales>" +
+          "<datosRegimenGeneral>" +
+          "<impuesto><idImpuesto>30</idImpuesto><descripcionImpuesto>IVA</descripcionImpuesto><estadoImpuesto>AC</estadoImpuesto></impuesto>" +
+          "<regimen>" +
+          "<idRegimen>848</idRegimen>" +
+          "<descripcionRegimen>RETENCION IVA RG 5477</descripcionRegimen>" +
+          "<idImpuesto>30</idImpuesto>" +
+          "<tipoRegimen>1</tipoRegimen>" +
+          "<periodo>202605</periodo>" +
+          "</regimen>" +
+          "</datosRegimenGeneral>",
+      ),
+    );
+
+    await expect(client.getPersona(30_500_001_735)).resolves.toEqual({
+      found: true,
+      razonSocial: "ACME SA",
+      ivaCondition: "responsable_inscripto",
+      estadoClave: "ACTIVO",
+      caracterizaciones: [
+        { id: 103, descripcion: "EMISOR A CON LEYENDA", periodo: "202605" },
+      ],
+      regimenes: [
+        {
+          id: 848,
+          descripcion: "RETENCION IVA RG 5477",
+          idImpuesto: 30,
+          tipoRegimen: "1",
+          periodo: "202605",
+        },
+      ],
     });
   });
 

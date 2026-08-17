@@ -24,6 +24,7 @@ import {
   SelectValue,
 } from "@arca-sdk/ui/components/select";
 import { Textarea } from "@arca-sdk/ui/components/textarea";
+import type { PadronPersonaResult } from "@arca-sdk/core";
 import { settingsQueryOptions } from "#/lib/queries";
 import { checkService, lookupCuit, saveSettings } from "#/server/functions";
 
@@ -77,6 +78,30 @@ type SettingsData =
       grossIncome?: string;
       activityStart?: string;
     };
+
+/**
+ * Raw régimen/caracterización entries from the padrón lookup. ARCA does not
+ * publish these id catalogs, so they are surfaced verbatim to let the emitter
+ * spot the RG 5477 (A con leyenda "operación sujeta a retención") markers.
+ */
+function padronDiagnostics(data: PadronPersonaResult): string | undefined {
+  const parts: string[] = [];
+  if (data.regimenes && data.regimenes.length > 0) {
+    const items = data.regimenes.map((r) =>
+      [r.id, r.descripcion, r.tipoRegimen === "1" ? "(retención)" : undefined]
+        .filter((part) => part !== undefined)
+        .join(" "),
+    );
+    parts.push(`Regímenes: ${items.join("; ")}`);
+  }
+  if (data.caracterizaciones && data.caracterizaciones.length > 0) {
+    const items = data.caracterizaciones.map((c) =>
+      [c.id, c.descripcion].filter((part) => part !== undefined).join(" "),
+    );
+    parts.push(`Caracterizaciones: ${items.join("; ")}`);
+  }
+  return parts.length > 0 ? parts.join(". ") : undefined;
+}
 
 function SettingsForm({ initial }: { initial: SettingsData }) {
   const queryClient = useQueryClient();
@@ -148,6 +173,9 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
       if (persona.ivaCondition) setIssuerIvaCondition(persona.ivaCondition);
     },
   });
+
+  const lookupDiagnostics =
+    lookup.data?.found === true ? padronDiagnostics(lookup.data) : undefined;
 
   const cuitDigits = cuit.replace(/\D/g, "");
   const canSave =
@@ -221,6 +249,9 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
                       : ""}
                     .
                   </FieldDescription>
+                ) : null}
+                {lookupDiagnostics ? (
+                  <FieldDescription>{lookupDiagnostics}</FieldDescription>
                 ) : null}
               </Field>
               <Field>

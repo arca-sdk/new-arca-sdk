@@ -23,6 +23,26 @@ export interface PadronClientOptions {
   fetch?: typeof globalThis.fetch;
 }
 
+/** One `datosRegimenGeneral.regimen` entry (régimen inscripto del contribuyente). */
+export interface PadronRegimen {
+  id?: number;
+  descripcion?: string;
+  /** Impuesto the régimen belongs to (30 = IVA, 10/11 = Ganancias). */
+  idImpuesto?: number;
+  /** Tabla 5.1: "1" = RETENCION, "2" = PERCEPCION, … */
+  tipoRegimen?: string;
+  /** yyyymm the régimen state started. */
+  periodo?: string;
+}
+
+/** One `datosGenerales.caracterizacion` entry (SUPA.E_CARACTERIZACION attribute). */
+export interface PadronCaracterizacion {
+  id?: number;
+  descripcion?: string;
+  /** Validity period of the caracterización. */
+  periodo?: string;
+}
+
 export interface PadronPersonaResult {
   found: boolean;
   /** `razonSocial` for juridical persons, "APELLIDO NOMBRE" for individuals. */
@@ -32,6 +52,14 @@ export interface PadronPersonaResult {
   ivaCondition?: "monotributo" | "responsable_inscripto";
   /** e.g. "ACTIVO". */
   estadoClave?: string;
+  /**
+   * Regímenes the taxpayer is inscribed in. A retention régimen
+   * (tipoRegimen "1") is the candidate signal for the RG 5477 "A con
+   * leyenda operación sujeta a retención" status.
+   */
+  regimenes?: PadronRegimen[];
+  /** Registry attributes; ARCA's id catalog is not published. */
+  caracterizaciones?: PadronCaracterizacion[];
   /** `errorConstancia` detail when the CUIT has no constancia. */
   error?: string;
 }
@@ -143,27 +171,74 @@ export function parsePersonaReturn(personaReturn: Element): PadronPersonaResult 
     }
   }
 
+  const datosRegimenGeneral = findChildElement(personaReturn, "datosRegimenGeneral");
+
   if (findChildElement(personaReturn, "datosMonotributo")) {
     result.ivaCondition = "monotributo";
-  } else if (hasActiveIva(findChildElement(personaReturn, "datosRegimenGeneral"))) {
+  } else if (hasActiveIva(datosRegimenGeneral)) {
     result.ivaCondition = "responsable_inscripto";
+  }
+
+  const caracterizaciones = childElements(datosGenerales)
+    .filter((child) => elementLocalName(child) === "caracterizacion")
+    .map((child) => {
+      const entry: PadronCaracterizacion = {};
+      const id = textOf(child, "idCaracterizacion");
+      if (id !== undefined) entry.id = Number(id);
+      const descripcion = textOf(child, "descripcionCaracterizacion");
+      if (descripcion !== undefined) entry.descripcion = descripcion;
+      const periodo = textOf(child, "periodo");
+      if (periodo !== undefined) entry.periodo = periodo;
+      return entry;
+    });
+
+  if (caracterizaciones.length > 0) {
+    result.caracterizaciones = caracterizaciones;
+  }
+
+  const regimenes = datosRegimenGeneral
+    ? childElements(datosRegimenGeneral)
+        .filter((child) => elementLocalName(child) === "regimen")
+        .map((child) => {
+          const entry: PadronRegimen = {};
+          const id = textOf(child, "idRegimen");
+          if (id !== undefined) entry.id = Number(id);
+          const descripcion = textOf(child, "descripcionRegimen");
+          if (descripcion !== undefined) entry.descripcion = descripcion;
+          // The manual spells the tag "IdImpuesto" but siblings use camelCase.
+          const idImpuesto = textOf(child, "idImpuesto") ?? textOf(child, "IdImpuesto");
+          if (idImpuesto !== undefined) entry.idImpuesto = Number(idImpuesto);
+          const tipoRegimen = textOf(child, "tipoRegimen");
+          if (tipoRegimen !== undefined) entry.tipoRegimen = tipoRegimen;
+          const periodo = textOf(child, "periodo");
+          if (periodo !== undefined) entry.periodo = periodo;
+          return entry;
+        })
+    : [];
+
+  if (regimenes.length > 0) {
+    result.regimenes = regimenes;
   }
 
   return result;
 }
 
-/** An ACTIVE impuesto 30 (IVA) in the régimen general ⇒ responsable inscripto. */
+/**
+ * An ACTIVE impuesto 30 (IVA) in the régimen general ⇒ responsable inscripto.
+ * The service returns the SUPA state code "AC"; "ACTIVO" is accepted too since
+ * older padrón responses spelled it out.
+ */
 function hasActiveIva(datosRegimenGeneral: Element | undefined): boolean {
   if (!datosRegimenGeneral) {
     return false;
   }
 
-  return childElements(datosRegimenGeneral).some(
-    (child) =>
-      elementLocalName(child) === "impuesto" &&
-      textOf(child, "idImpuesto") === IVA_IMPUESTO_ID &&
-      textOf(child, "estadoImpuesto")?.toUpperCase() === "ACTIVO",
-  );
+  return childElements(datosRegimenGeneral).some((child) => {
+    if (elementLocalName(child) !== "impuesto") return false;
+    if (textOf(child, "idImpuesto") !== IVA_IMPUESTO_ID) return false;
+    const estado = textOf(child, "estadoImpuesto")?.toUpperCase();
+    return estado === "AC" || estado === "ACTIVO";
+  });
 }
 
 function textOf(parent: Element, localName: string): string | undefined {
