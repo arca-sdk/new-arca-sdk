@@ -48,6 +48,5 @@ export const env = createEnv({
     CLERK_SECRET_KEY: process.env.CLERK_SECRET_KEY,
     CONFIG_ENCRYPTION_KEY: process.env.CONFIG_ENCRYPTION_KEY,
   },
-  skipValidation: true,
   emptyStringAsUndefined: true,
 });
