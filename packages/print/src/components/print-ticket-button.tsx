@@ -66,7 +66,7 @@ export function PrintTicketButton({
           onClick={() => mutation.mutate()}
           disabled={mutation.isPending}
         >
-          {mutation.isPending ? "Imprimiendo…" : "Imprimir ticket"}
+          {mutation.isPending ? "Imprimiendo…" : "Imprimir comprobante"}
         </Button>
         {showWidthToggle ? (
           <Select

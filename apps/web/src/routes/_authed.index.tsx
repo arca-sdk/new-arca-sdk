@@ -415,6 +415,23 @@ function rowToPrintable(
   };
 }
 
+function StatusBadge({ status }: { status: InvoiceRow["status"] }) {
+  return status === "approved" ? (
+    <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
+      Aprobada
+    </Badge>
+  ) : (
+    <Badge variant="destructive">Rechazada</Badge>
+  );
+}
+
+function formatRowDate(timestamp: number): string {
+  return new Date(timestamp).toLocaleString("es-AR", {
+    dateStyle: "short",
+    timeStyle: "short",
+  });
+}
+
 function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
   const { data } = useQuery(convexQuery(api.invoices.listInvoices, {}));
   const invoices = (data ?? []) as InvoiceRow[];
@@ -472,6 +489,43 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
     ncMutation.mutate(invoice);
   }
 
+  const rows = invoices.map((invoice) => {
+    const annulled = invoice.annulsId ? byId.get(invoice.annulsId) : undefined;
+    return {
+      invoice,
+      printable: rowToPrintable(invoice, annulled),
+      canCreditNote:
+        invoice.status === "approved" &&
+        invoice.voucherType in INVOICE_CLASS_BY_VOUCHER_TYPE &&
+        !annulledIds.has(invoice._id),
+    };
+  });
+
+  // Shared by the mobile cards and the desktop table rows.
+  function rowActions({ invoice, printable, canCreditNote }: (typeof rows)[number]) {
+    return (
+      <>
+        {canCreditNote ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={ncMutation.isPending}
+            onClick={() => onCreditNote(invoice)}
+          >
+            Crear nota de crédito
+          </Button>
+        ) : null}
+        {printable ? (
+          <PrintTicketButton
+            invoice={printable}
+            business={business}
+            size="sm"
+          />
+        ) : null}
+      </>
+    );
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -484,83 +538,104 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
             Todavía no hay facturas emitidas.
           </p>
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Fecha</TableHead>
-                <TableHead>Tipo</TableHead>
-                <TableHead>Comprobante</TableHead>
-                <TableHead className="text-right">Importe</TableHead>
-                <TableHead>Estado</TableHead>
-                <TableHead>CAE</TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {invoices.map((invoice) => {
-                const annulled = invoice.annulsId
-                  ? byId.get(invoice.annulsId)
-                  : undefined;
-                const printable = rowToPrintable(invoice, annulled);
-                const canCreditNote =
-                  invoice.status === "approved" &&
-                  invoice.voucherType in INVOICE_CLASS_BY_VOUCHER_TYPE &&
-                  !annulledIds.has(invoice._id);
+          <>
+            {/* Mobile: one card per row so the actions never hide behind a
+                horizontal scroll. */}
+            <div className="flex flex-col gap-3 md:hidden">
+              {rows.map((row) => {
+                const { invoice } = row;
                 return (
-                  <TableRow key={invoice._id}>
-                    <TableCell className="whitespace-nowrap">
-                      {new Date(invoice.createdAt).toLocaleString("es-AR", {
-                        dateStyle: "short",
-                        timeStyle: "short",
-                      })}
-                    </TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {invoiceClassLabel(invoice.voucherType)}
-                    </TableCell>
-                    <TableCell className="font-mono">
-                      {formatVoucher(invoice.pointOfSale, invoice.voucherNumber)}
-                    </TableCell>
-                    <TableCell className="text-right font-mono">
-                      {formatAmount(invoice.amount)}
-                    </TableCell>
-                    <TableCell>
-                      {invoice.status === "approved" ? (
-                        <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
-                          Aprobada
-                        </Badge>
-                      ) : (
-                        <Badge variant="destructive">Rechazada</Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className="font-mono">
-                      {invoice.cae ?? "—"}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex justify-end gap-2">
-                        {canCreditNote ? (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={ncMutation.isPending}
-                            onClick={() => onCreditNote(invoice)}
-                          >
-                            Nota de crédito
-                          </Button>
-                        ) : null}
-                        {printable ? (
-                          <PrintTicketButton
-                            invoice={printable}
-                            business={business}
-                            size="sm"
-                          />
-                        ) : null}
+                  <div
+                    key={invoice._id}
+                    className="flex flex-col gap-2 rounded-lg border p-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium">
+                          {invoiceClassLabel(invoice.voucherType)}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          <span className="font-mono">
+                            {formatVoucher(
+                              invoice.pointOfSale,
+                              invoice.voucherNumber,
+                            )}
+                          </span>{" "}
+                          · {formatRowDate(invoice.createdAt)}
+                        </p>
                       </div>
-                    </TableCell>
-                  </TableRow>
+                      <StatusBadge status={invoice.status} />
+                    </div>
+                    <p className="font-mono text-lg font-semibold">
+                      {formatAmount(invoice.amount)}
+                    </p>
+                    {invoice.cae ? (
+                      <p className="text-xs text-muted-foreground">
+                        CAE: <span className="font-mono">{invoice.cae}</span>
+                      </p>
+                    ) : null}
+                    {row.canCreditNote || row.printable ? (
+                      <div className="mt-1 flex flex-wrap gap-2">
+                        {rowActions(row)}
+                      </div>
+                    ) : null}
+                  </div>
                 );
               })}
-            </TableBody>
-          </Table>
+            </div>
+
+            <div className="hidden md:block">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Fecha</TableHead>
+                    <TableHead>Comprobante</TableHead>
+                    <TableHead className="text-right">Importe</TableHead>
+                    <TableHead>Estado</TableHead>
+                    <TableHead className="hidden lg:table-cell">CAE</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((row) => {
+                    const { invoice } = row;
+                    return (
+                      <TableRow key={invoice._id}>
+                        <TableCell className="whitespace-nowrap">
+                          {formatRowDate(invoice.createdAt)}
+                        </TableCell>
+                        <TableCell>
+                          <p className="font-medium">
+                            {invoiceClassLabel(invoice.voucherType)}
+                          </p>
+                          <p className="font-mono text-xs text-muted-foreground">
+                            {formatVoucher(
+                              invoice.pointOfSale,
+                              invoice.voucherNumber,
+                            )}
+                          </p>
+                        </TableCell>
+                        <TableCell className="text-right font-mono">
+                          {formatAmount(invoice.amount)}
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge status={invoice.status} />
+                        </TableCell>
+                        <TableCell className="hidden font-mono lg:table-cell">
+                          {invoice.cae ?? "—"}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap justify-end gap-2">
+                            {rowActions(row)}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          </>
         )}
 
         {ncMutation.isError ? (
