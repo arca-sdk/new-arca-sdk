@@ -24,8 +24,9 @@ import {
   SelectValue,
 } from "@arca-sdk/ui/components/select";
 import { Textarea } from "@arca-sdk/ui/components/textarea";
+import type { PadronPersonaResult } from "@arca-sdk/core";
 import { settingsQueryOptions } from "#/lib/queries";
-import { checkService, saveSettings } from "#/server/settings";
+import { checkService, lookupCuit, saveSettings } from "#/server/settings";
 
 export const Route = createFileRoute("/_authed/settings")({
   // ARCA credentials are strictly the cashier's business.
@@ -79,6 +80,30 @@ type SettingsData =
       hasPrivateKey: boolean;
     };
 
+/**
+ * Raw régimen/caracterización entries from the padrón lookup. ARCA does not
+ * publish these id catalogs, so they are surfaced verbatim to let the emitter
+ * spot the RG 5477 (A con leyenda "operación sujeta a retención") markers.
+ */
+function padronDiagnostics(data: PadronPersonaResult): string | undefined {
+  const parts: string[] = [];
+  if (data.regimenes && data.regimenes.length > 0) {
+    const items = data.regimenes.map((r) =>
+      [r.id, r.descripcion, r.tipoRegimen === "1" ? "(retención)" : undefined]
+        .filter((part) => part !== undefined)
+        .join(" "),
+    );
+    parts.push(`Regímenes: ${items.join("; ")}`);
+  }
+  if (data.caracterizaciones && data.caracterizaciones.length > 0) {
+    const items = data.caracterizaciones.map((c) =>
+      [c.id, c.descripcion].filter((part) => part !== undefined).join(" "),
+    );
+    parts.push(`Caracterizaciones: ${items.join("; ")}`);
+  }
+  return parts.length > 0 ? parts.join(". ") : undefined;
+}
+
 function SettingsForm({ initial }: { initial: SettingsData }) {
   const queryClient = useQueryClient();
   const configured = initial.configured;
@@ -128,6 +153,23 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
     },
   });
 
+  // The padrón lookup runs with the SAVED certificate/key on the server, so
+  // it is only offered once the credentials are stored. This form has no
+  // razón social / domicilio fields, so it applies the IVA condition and
+  // shows the rest of the constancia as confirmation.
+  const canLookup =
+    configured && initial.hasCertificate && initial.hasPrivateKey;
+  const lookup = useMutation({
+    mutationFn: () => lookupCuit({ data: { cuit } }),
+    onSuccess: (persona) => {
+      if (!persona.found) return;
+      if (persona.ivaCondition) setIssuerIvaCondition(persona.ivaCondition);
+    },
+  });
+
+  const lookupDiagnostics =
+    lookup.data?.found === true ? padronDiagnostics(lookup.data) : undefined;
+
   const cuitDigits = cuit.replace(/\D/g, "");
   const canSave =
     cuitDigits.length === 11 &&
@@ -160,8 +202,51 @@ function SettingsForm({ initial }: { initial: SettingsData }) {
                   inputMode="numeric"
                   placeholder="20123456789"
                   value={cuit}
-                  onChange={(event) => setCuit(event.target.value)}
+                  onChange={(event) => {
+                    setCuit(event.target.value);
+                    // The lookup result describes the previous CUIT.
+                    lookup.reset();
+                  }}
                 />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => lookup.mutate()}
+                  disabled={
+                    !canLookup || cuitDigits.length !== 11 || lookup.isPending
+                  }
+                >
+                  {lookup.isPending
+                    ? "Consultando…"
+                    : "Autocompletar desde ARCA"}
+                </Button>
+                {!canLookup ? (
+                  <FieldDescription>
+                    Autocompletar requiere el certificado y la clave ya
+                    guardados.
+                  </FieldDescription>
+                ) : null}
+                {lookup.isError ? (
+                  <p className="text-sm text-destructive">
+                    {(lookup.error as Error).message}
+                  </p>
+                ) : null}
+                {lookup.data && !lookup.data.found ? (
+                  <p className="text-sm text-destructive">
+                    {lookup.data.error ??
+                      "No se encontró constancia para ese CUIT."}
+                  </p>
+                ) : null}
+                {lookup.data?.found ? (
+                  <FieldDescription>
+                    Constancia de {lookup.data.razonSocial ?? "ARCA"}
+                    {lookup.data.address ? ` (${lookup.data.address})` : ""}:
+                    condición frente al IVA aplicada.
+                  </FieldDescription>
+                ) : null}
+                {lookupDiagnostics ? (
+                  <FieldDescription>{lookupDiagnostics}</FieldDescription>
+                ) : null}
               </Field>
               <Field>
                 <FieldLabel>Entorno</FieldLabel>

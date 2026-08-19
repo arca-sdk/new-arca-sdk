@@ -18,6 +18,13 @@ export interface SoapTransportOptions {
   namespace: string;
   /** Builds the SOAPAction header value (without surrounding quotes) for an operation. */
   soapAction: (operation: string) => string;
+  /**
+   * "document" (default): the operation element carries the namespace as the
+   * default xmlns, so children inherit it. "rpc": only the operation element
+   * is qualified (via a prefix) and parameter children stay unqualified, as
+   * rpc/literal services expect.
+   */
+  style?: "document" | "rpc";
   fetch?: FetchImplementation;
 }
 
@@ -153,7 +160,11 @@ export class SoapTransport {
   }
 
   private buildEnvelope(operation: string, body: unknown): string {
-    const message = serializeElement(operation, body ?? {}, ` xmlns="${escapeXmlText(this.options.namespace)}"`);
+    const namespace = escapeXmlText(this.options.namespace);
+    const message =
+      this.options.style === "rpc"
+        ? serializeElement(`ns1:${operation}`, body ?? {}, ` xmlns:ns1="${namespace}"`)
+        : serializeElement(operation, body ?? {}, ` xmlns="${namespace}"`);
 
     return (
       '<?xml version="1.0" encoding="utf-8"?>' +

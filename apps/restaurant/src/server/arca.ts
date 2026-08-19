@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import {
   createArcaClient,
   createWsaaAuthProvider,
+  PADRON_WSAA_SERVICE,
+  PadronClient,
+  resolveArcaEndpoints,
   type ArcaClient,
 } from "@arca-sdk/core";
 import { api } from "../../convex/_generated/api";
@@ -90,7 +93,7 @@ export function getArcaClient(
         config.certificatePem,
         config.privateKeyPem,
         config.privateKeyPassphrase ?? "",
-      ].join(" "),
+      ].join("\u0000"),
     )
     .digest("hex");
 
@@ -121,6 +124,70 @@ export function getArcaClient(
   if (clients.size > MAX_CACHED_CLIENTS) {
     const oldest = clients.keys().next();
     if (!oldest.done) clients.delete(oldest.value);
+  }
+
+  return client;
+}
+
+interface PadronCacheEntry {
+  client: PadronClient;
+  ticketCache: ConvexWsaaTicketCache;
+}
+
+/** Insertion-ordered like `clients`, sharing the same bound. */
+const padronClients = new Map<string, PadronCacheEntry>();
+
+/**
+ * Builds (and caches) the padrón (Constancia de Inscripción) client for
+ * a restaurant's config, keyed like getArcaClient. Memoization matters
+ * here too: the WSAA single-flight guard lives inside the auth provider
+ * instance, so a fresh provider per lookup would let two concurrent
+ * cold-cache lookups race into a duplicate login that ARCA rejects.
+ */
+export function getPadronClient(
+  session: StaffSession,
+  config: ArcaConfig,
+): PadronClient {
+  const key = createHash("sha256")
+    .update(
+      [
+        session.orgId,
+        config.environment,
+        config.cuit,
+        config.certificatePem,
+        config.privateKeyPem,
+        config.privateKeyPassphrase ?? "",
+      ].join("\u0000"),
+    )
+    .digest("hex");
+
+  const cached = padronClients.get(key);
+  if (cached) {
+    // Refresh LRU position and hand the cache this request's Convex token.
+    padronClients.delete(key);
+    padronClients.set(key, cached);
+    cached.ticketCache.bind(session.convex);
+    return cached.client;
+  }
+
+  const ticketCache = new ConvexWsaaTicketCache(session.convex);
+  const client = new PadronClient({
+    cuit: config.cuit,
+    endpoint: resolveArcaEndpoints(config.environment).padron,
+    auth: createWsaaAuthProvider({
+      environment: config.environment,
+      service: PADRON_WSAA_SERVICE,
+      certificate: config.certificatePem,
+      privateKey: config.privateKeyPem,
+      privateKeyPassphrase: config.privateKeyPassphrase,
+      cache: ticketCache,
+    }),
+  });
+
+  padronClients.set(key, { client, ticketCache });
+  if (padronClients.size > MAX_CACHED_CLIENTS) {
+    const oldest = padronClients.keys().next();
+    if (!oldest.done) padronClients.delete(oldest.value);
   }
 
   return client;
