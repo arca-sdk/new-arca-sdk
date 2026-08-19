@@ -716,6 +716,24 @@ function BillCard({
 }
 
 /**
+ * ARCA rejects with error 10000 when the CUIT is not yet authorized to emit
+ * class-A vouchers (RG 1575: the issuer must file form F.856 / F.855 through
+ * the "Regímenes de Facturación y Registración" portal service). The settle
+ * flow surfaces rejections as an Error message with "[code]" tags (see
+ * server/settle.ts), so the helper matches on the message string plus the
+ * attempted class.
+ */
+function classAAuthorizationHint(
+  errorMessage: string,
+  attemptedClass: InvoiceClass | null,
+): string | undefined {
+  if (attemptedClass === "A" && errorMessage.includes("[10000]")) {
+    return "Tu CUIT todavía no está autorizado a emitir comprobantes clase A. La autorización se tramita en el servicio 'Regímenes de Facturación y Registración (REAR/RECE/RFI)' del portal de ARCA (formulario F.856 para personas jurídicas). Mientras tanto podés emitir Factura B.";
+  }
+  return undefined;
+}
+
+/**
  * Cashier-only: charge the table, optionally emitting an ARCA invoice. The
  * class options come from the configured issuer condition, mirroring apps/pos
  * (Monotributo → C; Responsable Inscripto → B, or A for an identified CUIT).
@@ -762,6 +780,12 @@ function SettleCard({
       : (classes[0] ?? null);
 
   const hasItems = order.items.some((line) => line.voided === undefined);
+  const authorizationHint = settle.error
+    ? classAAuthorizationHint(
+        settle.error.message,
+        emitInvoice ? selectedClass : null,
+      )
+    : undefined;
 
   if (result) {
     return (
@@ -939,7 +963,14 @@ function SettleCard({
             : `Cobrar ${formatCents(order.totals.totalCents)}`}
         </Button>
         {settle.error ? (
-          <p className="text-sm text-destructive">{settle.error.message}</p>
+          <>
+            <p className="text-sm text-destructive">{settle.error.message}</p>
+            {authorizationHint ? (
+              <p className="text-sm text-muted-foreground">
+                {authorizationHint}
+              </p>
+            ) : null}
+          </>
         ) : null}
       </CardContent>
     </Card>
