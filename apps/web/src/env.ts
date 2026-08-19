@@ -1,10 +1,8 @@
 import { createEnv } from "@t3-oss/env-core";
 import { z } from "zod";
 
-const serverProcessEnv: Record<string, string | undefined> =
-  typeof process === "undefined" ? {} : process.env;
-
 export const env = createEnv({
+  isServer: typeof window === "undefined",
   server: {
     /**
      * Optional server-side override for the Convex deployment URL.
@@ -46,9 +44,9 @@ export const env = createEnv({
    */
   runtimeEnv: {
     ...import.meta.env,
-    CONVEX_URL: serverProcessEnv.CONVEX_URL,
-    CLERK_SECRET_KEY: serverProcessEnv.CLERK_SECRET_KEY,
-    CONFIG_ENCRYPTION_KEY: serverProcessEnv.CONFIG_ENCRYPTION_KEY,
+    CONVEX_URL: process.env.CONVEX_URL,
+    CLERK_SECRET_KEY: process.env.CLERK_SECRET_KEY,
+    CONFIG_ENCRYPTION_KEY: process.env.CONFIG_ENCRYPTION_KEY,
   },
 
   emptyStringAsUndefined: true,
