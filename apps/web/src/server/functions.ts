@@ -7,8 +7,10 @@ import {
 import {
   availableInvoiceClasses,
   computeInvoiceAmounts,
+  CREDIT_NOTE_TYPE_BY_CLASS,
   DEFAULT_IVA_RATE_ID,
   DOC_TIPO_OTRO,
+  INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
@@ -18,6 +20,7 @@ import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
 import { getArcaClient, getPadronClient, loadArcaConfig } from "./arca";
 import { requireSession } from "./auth";
 import { callConvex } from "./convex";
@@ -62,16 +65,20 @@ export interface CreateInvoiceResult {
   observations: InvoiceDetailMessage[];
 }
 
-/** Today's date as yyyymmdd in the Buenos Aires timezone. */
-function todayInBuenosAires(): string {
+/** A timestamp as yyyymmdd in the Buenos Aires timezone. */
+function yyyymmddInBuenosAires(timestamp: number): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Argentina/Buenos_Aires",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
   })
-    .format(new Date())
+    .format(new Date(timestamp))
     .replaceAll("-", "");
+}
+
+function todayInBuenosAires(): string {
+  return yyyymmddInBuenosAires(Date.now());
 }
 
 function toMessages(
@@ -409,6 +416,194 @@ export const createInvoice = createServerFn({ method: "POST" })
         docTipo: receptor.docTipo,
         docNro: receptor.docNro,
         condicionIVAId: receptor.condicionIVAId,
+        netAmount,
+        ivaAmount,
+        cae,
+        caeExpiration,
+        errors,
+        observations,
+      };
+    }),
+  );
+
+const createCreditNoteSchema = z.object({
+  /** Convex id of the invoice to annul. */
+  invoiceId: z.string().min(1),
+});
+
+/**
+ * Emits a nota de crédito (CbteTipo 3/53/8/13) that annuls one approved
+ * invoice in full: same receiver, same amounts and IVA breakdown, plus the
+ * mandatory CbtesAsoc reference to the original (rule 1491). The NC stays in
+ * its original's class chain (obs 806: an A con leyenda gets NC 53) and has
+ * its own numbering per (PtoVta, CbteTipo), so correlativity is asked with the
+ * NC type. Returns the same shape as `createInvoice` so the UI can reuse it.
+ */
+export const createCreditNote = createServerFn({ method: "POST" })
+  .validator(createCreditNoteSchema)
+  .handler(({ data }): Promise<CreateInvoiceResult> =>
+    withErrorDetail("Creación de nota de crédito", async () => {
+      const session = await requireSession();
+      const config = await loadArcaConfig(session);
+      const client = getArcaClient(session, config);
+
+      const found = await callConvex(session.convex, (convex) =>
+        convex.query(api.invoices.getInvoice, {
+          id: data.invoiceId as Id<"invoices">,
+        }),
+      );
+      if (!found) throw new Error("No se encontró la factura a anular.");
+      const original = found.invoice;
+      if (original.status !== "approved") {
+        throw new Error("Solo se puede anular una factura aprobada.");
+      }
+      const invoiceClass = INVOICE_CLASS_BY_VOUCHER_TYPE[original.voucherType];
+      if (!invoiceClass) {
+        throw new Error(
+          "Solo se puede emitir una nota de crédito sobre una Factura A, B o C.",
+        );
+      }
+      if (found.creditNoteId !== null) {
+        throw new Error("La factura ya tiene una nota de crédito aprobada.");
+      }
+      if (
+        original.environment !== config.environment ||
+        original.cuit !== config.cuit
+      ) {
+        throw new Error(
+          "La factura fue emitida con otra configuración (CUIT o entorno).",
+        );
+      }
+
+      // The NC's type must match the original's class (3 = NC A, 53 = NC A
+      // con leyenda, 8 = B, 13 = C).
+      const voucherType = CREDIT_NOTE_TYPE_BY_CLASS[invoiceClass];
+      // Reconstruct exactly what createInvoice sent for the original: one
+      // gross line at 21% for the A family and B, the whole amount as net for C.
+      const amountCents = Math.round(original.amount * 100);
+      const amounts = computeInvoiceAmounts(
+        [{ unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID }],
+        invoiceClass,
+      );
+      // Same receiver as the original: the asoc must share it (rule 811).
+      const docTipo = original.receptorDocTipo ?? DOC_TIPO_OTRO;
+      const docNro = original.receptorDocNro ?? 0;
+      const condicionIVAId = original.receptorCondicionIVAId ?? 5;
+
+      const last = await client.wsfe.FECompUltimoAutorizado({
+        PtoVta: config.pointOfSale,
+        CbteTipo: voucherType,
+      });
+      const lastErrors = toMessages(last.Errors?.Err);
+      if (lastErrors.length > 0) {
+        throw new Error(
+          `FECompUltimoAutorizado falló: ${lastErrors
+            .map((e) => `[${e.code}] ${e.msg}`)
+            .join("; ")}`,
+        );
+      }
+      const voucherNumber = (last.CbteNro ?? 0) + 1;
+
+      const response = await client.wsfe.FECAESolicitar({
+        FeCAEReq: {
+          FeCabReq: {
+            CantReg: 1,
+            PtoVta: config.pointOfSale,
+            CbteTipo: voucherType,
+          },
+          FeDetReq: {
+            FECAEDetRequest: [
+              {
+                Concepto: 1, // Productos
+                DocTipo: docTipo,
+                DocNro: docNro,
+                CbteDesde: voucherNumber,
+                CbteHasta: voucherNumber,
+                CbteFch: todayInBuenosAires(),
+                ImpTotal: original.amount,
+                ImpTotConc: 0,
+                ImpNeto: amounts.netCents / 100,
+                ImpOpEx: 0,
+                ImpTrib: 0,
+                ImpIVA: amounts.ivaCents / 100,
+                ...(amounts.buckets.length > 0
+                  ? {
+                      Iva: {
+                        AlicIva: amounts.buckets.map((bucket) => ({
+                          Id: bucket.id,
+                          BaseImp: bucket.baseCents / 100,
+                          Importe: bucket.importeCents / 100,
+                        })),
+                      },
+                    }
+                  : {}),
+                // Mandatory for ND/NC (rule 1491): the annulled invoice.
+                CbtesAsoc: {
+                  CbteAsoc: [
+                    {
+                      Tipo: original.voucherType,
+                      PtoVta: original.pointOfSale,
+                      Nro: original.voucherNumber,
+                      Cuit: String(config.cuit),
+                      CbteFch: yyyymmddInBuenosAires(original.createdAt),
+                    },
+                  ],
+                },
+                MonId: "PES",
+                MonCotiz: 1,
+                CondicionIVAReceptorId: condicionIVAId,
+              },
+            ],
+          },
+        },
+      });
+
+      const detail = response.FeDetResp?.FECAEDetResponse?.[0];
+      const errors = toMessages(response.Errors?.Err);
+      const observations = toMessages(detail?.Observaciones?.Obs);
+
+      const status: CreateInvoiceResult["status"] =
+        detail?.Resultado === "A" ? "approved" : "rejected";
+      const cae = detail?.CAE ? detail.CAE : undefined;
+      const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
+
+      const netAmount =
+        invoiceClass === "C" ? undefined : amounts.netCents / 100;
+      const ivaAmount =
+        invoiceClass === "C" ? undefined : amounts.ivaCents / 100;
+
+      await callConvex(session.convex, (convex) =>
+        convex.mutation(api.invoices.recordInvoice, {
+          createdAt: Date.now(),
+          environment: config.environment,
+          cuit: config.cuit,
+          pointOfSale: config.pointOfSale,
+          voucherType,
+          voucherNumber,
+          amount: original.amount,
+          currency: "PES",
+          status,
+          cae,
+          caeExpiration,
+          netAmount,
+          ivaAmount,
+          receptorDocTipo: docTipo === DOC_TIPO_OTRO ? undefined : docTipo,
+          receptorDocNro: docTipo === DOC_TIPO_OTRO ? undefined : docNro,
+          receptorCondicionIVAId: condicionIVAId,
+          observations: observations.length > 0 ? observations : undefined,
+          errors: errors.length > 0 ? errors : undefined,
+          annulsId: original._id,
+        }),
+      );
+
+      return {
+        status,
+        invoiceClass,
+        voucherType,
+        voucherNumber,
+        docTipo,
+        docNro,
+        condicionIVAId,
         netAmount,
         ivaAmount,
         cae,

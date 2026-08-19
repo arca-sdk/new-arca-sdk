@@ -31,10 +31,34 @@ export const recordInvoice = mutation({
     receptorCondicionIVAId: v.optional(v.number()),
     observations: v.optional(detailValidator),
     errors: v.optional(detailValidator),
+    /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
+    annulsId: v.optional(v.id("invoices")),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     return await ctx.db.insert("invoices", { userId, ...args });
+  },
+});
+
+/**
+ * One invoice row (scoped to the caller) plus, when an approved nota de
+ * crédito already annuls it, that credit note's id.
+ */
+export const getInvoice = query({
+  args: { id: v.id("invoices") },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const invoice = await ctx.db.get(args.id);
+    if (!invoice || invoice.userId !== userId) return null;
+    const creditNote = await ctx.db
+      .query("invoices")
+      .withIndex("by_user_annuls", (q) =>
+        q.eq("userId", userId).eq("annulsId", args.id),
+      )
+      // Rejected NC attempts don't annul anything and must not block a retry.
+      .filter((q) => q.eq(q.field("status"), "approved"))
+      .first();
+    return { invoice, creditNoteId: creditNote?._id ?? null };
   },
 });
 

@@ -198,19 +198,43 @@ export function isFacturaAFamily(
   return invoiceClass === "A" || invoiceClass === "ALEY";
 }
 
+/**
+ * Nota de crédito CbteTipo per class (§3.1: 3 = NC A, 53 = NC A con leyenda,
+ * 8 = NC B, 13 = NC C). The NC must stay in its original's class chain
+ * (obs 806: 3 → asoc 1, 53 → asoc 51, 8 → 6, 13 → 11).
+ */
+export const CREDIT_NOTE_TYPE_BY_CLASS: Record<InvoiceClass, number> = {
+  A: 3,
+  ALEY: 53,
+  B: 8,
+  C: 13,
+};
+
+/** Inverse of {@link VOUCHER_TYPE_BY_CLASS}; an NC keeps its original's class. */
+export const INVOICE_CLASS_BY_VOUCHER_TYPE: Record<number, InvoiceClass> = {
+  1: "A",
+  6: "B",
+  11: "C",
+  51: "ALEY",
+};
+
+const VOUCHER_LABELS: Record<number, string> = {
+  1: "Factura A",
+  2: "Nota de Débito A",
+  3: "Nota de Crédito A",
+  6: "Factura B",
+  7: "Nota de Débito B",
+  8: "Nota de Crédito B",
+  11: "Factura C",
+  12: "Nota de Débito C",
+  13: "Nota de Crédito C",
+  51: "Factura A (Operación sujeta a retención)",
+  52: "Nota de Débito A (Operación sujeta a retención)",
+  53: "Nota de Crédito A (Operación sujeta a retención)",
+};
+
 export function invoiceClassLabel(voucherType: number): string {
-  switch (voucherType) {
-    case 1:
-      return "Factura A";
-    case 6:
-      return "Factura B";
-    case 11:
-      return "Factura C";
-    case 51:
-      return "Factura A (Operación sujeta a retención)";
-    default:
-      return `Comprobante ${voucherType}`;
-  }
+  return VOUCHER_LABELS[voucherType] ?? `Comprobante ${voucherType}`;
 }
 
 /**
