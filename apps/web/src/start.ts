@@ -13,5 +13,5 @@ const csrfMiddleware = createCsrfMiddleware({
  * (see src/server/auth.ts) work inside server functions and route loaders.
  */
 export const startInstance = createStart(() => ({
-  requestMiddleware: [ clerkMiddleware()],
+  requestMiddleware: [csrfMiddleware, clerkMiddleware()],
 }));

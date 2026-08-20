@@ -6,7 +6,7 @@ import { nitro } from "nitro/vite";
 
 const config = defineConfig({
   resolve: { tsconfigPaths: true },
-  plugins: [nitro(), tailwindcss(), tanstackStart(), viteReact()],
+  plugins: [tanstackStart(), nitro(), viteReact(), tailwindcss()],
 });
 
 export default config;
