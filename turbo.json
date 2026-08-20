@@ -3,7 +3,14 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**", ".output/**"]
+      "outputs": ["dist/**", ".output/**"],
+      "env": [
+        "CONFIG_ENCRYPTION_KEY",
+        "CONVEX_DEPLOY_KEY",
+        "CLERK_SECRET_KEY",
+        "VITE_CLERK_PUBLISHABLE_KEY",
+        "VITE_CONVEX_URL"
+      ]
     },
     "check": {
       "dependsOn": ["^build"],
