@@ -1,11 +1,9 @@
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 import { createStart, createCsrfMiddleware } from "@tanstack/react-start";
 
-
 const csrfMiddleware = createCsrfMiddleware({
-  filter: (ctx) => ctx.handlerType === 'serverFn',
-})
-
+  filter: (ctx) => ctx.handlerType === "serverFn",
+});
 
 /**
  * Global request middleware. `clerkMiddleware()` parses the session cookie and
@@ -13,5 +11,10 @@ const csrfMiddleware = createCsrfMiddleware({
  * (see src/server/auth.ts) work inside server functions and route loaders.
  */
 export const startInstance = createStart(() => ({
-  requestMiddleware: [csrfMiddleware, clerkMiddleware()],
+  requestMiddleware: [
+    csrfMiddleware,
+    clerkMiddleware({
+      authorizedParties: ["https://sur.uno"],
+    }),
+  ],
 }));
