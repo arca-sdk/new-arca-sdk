@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { AuthLoading, Authenticated } from "convex/react";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
@@ -15,6 +15,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import { QueryError, QueryLoading } from "@arca-sdk/ui/components/query-state";
 import {
   Field,
   FieldGroup,
@@ -269,22 +270,33 @@ function discountValueOf(discount: ProductDiscount | undefined): string {
 
 function CatalogPage() {
   return (
-    /* The queries and mutations need the Clerk identity on the Convex socket. */
-    <Authenticated>
-      <Catalog />
-    </Authenticated>
+    <>
+      <AuthLoading>
+        <QueryLoading label="Conectando…" />
+      </AuthLoading>
+      {/* The queries and mutations need the Clerk identity on the Convex socket. */}
+      <Authenticated>
+        <Catalog />
+      </Authenticated>
+    </>
   );
 }
 
 function Catalog() {
-  const { data: products } = useQuery(
-    convexQuery(api.products.listProducts, {}),
-  );
+  const {
+    data: products,
+    error,
+    refetch,
+  } = useQuery(convexQuery(api.products.listProducts, {}));
 
   return (
     <div className="flex flex-col gap-6">
       <ProductForm products={products} />
-      <ProductList products={products} />
+      {error ? (
+        <QueryError error={error} onRetry={() => void refetch()} />
+      ) : (
+        <ProductList products={products} />
+      )}
     </div>
   );
 }
@@ -587,7 +599,7 @@ function ProductList({
   });
 
   if (!products) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return <QueryLoading label="Cargando catálogo…" />;
   }
 
   const query = filter.trim().toLowerCase();

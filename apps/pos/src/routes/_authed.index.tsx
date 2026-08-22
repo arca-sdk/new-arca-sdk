@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { AuthLoading, Authenticated } from "convex/react";
 import { Minus, Plus, ScanBarcode, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
@@ -14,6 +14,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import { QueryError, QueryLoading } from "@arca-sdk/ui/components/query-state";
 import { Input } from "@arca-sdk/ui/components/input";
 import { Kbd } from "@arca-sdk/ui/components/kbd";
 import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-selector";
@@ -81,10 +82,13 @@ export const Route = createFileRoute("/_authed/")({ component: Home });
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
 
 function Home() {
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const { data: settings, error, refetch } = useQuery(settingsQueryOptions);
 
+  if (error) {
+    return <QueryError error={error} onRetry={() => void refetch()} />;
+  }
   if (!settings) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return <QueryLoading />;
   }
 
   if (!settings.configured) {
@@ -105,15 +109,20 @@ function Home() {
   }
 
   return (
-    /* The catalog query needs the Clerk identity on the Convex socket. */
-    <Authenticated>
-      {/* Keyed so the class state resets when the issuer settings change
-          (e.g. plain A → A con leyenda). */}
-      <PosTicket
-        key={`${settings.issuerIvaCondition}:${settings.facturaALeyenda}`}
-        settings={settings}
-      />
-    </Authenticated>
+    <>
+      <AuthLoading>
+        <QueryLoading label="Conectando…" />
+      </AuthLoading>
+      {/* The catalog query needs the Clerk identity on the Convex socket. */}
+      <Authenticated>
+        {/* Keyed so the class state resets when the issuer settings change
+            (e.g. plain A → A con leyenda). */}
+        <PosTicket
+          key={`${settings.issuerIvaCondition}:${settings.facturaALeyenda}`}
+          settings={settings}
+        />
+      </Authenticated>
+    </>
   );
 }
 

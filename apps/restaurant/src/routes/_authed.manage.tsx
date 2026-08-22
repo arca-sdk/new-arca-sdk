@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { AuthLoading, Authenticated } from "convex/react";
 import { Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
@@ -15,6 +15,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import { QueryError, QueryLoading } from "@arca-sdk/ui/components/query-state";
 import { Field, FieldLabel } from "@arca-sdk/ui/components/field";
 import { Input } from "@arca-sdk/ui/components/input";
 import {
@@ -51,17 +52,26 @@ const PAYMENT_LABELS = {
 
 function ManagePage() {
   return (
-    <Authenticated>
-      <div className="flex flex-col gap-6">
-        <SectionsCard />
-        <HistoryCard />
-      </div>
-    </Authenticated>
+    <>
+      <AuthLoading>
+        <QueryLoading label="Conectando…" />
+      </AuthLoading>
+      <Authenticated>
+        <div className="flex flex-col gap-6">
+          <SectionsCard />
+          <HistoryCard />
+        </div>
+      </Authenticated>
+    </>
   );
 }
 
 function SectionsCard() {
-  const { data: floor } = useQuery(convexQuery(api.tables.listFloor, {}));
+  const {
+    data: floor,
+    error,
+    refetch,
+  } = useQuery(convexQuery(api.tables.listFloor, {}));
   const createSection = useMutation({
     mutationFn: useConvexMutation(api.sections.createSection),
   });
@@ -107,8 +117,10 @@ function SectionsCard() {
           </p>
         ) : null}
 
-        {floor === undefined ? (
-          <p className="text-sm text-muted-foreground">Cargando salón…</p>
+        {error ? (
+          <QueryError error={error} onRetry={() => void refetch()} />
+        ) : floor === undefined ? (
+          <QueryLoading label="Cargando salón…" />
         ) : floor.sections.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             Sin secciones todavía: creá la primera para empezar a agregar
@@ -278,9 +290,11 @@ function SectionEditor({ section }: { section: SectionView }) {
 
 /** The last settled/canceled comandas, so the cashier can review the day. */
 function HistoryCard() {
-  const { data: recent } = useQuery(
-    convexQuery(api.orders.listRecentOrders, {}),
-  );
+  const {
+    data: recent,
+    error,
+    refetch,
+  } = useQuery(convexQuery(api.orders.listRecentOrders, {}));
 
   return (
     <Card>
@@ -289,8 +303,10 @@ function HistoryCard() {
         <CardDescription>Últimas comandas cobradas o canceladas.</CardDescription>
       </CardHeader>
       <CardContent>
-        {recent === undefined ? (
-          <p className="text-sm text-muted-foreground">Cargando historial…</p>
+        {error ? (
+          <QueryError error={error} onRetry={() => void refetch()} />
+        ) : recent === undefined ? (
+          <QueryLoading label="Cargando historial…" />
         ) : recent.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             Todavía no hay comandas cerradas.

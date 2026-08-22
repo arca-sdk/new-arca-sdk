@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { AuthLoading, Authenticated } from "convex/react";
 import { ArrowLeft, Plus } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
@@ -15,6 +15,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import { QueryError, QueryLoading } from "@arca-sdk/ui/components/query-state";
 import { Field, FieldGroup, FieldLabel } from "@arca-sdk/ui/components/field";
 import { Input } from "@arca-sdk/ui/components/input";
 import {
@@ -91,9 +92,14 @@ const STATE_BADGES = {
 
 function TablePage() {
   return (
-    <Authenticated>
-      <TableDetail />
-    </Authenticated>
+    <>
+      <AuthLoading>
+        <QueryLoading label="Conectando…" />
+      </AuthLoading>
+      <Authenticated>
+        <TableDetail />
+      </Authenticated>
+    </>
   );
 }
 
@@ -106,14 +112,27 @@ function TablePage() {
  */
 function TableDetail() {
   const { tableId } = Route.useParams();
-  const { data: detail } = useQuery(
+  const {
+    data: detail,
+    error,
+    refetch,
+  } = useQuery(
     convexQuery(api.orders.getTableDetail, {
       tableId: tableId as Id<"tables">,
     }),
   );
 
+  if (error) {
+    return (
+      <QueryError error={error} onRetry={() => void refetch()}>
+        <Link to="/" className="text-sm underline underline-offset-4">
+          Volver a mesas
+        </Link>
+      </QueryError>
+    );
+  }
   if (!detail) {
-    return <p className="text-sm text-muted-foreground">Cargando mesa…</p>;
+    return <QueryLoading label="Cargando mesa…" />;
   }
 
   const isCashier = detail.role === "cashier";

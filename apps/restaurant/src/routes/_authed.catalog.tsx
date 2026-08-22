@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { AuthLoading, Authenticated } from "convex/react";
 import { Pencil } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc } from "../../convex/_generated/dataModel";
@@ -15,6 +15,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import { QueryError, QueryLoading } from "@arca-sdk/ui/components/query-state";
 import {
   Field,
   FieldGroup,
@@ -138,20 +139,33 @@ function IvaSelect({
 
 function CatalogPage() {
   return (
-    /* The queries and mutations need the Clerk identity on the Convex socket. */
-    <Authenticated>
-      <Catalog />
-    </Authenticated>
+    <>
+      <AuthLoading>
+        <QueryLoading label="Conectando…" />
+      </AuthLoading>
+      {/* The queries and mutations need the Clerk identity on the Convex socket. */}
+      <Authenticated>
+        <Catalog />
+      </Authenticated>
+    </>
   );
 }
 
 function Catalog() {
-  const { data: items } = useQuery(convexQuery(api.menu.listMenu, {}));
+  const {
+    data: items,
+    error,
+    refetch,
+  } = useQuery(convexQuery(api.menu.listMenu, {}));
 
   return (
     <div className="flex flex-col gap-6">
       <MenuItemForm />
-      <MenuList items={items} />
+      {error ? (
+        <QueryError error={error} onRetry={() => void refetch()} />
+      ) : (
+        <MenuList items={items} />
+      )}
     </div>
   );
 }
@@ -263,7 +277,7 @@ function MenuItemForm() {
 
 function MenuList({ items }: { items: Doc<"menuItems">[] | undefined }) {
   if (!items) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return <QueryLoading label="Cargando carta…" />;
   }
 
   return (

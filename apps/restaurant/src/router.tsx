@@ -2,6 +2,10 @@ import { createRouter } from "@tanstack/react-router";
 import { ConvexQueryClient } from "@convex-dev/react-query";
 import { QueryClient } from "@tanstack/react-query";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
+import {
+  RouteErrorFallback,
+  RouteNotFound,
+} from "@arca-sdk/ui/components/query-state";
 import { routeTree } from "./routeTree.gen";
 import { env } from "./env";
 
@@ -28,6 +32,10 @@ export function getRouter() {
     scrollRestoration: true,
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
+    defaultErrorComponent: ({ error, reset }) => (
+      <RouteErrorFallback error={error} reset={reset} />
+    ),
+    defaultNotFoundComponent: RouteNotFound,
   });
 
   setupRouterSsrQueryIntegration({ router, queryClient });

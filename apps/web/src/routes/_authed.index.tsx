@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { AuthLoading, Authenticated } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -13,6 +13,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import { QueryError, QueryLoading } from "@arca-sdk/ui/components/query-state";
 import { Input } from "@arca-sdk/ui/components/input";
 import { Kbd } from "@arca-sdk/ui/components/kbd";
 import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-selector";
@@ -84,10 +85,13 @@ function businessInfo(settings: ConfiguredSettings): BusinessInfo {
 }
 
 function Home() {
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const { data: settings, error, refetch } = useQuery(settingsQueryOptions);
 
+  if (error) {
+    return <QueryError error={error} onRetry={() => void refetch()} />;
+  }
   if (!settings) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return <QueryLoading />;
   }
 
   if (!settings.configured) {
@@ -117,6 +121,9 @@ function Home() {
       />
       {/* `listInvoices` requires an identity, so wait until the Convex client
           has the Clerk token rather than firing an unauthenticated query. */}
+      <AuthLoading>
+        <QueryLoading label="Conectando…" />
+      </AuthLoading>
       <Authenticated>
         <InvoiceHistory settings={settings} />
       </Authenticated>
@@ -568,10 +575,12 @@ interface HistoryEntry {
 }
 
 function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
-  const { data } = useQuery(convexQuery(api.invoices.listInvoices, {}));
-  const { data: salesData } = useQuery(convexQuery(api.sales.listSales, {}));
-  const invoices = (data ?? []) as InvoiceRow[];
-  const sales = (salesData ?? []) as SaleRow[];
+  const invoicesQuery = useQuery(convexQuery(api.invoices.listInvoices, {}));
+  const salesQuery = useQuery(convexQuery(api.sales.listSales, {}));
+  const historyError = invoicesQuery.error ?? salesQuery.error;
+  const historyPending = invoicesQuery.isPending || salesQuery.isPending;
+  const invoices = (invoicesQuery.data ?? []) as InvoiceRow[];
+  const sales = (salesQuery.data ?? []) as SaleRow[];
   const business = businessInfo(settings);
   const byId = new Map(invoices.map((row) => [row._id, row]));
   // Originals already annulled by an approved NC lose their NC button. The
@@ -696,7 +705,17 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
         <CardDescription>Los 20 más recientes.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {entries.length === 0 ? (
+        {historyError ? (
+          <QueryError
+            error={historyError}
+            onRetry={() => {
+              void invoicesQuery.refetch();
+              void salesQuery.refetch();
+            }}
+          />
+        ) : historyPending ? (
+          <QueryLoading label="Cargando comprobantes…" />
+        ) : entries.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             Todavía no hay comprobantes emitidos.
           </p>

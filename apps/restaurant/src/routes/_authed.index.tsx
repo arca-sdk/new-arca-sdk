@@ -1,10 +1,11 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { AuthLoading, Authenticated } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Card, CardContent } from "@arca-sdk/ui/components/card";
+import { QueryError, QueryLoading } from "@arca-sdk/ui/components/query-state";
 import { formatCents } from "@arca-sdk/core/format";
 import { formatTime } from "#/lib/format";
 
@@ -18,9 +19,14 @@ export const Route = createFileRoute("/_authed/")({ component: FloorPage });
  */
 function FloorPage() {
   return (
-    <Authenticated>
-      <Floor />
-    </Authenticated>
+    <>
+      <AuthLoading>
+        <QueryLoading label="Conectando…" />
+      </AuthLoading>
+      <Authenticated>
+        <Floor />
+      </Authenticated>
+    </>
   );
 }
 
@@ -46,10 +52,17 @@ const stateStyles = {
 } as const;
 
 function Floor() {
-  const { data: floor } = useQuery(convexQuery(api.tables.listFloor, {}));
+  const {
+    data: floor,
+    error,
+    refetch,
+  } = useQuery(convexQuery(api.tables.listFloor, {}));
 
+  if (error) {
+    return <QueryError error={error} onRetry={() => void refetch()} />;
+  }
   if (!floor) {
-    return <p className="text-sm text-muted-foreground">Cargando salón…</p>;
+    return <QueryLoading label="Cargando salón…" />;
   }
 
   if (floor.sections.length === 0) {

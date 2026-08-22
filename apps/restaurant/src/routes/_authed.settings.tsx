@@ -15,6 +15,7 @@ import {
   FieldGroup,
   FieldLabel,
 } from "@arca-sdk/ui/components/field";
+import { QueryError, QueryLoading } from "@arca-sdk/ui/components/query-state";
 import { Input } from "@arca-sdk/ui/components/input";
 import {
   Select,
@@ -50,10 +51,13 @@ const issuerConditionItems = [
 ];
 
 function SettingsPage() {
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const { data: settings, error, refetch } = useQuery(settingsQueryOptions);
 
+  if (error) {
+    return <QueryError error={error} onRetry={() => void refetch()} />;
+  }
   if (!settings) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return <QueryLoading />;
   }
 
   return (
