@@ -33,10 +33,30 @@ export const recordInvoice = mutation({
     errors: v.optional(detailValidator),
     /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
     annulsId: v.optional(v.id("invoices")),
+    operationId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     return await ctx.db.insert("invoices", { userId, ...args });
+  },
+});
+
+/**
+ * The approved invoice a previous attempt recorded under this operation id,
+ * if any. createInvoice asks before calling WSFE, so a retry after a lost
+ * response gets that factura back instead of authorizing a second one.
+ */
+export const approvedByOperation = query({
+  args: { operationId: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    return await ctx.db
+      .query("invoices")
+      .withIndex("by_user_operation", (q) =>
+        q.eq("userId", userId).eq("operationId", args.operationId),
+      )
+      .filter((q) => q.eq(q.field("status"), "approved"))
+      .first();
   },
 });
 
