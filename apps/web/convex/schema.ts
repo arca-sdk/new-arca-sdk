@@ -104,9 +104,17 @@ export default defineSchema({
     ),
     /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
     annulsId: v.optional(v.id("invoices")),
+    /**
+     * Client-generated idempotency key of the createInvoice call (one per
+     * form submission). A retry after a lost response finds the approved
+     * factura it already got instead of asking ARCA for another; absent on
+     * rows recorded before the key existed and on notas de crédito.
+     */
+    operationId: v.optional(v.string()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
-    .index("by_user_annuls", ["userId", "annulsId"]),
+    .index("by_user_annuls", ["userId", "annulsId"])
+    .index("by_user_operation", ["userId", "operationId"]),
 
   /**
    * Sales recorded without an ARCA invoice (e.g. while WSFE is down). They

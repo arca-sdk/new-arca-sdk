@@ -8,8 +8,10 @@ import {
   availableInvoiceClasses,
   cartTotals,
   computeInvoiceAmounts,
+  CONSUMIDOR_FINAL,
   DOC_TIPO_OTRO,
   finalLineTotalCents,
+  INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
   listLineTotalCents,
   resolveReceptor,
@@ -22,6 +24,7 @@ import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
+import type { Doc } from "../../convex/_generated/dataModel";
 import { getArcaClient, getPadronClient, loadArcaConfig } from "./arca";
 import { requireSession } from "./auth";
 import { callConvex } from "./convex";
@@ -379,6 +382,8 @@ const createInvoiceSchema = z.object({
   items: itemsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
   globalDiscountPercent: globalDiscountPercentSchema,
+  /** Per-cart idempotency key; a retry with the same key replays the result. */
+  operationId: z.string().uuid(),
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
   /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
@@ -388,18 +393,77 @@ const createInvoiceSchema = z.object({
 });
 
 /**
+ * Rebuilds the createInvoice result from the row a previous attempt recorded,
+ * so a replay describes exactly what ARCA authorized, not the current cart.
+ */
+function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
+  const invoiceClass = INVOICE_CLASS_BY_VOUCHER_TYPE[row.voucherType];
+  if (!invoiceClass) {
+    throw new Error(
+      `La factura registrada tiene un tipo inesperado (${row.voucherType}).`,
+    );
+  }
+  const items = (row.items ?? []).map((item) => ({
+    ...item,
+    totalCents: item.totalCents ?? listLineTotalCents(item),
+  }));
+  const listCents = items.reduce(
+    (sum, item) => sum + listLineTotalCents(item),
+    0,
+  );
+  const totalCents = Math.round(row.amount * 100);
+  return {
+    status: row.status,
+    invoiceClass,
+    voucherNumber: row.voucherNumber,
+    pointOfSale: row.pointOfSale,
+    createdAt: row.createdAt,
+    receptorDocTipo: row.receptorDocTipo ?? DOC_TIPO_OTRO,
+    receptorDocNro: row.receptorDocNro ?? 0,
+    receptorCondicionIVAId: row.receptorCondicionIVAId ?? CONSUMIDOR_FINAL,
+    items: items.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      totalCents: item.totalCents,
+    })),
+    totalCents,
+    netCents:
+      row.netAmount === undefined ? totalCents : Math.round(row.netAmount * 100),
+    ivaCents: Math.round((row.ivaAmount ?? 0) * 100),
+    discountCents: listCents - totalCents,
+    globalDiscountPercent: row.globalDiscountPercent,
+    cae: row.cae,
+    caeExpiration: row.caeExpiration,
+    errors: row.errors ?? [],
+    observations: row.observations ?? [],
+  };
+}
+
+/**
  * Issues a Factura C (voucher type 11) to an unidentified final consumer for
  * the ticket total. The client only sends barcode + quantity; prices come from
  * the caller's catalog in Convex, so the browser can't tamper with the total.
  *
  * WSFEv1 authorizes voucher totals, not line items — the item detail is
  * recorded alongside the invoice in Convex and belongs on the printed ticket.
+ *
+ * Idempotent on `operationId`: if an earlier attempt with the same key was
+ * approved (and the response got lost on the way back), that factura is
+ * returned instead of asking ARCA for a second one. Rejected attempts are not
+ * replayed — a retry gets a fresh request.
  */
 export const createInvoice = createServerFn({ method: "POST" })
   .validator(createInvoiceSchema)
   .handler(({ data }): Promise<CreateInvoiceResult> =>
     withErrorDetail("Creación de factura", async () => {
       const session = await requireSession();
+      const recorded = await callConvex(session.convex, (convex) =>
+        convex.query(api.invoices.approvedByOperation, {
+          operationId: data.operationId,
+        }),
+      );
+      if (recorded) return resultFromRecorded(recorded);
+
       const config = await loadArcaConfig(session);
       const client = getArcaClient(session, config);
 
@@ -532,6 +596,7 @@ export const createInvoice = createServerFn({ method: "POST" })
           items: recordedItems,
           observations: observations.length > 0 ? observations : undefined,
           errors: errors.length > 0 ? errors : undefined,
+          operationId: data.operationId,
         }),
       );
 

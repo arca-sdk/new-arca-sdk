@@ -197,7 +197,16 @@ export default defineSchema({
     errors: v.optional(
       v.array(v.object({ code: v.number(), msg: v.string() })),
     ),
-  }).index("by_user_createdAt", ["userId", "createdAt"]),
+    /**
+     * Client-generated idempotency key of the createInvoice call (one per
+     * cart). A retry after a lost response finds the approved factura it
+     * already got instead of asking ARCA for another; absent on rows
+     * recorded before the key existed.
+     */
+    operationId: v.optional(v.string()),
+  })
+    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_user_operation", ["userId", "operationId"]),
 
   /**
    * Sales recorded without an ARCA invoice (e.g. while WSFE is down). They

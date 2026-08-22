@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -145,6 +145,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const inputRef = useRef<HTMLInputElement>(null);
   /** Idempotency key of the cart's pending non-fiscal sale; see handleSale. */
   const saleOperationId = useRef<string | undefined>(undefined);
+  /** Idempotency key of the cart's pending factura; see handleInvoice. */
+  const invoiceOperationId = useRef<string | undefined>(undefined);
   const createHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.create);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
@@ -161,18 +163,29 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     globalDiscount.trim() !== "" && globalDiscountPercent === undefined;
   const totals = cartTotals(lines, globalDiscountPercent);
 
+  // An operation id identifies one cart as it will be charged: editing the
+  // lines or the discount starts a new operation, while a plain retry (the
+  // response got lost) keeps the same id and replays the recorded result.
+  useEffect(() => {
+    invoiceOperationId.current = undefined;
+    saleOperationId.current = undefined;
+  }, [lines, globalDiscountPercent]);
+
   const mutation = useMutation({
     mutationFn: ({
       items,
+      operationId,
     }: {
       items: { barcode: string; quantity: number }[];
       print: boolean;
+      operationId: string;
     }) =>
       createInvoice({
         data: {
           items,
           invoiceClass,
           globalDiscountPercent,
+          operationId,
           receptorCuit: isFacturaAFamily(invoiceClass)
             ? receptorCuit.trim()
             : undefined,
@@ -189,6 +202,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setResult(invoice);
       setPrintRequested(print);
       if (invoice.status === "approved") {
+        invoiceOperationId.current = undefined;
         setLines([]);
         setReceptorCuit("");
         setReceptorDoc("");
@@ -258,7 +272,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     setResult(undefined);
     setSaleResult(undefined);
     saleMutation.reset();
-    mutation.mutate({ items: cartItems(), print });
+    // Same key on a retry, so a factura already authorized for this cart is
+    // returned rather than emitted twice.
+    invoiceOperationId.current ??= crypto.randomUUID();
+    mutation.mutate({
+      items: cartItems(),
+      print,
+      operationId: invoiceOperationId.current,
+    });
   }
 
   function handleSale() {

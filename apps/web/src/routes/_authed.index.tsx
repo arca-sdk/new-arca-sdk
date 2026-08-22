@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -142,14 +142,28 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   /** Whether the approved invoice should go straight to the printer. */
   const [printRequested, setPrintRequested] = useState(false);
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
+  /**
+   * Idempotency key of the pending factura: a retry after a lost response
+   * reuses it and gets the factura already authorized back instead of a
+   * second one. Typing a new amount starts a new operation.
+   */
+  const operationId = useRef<string | undefined>(undefined);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
 
   const mutation = useMutation({
-    mutationFn: ({ amountCents }: { amountCents: number; print: boolean }) =>
+    mutationFn: ({
+      amountCents,
+      operationId,
+    }: {
+      amountCents: number;
+      print: boolean;
+      operationId: string;
+    }) =>
       createInvoice({
         data: {
           amountCents,
+          operationId,
           invoiceClass,
           receptorCuit: isFacturaAFamily(invoiceClass)
             ? receptorCuit.trim()
@@ -165,7 +179,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
       }),
     onSuccess: (data, { amountCents, print }) => {
       setResult(data);
-      if (data.status === "approved") setRawAmount("");
+      if (data.status === "approved") {
+        setRawAmount("");
+        operationId.current = undefined;
+      }
       if (data.status === "approved" && data.cae) {
         setPrintRequested(print);
         setPrintable({
@@ -221,7 +238,8 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     setPrintable(undefined);
     setSaleResult(undefined);
     saleMutation.reset();
-    mutation.mutate({ amountCents, print });
+    operationId.current ??= crypto.randomUUID();
+    mutation.mutate({ amountCents, print, operationId: operationId.current });
   }
 
   function sell() {
@@ -290,7 +308,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 autoComplete="off"
                 autoFocus
                 value={rawAmount}
-                onChange={(event) => setRawAmount(event.target.value)}
+                onChange={(event) => {
+                  setRawAmount(event.target.value);
+                  operationId.current = undefined;
+                }}
                 aria-invalid={rawAmount !== "" && amountCents === undefined}
                 className="h-12 text-2xl font-semibold md:text-2xl"
               />

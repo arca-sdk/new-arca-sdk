@@ -7,6 +7,7 @@ import {
 import {
   availableInvoiceClasses,
   computeInvoiceAmounts,
+  CONSUMIDOR_FINAL,
   CREDIT_NOTE_TYPE_BY_CLASS,
   DEFAULT_IVA_RATE_ID,
   DOC_TIPO_OTRO,
@@ -25,7 +26,7 @@ import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
-import type { Id } from "../../convex/_generated/dataModel";
+import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { getArcaClient, getPadronClient, loadArcaConfig } from "./arca";
 import { requireSession } from "./auth";
 import { callConvex } from "./convex";
@@ -252,6 +253,8 @@ const amountCentsSchema = z
 const createInvoiceSchema = z.object({
   amountCents: amountCentsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
+  /** Per-submission idempotency key; a retry with the same key replays the result. */
+  operationId: z.string().uuid(),
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
   /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
@@ -259,6 +262,34 @@ const createInvoiceSchema = z.object({
   /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
   receptorDoc: z.string().trim().optional(),
 });
+
+/**
+ * Rebuilds the createInvoice result from the row a previous attempt recorded,
+ * so a replay describes exactly what ARCA authorized.
+ */
+function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
+  const invoiceClass = INVOICE_CLASS_BY_VOUCHER_TYPE[row.voucherType];
+  if (!invoiceClass) {
+    throw new Error(
+      `La factura registrada tiene un tipo inesperado (${row.voucherType}).`,
+    );
+  }
+  return {
+    status: row.status,
+    invoiceClass,
+    voucherType: row.voucherType,
+    voucherNumber: row.voucherNumber,
+    docTipo: row.receptorDocTipo ?? DOC_TIPO_OTRO,
+    docNro: row.receptorDocNro ?? 0,
+    condicionIVAId: row.receptorCondicionIVAId ?? CONSUMIDOR_FINAL,
+    netAmount: row.netAmount,
+    ivaAmount: row.ivaAmount,
+    cae: row.cae,
+    caeExpiration: row.caeExpiration,
+    errors: row.errors ?? [],
+    observations: row.observations ?? [],
+  };
+}
 
 /**
  * Creates a Factura A, B or C for the typed amount: asks WSFE for the last
@@ -269,12 +300,24 @@ const createInvoiceSchema = z.object({
  * carrying the standard 21% rate and the net/IVA split is derived with the
  * shared half-even arithmetic; for C there is no IVA breakdown and the Iva
  * array must not be sent (ARCA errors 1438/1443).
+ *
+ * Idempotent on `operationId`: if an earlier attempt with the same key was
+ * approved (and the response got lost on the way back), that factura is
+ * returned instead of asking ARCA for a second one. Rejected attempts are not
+ * replayed — a retry gets a fresh request.
  */
 export const createInvoice = createServerFn({ method: "POST" })
   .validator(createInvoiceSchema)
   .handler(({ data }): Promise<CreateInvoiceResult> =>
     withErrorDetail("Creación de factura", async () => {
       const session = await requireSession();
+      const recorded = await callConvex(session.convex, (convex) =>
+        convex.query(api.invoices.approvedByOperation, {
+          operationId: data.operationId,
+        }),
+      );
+      if (recorded) return resultFromRecorded(recorded);
+
       const config = await loadArcaConfig(session);
       const client = getArcaClient(session, config);
 
@@ -397,6 +440,7 @@ export const createInvoice = createServerFn({ method: "POST" })
           receptorCondicionIVAId: receptor.condicionIVAId,
           observations: observations.length > 0 ? observations : undefined,
           errors: errors.length > 0 ? errors : undefined,
+          operationId: data.operationId,
         }),
       );
 
