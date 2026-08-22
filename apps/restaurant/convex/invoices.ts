@@ -47,6 +47,25 @@ export const recordInvoice = mutation({
   },
 });
 
+/**
+ * The approved invoice already emitted for an order, if any. The settle flow
+ * asks before calling WSFE: a retry after the close failed must reuse the CAE
+ * that ARCA already granted for this comanda, not request a second one.
+ */
+export const approvedForOrder = query({
+  args: { orderId: v.id("orders") },
+  handler: async (ctx, args) => {
+    const { orgId } = await requireCashier(ctx);
+    return await ctx.db
+      .query("invoices")
+      .withIndex("by_org_order", (q) =>
+        q.eq("orgId", orgId).eq("orderId", args.orderId),
+      )
+      .filter((q) => q.eq(q.field("status"), "approved"))
+      .first();
+  },
+});
+
 /** The restaurant's latest 20 invoices, newest first. Cashier-only. */
 export const listInvoices = query({
   args: {},

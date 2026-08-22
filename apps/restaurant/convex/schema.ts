@@ -245,5 +245,7 @@ export default defineSchema({
     errors: v.optional(
       v.array(v.object({ code: v.number(), msg: v.string() })),
     ),
-  }).index("by_org_createdAt", ["orgId", "createdAt"]),
+  })
+    .index("by_org_createdAt", ["orgId", "createdAt"])
+    .index("by_org_order", ["orgId", "orderId"]),
 });

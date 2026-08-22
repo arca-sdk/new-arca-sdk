@@ -7,7 +7,11 @@ import {
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "@arca-sdk/core/invoice";
-import { todayInBuenosAires } from "@arca-sdk/core/format";
+import {
+  formatCents,
+  formatVoucher,
+  todayInBuenosAires,
+} from "@arca-sdk/core/format";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
@@ -57,6 +61,10 @@ export interface SettleResult {
     cae?: string;
     /** yyyymmdd */
     caeExpiration?: string;
+    /** Remarks ARCA attached to an approved voucher (still worth reading). */
+    observations: InvoiceDetailMessage[];
+    /** True when a previous attempt had already obtained this CAE. */
+    reused: boolean;
   };
 }
 
@@ -71,7 +79,9 @@ export interface SettleResult {
  * invoice in Convex and belongs on the printed ticket.
  *
  * A rejected factura throws *without* closing the order: the table stays
- * occupied so the cashier can fix the problem and retry.
+ * occupied so the cashier can fix the problem and retry. An approved factura
+ * whose close then fails is kept and reused by the next attempt, so a retry
+ * never double-invoices the comanda.
  */
 export const settleTable = createServerFn({ method: "POST" })
   .validator(settleSchema)
@@ -89,14 +99,49 @@ export const settleTable = createServerFn({ method: "POST" })
         );
       }
 
-      if (!data.emitInvoice) {
-        await callConvex(session.convex, (convex) =>
+      const close = (invoiceId?: Id<"invoices">) =>
+        callConvex(session.convex, (convex) =>
           convex.mutation(api.orders.closeOrder, {
             tableId,
             method: data.paymentMethod,
             expectedTotalCents: data.expectedTotalCents,
+            invoiceId,
           }),
         );
+
+      // A previous attempt may have obtained a CAE and then failed to close
+      // the order (a line added meanwhile, a dropped connection). ARCA already
+      // authorized that factura for this comanda, so it is reused even if the
+      // cashier unticked "emitir factura" this time.
+      const existing = await callConvex(session.convex, (convex) =>
+        convex.query(api.invoices.approvedForOrder, { orderId: info.orderId }),
+      );
+      if (existing) {
+        const invoicedCents = Math.round(existing.amount * 100);
+        const label = `${invoiceClassLabel(existing.voucherType)} ${formatVoucher(existing.pointOfSale, existing.voucherNumber)}`;
+        if (invoicedCents !== info.totals.totalCents) {
+          throw new Error(
+            `La mesa ${info.tableNumber} ya tiene emitida la ${label} por ${formatCents(invoicedCents)}, pero la comanda cambió después. Dejá el total como estaba (anulando lo agregado) para cerrarla con esa factura.`,
+          );
+        }
+        await close(existing._id);
+        return {
+          totalCents: info.totals.totalCents,
+          invoice: {
+            status: "approved",
+            voucherType: existing.voucherType,
+            voucherNumber: existing.voucherNumber,
+            pointOfSale: existing.pointOfSale,
+            cae: existing.cae,
+            caeExpiration: existing.caeExpiration,
+            observations: existing.observations ?? [],
+            reused: true,
+          },
+        };
+      }
+
+      if (!data.emitInvoice) {
+        await close();
         return { totalCents: info.totals.totalCents, invoice: null };
       }
 
@@ -250,14 +295,16 @@ export const settleTable = createServerFn({ method: "POST" })
         );
       }
 
-      await callConvex(session.convex, (convex) =>
-        convex.mutation(api.orders.closeOrder, {
-          tableId,
-          method: data.paymentMethod,
-          expectedTotalCents: data.expectedTotalCents,
-          invoiceId,
-        }),
-      );
+      try {
+        await close(invoiceId);
+      } catch (error) {
+        // The CAE is already recorded and approvedForOrder will hand it back
+        // on the retry; the cashier must not be told to "facturar" again.
+        throw new Error(
+          `Se emitió la ${invoiceClassLabel(voucherType)} ${formatVoucher(config.pointOfSale, voucherNumber)}${cae ? ` (CAE ${cae})` : ""} pero la mesa no se cerró. Al reintentar el cobro se reutiliza esa factura, no se emite otra`,
+          { cause: error },
+        );
+      }
 
       return {
         totalCents: info.totals.totalCents,
@@ -268,6 +315,8 @@ export const settleTable = createServerFn({ method: "POST" })
           pointOfSale: config.pointOfSale,
           cae,
           caeExpiration,
+          observations,
+          reused: false,
         },
       };
     }),
