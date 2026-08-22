@@ -148,8 +148,10 @@ Invoice-class rules and money math shared by the apps: `InvoiceClass`,
 `isValidDiscountPercent`, `assertValidProductDiscount`, `divideHalfEven`,
 `listLineTotalCents`, `discountedLineTotalCents`, `globalDiscountLineCents`,
 `finalLineTotalCents`, `cartTotals`, `discountLabel`); and
-`classAAuthorizationHint(invoiceClass, errors)` /
-`CLASS_A_NOT_AUTHORIZED_CODE` for explaining WSFE error 10000.
+`classAAuthorizationHint(invoiceClass, errors)`, which explains the WSFE
+error 10000 variant about class-A authorization (the code is shared by the
+other issuer validations — `ISSUER_VALIDATION_ERROR_CODE` — so the hint keys
+on the message and needs `{ code, msg }` entries).
 
 ### `@arca-sdk/core/format`
 

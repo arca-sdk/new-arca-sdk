@@ -31,15 +31,25 @@ export function formatCents(cents: number): string {
 }
 
 /**
+ * With a decimal comma, the integer part is either plain digits or properly
+ * formed three-digit dot groups ("1.234.567,89"); anything else ("12.34,56",
+ * "1..234,56") is a typo that must not be read as a different valid price.
+ */
+const GROUPED_ARS_PATTERN = /^(?:\d+|\d{1,3}(?:\.\d{3})+)?,\d{0,2}$/;
+
+/**
  * Parses a user-typed price into integer cents, or `undefined` when it is not
  * a positive amount with at most two decimals. With a comma the dots are
- * es-AR thousands separators ("1.234,56"); without one a dot is the decimal
- * point ("1234.56"). A dot-only "1.234" is ambiguous and rejected rather than
- * guessed.
+ * es-AR thousands separators ("1.234,56") and must form valid groups; without
+ * one a dot is the decimal point ("1234.56"). A dot-only "1.234" is ambiguous
+ * and rejected rather than guessed.
  */
 export function parsePriceToCents(input: string): number | undefined {
   const trimmed = input.trim();
   if (trimmed === "") return undefined;
+  if (trimmed.includes(",") && !GROUPED_ARS_PATTERN.test(trimmed)) {
+    return undefined;
+  }
   const normalized = trimmed.includes(",")
     ? trimmed.replaceAll(".", "").replace(",", ".")
     : trimmed;

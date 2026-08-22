@@ -403,8 +403,15 @@ export function computeInvoiceAmounts(
   return { totalCents, netCents, ivaCents, buckets };
 }
 
-/** WSFE error code: the CUIT is not yet authorized to emit class-A vouchers. */
-export const CLASS_A_NOT_AUTHORIZED_CODE = 10000;
+/**
+ * WSFE error 10000 groups the issuer validations (CUIT registered and active,
+ * IVA condition, fiscal domicile, class-A authorization…); the message tells
+ * them apart.
+ */
+export const ISSUER_VALIDATION_ERROR_CODE = 10000;
+
+/** The 10000 variant that talks about (not) being authorized for class A. */
+const CLASS_A_AUTHORIZATION_MESSAGE = /clase\s*a\b|autoriz|habilit/i;
 
 /**
  * ARCA rejects with error 10000 when the CUIT is not yet authorized to emit
@@ -412,16 +419,21 @@ export const CLASS_A_NOT_AUTHORIZED_CODE = 10000;
  * the "Regímenes de Facturación y Registración" portal service). It is a
  * purely administrative problem, so the apps explain it instead of leaving
  * the raw error alone. Returns the explanation when a class-A-family request
- * came back with that code, `undefined` otherwise.
+ * came back with a 10000 whose message is about class-A authorization, and
+ * `undefined` for any other rejection — including the other issuer failures
+ * that share code 10000.
  */
 export function classAAuthorizationHint(
   invoiceClass: InvoiceClass | null | undefined,
-  errors: readonly { code: number }[],
+  errors: readonly { code: number; msg?: string | undefined }[],
 ): string | undefined {
   if (!invoiceClass || !isFacturaAFamily(invoiceClass)) return undefined;
-  if (!errors.some((error) => error.code === CLASS_A_NOT_AUTHORIZED_CODE)) {
-    return undefined;
-  }
+  const isClassAAuthorization = errors.some(
+    (error) =>
+      error.code === ISSUER_VALIDATION_ERROR_CODE &&
+      CLASS_A_AUTHORIZATION_MESSAGE.test(error.msg ?? ""),
+  );
+  if (!isClassAAuthorization) return undefined;
   return "Tu CUIT todavía no está autorizado a emitir comprobantes clase A. La autorización se tramita en el servicio 'Regímenes de Facturación y Registración (REAR/RECE/RFI)' del portal de ARCA (formulario F.856 para personas jurídicas). Mientras tanto podés emitir Factura B.";
 }
 

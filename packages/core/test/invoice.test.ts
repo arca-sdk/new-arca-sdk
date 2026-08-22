@@ -402,17 +402,34 @@ describe("isValidIvaRateId", () => {
 });
 
 describe("classAAuthorizationHint", () => {
-  const notAuthorized = [{ code: 10000, msg: "..." }];
+  const notAuthorized = [
+    {
+      code: 10000,
+      msg: "El emisor no se encuentra autorizado a emitir comprobantes clase A.",
+    },
+  ];
 
-  it("explains error 10000 for the class-A family only", () => {
+  it("explains the class-A authorization 10000 for the class-A family only", () => {
     expect(classAAuthorizationHint("A", notAuthorized)).toMatch(/clase A/);
     expect(classAAuthorizationHint("ALEY", notAuthorized)).toMatch(/clase A/);
     expect(classAAuthorizationHint("B", notAuthorized)).toBeUndefined();
     expect(classAAuthorizationHint(null, notAuthorized)).toBeUndefined();
   });
 
+  it("stays quiet for the other issuer validations that share code 10000", () => {
+    const otherIssuerFailures = [
+      { code: 10000, msg: "El CUIT informado debe estar registrado y activo." },
+      { code: 10000, msg: "El domicilio fiscal del emisor es inválido." },
+      { code: 10000, msg: "" },
+      { code: 10000 },
+    ];
+    for (const error of otherIssuerFailures) {
+      expect(classAAuthorizationHint("A", [error])).toBeUndefined();
+    }
+  });
+
   it("stays quiet for other errors", () => {
-    expect(classAAuthorizationHint("A", [{ code: 10016 }])).toBeUndefined();
+    expect(classAAuthorizationHint("A", [{ code: 10016, msg: "x" }])).toBeUndefined();
     expect(classAAuthorizationHint("A", [])).toBeUndefined();
   });
 });

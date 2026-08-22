@@ -35,6 +35,18 @@ describe("parsePriceToCents", () => {
     expect(parsePriceToCents("1.234.567,8")).toBe(123_456_780);
   });
 
+  it("rejects malformed thousands grouping instead of guessing a price", () => {
+    expect(parsePriceToCents("12.34,56")).toBeUndefined();
+    expect(parsePriceToCents("1..234,56")).toBeUndefined();
+    expect(parsePriceToCents("1.2345,67")).toBeUndefined();
+    expect(parsePriceToCents(".234,56")).toBeUndefined();
+    expect(parsePriceToCents("1,2,3")).toBeUndefined();
+    // Well-formed groups and ungrouped digits both stay valid.
+    expect(parsePriceToCents("1.234,56")).toBe(123_456);
+    expect(parsePriceToCents("1234,56")).toBe(123_456);
+    expect(parsePriceToCents(",50")).toBe(50);
+  });
+
   it("rejects empty, non-positive, three-decimal and ambiguous input", () => {
     expect(parsePriceToCents("")).toBeUndefined();
     expect(parsePriceToCents("   ")).toBeUndefined();

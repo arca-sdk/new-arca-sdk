@@ -718,11 +718,13 @@ function BillCard({
 
 /**
  * The settle flow surfaces WSFE rejections as an Error whose message carries
- * "[code]" tags (see server/settle.ts); recover the codes for the shared hint.
+ * "[code] msg" segments (see server/settle.ts); recover them for the shared
+ * hint.
  */
-function wsfeErrorCodes(message: string): { code: number }[] {
-  return [...message.matchAll(/\[(\d+)\]/g)].map((match) => ({
+function wsfeErrors(message: string): { code: number; msg: string }[] {
+  return [...message.matchAll(/\[(\d+)\]\s*([^[]*)/g)].map((match) => ({
     code: Number(match[1]),
+    msg: (match[2] ?? "").trim(),
   }));
 }
 
@@ -776,7 +778,7 @@ function SettleCard({
   const authorizationHint = settle.error
     ? classAAuthorizationHint(
         emitInvoice ? selectedClass : null,
-        wsfeErrorCodes(settle.error.message),
+        wsfeErrors(settle.error.message),
       )
     : undefined;
 
