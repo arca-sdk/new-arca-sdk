@@ -19,6 +19,9 @@ export default defineConfig({
         // Browser-safe subpath (@arca-sdk/core/invoice): pure invoice-class,
         // discount and receptor logic with no Node-only imports.
         invoice: "src/invoice.ts",
+        // Browser/Convex-safe subpath (@arca-sdk/core/format): money, voucher
+        // and Buenos Aires date formatting shared by every app.
+        format: "src/format.ts",
       },
       formats: ["es"],
       fileName: (_format, entryName) => `${entryName}.js`,

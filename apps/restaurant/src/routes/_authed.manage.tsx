@@ -25,7 +25,8 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
-import { formatCents, formatDateTime } from "#/lib/format";
+import { formatCents } from "@arca-sdk/core/format";
+import { formatDateTime } from "#/lib/format";
 
 /**
  * Cashier-only salón admin: sections (floors/areas), the tables inside them,

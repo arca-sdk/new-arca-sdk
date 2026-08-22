@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertValidProductDiscount,
   cartTotals,
   discountedLineTotalCents,
   finalLineTotalCents,
@@ -192,5 +193,41 @@ describe("cartTotals", () => {
       globalDiscountCents: 0,
       totalCents: 0,
     });
+  });
+});
+
+describe("assertValidProductDiscount", () => {
+  it("accepts a missing discount and every consistent kind", () => {
+    expect(() => assertValidProductDiscount(undefined, 1000)).not.toThrow();
+    expect(() =>
+      assertValidProductDiscount({ kind: "percent", percent: 20 }, 1000),
+    ).not.toThrow();
+    expect(() =>
+      assertValidProductDiscount({ kind: "price", salePriceCents: 900 }, 1000),
+    ).not.toThrow();
+    expect(() =>
+      assertValidProductDiscount({ kind: "nForM", buy: 3, pay: 2 }, 1000),
+    ).not.toThrow();
+  });
+
+  it("rejects percentages outside 1–99", () => {
+    expect(() =>
+      assertValidProductDiscount({ kind: "percent", percent: 100 }, 1000),
+    ).toThrow(/entre 1 y 99/);
+  });
+
+  it("rejects a sale price that is not below the list price", () => {
+    expect(() =>
+      assertValidProductDiscount({ kind: "price", salePriceCents: 1000 }, 1000),
+    ).toThrow(/menor al precio de lista/);
+    expect(() =>
+      assertValidProductDiscount({ kind: "price", salePriceCents: 0 }, 1000),
+    ).toThrow(/mayor a cero/);
+  });
+
+  it("rejects an NxM promo that charges as much as it hands over", () => {
+    expect(() =>
+      assertValidProductDiscount({ kind: "nForM", buy: 2, pay: 2 }, 1000),
+    ).toThrow(/NxM/);
   });
 });

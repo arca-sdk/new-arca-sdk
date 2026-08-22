@@ -1,3 +1,4 @@
+import { isValidIvaRateId } from "@arca-sdk/core/invoice";
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { requireCashier, requireOrg } from "./auth";
@@ -5,7 +6,11 @@ import { menuCategoryValidator } from "./schema";
 
 const MAX_PRICE_CENTS = 1_000_000_000;
 
-function validateItemFields(name: string, unitPriceCents: number) {
+function validateItemFields(
+  name: string,
+  unitPriceCents: number,
+  ivaRateId: number | undefined,
+) {
   if (name.trim().length === 0) {
     throw new Error("El nombre del ítem no puede estar vacío.");
   }
@@ -15,6 +20,9 @@ function validateItemFields(name: string, unitPriceCents: number) {
     unitPriceCents > MAX_PRICE_CENTS
   ) {
     throw new Error("El precio debe ser un entero positivo en centavos.");
+  }
+  if (ivaRateId !== undefined && !isValidIvaRateId(ivaRateId)) {
+    throw new Error("Alícuota de IVA inválida.");
   }
 }
 
@@ -44,7 +52,7 @@ export const createMenuItem = mutation({
   },
   handler: async (ctx, args) => {
     const { orgId } = await requireOrg(ctx);
-    validateItemFields(args.name, args.unitPriceCents);
+    validateItemFields(args.name, args.unitPriceCents, args.ivaRateId);
     return await ctx.db.insert("menuItems", {
       orgId,
       name: args.name.trim(),
@@ -71,7 +79,7 @@ export const updateMenuItem = mutation({
     if (!item || item.orgId !== orgId) {
       throw new Error("Ítem inexistente.");
     }
-    validateItemFields(args.name, args.unitPriceCents);
+    validateItemFields(args.name, args.unitPriceCents, args.ivaRateId);
     await ctx.db.patch(args.menuItemId, {
       name: args.name.trim(),
       category: args.category,

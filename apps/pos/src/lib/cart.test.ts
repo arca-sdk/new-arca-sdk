@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   addScan,
-  cartTotalCents,
   removeLine,
   setQuantity,
   type CartLine,
@@ -78,16 +77,3 @@ describe("removeLine", () => {
   });
 });
 
-describe("cartTotalCents", () => {
-  it("sums quantity times unit price across lines", () => {
-    let lines: CartLine[] = [];
-    lines = addScan(lines, milk);
-    lines = addScan(lines, bread);
-    lines = addScan(lines, milk);
-    expect(cartTotalCents(lines)).toBe(1850 * 2 + 2990);
-  });
-
-  it("is zero for an empty cart", () => {
-    expect(cartTotalCents([])).toBe(0);
-  });
-});

@@ -69,11 +69,3 @@ export function setQuantity(
 export function removeLine(lines: readonly CartLine[], barcode: string): CartLine[] {
   return lines.filter((line) => line.barcode !== barcode);
 }
-
-export function lineTotalCents(line: CartLine): number {
-  return line.unitPriceCents * line.quantity;
-}
-
-export function cartTotalCents(lines: readonly CartLine[]): number {
-  return lines.reduce((sum, line) => sum + lineTotalCents(line), 0);
-}

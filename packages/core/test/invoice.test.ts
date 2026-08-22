@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   availableInvoiceClasses,
+  classAAuthorizationHint,
   computeInvoiceAmounts,
   CONSUMIDOR_FINAL,
   CREDIT_NOTE_TYPE_BY_CLASS,
@@ -10,6 +11,7 @@ import {
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
   isFacturaAFamily,
+  isValidIvaRateId,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "../src/invoice";
@@ -388,5 +390,46 @@ describe("resolveReceptor", () => {
         issuerCuit,
       ),
     ).toEqual(expected);
+  });
+});
+
+describe("isValidIvaRateId", () => {
+  it("knows the §3.4 ids and nothing else", () => {
+    for (const id of [3, 4, 5, 6, 8, 9]) expect(isValidIvaRateId(id)).toBe(true);
+    expect(isValidIvaRateId(7)).toBe(false);
+    expect(isValidIvaRateId(0)).toBe(false);
+  });
+});
+
+describe("classAAuthorizationHint", () => {
+  const notAuthorized = [
+    {
+      code: 10000,
+      msg: "El emisor no se encuentra autorizado a emitir comprobantes clase A.",
+    },
+  ];
+
+  it("explains the class-A authorization 10000 for the class-A family only", () => {
+    expect(classAAuthorizationHint("A", notAuthorized)).toMatch(/clase A/);
+    expect(classAAuthorizationHint("ALEY", notAuthorized)).toMatch(/clase A/);
+    expect(classAAuthorizationHint("B", notAuthorized)).toBeUndefined();
+    expect(classAAuthorizationHint(null, notAuthorized)).toBeUndefined();
+  });
+
+  it("stays quiet for the other issuer validations that share code 10000", () => {
+    const otherIssuerFailures = [
+      { code: 10000, msg: "El CUIT informado debe estar registrado y activo." },
+      { code: 10000, msg: "El domicilio fiscal del emisor es inválido." },
+      { code: 10000, msg: "" },
+      { code: 10000 },
+    ];
+    for (const error of otherIssuerFailures) {
+      expect(classAAuthorizationHint("A", [error])).toBeUndefined();
+    }
+  });
+
+  it("stays quiet for other errors", () => {
+    expect(classAAuthorizationHint("A", [{ code: 10016, msg: "x" }])).toBeUndefined();
+    expect(classAAuthorizationHint("A", [])).toBeUndefined();
   });
 });

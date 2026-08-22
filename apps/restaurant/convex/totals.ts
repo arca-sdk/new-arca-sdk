@@ -1,4 +1,5 @@
 import type { Infer } from "convex/values";
+import { cartTotals } from "@arca-sdk/core/invoice";
 import type { orderItemValidator } from "./schema";
 
 export type OrderItem = Infer<typeof orderItemValidator>;
@@ -18,47 +19,19 @@ export function activeItems(items: OrderItem[]): OrderItem[] {
 }
 
 /**
- * Rounds n/d to the nearest integer, ties to even. Local mirror of
- * divideHalfEven in @arca-sdk/core/invoice, kept identical so the charged
- * total always matches the invoiced total.
- */
-function divideHalfEven(n: number, d: number): number {
-  const q = Math.floor(n / d);
-  const r = n - q * d;
-  if (2 * r > d) return q + 1;
-  if (2 * r < d) return q;
-  return q % 2 === 0 ? q : q + 1;
-}
-
-/**
- * Bill math in integer cents. The whole-bill discount is taken per line with
- * half-even rounding — exactly how computeInvoiceAmounts (@arca-sdk/core/invoice)
- * builds the ARCA invoice — so an emitted factura never differs from the
- * charged total by a rounding cent.
+ * Bill math in integer cents, delegated to the same cartTotals that
+ * computeInvoiceAmounts (@arca-sdk/core/invoice) builds the ARCA invoice
+ * from — the whole-bill discount is taken per line with half-even rounding —
+ * so an emitted factura never differs from the charged total by a cent.
  */
 export function orderTotals(
   items: OrderItem[],
   globalDiscountPercent?: number,
 ): OrderTotals {
-  const lines = activeItems(items);
-  const subtotalCents = lines.reduce(
-    (sum, item) => sum + item.unitPriceCents * item.quantity,
-    0,
-  );
-  const discountCents = globalDiscountPercent
-    ? lines.reduce(
-        (sum, item) =>
-          sum +
-          divideHalfEven(
-            item.unitPriceCents * item.quantity * globalDiscountPercent,
-            100,
-          ),
-        0,
-      )
-    : 0;
+  const totals = cartTotals(activeItems(items), globalDiscountPercent);
   return {
-    subtotalCents,
-    discountCents,
-    totalCents: subtotalCents - discountCents,
+    subtotalCents: totals.listCents,
+    discountCents: totals.globalDiscountCents,
+    totalCents: totals.totalCents,
   };
 }

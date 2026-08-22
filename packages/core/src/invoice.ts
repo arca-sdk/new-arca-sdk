@@ -9,6 +9,7 @@
  */
 
 import { normalizeCuit } from "./cuit";
+import { formatCents } from "./format";
 
 /* -------------------------------------------------------------------------
  * Discounts. All money is integer ARS cents and every percentage is an
@@ -55,6 +56,48 @@ export interface DiscountableLine {
 /** Whole-ticket and per-product percentages are integer 1–99. */
 export function isValidDiscountPercent(percent: number): boolean {
   return Number.isInteger(percent) && percent >= 1 && percent <= 99;
+}
+
+/**
+ * Validates a catalog discount against its product's list price, throwing the
+ * user-facing reason when it is inconsistent. Shared by the Convex mutations
+ * that store products and by the forms that edit them, so both sides reject
+ * exactly the same input.
+ */
+export function assertValidProductDiscount(
+  discount: ProductDiscount | undefined,
+  unitPriceCents: number,
+): void {
+  if (!discount) return;
+  switch (discount.kind) {
+    case "percent":
+      if (!isValidDiscountPercent(discount.percent)) {
+        throw new Error(
+          "El porcentaje de descuento debe ser un entero entre 1 y 99.",
+        );
+      }
+      return;
+    case "price":
+      if (
+        !Number.isInteger(discount.salePriceCents) ||
+        discount.salePriceCents <= 0
+      ) {
+        throw new Error("El precio de oferta debe ser mayor a cero.");
+      }
+      if (discount.salePriceCents >= unitPriceCents) {
+        throw new Error(
+          "El precio de oferta debe ser menor al precio de lista.",
+        );
+      }
+      return;
+    case "nForM":
+      if (!isValidNForM(discount.buy, discount.pay)) {
+        throw new Error(
+          "La promo NxM debe cobrar menos unidades de las que se llevan (ej. 2x1, 3x2).",
+        );
+      }
+      return;
+  }
 }
 
 /**
@@ -152,18 +195,13 @@ export function cartTotals(
   };
 }
 
-const currency = new Intl.NumberFormat("es-AR", {
-  style: "currency",
-  currency: "ARS",
-});
-
 /** Short badge text for a discount: "-20%", "Oferta $ 99,00", "2x1", "3x2". */
 export function discountLabel(discount: ProductDiscount): string {
   switch (discount.kind) {
     case "percent":
       return `-${discount.percent}%`;
     case "price":
-      return `Oferta ${currency.format(discount.salePriceCents / 100)}`;
+      return `Oferta ${formatCents(discount.salePriceCents)}`;
     case "nForM":
       return `${discount.buy}x${discount.pay}`;
   }
@@ -278,6 +316,11 @@ export const IVA_RATES: { id: number; basisPoints: number; label: string }[] = [
 /** Standard rate (21%), used when a product has no explicit rate. */
 export const DEFAULT_IVA_RATE_ID = 5;
 
+/** Whether `id` is an AlicIva id the apps understand (§3.4). */
+export function isValidIvaRateId(id: number): boolean {
+  return IVA_RATES.some((rate) => rate.id === id);
+}
+
 export function ivaRateLabel(id: number | undefined): string {
   const rate = IVA_RATES.find((r) => r.id === (id ?? DEFAULT_IVA_RATE_ID));
   return rate ? rate.label : "?";
@@ -358,6 +401,40 @@ export function computeInvoiceAmounts(
   const netCents = buckets.reduce((sum, b) => sum + b.baseCents, 0);
   const ivaCents = buckets.reduce((sum, b) => sum + b.importeCents, 0);
   return { totalCents, netCents, ivaCents, buckets };
+}
+
+/**
+ * WSFE error 10000 groups the issuer validations (CUIT registered and active,
+ * IVA condition, fiscal domicile, class-A authorization…); the message tells
+ * them apart.
+ */
+export const ISSUER_VALIDATION_ERROR_CODE = 10000;
+
+/** The 10000 variant that talks about (not) being authorized for class A. */
+const CLASS_A_AUTHORIZATION_MESSAGE = /clase\s*a\b|autoriz|habilit/i;
+
+/**
+ * ARCA rejects with error 10000 when the CUIT is not yet authorized to emit
+ * class-A vouchers (RG 1575: the issuer must file form F.856 / F.855 through
+ * the "Regímenes de Facturación y Registración" portal service). It is a
+ * purely administrative problem, so the apps explain it instead of leaving
+ * the raw error alone. Returns the explanation when a class-A-family request
+ * came back with a 10000 whose message is about class-A authorization, and
+ * `undefined` for any other rejection — including the other issuer failures
+ * that share code 10000.
+ */
+export function classAAuthorizationHint(
+  invoiceClass: InvoiceClass | null | undefined,
+  errors: readonly { code: number; msg?: string | undefined }[],
+): string | undefined {
+  if (!invoiceClass || !isFacturaAFamily(invoiceClass)) return undefined;
+  const isClassAAuthorization = errors.some(
+    (error) =>
+      error.code === ISSUER_VALIDATION_ERROR_CODE &&
+      CLASS_A_AUTHORIZATION_MESSAGE.test(error.msg ?? ""),
+  );
+  if (!isClassAAuthorization) return undefined;
+  return "Tu CUIT todavía no está autorizado a emitir comprobantes clase A. La autorización se tramita en el servicio 'Regímenes de Facturación y Registración (REAR/RECE/RFI)' del portal de ARCA (formulario F.856 para personas jurídicas). Mientras tanto podés emitir Factura B.";
 }
 
 /* -------------------------------------------------------------------------
