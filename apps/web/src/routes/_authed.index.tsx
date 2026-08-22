@@ -424,6 +424,7 @@ function SaleResult({
       <div className="mt-4">
         <PrintTicketButton
           buildTicket={(width) => buildSaleTicket(printable, business, width)}
+          label="Imprimir ticket"
           showWidthToggle
           printOnMount={printOnMount}
         />

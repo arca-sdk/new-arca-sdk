@@ -8,7 +8,7 @@ import {
   SelectValue,
 } from "@arca-sdk/ui/components/select";
 import type { PaperWidth } from "../lib/receipt";
-import { printRaw } from "../lib/thermal-printer";
+import { isWebUsbSupported, printRaw } from "../lib/thermal-printer";
 
 const WIDTH_STORAGE_KEY = "thermal-paper-width";
 
@@ -37,19 +37,30 @@ function storedPaperWidth(): PaperWidth {
  * first-ever print needs the browser's device chooser, which requires a
  * click, so a failed auto-print leaves the button and its error in place for
  * the cashier to retry by hand.
+ *
+ * Browsers without WebUSB (Firefox, Safari) get a disabled button with a hint
+ * instead of an error, and `printOnMount` is skipped there.
  */
 export function PrintTicketButton({
   buildTicket,
+  label = "Imprimir comprobante",
   showWidthToggle = false,
   size = "default",
   printOnMount = false,
 }: {
   buildTicket: (paperWidth: PaperWidth) => Uint8Array;
+  label?: string;
   showWidthToggle?: boolean;
   size?: "default" | "sm";
   printOnMount?: boolean;
 }) {
   const [paperWidth, setPaperWidth] = useState<PaperWidth>(storedPaperWidth);
+  // Resolved after mount so the server render (no `navigator`) hydrates
+  // cleanly; `undefined` keeps the hint from flashing on supported browsers.
+  const [usbSupported, setUsbSupported] = useState<boolean>();
+  useEffect(() => {
+    setUsbSupported(isWebUsbSupported());
+  }, []);
   // Plain state rather than useMutation: a mutation started from the mount
   // effect loses its observer when StrictMode replays the effects, leaving
   // the button stuck on "Imprimiendo…" with no error.
@@ -76,7 +87,7 @@ export function PrintTicketButton({
   // run from sending the same ticket twice.
   const autoPrinted = useRef(false);
   useEffect(() => {
-    if (!printOnMount || autoPrinted.current) return;
+    if (!printOnMount || !isWebUsbSupported() || autoPrinted.current) return;
     autoPrinted.current = true;
     void print();
     // The ticket is fixed for the lifetime of this button, so the print only
@@ -97,9 +108,9 @@ export function PrintTicketButton({
           variant="outline"
           size={size}
           onClick={() => void print()}
-          disabled={state.status === "printing"}
+          disabled={usbSupported !== true || state.status === "printing"}
         >
-          {state.status === "printing" ? "Imprimiendo…" : "Imprimir comprobante"}
+          {state.status === "printing" ? "Imprimiendo…" : label}
         </Button>
         {showWidthToggle ? (
           <Select
@@ -120,7 +131,11 @@ export function PrintTicketButton({
           </Select>
         ) : null}
       </div>
-      {state.status === "error" ? (
+      {usbSupported === false ? (
+        <p className="text-xs text-muted-foreground">
+          La impresión por USB requiere Chrome o Edge (sobre HTTPS o localhost).
+        </p>
+      ) : state.status === "error" ? (
         <p className="text-xs text-destructive">{state.message}</p>
       ) : null}
     </div>
