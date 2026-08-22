@@ -28,3 +28,12 @@ export interface InvoiceRow {
   /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
   annulsId?: string;
 }
+
+/** Client-safe view of a sale recorded without an ARCA invoice. */
+export interface SaleRow {
+  _id: string;
+  _creationTime: number;
+  createdAt: number;
+  /** Final amount in integer ARS cents. */
+  totalCents: number;
+}
