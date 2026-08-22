@@ -43,6 +43,7 @@ import {
   formatTimestamp,
   formatVoucher,
   formatYyyymmdd,
+  MAX_AMOUNT_CENTS,
   parsePriceToCents,
 } from "@arca-sdk/core/format";
 import type { InvoiceRow } from "#/lib/types";
@@ -168,7 +169,12 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     },
   });
 
-  const amountCents = parsePriceToCents(rawAmount);
+  const parsedCents = parsePriceToCents(rawAmount);
+  // Mirror the server's bound so the form never offers a submit it will refuse.
+  const amountCents =
+    parsedCents !== undefined && parsedCents <= MAX_AMOUNT_CENTS
+      ? parsedCents
+      : undefined;
   // The A family cannot be issued without an 11-digit receiver CUIT.
   const receptorReady =
     !isFacturaAFamily(invoiceClass) ||

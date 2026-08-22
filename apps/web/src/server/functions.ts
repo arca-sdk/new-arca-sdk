@@ -17,6 +17,7 @@ import {
   type InvoiceClass,
 } from "@arca-sdk/core/invoice";
 import {
+  MAX_AMOUNT_CENTS,
   todayInBuenosAires,
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
@@ -245,9 +246,9 @@ const createInvoiceSchema = z.object({
    */
   amountCents: z
     .number()
-    .int("El importe admite hasta 2 decimales")
+    .int("El importe debe expresarse en centavos enteros")
     .positive("El importe debe ser mayor a cero")
-    .max(999_999_999_999),
+    .max(MAX_AMOUNT_CENTS, "El importe supera el máximo permitido"),
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
