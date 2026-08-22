@@ -15,9 +15,15 @@ import {
   CardTitle,
 } from "@arca-sdk/ui/components/card";
 import { Input } from "@arca-sdk/ui/components/input";
+import { Kbd } from "@arca-sdk/ui/components/kbd";
 import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-selector";
 import { ReceptorFields } from "@arca-sdk/ui/components/receptor-fields";
 import { Separator } from "@arca-sdk/ui/components/separator";
+import {
+  INVOICE_HOTKEYS,
+  useHotkey,
+  useHotkeyLabel,
+} from "@arca-sdk/ui/lib/hotkeys";
 import {
   Table,
   TableBody,
@@ -119,6 +125,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [barcode, setBarcode] = useState("");
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
+  /** Whether the approved invoice should go straight to the printer. */
+  const [printRequested, setPrintRequested] = useState(false);
   /* classes[0] is the issuer's default: C for Monotributo, B for RI. */
   const [invoiceClass, setInvoiceClass] = useState<InvoiceClass>(classes[0]!);
   const [receptorCuit, setReceptorCuit] = useState("");
@@ -129,6 +137,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const createHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.create);
+  const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
 
   const catalog = new Map<string, ScannedProduct>(
     (products ?? []).map((p) => [p.barcode, p]),
@@ -143,7 +153,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const totals = cartTotals(lines, globalDiscountPercent);
 
   const mutation = useMutation({
-    mutationFn: (items: { barcode: string; quantity: number }[]) =>
+    mutationFn: ({
+      items,
+    }: {
+      items: { barcode: string; quantity: number }[];
+      print: boolean;
+    }) =>
       createInvoice({
         data: {
           items,
@@ -161,8 +176,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               : undefined,
         },
       }),
-    onSuccess: (invoice) => {
+    onSuccess: (invoice, { print }) => {
       setResult(invoice);
+      setPrintRequested(print);
       if (invoice.status === "approved") {
         setLines([]);
         setReceptorCuit("");
@@ -199,12 +215,31 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     inputRef.current?.focus();
   }
 
-  function handleInvoice() {
+  const canInvoice =
+    lines.length > 0 &&
+    receptorReady &&
+    !globalDiscountInvalid &&
+    !mutation.isPending;
+
+  function handleInvoice(print: boolean) {
+    if (!canInvoice) return;
     setResult(undefined);
-    mutation.mutate(
-      lines.map((line) => ({ barcode: line.barcode, quantity: line.quantity })),
-    );
+    mutation.mutate({
+      items: lines.map((line) => ({
+        barcode: line.barcode,
+        quantity: line.quantity,
+      })),
+      print,
+    });
   }
+
+  // Enter belongs to the scanner, so both billing actions live on chords.
+  useHotkey(INVOICE_HOTKEYS.create, () => handleInvoice(false), canInvoice);
+  useHotkey(
+    INVOICE_HOTKEYS.createAndPrint,
+    () => handleInvoice(true),
+    canInvoice,
+  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -437,20 +472,25 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </div>
           )}
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
             <Button
               size="lg"
-              disabled={
-                lines.length === 0 ||
-                !receptorReady ||
-                globalDiscountInvalid ||
-                mutation.isPending
-              }
-              onClick={handleInvoice}
+              disabled={!canInvoice}
+              onClick={() => handleInvoice(false)}
             >
               {mutation.isPending
                 ? "Facturando…"
                 : `Facturar (${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])})`}
+              <Kbd>{createHotkeyLabel}</Kbd>
+            </Button>
+            <Button
+              size="lg"
+              variant="outline"
+              disabled={!canInvoice}
+              onClick={() => handleInvoice(true)}
+            >
+              Facturar e imprimir
+              <Kbd>{printHotkeyLabel}</Kbd>
             </Button>
           </div>
 
@@ -462,7 +502,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         </CardContent>
       </Card>
 
-      {result && <InvoiceResult result={result} settings={settings} />}
+      {result && (
+        <InvoiceResult
+          result={result}
+          settings={settings}
+          printOnMount={printRequested}
+        />
+      )}
     </div>
   );
 }
@@ -516,9 +562,11 @@ function businessInfo(settings: ConfiguredSettings): BusinessInfo {
 function InvoiceResult({
   result,
   settings,
+  printOnMount = false,
 }: {
   result: CreateInvoiceResult;
   settings: ConfiguredSettings;
+  printOnMount?: boolean;
 }) {
   const approved = result.status === "approved";
   const printable = toPrintable(result, settings);
@@ -597,6 +645,7 @@ function InvoiceResult({
               invoice={printable}
               business={businessInfo(settings)}
               showWidthToggle
+              printOnMount={printOnMount}
             />
           </div>
         )}

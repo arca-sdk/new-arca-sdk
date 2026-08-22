@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -31,17 +31,25 @@ function storedPaperWidth(): PaperWidth {
 /**
  * Sends the invoice ticket to a WebUSB thermal printer. The 58/80 mm paper
  * width toggle is per-device (localStorage), shown only where there is room.
+ *
+ * With `printOnMount` the ticket is sent as soon as the button appears (the
+ * "crear e imprimir" flow). That works once a printer has been paired; the
+ * first-ever print needs the browser's device chooser, which requires a
+ * click, so a failed auto-print leaves the button and its error in place for
+ * the cashier to retry by hand.
  */
 export function PrintTicketButton({
   invoice,
   business,
   showWidthToggle = false,
   size = "default",
+  printOnMount = false,
 }: {
   invoice: PrintableInvoice;
   business: BusinessInfo;
   showWidthToggle?: boolean;
   size?: "default" | "sm";
+  printOnMount?: boolean;
 }) {
   const [paperWidth, setPaperWidth] = useState<PaperWidth>(storedPaperWidth);
 
@@ -49,6 +57,16 @@ export function PrintTicketButton({
     mutationFn: () =>
       printRaw(buildFacturaTicket(invoice, business, storedPaperWidth())),
   });
+
+  // Fire once per mounted ticket; the ref keeps StrictMode's double effect
+  // run from sending the same ticket twice.
+  const autoPrinted = useRef(false);
+  const { mutate } = mutation;
+  useEffect(() => {
+    if (!printOnMount || autoPrinted.current) return;
+    autoPrinted.current = true;
+    mutate();
+  }, [printOnMount, mutate]);
 
   function onWidthChange(value: string | null) {
     const width: PaperWidth = value === "58" ? 58 : 80;

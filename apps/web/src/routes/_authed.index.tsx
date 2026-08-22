@@ -14,9 +14,15 @@ import {
   CardTitle,
 } from "@arca-sdk/ui/components/card";
 import { Input } from "@arca-sdk/ui/components/input";
+import { Kbd } from "@arca-sdk/ui/components/kbd";
 import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-selector";
 import { Label } from "@arca-sdk/ui/components/label";
 import { ReceptorFields } from "@arca-sdk/ui/components/receptor-fields";
+import {
+  INVOICE_HOTKEYS,
+  useHotkey,
+  useHotkeyLabel,
+} from "@arca-sdk/ui/lib/hotkeys";
 import {
   Table,
   TableBody,
@@ -124,9 +130,12 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   const [rawAmount, setRawAmount] = useState("");
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [printable, setPrintable] = useState<PrintableInvoice | undefined>();
+  /** Whether the approved invoice should go straight to the printer. */
+  const [printRequested, setPrintRequested] = useState(false);
+  const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
 
   const mutation = useMutation({
-    mutationFn: (amountCents: number) =>
+    mutationFn: ({ amountCents }: { amountCents: number; print: boolean }) =>
       createInvoice({
         data: {
           amountCents,
@@ -143,10 +152,11 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
               : undefined,
         },
       }),
-    onSuccess: (data, amountCents) => {
+    onSuccess: (data, { amountCents, print }) => {
       setResult(data);
       if (data.status === "approved") setRawAmount("");
       if (data.status === "approved" && data.cae) {
+        setPrintRequested(print);
         setPrintable({
           createdAt: Date.now(),
           environment: settings.environment,
@@ -180,13 +190,23 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     !isFacturaAFamily(invoiceClass) ||
     receptorCuit.replaceAll(/\D/g, "").length === 11;
 
-  function onSubmit(event: React.FormEvent) {
-    event.preventDefault();
-    if (amountCents === undefined || !receptorReady || mutation.isPending) return;
+  const canSubmit =
+    amountCents !== undefined && receptorReady && !mutation.isPending;
+
+  function submit(print: boolean) {
+    if (!canSubmit) return;
     setResult(undefined);
     setPrintable(undefined);
-    mutation.mutate(amountCents);
+    mutation.mutate({ amountCents, print });
   }
+
+  function onSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    submit(false);
+  }
+
+  // Plain Enter submits the form; the chord also prints the ticket.
+  useHotkey(INVOICE_HOTKEYS.createAndPrint, () => submit(true), canSubmit);
 
   return (
     <Card>
@@ -202,7 +222,8 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
             : "Consumidor final"}
           ,
           punto de venta {String(pointOfSale).padStart(4, "0")}. Ingresá el
-          importe y presioná Enter.
+          importe y presioná Enter, o {printHotkeyLabel} para crear e
+          imprimir.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -224,7 +245,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
             receptorDoc={receptorDoc}
             onReceptorDocChange={setReceptorDoc}
           />
-          <div className="flex items-end gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div className="flex flex-1 flex-col gap-2">
               <Label htmlFor="amount">Importe (ARS)</Label>
               <Input
@@ -239,16 +260,27 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 className="h-12 text-2xl font-semibold md:text-2xl"
               />
             </div>
-            <Button
-              type="submit"
-              size="lg"
-              className="h-12 px-6"
-              disabled={
-                amountCents === undefined || !receptorReady || mutation.isPending
-              }
-            >
-              {mutation.isPending ? "Solicitando CAE…" : "Crear factura"}
-            </Button>
+            <div className="flex gap-2">
+              <Button
+                type="submit"
+                size="lg"
+                className="h-12 flex-1 px-6 sm:flex-none"
+                disabled={!canSubmit}
+              >
+                {mutation.isPending ? "Solicitando CAE…" : "Crear factura"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="h-12 flex-1 px-4 sm:flex-none"
+                disabled={!canSubmit}
+                onClick={() => submit(true)}
+              >
+                Crear e imprimir
+                <Kbd>{printHotkeyLabel}</Kbd>
+              </Button>
+            </div>
           </div>
         </form>
 
@@ -263,6 +295,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
             result={result}
             pointOfSale={pointOfSale}
             printable={printable}
+            printOnMount={printRequested}
             business={businessInfo(settings)}
           />
         ) : null}
@@ -275,11 +308,13 @@ function InvoiceResult({
   result,
   pointOfSale,
   printable,
+  printOnMount = false,
   business,
 }: {
   result: CreateInvoiceResult;
   pointOfSale: number;
   printable?: PrintableInvoice;
+  printOnMount?: boolean;
   business: BusinessInfo;
 }) {
   if (result.status === "approved") {
@@ -321,6 +356,7 @@ function InvoiceResult({
               invoice={printable}
               business={business}
               showWidthToggle
+              printOnMount={printOnMount}
             />
           </div>
         ) : null}
