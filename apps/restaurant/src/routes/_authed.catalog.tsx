@@ -36,7 +36,11 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
-import { formatCents, parsePriceToCents } from "#/lib/format.ts";
+import {
+  centsToPriceInput,
+  formatCents,
+  parsePriceToCents,
+} from "@arca-sdk/core/format";
 import {
   DEFAULT_IVA_RATE_ID,
   IVA_RATES,
@@ -132,11 +136,6 @@ function IvaSelect({
   );
 }
 
-/** The item's price as the edit field shows it ("1850,50"). */
-function priceValueOf(unitPriceCents: number): string {
-  return (unitPriceCents / 100).toFixed(2).replace(".", ",");
-}
-
 function CatalogPage() {
   return (
     /* The queries and mutations need the Clerk identity on the Convex socket. */
@@ -174,7 +173,7 @@ function MenuItemForm() {
   });
 
   const priceCents = parsePriceToCents(price);
-  const canSave = name.trim() !== "" && priceCents !== null;
+  const canSave = name.trim() !== "" && priceCents !== undefined;
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -229,7 +228,7 @@ function MenuItemForm() {
                   placeholder="8450,00"
                   value={price}
                   onChange={(event) => setPrice(event.target.value)}
-                  aria-invalid={price !== "" && priceCents === null}
+                  aria-invalid={price !== "" && priceCents === undefined}
                 />
               </Field>
               <Field>
@@ -244,7 +243,7 @@ function MenuItemForm() {
                 {create.isPending ? "Guardando…" : "Agregar"}
               </Button>
             </div>
-            {price !== "" && priceCents === null && (
+            {price !== "" && priceCents === undefined && (
               <p className="text-sm text-destructive">
                 El precio no es válido: usá un monto positivo, por ejemplo
                 8450 u 8450,50.
@@ -342,7 +341,7 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(item.name);
   const [category, setCategory] = useState<MenuCategory>(item.category);
-  const [price, setPrice] = useState(priceValueOf(item.unitPriceCents));
+  const [price, setPrice] = useState(centsToPriceInput(item.unitPriceCents));
   const [ivaRateId, setIvaRateId] = useState(
     String(item.ivaRateId ?? DEFAULT_IVA_RATE_ID),
   );
@@ -357,7 +356,7 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
   });
 
   const priceCents = parsePriceToCents(price);
-  const canSave = name.trim() !== "" && priceCents !== null;
+  const canSave = name.trim() !== "" && priceCents !== undefined;
 
   const error = update.isError
     ? (update.error as Error).message
@@ -392,7 +391,7 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
               onClick={() => {
                 setName(item.name);
                 setCategory(item.category);
-                setPrice(priceValueOf(item.unitPriceCents));
+                setPrice(centsToPriceInput(item.unitPriceCents));
                 setIvaRateId(String(item.ivaRateId ?? DEFAULT_IVA_RATE_ID));
                 setEditing(true);
               }}
@@ -452,7 +451,7 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
           value={price}
           aria-label={`Precio de ${item.name}`}
           onChange={(event) => setPrice(event.target.value)}
-          aria-invalid={priceCents === null}
+          aria-invalid={priceCents === undefined}
         />
       </TableCell>
       <TableCell>

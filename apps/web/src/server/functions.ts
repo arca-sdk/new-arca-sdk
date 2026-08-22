@@ -16,6 +16,10 @@ import {
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
 } from "@arca-sdk/core/invoice";
+import {
+  todayInBuenosAires,
+  yyyymmddInBuenosAires,
+} from "@arca-sdk/core/format";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -63,22 +67,6 @@ export interface CreateInvoiceResult {
   caeExpiration?: string;
   errors: InvoiceDetailMessage[];
   observations: InvoiceDetailMessage[];
-}
-
-/** A timestamp as yyyymmdd in the Buenos Aires timezone. */
-function yyyymmddInBuenosAires(timestamp: number): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Argentina/Buenos_Aires",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  })
-    .format(new Date(timestamp))
-    .replaceAll("-", "");
-}
-
-function todayInBuenosAires(): string {
-  return yyyymmddInBuenosAires(Date.now());
 }
 
 function toMessages(

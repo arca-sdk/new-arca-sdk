@@ -7,6 +7,7 @@ import {
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "@arca-sdk/core/invoice";
+import { todayInBuenosAires } from "@arca-sdk/core/format";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
@@ -19,18 +20,6 @@ import { withErrorDetail } from "./settings";
 interface InvoiceDetailMessage {
   code: number;
   msg: string;
-}
-
-/** Today's date as yyyymmdd in the Buenos Aires timezone. */
-function todayInBuenosAires(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Argentina/Buenos_Aires",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  })
-    .format(new Date())
-    .replaceAll("-", "");
 }
 
 function toMessages(

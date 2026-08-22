@@ -1,15 +1,12 @@
+import {
+  formatVoucher,
+  formatYyyymmdd,
+  isoDateInBuenosAires,
+} from "@arca-sdk/core/format";
 import { EscPosBuilder } from "./escpos";
 
-/** Formats a voucher as "0001-00000042". */
-export function formatVoucher(pointOfSale: number, voucherNumber: number) {
-  return `${String(pointOfSale).padStart(4, "0")}-${String(voucherNumber).padStart(8, "0")}`;
-}
-
-/** Formats a yyyymmdd string as dd/mm/yyyy. */
-export function formatYyyymmdd(value: string) {
-  if (!/^\d{8}$/.test(value)) return value;
-  return `${value.slice(6, 8)}/${value.slice(4, 6)}/${value.slice(0, 4)}`;
-}
+// Re-exported for callers that reached these through the print package.
+export { formatVoucher, formatYyyymmdd, isoDateInBuenosAires };
 
 /** Everything the thermal ticket needs about one approved invoice. */
 export interface PrintableInvoice {
@@ -90,16 +87,6 @@ export function buildArcaQrUrl(payload: ArcaQrPayload): string {
     codAut: payload.codAut,
   });
   return `https://www.arca.gob.ar/fe/qr/?p=${btoa(json)}`;
-}
-
-/** "2026-08-15" (RFC 3339 full-date) in the Buenos Aires timezone. */
-export function isoDateInBuenosAires(timestamp: number): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Argentina/Buenos_Aires",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(timestamp));
 }
 
 export function invoiceQrUrl(invoice: PrintableInvoice): string {

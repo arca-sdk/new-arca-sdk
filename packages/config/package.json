@@ -1,0 +1,26 @@
+{
+  "name": "@arca-sdk/config",
+  "private": true,
+  "type": "module",
+  "description": "Shared tsconfig presets and Vite/Vitest config for the apps in this monorepo.",
+  "exports": {
+    "./tsconfig/*": "./tsconfig/*",
+    "./vite": "./src/vite.ts",
+    "./vitest": "./src/vitest.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "catalog:",
+    "@tanstack/react-start": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "nitro": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}

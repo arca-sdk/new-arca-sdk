@@ -129,3 +129,39 @@ export class ArcaUnexpectedResponseError extends ArcaSdkError {}
 
 Business-level errors (`Errors.Err` in WSFE responses) are NOT thrown; callers inspect
 the typed response. `FEDummy` performs no auth.
+
+## Subpath exports (browser- and Convex-safe)
+
+Neither subpath imports Node-only modules, and neither does any work at import
+time, so both can be used from React code, TanStack Start server functions
+and Convex functions alike.
+
+### `@arca-sdk/core/invoice`
+
+Invoice-class rules and money math shared by the apps: `InvoiceClass`,
+`VOUCHER_TYPE_BY_CLASS`, `CREDIT_NOTE_TYPE_BY_CLASS`,
+`INVOICE_CLASS_BY_VOUCHER_TYPE`, `availableInvoiceClasses`,
+`invoiceClassLabel`, `isFacturaAFamily`, `RECEPTOR_CONDITIONS_A`,
+`CONSUMIDOR_FINAL`, `DOC_TIPO_*`, `resolveReceptor`; `IVA_RATES`,
+`DEFAULT_IVA_RATE_ID`, `ivaRateLabel`, `isValidIvaRateId`,
+`computeInvoiceAmounts`; discounts (`ProductDiscount`, `isValidNForM`,
+`isValidDiscountPercent`, `assertValidProductDiscount`, `divideHalfEven`,
+`listLineTotalCents`, `discountedLineTotalCents`, `globalDiscountLineCents`,
+`finalLineTotalCents`, `cartTotals`, `discountLabel`); and
+`classAAuthorizationHint(invoiceClass, errors)` /
+`CLASS_A_NOT_AUTHORIZED_CODE` for explaining WSFE error 10000.
+
+### `@arca-sdk/core/format`
+
+```ts
+formatArs(pesos: number): string;            // "$ 1.234,50"
+formatCents(cents: number): string;          // "$ 1.234,50"
+parsePriceToCents(input: string): number | undefined; // "1.234,56" | "1234.56" → 123456
+centsToPriceInput(cents: number): string;    // 185050 → "1850,50"
+formatVoucher(pointOfSale: number, voucherNumber: number): string; // "0001-00000042"
+formatYyyymmdd(value: string): string;       // "20260815" → "15/08/2026"
+isoDateInBuenosAires(timestamp: number): string;   // "2026-08-15"
+yyyymmddInBuenosAires(timestamp: number): string;  // "20260815" (CbteFch)
+todayInBuenosAires(): string;
+formatTimestamp(timestamp: number): string;  // "15/8/26 10:20", viewer's timezone
+```

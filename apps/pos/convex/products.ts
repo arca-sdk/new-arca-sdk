@@ -1,3 +1,8 @@
+import {
+  assertValidProductDiscount,
+  DEFAULT_IVA_RATE_ID,
+  isValidIvaRateId,
+} from "@arca-sdk/core/invoice";
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
 import { productDiscountValidator } from "./schema";
@@ -32,51 +37,6 @@ export const listProducts = query({
  * natural key within a user's catalog, so saving an existing code edits that
  * product instead of duplicating it.
  */
-/** AlicIva ids the POS understands (docs §3.4). */
-const VALID_IVA_RATE_IDS = [3, 4, 5, 6, 8, 9];
-
-function validateDiscount(
-  discount: Infer<typeof productDiscountValidator> | undefined,
-  unitPriceCents: number,
-) {
-  if (!discount) return;
-  if (discount.kind === "percent") {
-    if (
-      !Number.isInteger(discount.percent) ||
-      discount.percent < 1 ||
-      discount.percent > 99
-    ) {
-      throw new Error(
-        "El porcentaje de descuento debe ser un entero entre 1 y 99.",
-      );
-    }
-  }
-  if (discount.kind === "price") {
-    if (
-      !Number.isInteger(discount.salePriceCents) ||
-      discount.salePriceCents <= 0
-    ) {
-      throw new Error("El precio de oferta debe ser mayor a cero.");
-    }
-    if (discount.salePriceCents >= unitPriceCents) {
-      throw new Error("El precio de oferta debe ser menor al precio de lista.");
-    }
-  }
-  if (discount.kind === "nForM") {
-    if (
-      !Number.isInteger(discount.buy) ||
-      !Number.isInteger(discount.pay) ||
-      discount.buy < 2 ||
-      discount.pay < 1 ||
-      discount.pay >= discount.buy
-    ) {
-      throw new Error(
-        "La promo NxM debe cobrar menos unidades de las que se llevan (ej. 2x1, 3x2).",
-      );
-    }
-  }
-}
-
 export const upsertProduct = mutation({
   args: {
     barcode: v.string(),
@@ -104,11 +64,11 @@ export const upsertProduct = mutation({
     if (!Number.isInteger(args.unitPriceCents) || args.unitPriceCents <= 0) {
       throw new Error("El precio debe ser mayor a cero.");
     }
-    const ivaRateId = args.ivaRateId ?? 5;
-    if (!VALID_IVA_RATE_IDS.includes(ivaRateId)) {
+    const ivaRateId = args.ivaRateId ?? DEFAULT_IVA_RATE_ID;
+    if (!isValidIvaRateId(ivaRateId)) {
       throw new Error("Alícuota de IVA inválida.");
     }
-    validateDiscount(args.discount, args.unitPriceCents);
+    assertValidProductDiscount(args.discount, args.unitPriceCents);
     if (
       typeof args.stockQuantity === "number" &&
       !Number.isInteger(args.stockQuantity)

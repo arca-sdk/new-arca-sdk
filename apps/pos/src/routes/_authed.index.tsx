@@ -33,7 +33,6 @@ import type {
 } from "@arca-sdk/print/lib/receipt";
 import {
   addScan,
-  lineTotalCents,
   removeLine,
   setQuantity,
   type CartLine,
@@ -42,18 +41,24 @@ import {
 import {
   availableInvoiceClasses,
   cartTotals,
+  classAAuthorizationHint,
   discountedLineTotalCents,
   discountLabel,
   invoiceClassLabel,
   isFacturaAFamily,
   isValidDiscountPercent,
+  listLineTotalCents,
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
   type IssuerIvaCondition,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
-import { formatVoucher, formatYyyymmdd } from "#/lib/types";
+import {
+  formatCents,
+  formatVoucher,
+  formatYyyymmdd,
+} from "@arca-sdk/core/format";
 import {
   createInvoice,
   type CreateInvoiceResult,
@@ -63,15 +68,6 @@ import {
 export const Route = createFileRoute("/_authed/")({ component: Home });
 
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
-
-const currency = new Intl.NumberFormat("es-AR", {
-  style: "currency",
-  currency: "ARS",
-});
-
-function formatCents(cents: number): string {
-  return currency.format(cents / 100);
-}
 
 function Home() {
   const { data: settings } = useQuery(settingsQueryOptions);
@@ -325,9 +321,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {discountedLineTotalCents(line) !==
-                        lineTotalCents(line) && (
+                        listLineTotalCents(line) && (
                         <span className="mr-1.5 text-muted-foreground line-through">
-                          {formatCents(lineTotalCents(line))}
+                          {formatCents(listLineTotalCents(line))}
                         </span>
                       )}
                       {formatCents(discountedLineTotalCents(line))}
@@ -517,25 +513,6 @@ function businessInfo(settings: ConfiguredSettings): BusinessInfo {
   };
 }
 
-/**
- * ARCA rejects with error 10000 when the CUIT is not yet authorized to emit
- * class-A vouchers (RG 1575: the issuer must file form F.856 / F.855 through
- * the "Regímenes de Facturación y Registración" portal service). It is a
- * purely administrative problem, so explain it instead of leaving the raw
- * error alone.
- */
-function classAAuthorizationHint(
-  result: CreateInvoiceResult,
-): string | undefined {
-  if (
-    result.invoiceClass === "A" &&
-    result.errors.some((error) => error.code === 10000)
-  ) {
-    return "Tu CUIT todavía no está autorizado a emitir comprobantes clase A. La autorización se tramita en el servicio 'Regímenes de Facturación y Registración (REAR/RECE/RFI)' del portal de ARCA (formulario F.856 para personas jurídicas). Mientras tanto podés emitir Factura B.";
-  }
-  return undefined;
-}
-
 function InvoiceResult({
   result,
   settings,
@@ -545,7 +522,10 @@ function InvoiceResult({
 }) {
   const approved = result.status === "approved";
   const printable = toPrintable(result, settings);
-  const authorizationHint = classAAuthorizationHint(result);
+  const authorizationHint = classAAuthorizationHint(
+    result.invoiceClass,
+    result.errors,
+  );
   return (
     <Card>
       <CardHeader>

@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import {
+  centsToPriceInput,
+  formatArs,
+  formatCents,
+  formatVoucher,
+  formatYyyymmdd,
+  isoDateInBuenosAires,
+  parsePriceToCents,
+  yyyymmddInBuenosAires,
+} from "../src/format";
+
+describe("formatArs / formatCents", () => {
+  // Intl separates the symbol with a no-break space; compare on plain spaces.
+  const plain = (s: string) => s.replaceAll(/\s/g, " ");
+
+  it("uses es-AR currency conventions", () => {
+    expect(plain(formatArs(1234.5))).toBe("$ 1.234,50");
+    expect(plain(formatCents(123_450))).toBe("$ 1.234,50");
+    expect(plain(formatCents(0))).toBe("$ 0,00");
+  });
+});
+
+describe("parsePriceToCents", () => {
+  it("accepts integers and up to two decimals with either separator", () => {
+    expect(parsePriceToCents("1850")).toBe(185_000);
+    expect(parsePriceToCents("1850.5")).toBe(185_050);
+    expect(parsePriceToCents("1850,50")).toBe(185_050);
+    expect(parsePriceToCents(" 0,99 ")).toBe(99);
+    expect(parsePriceToCents(".5")).toBe(50);
+  });
+
+  it("treats dots as thousands separators when a comma is present", () => {
+    expect(parsePriceToCents("1.234,56")).toBe(123_456);
+    expect(parsePriceToCents("1.234.567,8")).toBe(123_456_780);
+  });
+
+  it("rejects empty, non-positive, three-decimal and ambiguous input", () => {
+    expect(parsePriceToCents("")).toBeUndefined();
+    expect(parsePriceToCents("   ")).toBeUndefined();
+    expect(parsePriceToCents("0")).toBeUndefined();
+    expect(parsePriceToCents("-5")).toBeUndefined();
+    expect(parsePriceToCents("1.234")).toBeUndefined();
+    expect(parsePriceToCents("12.345,678")).toBeUndefined();
+    expect(parsePriceToCents("abc")).toBeUndefined();
+    expect(parsePriceToCents("5e2")).toBeUndefined();
+  });
+
+  it("round-trips the edit-field text", () => {
+    expect(centsToPriceInput(185_050)).toBe("1850,50");
+    expect(parsePriceToCents(centsToPriceInput(185_050))).toBe(185_050);
+  });
+});
+
+describe("voucher and date strings", () => {
+  it("pads the voucher as PPPP-NNNNNNNN", () => {
+    expect(formatVoucher(1, 42)).toBe("0001-00000042");
+  });
+
+  it("turns yyyymmdd into dd/mm/yyyy and leaves anything else alone", () => {
+    expect(formatYyyymmdd("20260815")).toBe("15/08/2026");
+    expect(formatYyyymmdd("2026-08-15")).toBe("2026-08-15");
+  });
+
+  it("dates in Buenos Aires (UTC-3), not UTC", () => {
+    // 01:00 UTC on the 14th is still 22:00 on the 13th in Buenos Aires.
+    const ts = Date.UTC(2020, 9, 14, 1, 0, 0);
+    expect(isoDateInBuenosAires(ts)).toBe("2020-10-13");
+    expect(yyyymmddInBuenosAires(ts)).toBe("20201013");
+  });
+});

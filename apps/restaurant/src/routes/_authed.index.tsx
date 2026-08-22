@@ -5,7 +5,8 @@ import { Authenticated } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Card, CardContent } from "@arca-sdk/ui/components/card";
-import { formatCents, formatTime } from "#/lib/format";
+import { formatCents } from "@arca-sdk/core/format";
+import { formatTime } from "#/lib/format";
 
 export const Route = createFileRoute("/_authed/")({ component: FloorPage });
 

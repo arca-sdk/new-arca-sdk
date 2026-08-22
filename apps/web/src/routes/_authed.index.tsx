@@ -27,6 +27,7 @@ import {
 } from "@arca-sdk/ui/components/table";
 import {
   availableInvoiceClasses,
+  classAAuthorizationHint,
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
   isFacturaAFamily,
@@ -38,11 +39,13 @@ import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-butto
 import type { BusinessInfo, PrintableInvoice } from "@arca-sdk/print/lib/receipt";
 import { settingsQueryOptions } from "#/lib/queries";
 import {
-  formatAmount,
+  formatArs,
+  formatTimestamp,
   formatVoucher,
   formatYyyymmdd,
-  type InvoiceRow,
-} from "#/lib/types";
+  parsePriceToCents,
+} from "@arca-sdk/core/format";
+import type { InvoiceRow } from "#/lib/types";
 import {
   createCreditNote,
   createInvoice,
@@ -62,15 +65,6 @@ function businessInfo(settings: ConfiguredSettings): BusinessInfo {
     activityStart: settings.activityStart,
     ivaCondition: settings.issuerIvaCondition,
   };
-}
-
-function parseAmount(raw: string): number | undefined {
-  const normalized = raw.trim().replace(",", ".");
-  if (normalized === "") return undefined;
-  const value = Number(normalized);
-  if (!Number.isFinite(value) || value <= 0) return undefined;
-  if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-6) return undefined;
-  return Math.round(value * 100) / 100;
 }
 
 function Home() {
@@ -174,7 +168,8 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     },
   });
 
-  const amount = parseAmount(rawAmount);
+  const amountCents = parsePriceToCents(rawAmount);
+  const amount = amountCents === undefined ? undefined : amountCents / 100;
   // The A family cannot be issued without an 11-digit receiver CUIT.
   const receptorReady =
     !isFacturaAFamily(invoiceClass) ||
@@ -271,25 +266,6 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   );
 }
 
-/**
- * ARCA rejects with error 10000 when the CUIT is not yet authorized to emit
- * class-A vouchers (RG 1575: the issuer must file form F.856 / F.855 through
- * the "Regímenes de Facturación y Registración" portal service). It is a
- * purely administrative problem, so explain it instead of leaving the raw
- * error alone.
- */
-function classAAuthorizationHint(
-  result: CreateInvoiceResult,
-): string | undefined {
-  if (
-    result.invoiceClass === "A" &&
-    result.errors.some((err) => err.code === 10000)
-  ) {
-    return "Tu CUIT todavía no está autorizado a emitir comprobantes clase A. La autorización se tramita en el servicio 'Regímenes de Facturación y Registración (REAR/RECE/RFI)' del portal de ARCA (formulario F.856 para personas jurídicas). Mientras tanto podés emitir Factura B.";
-  }
-  return undefined;
-}
-
 function InvoiceResult({
   result,
   pointOfSale,
@@ -347,7 +323,10 @@ function InvoiceResult({
     );
   }
 
-  const authorizationHint = classAAuthorizationHint(result);
+  const authorizationHint = classAAuthorizationHint(
+    result.invoiceClass,
+    result.errors,
+  );
   return (
     <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
       <p className="text-sm font-medium text-destructive">
@@ -425,13 +404,6 @@ function StatusBadge({ status }: { status: InvoiceRow["status"] }) {
   );
 }
 
-function formatRowDate(timestamp: number): string {
-  return new Date(timestamp).toLocaleString("es-AR", {
-    dateStyle: "short",
-    timeStyle: "short",
-  });
-}
-
 function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
   const { data } = useQuery(convexQuery(api.invoices.listInvoices, {}));
   const invoices = (data ?? []) as InvoiceRow[];
@@ -481,7 +453,7 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
   function onCreditNote(invoice: InvoiceRow) {
     if (ncMutation.isPending) return;
     const ok = window.confirm(
-      `¿Emitir una nota de crédito por ${formatAmount(invoice.amount)} para anular la ${invoiceClassLabel(invoice.voucherType)} ${formatVoucher(invoice.pointOfSale, invoice.voucherNumber)}?`,
+      `¿Emitir una nota de crédito por ${formatArs(invoice.amount)} para anular la ${invoiceClassLabel(invoice.voucherType)} ${formatVoucher(invoice.pointOfSale, invoice.voucherNumber)}?`,
     );
     if (!ok) return;
     setNcResult(undefined);
@@ -561,13 +533,13 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
                               invoice.voucherNumber,
                             )}
                           </span>{" "}
-                          · {formatRowDate(invoice.createdAt)}
+                          · {formatTimestamp(invoice.createdAt)}
                         </p>
                       </div>
                       <StatusBadge status={invoice.status} />
                     </div>
                     <p className="font-mono text-lg font-semibold">
-                      {formatAmount(invoice.amount)}
+                      {formatArs(invoice.amount)}
                     </p>
                     {invoice.cae ? (
                       <p className="text-xs text-muted-foreground">
@@ -602,7 +574,7 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
                     return (
                       <TableRow key={invoice._id}>
                         <TableCell className="whitespace-nowrap">
-                          {formatRowDate(invoice.createdAt)}
+                          {formatTimestamp(invoice.createdAt)}
                         </TableCell>
                         <TableCell>
                           <p className="font-medium">
@@ -616,7 +588,7 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
                           </p>
                         </TableCell>
                         <TableCell className="text-right font-mono">
-                          {formatAmount(invoice.amount)}
+                          {formatArs(invoice.amount)}
                         </TableCell>
                         <TableCell>
                           <StatusBadge status={invoice.status} />

@@ -9,7 +9,20 @@ WSFEv1 (electronic invoicing, CAE authorization).
 - `packages/core` — `@arca-sdk/core`: type-safe SDK for WSAA + WSFEv1. SOAP
   transport implemented with native `fetch` (no `soap` dependency), CMS signing
   for WSAA login, typed request/response for all 22 WSFEv1 operations, and a
-  pluggable `WsaaTicketCache` for persisting the 12-hour access ticket.
+  pluggable `WsaaTicketCache` for persisting the 12-hour access ticket. Two
+  browser/Convex-safe subpaths carry the domain logic every app shares:
+  `@arca-sdk/core/invoice` (invoice classes, discounts, IVA math, receptor
+  rules, validators) and `@arca-sdk/core/format` (ARS money, voucher and
+  Buenos Aires date formatting, price-input parsing).
+- `packages/ui` — `@arca-sdk/ui`: shadcn-style primitives on Base UI plus the
+  receipt-domain form pieces (invoice class selector, receptor fields).
+- `packages/print` — `@arca-sdk/print`: ESC/POS thermal ticket rendering, the
+  ARCA QR and the WebUSB print button.
+- `packages/config` — `@arca-sdk/config`: the tsconfig presets and the
+  Vite/Vitest config the apps extend, so build settings exist once.
+- `apps/pos` — point of sale (barcode catalog, stock, ticket printing) and
+  `apps/restaurant` — tables/comandas with optional ARCA settlement. Both share
+  the web app's stack and packages.
 - `apps/web` — TanStack Start website (Vite, React, Tailwind v4, shadcn on
   Base UI), multi-user with Clerk authentication. Convex stores each user's
   certificate and private key (encrypted at rest), CUIT/config, cached WSAA

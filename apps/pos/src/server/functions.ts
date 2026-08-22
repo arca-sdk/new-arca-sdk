@@ -16,6 +16,7 @@ import {
   type InvoiceClass,
   type ProductDiscount,
 } from "@arca-sdk/core/invoice";
+import { todayInBuenosAires } from "@arca-sdk/core/format";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -67,18 +68,6 @@ export interface CreateInvoiceResult {
   caeExpiration?: string;
   errors: InvoiceDetailMessage[];
   observations: InvoiceDetailMessage[];
-}
-
-/** Today's date as yyyymmdd in the Buenos Aires timezone. */
-function todayInBuenosAires(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Argentina/Buenos_Aires",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  })
-    .format(new Date())
-    .replaceAll("-", "");
 }
 
 function toMessages(

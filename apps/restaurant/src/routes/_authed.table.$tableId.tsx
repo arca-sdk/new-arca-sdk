@@ -38,15 +38,16 @@ import { settingsQueryOptions } from "#/lib/queries";
 import {
   RECEPTOR_CONDITIONS_A,
   availableInvoiceClasses,
+  classAAuthorizationHint,
   isFacturaAFamily,
   type InvoiceClass,
 } from "@arca-sdk/core/invoice";
 import {
   formatCents,
-  formatTime,
   formatVoucher,
   parsePriceToCents,
-} from "#/lib/format";
+} from "@arca-sdk/core/format";
+import { formatTime } from "#/lib/format";
 
 export const Route = createFileRoute("/_authed/table/$tableId")({
   component: TablePage,
@@ -400,7 +401,7 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
       setFormError("Poné un nombre para el ítem.");
       return;
     }
-    if (priceCents === null) {
+    if (priceCents === undefined) {
       setFormError("Precio inválido: usá pesos, por ejemplo 1850 o 1850,50.");
       return;
     }
@@ -716,21 +717,13 @@ function BillCard({
 }
 
 /**
- * ARCA rejects with error 10000 when the CUIT is not yet authorized to emit
- * class-A vouchers (RG 1575: the issuer must file form F.856 / F.855 through
- * the "Regímenes de Facturación y Registración" portal service). The settle
- * flow surfaces rejections as an Error message with "[code]" tags (see
- * server/settle.ts), so the helper matches on the message string plus the
- * attempted class.
+ * The settle flow surfaces WSFE rejections as an Error whose message carries
+ * "[code]" tags (see server/settle.ts); recover the codes for the shared hint.
  */
-function classAAuthorizationHint(
-  errorMessage: string,
-  attemptedClass: InvoiceClass | null,
-): string | undefined {
-  if (attemptedClass === "A" && errorMessage.includes("[10000]")) {
-    return "Tu CUIT todavía no está autorizado a emitir comprobantes clase A. La autorización se tramita en el servicio 'Regímenes de Facturación y Registración (REAR/RECE/RFI)' del portal de ARCA (formulario F.856 para personas jurídicas). Mientras tanto podés emitir Factura B.";
-  }
-  return undefined;
+function wsfeErrorCodes(message: string): { code: number }[] {
+  return [...message.matchAll(/\[(\d+)\]/g)].map((match) => ({
+    code: Number(match[1]),
+  }));
 }
 
 /**
@@ -782,8 +775,8 @@ function SettleCard({
   const hasItems = order.items.some((line) => line.voided === undefined);
   const authorizationHint = settle.error
     ? classAAuthorizationHint(
-        settle.error.message,
         emitInvoice ? selectedClass : null,
+        wsfeErrorCodes(settle.error.message),
       )
     : undefined;
 

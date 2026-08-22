@@ -50,11 +50,12 @@ import {
   ivaRateLabel,
   type ProductDiscount,
 } from "@arca-sdk/core/invoice";
-
-const currency = new Intl.NumberFormat("es-AR", {
-  style: "currency",
-  currency: "ARS",
-});
+import {
+  centsToPriceInput,
+  formatCents,
+  formatTimestamp,
+  parsePriceToCents,
+} from "@arca-sdk/core/format";
 
 const ivaItems = IVA_RATES.map((rate) => ({
   label: rate.label,
@@ -90,17 +91,6 @@ function IvaSelect({
   );
 }
 
-/** "1850", "1850.50" or "1850,50" (ARS) → integer cents, or undefined. */
-function parsePriceCents(raw: string): number | undefined {
-  const normalized = raw.trim().replace(",", ".");
-  if (normalized === "") return undefined;
-  const value = Number(normalized);
-  if (!Number.isFinite(value) || value <= 0) return undefined;
-  const cents = Math.round(value * 100);
-  if (Math.abs(value * 100 - cents) > 1e-6) return undefined;
-  return cents;
-}
-
 /**
  * Empty → no stock value; otherwise a whole number of units. Negative values
  * are accepted: as a receive delta they remove units (breakage, expired
@@ -117,11 +107,6 @@ function parseStock(raw: string): number | undefined | "invalid" {
 function stockValueOf(stockQuantity: number | undefined): string {
   return stockQuantity === undefined ? "" : String(stockQuantity);
 }
-
-const movementDate = new Intl.DateTimeFormat("es-AR", {
-  dateStyle: "short",
-  timeStyle: "short",
-});
 
 const MOVEMENT_LABELS: Record<Doc<"stockMovements">["reason"], string> = {
   initial: "Stock inicial",
@@ -142,7 +127,7 @@ function StockMovements({ productId }: { productId: Id<"products"> }) {
       <ul>
         {movements.map((movement) => (
           <li key={movement._id} className="tabular-nums">
-            {movementDate.format(movement._creationTime)} ·{" "}
+            {formatTimestamp(movement._creationTime)} ·{" "}
             {MOVEMENT_LABELS[movement.reason]} ·{" "}
             {movement.delta > 0 ? `+${movement.delta}` : movement.delta}
           </li>
@@ -249,7 +234,7 @@ function parseDiscount(
       return isValidDiscountPercent(percent) ? { kind: "percent", percent } : "invalid";
     }
     case "price": {
-      const cents = parsePriceCents(value);
+      const cents = parsePriceToCents(value);
       if (cents === undefined) return "invalid";
       if (unitPriceCents !== undefined && cents >= unitPriceCents) {
         return "invalid";
@@ -276,7 +261,7 @@ const discountValueMeta: Record<
 function discountValueOf(discount: ProductDiscount | undefined): string {
   if (discount?.kind === "percent") return String(discount.percent);
   if (discount?.kind === "price") {
-    return (discount.salePriceCents / 100).toFixed(2).replace(".", ",");
+    return centsToPriceInput(discount.salePriceCents);
   }
   if (discount?.kind === "nForM") return `${discount.buy}x${discount.pay}`;
   return "";
@@ -362,7 +347,7 @@ function ProductForm({
     if (barcode.trim() === "") return;
     if (existing) {
       setName(existing.name);
-      setPrice((existing.unitPriceCents / 100).toFixed(2).replace(".", ","));
+      setPrice(centsToPriceInput(existing.unitPriceCents));
       // For an existing product the stock field is a receive delta, not the
       // total, so it starts empty; the current count shows below the form.
       setStock("");
@@ -382,7 +367,7 @@ function ProductForm({
     }
   }
 
-  const priceCents = parsePriceCents(price);
+  const priceCents = parsePriceToCents(price);
   const stockInput = parseStock(stock);
   /** For an existing product the field is a receive delta, so 0 says nothing. */
   const stockInvalid =
@@ -701,7 +686,7 @@ function ProductRow({
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(product.name);
   const [price, setPrice] = useState(
-    (product.unitPriceCents / 100).toFixed(2).replace(".", ","),
+    centsToPriceInput(product.unitPriceCents),
   );
   const [ivaRateId, setIvaRateId] = useState(
     String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
@@ -722,7 +707,7 @@ function ProductRow({
     onSuccess: () => setEditing(false),
   });
 
-  const priceCents = parsePriceCents(price);
+  const priceCents = parsePriceToCents(price);
   const stockInput = parseStock(stock);
   /** An untouched field must not correct stock a concurrent sale moved. */
   const stockDirty = stock !== stockValueOf(product.stockQuantity);
@@ -739,7 +724,7 @@ function ProductRow({
         <TableCell className="font-mono">{product.barcode}</TableCell>
         <TableCell className="font-medium">{product.name}</TableCell>
         <TableCell className="text-right tabular-nums">
-          {currency.format(product.unitPriceCents / 100)}
+          {formatCents(product.unitPriceCents)}
         </TableCell>
         <TableCell className="text-right tabular-nums">
           {product.stockQuantity === undefined ? (
@@ -781,9 +766,7 @@ function ProductRow({
               aria-label={`Editar ${product.name}`}
               onClick={() => {
                 setName(product.name);
-                setPrice(
-                  (product.unitPriceCents / 100).toFixed(2).replace(".", ","),
-                );
+                setPrice(centsToPriceInput(product.unitPriceCents));
                 setStock(stockValueOf(product.stockQuantity));
                 setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
                 setDiscountKind(discountKindOf(product.discount));
