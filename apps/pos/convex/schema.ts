@@ -212,5 +212,13 @@ export default defineSchema({
     /** Whole-ticket percentage discount (integer 1–99); absent → none. */
     globalDiscountPercent: v.optional(v.number()),
     items: v.array(invoiceItemValidator),
-  }).index("by_user_createdAt", ["userId", "createdAt"]),
+    /**
+     * Client-generated idempotency key (one per cart). A retry after a lost
+     * response finds the sale it already recorded instead of inserting a
+     * second one; absent only on rows recorded before the key existed.
+     */
+    operationId: v.optional(v.string()),
+  })
+    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_user_operation", ["userId", "operationId"]),
 });

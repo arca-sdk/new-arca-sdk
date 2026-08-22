@@ -12,6 +12,9 @@ const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }))
  * stockMovements rows. Must run in the same Convex transaction as the insert
  * of the invoice/sale it references, so the sale, the stock counter and the
  * movement ledger never diverge.
+ *
+ * Quantities are checked here rather than trusted: the mutations that call
+ * this are public, and a zero or negative quantity would add stock.
  */
 export async function consumeStock(
   ctx: MutationCtx,
@@ -20,6 +23,11 @@ export async function consumeStock(
   ref: { invoiceId: Id<"invoices"> } | { saleId: Id<"sales"> },
 ): Promise<void> {
   for (const item of items) {
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      throw new Error(
+        `La cantidad de ${item.name} debe ser un entero positivo.`,
+      );
+    }
     const product = await productForBarcode(ctx, userId, item.barcode);
     if (product && product.stockQuantity !== undefined) {
       await ctx.db.patch(product._id, {
