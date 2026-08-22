@@ -14,7 +14,7 @@ export const startInstance = createStart(() => ({
   requestMiddleware: [
     csrfMiddleware,
     clerkMiddleware({
-      authorizedParties: ["https://pos.sur.uno"],
+      authorizedParties: ["https://pos.sur.uno", "http://localhost:4001"],
     }),
   ],
 }));
