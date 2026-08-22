@@ -31,6 +31,13 @@ export function formatCents(cents: number): string {
 }
 
 /**
+ * The largest amount the apps accept, in integer cents: $9.999.999.999,99.
+ * Server validators and price inputs share it so the form never enables a
+ * submit the server is going to refuse.
+ */
+export const MAX_AMOUNT_CENTS = 999_999_999_999;
+
+/**
  * With a decimal comma, the integer part is either plain digits or properly
  * formed three-digit dot groups ("1.234.567,89"); anything else ("12.34,56",
  * "1..234,56") is a typo that must not be read as a different valid price.

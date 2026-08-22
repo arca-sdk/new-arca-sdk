@@ -17,6 +17,7 @@ import {
   type InvoiceClass,
 } from "@arca-sdk/core/invoice";
 import {
+  MAX_AMOUNT_CENTS,
   todayInBuenosAires,
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
@@ -238,15 +239,16 @@ export const lookupCuit = createServerFn({ method: "POST" })
   );
 
 const createInvoiceSchema = z.object({
-  /** Final amount in pesos, IVA included (for A/B the 21% net is derived). */
-  amount: z
+  /**
+   * Final amount in integer ARS cents, IVA included (for A/B the 21% net is
+   * derived). Cents cross the wire instead of pesos so a two-decimal amount
+   * can never be mangled by binary floating point on the way in.
+   */
+  amountCents: z
     .number()
+    .int("El importe debe expresarse en centavos enteros")
     .positive("El importe debe ser mayor a cero")
-    .max(9_999_999_999.99)
-    .refine(
-      (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
-      "El importe admite hasta 2 decimales",
-    ),
+    .max(MAX_AMOUNT_CENTS, "El importe supera el máximo permitido"),
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
@@ -290,7 +292,7 @@ export const createInvoice = createServerFn({ method: "POST" })
       const voucherType = VOUCHER_TYPE_BY_CLASS[data.invoiceClass];
       const receptor = resolveReceptor(data, config.cuit);
 
-      const amountCents = Math.round(data.amount * 100);
+      const amountCents = data.amountCents;
       const amount = amountCents / 100;
       // A single gross line at the standard rate; for C the helper returns the
       // whole amount as net with no buckets, matching the class's rules.

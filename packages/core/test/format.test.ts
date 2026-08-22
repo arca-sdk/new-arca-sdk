@@ -6,6 +6,7 @@ import {
   formatVoucher,
   formatYyyymmdd,
   isoDateInBuenosAires,
+  MAX_AMOUNT_CENTS,
   parsePriceToCents,
   yyyymmddInBuenosAires,
 } from "../src/format";
@@ -56,6 +57,19 @@ describe("parsePriceToCents", () => {
     expect(parsePriceToCents("12.345,678")).toBeUndefined();
     expect(parsePriceToCents("abc")).toBeUndefined();
     expect(parsePriceToCents("5e2")).toBeUndefined();
+  });
+
+  it("keeps large amounts exact as integer cents", () => {
+    // 9999980000.03 pesos is not representable in binary floating point:
+    // (cents / 100) * 100 drifts by ~1e-4, so the integer cents must be what
+    // crosses the server boundary, never a pesos float.
+    expect(parsePriceToCents("9999980000.03")).toBe(999_998_000_003);
+    expect(parsePriceToCents("9.999.980.000,03")).toBe(999_998_000_003);
+  });
+
+  it("parses up to the shared maximum; callers compare against it", () => {
+    expect(parsePriceToCents("9999999999.99")).toBe(MAX_AMOUNT_CENTS);
+    expect(parsePriceToCents("10000000000")).toBeGreaterThan(MAX_AMOUNT_CENTS);
   });
 
   it("round-trips the edit-field text", () => {
