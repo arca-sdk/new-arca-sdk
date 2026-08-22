@@ -12,8 +12,7 @@
   },
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
-    "@arca-sdk/ui": "workspace:*",
-    "@tanstack/react-query": "catalog:"
+    "@arca-sdk/ui": "workspace:*"
   },
   "peerDependencies": {
     "react": "catalog:",

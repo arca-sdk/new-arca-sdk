@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Select,
@@ -23,6 +22,10 @@ const widthItems = [
   { label: "58 mm", value: "58" },
 ];
 
+type PrintState =
+  | { status: "idle" | "printing" | "done" }
+  | { status: "error"; message: string };
+
 function storedPaperWidth(): PaperWidth {
   if (typeof window === "undefined") return 80;
   return window.localStorage.getItem(WIDTH_STORAGE_KEY) === "58" ? 58 : 80;
@@ -31,24 +34,59 @@ function storedPaperWidth(): PaperWidth {
 /**
  * Sends the invoice ticket to a WebUSB thermal printer. The 58/80 mm paper
  * width toggle is per-device (localStorage), shown only where there is room.
+ *
+ * With `printOnMount` the ticket is sent as soon as the button appears (the
+ * "crear e imprimir" flow). That works once a printer has been paired; the
+ * first-ever print needs the browser's device chooser, which requires a
+ * click, so a failed auto-print leaves the button and its error in place for
+ * the cashier to retry by hand.
  */
 export function PrintTicketButton({
   invoice,
   business,
   showWidthToggle = false,
   size = "default",
+  printOnMount = false,
 }: {
   invoice: PrintableInvoice;
   business: BusinessInfo;
   showWidthToggle?: boolean;
   size?: "default" | "sm";
+  printOnMount?: boolean;
 }) {
   const [paperWidth, setPaperWidth] = useState<PaperWidth>(storedPaperWidth);
+  // Plain state rather than useMutation: a mutation started from the mount
+  // effect loses its observer when StrictMode replays the effects, leaving
+  // the button stuck on "Imprimiendo…" with no error.
+  const [state, setState] = useState<PrintState>({ status: "idle" });
 
-  const mutation = useMutation({
-    mutationFn: () =>
-      printRaw(buildFacturaTicket(invoice, business, storedPaperWidth())),
-  });
+  async function print() {
+    setState({ status: "printing" });
+    try {
+      // Read the width from storage at print time rather than from
+      // `paperWidth`: buttons without the toggle (history rows) keep the
+      // width they mounted with, and this is what lets them follow the
+      // selection made in the form's toggle.
+      await printRaw(buildFacturaTicket(invoice, business, storedPaperWidth()));
+      setState({ status: "done" });
+    } catch (error) {
+      setState({
+        status: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  // Fire once per mounted ticket; the ref keeps StrictMode's double effect
+  // run from sending the same ticket twice.
+  const autoPrinted = useRef(false);
+  useEffect(() => {
+    if (!printOnMount || autoPrinted.current) return;
+    autoPrinted.current = true;
+    void print();
+    // The ticket is fixed for the lifetime of this button, so the print only
+    // has to run once on mount.
+  }, [printOnMount]);
 
   function onWidthChange(value: string | null) {
     const width: PaperWidth = value === "58" ? 58 : 80;
@@ -63,10 +101,10 @@ export function PrintTicketButton({
           type="button"
           variant="outline"
           size={size}
-          onClick={() => mutation.mutate()}
-          disabled={mutation.isPending}
+          onClick={() => void print()}
+          disabled={state.status === "printing"}
         >
-          {mutation.isPending ? "Imprimiendo…" : "Imprimir comprobante"}
+          {state.status === "printing" ? "Imprimiendo…" : "Imprimir comprobante"}
         </Button>
         {showWidthToggle ? (
           <Select
@@ -87,10 +125,8 @@ export function PrintTicketButton({
           </Select>
         ) : null}
       </div>
-      {mutation.isError ? (
-        <p className="text-xs text-destructive">
-          {(mutation.error as Error).message}
-        </p>
+      {state.status === "error" ? (
+        <p className="text-xs text-destructive">{state.message}</p>
       ) : null}
     </div>
   );
