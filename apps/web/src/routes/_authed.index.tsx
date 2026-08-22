@@ -125,10 +125,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   const [printable, setPrintable] = useState<PrintableInvoice | undefined>();
 
   const mutation = useMutation({
-    mutationFn: (amount: number) =>
+    mutationFn: (amountCents: number) =>
       createInvoice({
         data: {
-          amount,
+          amountCents,
           invoiceClass,
           receptorCuit: isFacturaAFamily(invoiceClass)
             ? receptorCuit.trim()
@@ -142,7 +142,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
               : undefined,
         },
       }),
-    onSuccess: (data, amount) => {
+    onSuccess: (data, amountCents) => {
       setResult(data);
       if (data.status === "approved") setRawAmount("");
       if (data.status === "approved" && data.cae) {
@@ -153,7 +153,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
           pointOfSale: settings.pointOfSale,
           voucherType: data.voucherType,
           voucherNumber: data.voucherNumber,
-          amount,
+          amount: amountCents / 100,
           currency: "PES",
           cae: data.cae,
           caeExpiration: data.caeExpiration,
@@ -169,7 +169,6 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   });
 
   const amountCents = parsePriceToCents(rawAmount);
-  const amount = amountCents === undefined ? undefined : amountCents / 100;
   // The A family cannot be issued without an 11-digit receiver CUIT.
   const receptorReady =
     !isFacturaAFamily(invoiceClass) ||
@@ -177,10 +176,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (amount === undefined || !receptorReady || mutation.isPending) return;
+    if (amountCents === undefined || !receptorReady || mutation.isPending) return;
     setResult(undefined);
     setPrintable(undefined);
-    mutation.mutate(amount);
+    mutation.mutate(amountCents);
   }
 
   return (
@@ -230,7 +229,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 autoFocus
                 value={rawAmount}
                 onChange={(event) => setRawAmount(event.target.value)}
-                aria-invalid={rawAmount !== "" && amount === undefined}
+                aria-invalid={rawAmount !== "" && amountCents === undefined}
                 className="h-12 text-2xl font-semibold md:text-2xl"
               />
             </div>
@@ -239,7 +238,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
               size="lg"
               className="h-12 px-6"
               disabled={
-                amount === undefined || !receptorReady || mutation.isPending
+                amountCents === undefined || !receptorReady || mutation.isPending
               }
             >
               {mutation.isPending ? "Solicitando CAE…" : "Crear factura"}

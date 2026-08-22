@@ -58,6 +58,14 @@ describe("parsePriceToCents", () => {
     expect(parsePriceToCents("5e2")).toBeUndefined();
   });
 
+  it("keeps large amounts exact as integer cents", () => {
+    // 9999980000.03 pesos is not representable in binary floating point:
+    // (cents / 100) * 100 drifts by ~1e-4, so the integer cents must be what
+    // crosses the server boundary, never a pesos float.
+    expect(parsePriceToCents("9999980000.03")).toBe(999_998_000_003);
+    expect(parsePriceToCents("9.999.980.000,03")).toBe(999_998_000_003);
+  });
+
   it("round-trips the edit-field text", () => {
     expect(centsToPriceInput(185_050)).toBe("1850,50");
     expect(parsePriceToCents(centsToPriceInput(185_050))).toBe(185_050);
