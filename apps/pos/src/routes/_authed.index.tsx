@@ -226,7 +226,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   function handleScan(event: React.FormEvent) {
     event.preventDefault();
     const code = barcode.trim();
-    if (!code) return;
+    // Before the catalog query resolves every code would read as unknown.
+    if (!code || !products) return;
 
     const product = catalog.get(code);
     if (!product) {
@@ -241,6 +242,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       saleMutation.reset();
     }
     setBarcode("");
+    inputRef.current?.focus();
+  }
+
+  // Cart buttons take focus when clicked, so the next scan would type into
+  // nothing and its trailing Enter would click the button again.
+  function editLines(update: (current: CartLine[]) => CartLine[]) {
+    setLines(update);
     inputRef.current?.focus();
   }
 
@@ -301,12 +309,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               autoFocus
               value={barcode}
               onChange={(event) => setBarcode(event.target.value)}
-              placeholder="Código de barras (Enter para agregar)"
+              placeholder={
+                products
+                  ? "Código de barras (Enter para agregar)"
+                  : "Cargando catálogo…"
+              }
+              disabled={!products}
               inputMode="numeric"
               autoComplete="off"
               aria-label="Código de barras"
             />
-            <Button type="submit">Agregar</Button>
+            <Button type="submit" disabled={!products}>
+              Agregar
+            </Button>
           </form>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
           {products && products.length === 0 && (
@@ -366,7 +381,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                           size="icon-xs"
                           aria-label={`Restar uno de ${line.name}`}
                           onClick={() =>
-                            setLines((current) =>
+                            editLines((current) =>
                               setQuantity(
                                 current,
                                 line.barcode,
@@ -385,7 +400,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                           size="icon-xs"
                           aria-label={`Sumar uno de ${line.name}`}
                           onClick={() =>
-                            setLines((current) =>
+                            editLines((current) =>
                               setQuantity(
                                 current,
                                 line.barcode,
@@ -419,7 +434,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                         size="icon-xs"
                         aria-label={`Quitar ${line.name}`}
                         onClick={() =>
-                          setLines((current) =>
+                          editLines((current) =>
                             removeLine(current, line.barcode),
                           )
                         }
@@ -455,6 +470,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 className="w-16 text-right"
                 value={globalDiscount}
                 onChange={(event) => setGlobalDiscount(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") inputRef.current?.focus();
+                }}
                 aria-invalid={globalDiscountInvalid}
               />
             </div>
@@ -701,8 +719,12 @@ function InvoiceResult({
       <CardContent className="flex flex-col gap-2 text-sm">
         <p>
           {invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[result.invoiceClass])}{" "}
-          {formatVoucher(result.pointOfSale, result.voucherNumber)} ·{" "}
-          {formatCents(result.totalCents)}
+          {/* A rejected request authorized nothing: the number it asked for
+              is still free and must not read as an emitted voucher. */}
+          {approved
+            ? formatVoucher(result.pointOfSale, result.voucherNumber)
+            : "rechazada por ARCA"}{" "}
+          · {formatCents(result.totalCents)}
         </p>
         {result.discountCents > 0 && (
           <p className="text-muted-foreground">
