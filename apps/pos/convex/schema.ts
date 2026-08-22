@@ -139,7 +139,7 @@ export default defineSchema({
     globalDiscountApplies: v.optional(v.boolean()),
     /**
      * Units on hand; absent → stock is not tracked for this product. Approved
-     * invoices subtract the sold quantity (invoices.recordInvoice), so an
+     * invoices and non-invoiced sales subtract the sold quantity, so an
      * oversell shows up as a negative count instead of blocking the sale.
      * Every change also appends a stockMovements row in the same mutation.
      */
@@ -160,8 +160,10 @@ export default defineSchema({
     /** Signed units applied to stockQuantity; corrections store counted − previous. */
     delta: v.number(),
     reason: stockMovementReasonValidator,
-    /** The approved invoice behind a "sale" row. */
+    /** The approved invoice behind a "sale" row (when it was invoiced). */
     invoiceId: v.optional(v.id("invoices")),
+    /** The non-invoiced sale behind a "sale" row (when it was not). */
+    saleId: v.optional(v.id("sales")),
   }).index("by_product", ["productId"]),
 
   /** Every FECAESolicitar attempt, approved or rejected. */
@@ -195,5 +197,20 @@ export default defineSchema({
     errors: v.optional(
       v.array(v.object({ code: v.number(), msg: v.string() })),
     ),
+  }).index("by_user_createdAt", ["userId", "createdAt"]),
+
+  /**
+   * Sales recorded without an ARCA invoice (e.g. while WSFE is down). They
+   * only get a non-fiscal ticket; nothing here is ever sent to ARCA. Like an
+   * approved invoice, a sale consumes stock.
+   */
+  sales: defineTable({
+    userId: v.string(),
+    createdAt: v.number(),
+    /** Final amount in integer ARS cents. */
+    totalCents: v.number(),
+    /** Whole-ticket percentage discount (integer 1–99); absent → none. */
+    globalDiscountPercent: v.optional(v.number()),
+    items: v.array(invoiceItemValidator),
   }).index("by_user_createdAt", ["userId", "createdAt"]),
 });

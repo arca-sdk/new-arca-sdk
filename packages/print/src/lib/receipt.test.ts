@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   buildArcaQrUrl,
   buildFacturaTicket,
+  buildSaleTicket,
   isoDateInBuenosAires,
   type BusinessInfo,
   type PrintableInvoice,
+  type PrintableSale,
 } from "./receipt";
 
 describe("buildArcaQrUrl", () => {
@@ -255,6 +257,64 @@ describe("buildFacturaTicket", () => {
     expect(text).toContain("$ 260.42");
     expect(text.indexOf("Neto Gravado:")).toBeLessThan(text.indexOf("\nIVA:"));
     expect(text.indexOf("\nIVA:")).toBeLessThan(text.indexOf("TOTAL:"));
+  });
+});
+
+const baseSale: PrintableSale = {
+  createdAt: Date.UTC(2026, 7, 15, 13, 20, 0),
+  amount: 1500.5,
+};
+
+function saleText(
+  sale: PrintableSale,
+  business: BusinessInfo = { name: "Almacen", address: "Calle Falsa 123" },
+): string {
+  return new TextDecoder("latin1").decode(buildSaleTicket(sale, business, 80));
+}
+
+describe("buildSaleTicket", () => {
+  it("prints the store header, the date and the total", () => {
+    const text = saleText(baseSale);
+    expect(text).toContain("TICKET");
+    expect(text).toContain("ALMACEN");
+    expect(text).toContain("Calle Falsa 123");
+    expect(text).toContain("FECHA: 15/08/2026 10:20");
+    expect(text).toContain("TOTAL:");
+    expect(text).toContain("$ 1500.50");
+  });
+
+  it("carries the non-fiscal legend and nothing from ARCA", () => {
+    const text = saleText(baseSale);
+    expect(text).toContain("NO VALIDO COMO FACTURA");
+    expect(text).not.toContain("CAE");
+    expect(text).not.toContain("ARCA");
+    expect(text).not.toContain("Comprobante Autorizado");
+    expect(text).not.toContain("CUIT");
+    // No QR: the GS ( k store command never appears.
+    expect(text).not.toContain("\x1d(k");
+  });
+
+  it("prints the item lines above the total", () => {
+    const text = saleText({
+      ...baseSale,
+      items: [
+        { description: "Cafe", quantity: 2, totalAmount: 1000 },
+        { description: "Medialuna", quantity: 1, totalAmount: 500.5 },
+      ],
+    });
+    expect(text).toContain("2 x Cafe");
+    expect(text).toContain("$ 1000.00");
+    expect(text).toContain("1 x Medialuna");
+    expect(text).toContain("$ 500.50");
+    expect(text.indexOf("2 x Cafe")).toBeLessThan(text.indexOf("TOTAL:"));
+  });
+
+  it("renders the narrow layout on 58 mm paper", () => {
+    const narrow = new TextDecoder("latin1").decode(
+      buildSaleTicket(baseSale, { name: "Almacen" }, 58),
+    );
+    expect(narrow).toContain("TOTAL:");
+    expect(narrow.length).toBeLessThan(saleText(baseSale, { name: "Almacen" }).length);
   });
 });
 

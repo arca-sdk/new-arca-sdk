@@ -107,4 +107,15 @@ export default defineSchema({
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_annuls", ["userId", "annulsId"]),
+
+  /**
+   * Sales recorded without an ARCA invoice (e.g. while WSFE is down). They
+   * only get a non-fiscal ticket; nothing here is ever sent to ARCA.
+   */
+  sales: defineTable({
+    userId: v.string(),
+    createdAt: v.number(),
+    /** Final amount in integer ARS cents. */
+    totalCents: v.number(),
+  }).index("by_user_createdAt", ["userId", "createdAt"]),
 });

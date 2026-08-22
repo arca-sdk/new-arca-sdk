@@ -1,10 +1,40 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { requireUserId } from "./auth";
 import { productForBarcode } from "./products";
-import { mutation, query } from "./_generated/server";
+import { mutation, query, type MutationCtx } from "./_generated/server";
 import { environmentValidator, invoiceItemValidator } from "./schema";
+import type { Id } from "./_generated/dataModel";
 
 const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }));
+
+/**
+ * Subtracts every sold line from its tracked product and appends the matching
+ * stockMovements rows. Must run in the same Convex transaction as the insert
+ * of the invoice/sale it references, so the sale, the stock counter and the
+ * movement ledger never diverge.
+ */
+export async function consumeStock(
+  ctx: MutationCtx,
+  userId: string,
+  items: Infer<typeof invoiceItemValidator>[],
+  ref: { invoiceId: Id<"invoices"> } | { saleId: Id<"sales"> },
+): Promise<void> {
+  for (const item of items) {
+    const product = await productForBarcode(ctx, userId, item.barcode);
+    if (product && product.stockQuantity !== undefined) {
+      await ctx.db.patch(product._id, {
+        stockQuantity: product.stockQuantity - item.quantity,
+      });
+      await ctx.db.insert("stockMovements", {
+        userId,
+        productId: product._id,
+        delta: -item.quantity,
+        reason: "sale",
+        ...ref,
+      });
+    }
+  }
+}
 
 /** Persists the outcome of a FECAESolicitar call for the calling user. */
 export const recordInvoice = mutation({
@@ -35,25 +65,9 @@ export const recordInvoice = mutation({
     const invoiceId = await ctx.db.insert("invoices", { userId, ...args });
 
     // An approved invoice consumes stock from every tracked product it sold;
-    // rejected attempts leave the catalog untouched. Runs in the same Convex
-    // transaction as the insert, so the invoice, the stock counter and the
-    // movement ledger never diverge.
+    // rejected attempts leave the catalog untouched.
     if (args.status === "approved" && args.items) {
-      for (const item of args.items) {
-        const product = await productForBarcode(ctx, userId, item.barcode);
-        if (product && product.stockQuantity !== undefined) {
-          await ctx.db.patch(product._id, {
-            stockQuantity: product.stockQuantity - item.quantity,
-          });
-          await ctx.db.insert("stockMovements", {
-            userId,
-            productId: product._id,
-            delta: -item.quantity,
-            reason: "sale",
-            invoiceId,
-          });
-        }
-      }
+      await consumeStock(ctx, userId, args.items, { invoiceId });
     }
 
     return invoiceId;

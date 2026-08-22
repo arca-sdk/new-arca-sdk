@@ -50,6 +50,18 @@ export interface BusinessInfo {
 
 export type PaperWidth = 58 | 80;
 
+/**
+ * A sale recorded without an ARCA invoice: what its non-fiscal ticket shows
+ * besides the business header and the date.
+ */
+export interface PrintableSale {
+  createdAt: number;
+  /** Final amount in pesos. */
+  amount: number;
+  /** Ticket lines (amounts in pesos); when present they print above the total. */
+  items?: Array<{ description: string; quantity: number; totalAmount: number }>;
+}
+
 /** JSON payload of the ARCA QR, versión 1 (QRespecificaciones). */
 export interface ArcaQrPayload {
   fecha: string;
@@ -187,6 +199,46 @@ function pair(left: string, right: string, cols: number): string[] {
   return [left, right.padStart(cols)];
 }
 
+/** "2 x Producto …… $ 300.00" per item, then a separator; nothing when empty. */
+function itemLines(
+  p: EscPosBuilder,
+  items: PrintableSale["items"],
+  cols: number,
+): void {
+  if (!items || items.length === 0) return;
+  for (const item of items) {
+    for (const line of pair(
+      `${item.quantity} x ${item.description}`,
+      `$ ${item.totalAmount.toFixed(2)}`,
+      cols,
+    )) {
+      p.line(line);
+    }
+  }
+  p.line("-".repeat(cols));
+}
+
+/** The bold, double-height TOTAL line followed by a separator. */
+function totalLine(
+  p: EscPosBuilder,
+  amount: number,
+  cols: number,
+  paperWidth: PaperWidth,
+): void {
+  // Double-width halves the columns available for the total line.
+  const totalSize = paperWidth === 80 ? 2 : 1;
+  p.bold(true).size(totalSize, 2);
+  for (const line of pair(
+    "TOTAL:",
+    `$ ${amount.toFixed(2)}`,
+    Math.floor(cols / totalSize),
+  )) {
+    p.line(line);
+  }
+  p.size(1, 1).bold(false);
+  p.line("-".repeat(cols));
+}
+
 /**
  * Renders the full Factura ticket (header, emitter, totals, CAE, ARCA QR and
  * legal footer) as an ESC/POS byte stream ready for `printRaw`.
@@ -264,18 +316,7 @@ export function buildFacturaTicket(
   }
   p.line(separator);
 
-  if (invoice.items && invoice.items.length > 0) {
-    for (const item of invoice.items) {
-      for (const line of pair(
-        `${item.quantity} x ${item.description}`,
-        `$ ${item.totalAmount.toFixed(2)}`,
-        cols,
-      )) {
-        p.line(line);
-      }
-    }
-    p.line(separator);
-  }
+  itemLines(p, invoice.items, cols);
 
   if (invoice.netAmount !== undefined && invoice.ivaAmount !== undefined) {
     for (const line of pair(
@@ -290,18 +331,7 @@ export function buildFacturaTicket(
     }
   }
 
-  // Double-width halves the columns available for the total line.
-  const totalSize = paperWidth === 80 ? 2 : 1;
-  p.bold(true).size(totalSize, 2);
-  for (const line of pair(
-    "TOTAL:",
-    `$ ${invoice.amount.toFixed(2)}`,
-    Math.floor(cols / totalSize),
-  )) {
-    p.line(line);
-  }
-  p.size(1, 1).bold(false);
-  p.line(separator);
+  totalLine(p, invoice.amount, cols, paperWidth);
 
   for (const line of pair(
     `CAE: ${invoice.cae}`,
@@ -320,6 +350,39 @@ export function buildFacturaTicket(
   )) {
     p.line(line);
   }
+
+  return p.feed(2).cut().build();
+}
+
+/**
+ * Renders the non-fiscal ticket of a sale recorded without an ARCA invoice:
+ * business header, date, lines and total, with no CAE, QR or ARCA footer.
+ * The "no válido como factura" legend is what makes a non-fiscal ticket
+ * legal to hand over.
+ */
+export function buildSaleTicket(
+  sale: PrintableSale,
+  business: BusinessInfo,
+  paperWidth: PaperWidth,
+): Uint8Array {
+  const cols = paperWidth === 80 ? 48 : 32;
+  const separator = "-".repeat(cols);
+  const p = new EscPosBuilder().init();
+
+  p.align(1).bold(true).size(2, 2).line("TICKET");
+  p.size(1, 1).line("NO VALIDO COMO FACTURA").bold(false);
+  p.line(separator);
+
+  p.align(0);
+  if (business.name) p.bold(true).line(business.name.toUpperCase()).bold(false);
+  if (business.address) for (const l of wrap(business.address, cols)) p.line(l);
+  p.line(separator);
+
+  p.line(`FECHA: ${displayDateTime(sale.createdAt)}`);
+  p.line(separator);
+
+  itemLines(p, sale.items, cols);
+  totalLine(p, sale.amount, cols, paperWidth);
 
   return p.feed(2).cut().build();
 }

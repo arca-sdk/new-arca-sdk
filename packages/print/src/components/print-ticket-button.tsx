@@ -7,12 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@arca-sdk/ui/components/select";
-import {
-  buildFacturaTicket,
-  type BusinessInfo,
-  type PaperWidth,
-  type PrintableInvoice,
-} from "../lib/receipt";
+import type { PaperWidth } from "../lib/receipt";
 import { printRaw } from "../lib/thermal-printer";
 
 const WIDTH_STORAGE_KEY = "thermal-paper-width";
@@ -32,8 +27,10 @@ function storedPaperWidth(): PaperWidth {
 }
 
 /**
- * Sends the invoice ticket to a WebUSB thermal printer. The 58/80 mm paper
- * width toggle is per-device (localStorage), shown only where there is room.
+ * Sends a ticket to a WebUSB thermal printer. `buildTicket` renders the
+ * ESC/POS bytes for the chosen paper width (`buildFacturaTicket` or
+ * `buildSaleTicket` partially applied). The 58/80 mm paper width toggle is
+ * per-device (localStorage), shown only where there is room.
  *
  * With `printOnMount` the ticket is sent as soon as the button appears (the
  * "crear e imprimir" flow). That works once a printer has been paired; the
@@ -42,14 +39,12 @@ function storedPaperWidth(): PaperWidth {
  * the cashier to retry by hand.
  */
 export function PrintTicketButton({
-  invoice,
-  business,
+  buildTicket,
   showWidthToggle = false,
   size = "default",
   printOnMount = false,
 }: {
-  invoice: PrintableInvoice;
-  business: BusinessInfo;
+  buildTicket: (paperWidth: PaperWidth) => Uint8Array;
   showWidthToggle?: boolean;
   size?: "default" | "sm";
   printOnMount?: boolean;
@@ -67,7 +62,7 @@ export function PrintTicketButton({
       // `paperWidth`: buttons without the toggle (history rows) keep the
       // width they mounted with, and this is what lets them follow the
       // selection made in the form's toggle.
-      await printRaw(buildFacturaTicket(invoice, business, storedPaperWidth()));
+      await printRaw(buildTicket(storedPaperWidth()));
       setState({ status: "done" });
     } catch (error) {
       setState({

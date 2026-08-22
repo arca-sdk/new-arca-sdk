@@ -238,17 +238,19 @@ export const lookupCuit = createServerFn({ method: "POST" })
     }),
   );
 
+/**
+ * Final amount in integer ARS cents, IVA included (for A/B the 21% net is
+ * derived). Cents cross the wire instead of pesos so a two-decimal amount
+ * can never be mangled by binary floating point on the way in.
+ */
+const amountCentsSchema = z
+  .number()
+  .int("El importe debe expresarse en centavos enteros")
+  .positive("El importe debe ser mayor a cero")
+  .max(MAX_AMOUNT_CENTS, "El importe supera el máximo permitido");
+
 const createInvoiceSchema = z.object({
-  /**
-   * Final amount in integer ARS cents, IVA included (for A/B the 21% net is
-   * derived). Cents cross the wire instead of pesos so a two-decimal amount
-   * can never be mangled by binary floating point on the way in.
-   */
-  amountCents: z
-    .number()
-    .int("El importe debe expresarse en centavos enteros")
-    .positive("El importe debe ser mayor a cero")
-    .max(MAX_AMOUNT_CENTS, "El importe supera el máximo permitido"),
+  amountCents: amountCentsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
@@ -413,6 +415,33 @@ export const createInvoice = createServerFn({ method: "POST" })
         errors,
         observations,
       };
+    }),
+  );
+
+export interface CreateSaleResult {
+  /** Timestamp (ms) recorded in Convex; the ticket prints this date. */
+  createdAt: number;
+  totalCents: number;
+}
+
+/**
+ * Records a sale that is not invoiced through ARCA (the fallback while WSFE
+ * is unreachable). Only the amount is stored; the browser then prints the
+ * non-fiscal ticket.
+ */
+export const createSale = createServerFn({ method: "POST" })
+  .validator(z.object({ amountCents: amountCentsSchema }))
+  .handler(({ data }): Promise<CreateSaleResult> =>
+    withErrorDetail("Registro de venta", async () => {
+      const session = await requireSession();
+      const createdAt = Date.now();
+      await callConvex(session.convex, (convex) =>
+        convex.mutation(api.sales.recordSale, {
+          createdAt,
+          totalCents: data.amountCents,
+        }),
+      );
+      return { createdAt, totalCents: data.amountCents };
     }),
   );
 

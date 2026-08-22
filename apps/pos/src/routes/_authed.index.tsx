@@ -33,9 +33,12 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
-import type {
-  BusinessInfo,
-  PrintableInvoice,
+import {
+  buildFacturaTicket,
+  buildSaleTicket,
+  type BusinessInfo,
+  type PrintableInvoice,
+  type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
 import {
   addScan,
@@ -67,7 +70,9 @@ import {
 } from "@arca-sdk/core/format";
 import {
   createInvoice,
+  createSale,
   type CreateInvoiceResult,
+  type CreateSaleResult,
   type SettingsView,
 } from "#/server/functions";
 
@@ -125,6 +130,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [barcode, setBarcode] = useState("");
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
+  const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
   /** Whether the approved invoice should go straight to the printer. */
   const [printRequested, setPrintRequested] = useState(false);
   /* classes[0] is the issuer's default: C for Monotributo, B for RI. */
@@ -139,6 +145,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const createHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.create);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
+  const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
 
   const catalog = new Map<string, ScannedProduct>(
     (products ?? []).map((p) => [p.barcode, p]),
@@ -191,6 +198,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     onSettled: () => inputRef.current?.focus(),
   });
 
+  // The non-fiscal path: same cart, no ARCA, straight to the printer.
+  const saleMutation = useMutation({
+    mutationFn: (items: { barcode: string; quantity: number }[]) =>
+      createSale({ data: { items, globalDiscountPercent } }),
+    onSuccess: (sale) => {
+      setSaleResult(sale);
+      setLines([]);
+      setGlobalDiscount("");
+    },
+    onSettled: () => inputRef.current?.focus(),
+  });
+
   /** The A family needs an identified receiver before the button enables. */
   const receptorReady =
     !isFacturaAFamily(invoiceClass) ||
@@ -207,39 +226,47 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     } else {
       setLines((current) => addScan(current, product));
       setScanError(undefined);
-      // A new scan starts a new ticket view; drop the previous invoice result.
+      // A new scan starts a new ticket view; drop the previous result.
       setResult(undefined);
+      setSaleResult(undefined);
       mutation.reset();
+      saleMutation.reset();
     }
     setBarcode("");
     inputRef.current?.focus();
   }
 
+  const busy = mutation.isPending || saleMutation.isPending;
   const canInvoice =
-    lines.length > 0 &&
-    receptorReady &&
-    !globalDiscountInvalid &&
-    !mutation.isPending;
+    lines.length > 0 && receptorReady && !globalDiscountInvalid && !busy;
+  // A sale without invoice needs no receiver, only a non-empty cart.
+  const canSell = lines.length > 0 && !globalDiscountInvalid && !busy;
+
+  const cartItems = () =>
+    lines.map((line) => ({ barcode: line.barcode, quantity: line.quantity }));
 
   function handleInvoice(print: boolean) {
     if (!canInvoice) return;
     setResult(undefined);
-    mutation.mutate({
-      items: lines.map((line) => ({
-        barcode: line.barcode,
-        quantity: line.quantity,
-      })),
-      print,
-    });
+    setSaleResult(undefined);
+    mutation.mutate({ items: cartItems(), print });
   }
 
-  // Enter belongs to the scanner, so both billing actions live on chords.
+  function handleSale() {
+    if (!canSell) return;
+    setResult(undefined);
+    setSaleResult(undefined);
+    saleMutation.mutate(cartItems());
+  }
+
+  // Enter belongs to the scanner, so every billing action lives on a chord.
   useHotkey(INVOICE_HOTKEYS.create, () => handleInvoice(false), canInvoice);
   useHotkey(
     INVOICE_HOTKEYS.createAndPrint,
     () => handleInvoice(true),
     canInvoice,
   );
+  useHotkey(INVOICE_HOTKEYS.saleAndPrint, handleSale, canSell);
 
   return (
     <div className="flex flex-col gap-6">
@@ -492,11 +519,25 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               Facturar e imprimir
               <Kbd>{printHotkeyLabel}</Kbd>
             </Button>
+            <Button
+              size="lg"
+              variant="secondary"
+              disabled={!canSell}
+              onClick={handleSale}
+            >
+              {saleMutation.isPending ? "Registrando…" : "Ticket sin factura"}
+              <Kbd>{saleHotkeyLabel}</Kbd>
+            </Button>
           </div>
 
           {mutation.isError && (
             <p className="text-sm break-words text-destructive">
               {(mutation.error as Error).message}
+            </p>
+          )}
+          {saleMutation.isError && (
+            <p className="text-sm break-words text-destructive">
+              {(saleMutation.error as Error).message}
             </p>
           )}
         </CardContent>
@@ -509,7 +550,59 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           printOnMount={printRequested}
         />
       )}
+
+      {saleResult && (
+        <SaleResult sale={saleResult} business={businessInfo(settings)} />
+      )}
     </div>
+  );
+}
+
+/** The non-fiscal sale just recorded; its ticket prints as soon as it shows. */
+function SaleResult({
+  sale,
+  business,
+}: {
+  sale: CreateSaleResult;
+  business: BusinessInfo;
+}) {
+  const printable: PrintableSale = {
+    createdAt: sale.createdAt,
+    amount: sale.totalCents / 100,
+    items: sale.items.map((item) => ({
+      description: item.name,
+      quantity: item.quantity,
+      totalAmount: item.totalCents / 100,
+    })),
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          Resultado
+          <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
+            Sin factura
+          </Badge>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2 text-sm">
+        <p>Venta registrada · {formatCents(sale.totalCents)}</p>
+        {sale.discountCents > 0 && (
+          <p className="text-muted-foreground">
+            Descuento −{formatCents(sale.discountCents)}
+            {sale.globalDiscountPercent !== undefined &&
+              ` (incluye ${sale.globalDiscountPercent}% global)`}
+          </p>
+        )}
+        <div className="pt-2">
+          <PrintTicketButton
+            buildTicket={(width) => buildSaleTicket(printable, business, width)}
+            showWidthToggle
+            printOnMount
+          />
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -642,8 +735,9 @@ function InvoiceResult({
         {printable && (
           <div className="pt-2">
             <PrintTicketButton
-              invoice={printable}
-              business={businessInfo(settings)}
+              buildTicket={(width) =>
+                buildFacturaTicket(printable, businessInfo(settings), width)
+              }
               showWidthToggle
               printOnMount={printOnMount}
             />

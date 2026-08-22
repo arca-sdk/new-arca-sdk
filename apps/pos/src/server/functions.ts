@@ -6,6 +6,7 @@ import {
 } from "@arca-sdk/core";
 import {
   availableInvoiceClasses,
+  cartTotals,
   computeInvoiceAmounts,
   DOC_TIPO_OTRO,
   finalLineTotalCents,
@@ -249,18 +250,114 @@ interface ProductRow {
   globalDiscountApplies?: boolean;
 }
 
+const itemsSchema = z
+  .array(
+    z.object({
+      barcode: z.string().trim().min(1),
+      quantity: z.number().int().positive().max(9_999),
+    }),
+  )
+  .min(1, "El ticket está vacío");
+
+/** Whole-ticket discount (e.g. cash payment), integer percent 1–99. */
+const globalDiscountPercentSchema = z.number().int().min(1).max(99).optional();
+
+/**
+ * Resolves the scanned lines against the caller's catalog. Prices and
+ * discounts come from Convex, never from the browser, so the total can't be
+ * tampered with.
+ */
+async function resolveLines(
+  session: Awaited<ReturnType<typeof requireSession>>,
+  items: z.infer<typeof itemsSchema>,
+) {
+  const catalog = (await callConvex(session.convex, (convex) =>
+    convex.query(api.products.listProducts, {}),
+  )) as ProductRow[];
+  const byBarcode = new Map(catalog.map((p) => [p.barcode, p]));
+
+  return items.map((item) => {
+    const product = byBarcode.get(item.barcode);
+    if (!product) {
+      throw new Error(`El código ${item.barcode} ya no está en el catálogo.`);
+    }
+    return {
+      barcode: product.barcode,
+      name: product.name,
+      unitPriceCents: product.unitPriceCents,
+      quantity: item.quantity,
+      ivaRateId: product.ivaRateId,
+      discount: product.discount,
+      globalDiscountApplies: product.globalDiscountApplies,
+    };
+  });
+}
+
+export interface CreateSaleResult {
+  /** Timestamp (ms) recorded in Convex; the ticket prints this date. */
+  createdAt: number;
+  /** The ticket lines with their final charged totals, for the printed ticket. */
+  items: { name: string; quantity: number; totalCents: number }[];
+  totalCents: number;
+  /** List-price total minus every discount; 0 when nothing was discounted. */
+  discountCents: number;
+  globalDiscountPercent?: number;
+}
+
+/**
+ * Records a sale that is not invoiced through ARCA (the fallback while WSFE
+ * is unreachable): the lines are priced from the catalog, stored with the
+ * ticket total and the stock is consumed, exactly like an approved invoice
+ * minus the CAE. The browser then prints the non-fiscal ticket.
+ */
+export const createSale = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      items: itemsSchema,
+      globalDiscountPercent: globalDiscountPercentSchema,
+    }),
+  )
+  .handler(({ data }): Promise<CreateSaleResult> =>
+    withErrorDetail("Registro de venta", async () => {
+      const session = await requireSession();
+      const lines = await resolveLines(session, data.items);
+      const totals = cartTotals(lines, data.globalDiscountPercent);
+      if (totals.totalCents <= 0) {
+        throw new Error("El total con descuentos debe ser mayor a cero.");
+      }
+      const createdAt = Date.now();
+      const recordedItems = lines.map((line) => ({
+        ...line,
+        totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
+      }));
+
+      await callConvex(session.convex, (convex) =>
+        convex.mutation(api.sales.recordSale, {
+          createdAt,
+          totalCents: totals.totalCents,
+          globalDiscountPercent: data.globalDiscountPercent,
+          items: recordedItems,
+        }),
+      );
+
+      return {
+        createdAt,
+        items: recordedItems.map((item) => ({
+          name: item.name,
+          quantity: item.quantity,
+          totalCents: item.totalCents,
+        })),
+        totalCents: totals.totalCents,
+        discountCents: totals.listCents - totals.totalCents,
+        globalDiscountPercent: data.globalDiscountPercent,
+      };
+    }),
+  );
+
 const createInvoiceSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        barcode: z.string().trim().min(1),
-        quantity: z.number().int().positive().max(9_999),
-      }),
-    )
-    .min(1, "El ticket está vacío"),
+  items: itemsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
-  /** Whole-ticket discount (e.g. cash payment), integer percent 1–99. */
-  globalDiscountPercent: z.number().int().min(1).max(99).optional(),
+  globalDiscountPercent: globalDiscountPercentSchema,
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
   /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
@@ -301,29 +398,7 @@ export const createInvoice = createServerFn({ method: "POST" })
       const voucherType = VOUCHER_TYPE_BY_CLASS[data.invoiceClass];
       const receptor = resolveReceptor(data, config.cuit);
 
-      const catalog = (await callConvex(session.convex, (convex) =>
-        convex.query(api.products.listProducts, {}),
-      )) as ProductRow[];
-      const byBarcode = new Map(catalog.map((p) => [p.barcode, p]));
-
-      const lines = data.items.map((item) => {
-        const product = byBarcode.get(item.barcode);
-        if (!product) {
-          throw new Error(
-            `El código ${item.barcode} ya no está en el catálogo.`,
-          );
-        }
-        return {
-          barcode: product.barcode,
-          name: product.name,
-          unitPriceCents: product.unitPriceCents,
-          quantity: item.quantity,
-          ivaRateId: product.ivaRateId,
-          // Discounts come from the catalog too, never from the browser.
-          discount: product.discount,
-          globalDiscountApplies: product.globalDiscountApplies,
-        };
-      });
+      const lines = await resolveLines(session, data.items);
       const amounts = computeInvoiceAmounts(
         lines,
         data.invoiceClass,
