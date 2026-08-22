@@ -63,6 +63,10 @@ export function PrintTicketButton({
   async function print() {
     setState({ status: "printing" });
     try {
+      // Read the width from storage at print time rather than from
+      // `paperWidth`: buttons without the toggle (history rows) keep the
+      // width they mounted with, and this is what lets them follow the
+      // selection made in the form's toggle.
       await printRaw(buildFacturaTicket(invoice, business, storedPaperWidth()));
       setState({ status: "done" });
     } catch (error) {
