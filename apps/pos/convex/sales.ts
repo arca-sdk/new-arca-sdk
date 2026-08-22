@@ -1,10 +1,20 @@
 import { v } from "convex/values";
+import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
 import { requireUserId } from "./auth";
 import { consumeStock } from "./invoices";
 import { mutation, query } from "./_generated/server";
 import { invoiceItemValidator } from "./schema";
 
-/** Persists a sale that was not invoiced through ARCA and consumes its stock. */
+/**
+ * Persists a sale that was not invoiced through ARCA and consumes its stock.
+ * Idempotent on `operationId`: a replay returns the sale already recorded
+ * for that key without touching stock again. Convex indexes are not unique
+ * constraints, so the check lives here, inside the transaction.
+ *
+ * The amounts are re-checked even though the TanStack server function
+ * already validated them: this mutation is public, so a client holding the
+ * user's token can call it directly.
+ */
 export const recordSale = mutation({
   args: {
     createdAt: v.number(),
@@ -12,12 +22,34 @@ export const recordSale = mutation({
     totalCents: v.number(),
     globalDiscountPercent: v.optional(v.number()),
     items: v.array(invoiceItemValidator),
+    operationId: v.string(),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
+    const existing = await ctx.db
+      .query("sales")
+      .withIndex("by_user_operation", (q) =>
+        q.eq("userId", userId).eq("operationId", args.operationId),
+      )
+      .first();
+    if (existing) return existing;
+
+    if (!Number.isInteger(args.totalCents) || args.totalCents <= 0) {
+      throw new Error("El total debe ser un entero positivo en centavos.");
+    }
+    if (
+      args.globalDiscountPercent !== undefined &&
+      !isValidDiscountPercent(args.globalDiscountPercent)
+    ) {
+      throw new Error("El descuento global debe ser un entero entre 1 y 99.");
+    }
+    if (args.items.length === 0) {
+      throw new Error("La venta no tiene productos.");
+    }
+
     const saleId = await ctx.db.insert("sales", { userId, ...args });
     await consumeStock(ctx, userId, args.items, { saleId });
-    return saleId;
+    return (await ctx.db.get(saleId))!;
   },
 });
 

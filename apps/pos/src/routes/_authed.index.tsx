@@ -143,6 +143,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  /** Idempotency key of the cart's pending non-fiscal sale; see handleSale. */
+  const saleOperationId = useRef<string | undefined>(undefined);
   const createHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.create);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
@@ -200,12 +202,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   // The non-fiscal path: same cart, no ARCA, straight to the printer.
   const saleMutation = useMutation({
-    mutationFn: (items: { barcode: string; quantity: number }[]) =>
-      createSale({ data: { items, globalDiscountPercent } }),
+    mutationFn: ({
+      items,
+      operationId,
+    }: {
+      items: { barcode: string; quantity: number }[];
+      operationId: string;
+    }) => createSale({ data: { items, globalDiscountPercent, operationId } }),
     onSuccess: (sale) => {
       setSaleResult(sale);
       setLines([]);
       setGlobalDiscount("");
+      saleOperationId.current = undefined;
     },
     onSettled: () => inputRef.current?.focus(),
   });
@@ -249,6 +257,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     if (!canInvoice) return;
     setResult(undefined);
     setSaleResult(undefined);
+    saleMutation.reset();
     mutation.mutate({ items: cartItems(), print });
   }
 
@@ -256,7 +265,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     if (!canSell) return;
     setResult(undefined);
     setSaleResult(undefined);
-    saleMutation.mutate(cartItems());
+    mutation.reset();
+    // One id per cart: a retry after a lost response reuses it, so the
+    // server can hand back the sale it already recorded instead of a second
+    // one (and a second stock decrement).
+    saleOperationId.current ??= crypto.randomUUID();
+    saleMutation.mutate({
+      items: cartItems(),
+      operationId: saleOperationId.current,
+    });
   }
 
   // Enter belongs to the scanner, so every billing action lives on a chord.

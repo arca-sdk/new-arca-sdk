@@ -2,7 +2,12 @@ import { v } from "convex/values";
 import { requireUserId } from "./auth";
 import { mutation, query } from "./_generated/server";
 
-/** Persists a sale that was not invoiced through ARCA. */
+/**
+ * Persists a sale that was not invoiced through ARCA. The amount is
+ * re-checked even though the TanStack server function already validated it:
+ * this mutation is public, so a client holding the user's token can call it
+ * directly.
+ */
 export const recordSale = mutation({
   args: {
     createdAt: v.number(),
@@ -11,6 +16,9 @@ export const recordSale = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
+    if (!Number.isInteger(args.totalCents) || args.totalCents <= 0) {
+      throw new Error("El total debe ser un entero positivo en centavos.");
+    }
     return await ctx.db.insert("sales", { userId, ...args });
   },
 });

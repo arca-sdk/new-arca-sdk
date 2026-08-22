@@ -220,6 +220,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     setResult(undefined);
     setPrintable(undefined);
     setSaleResult(undefined);
+    saleMutation.reset();
     mutation.mutate({ amountCents, print });
   }
 
@@ -228,6 +229,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     setResult(undefined);
     setPrintable(undefined);
     setSaleResult(undefined);
+    mutation.reset();
     saleMutation.mutate(amountCents);
   }
 

@@ -293,6 +293,19 @@ async function resolveLines(
   });
 }
 
+/** The `sales` row as returned by `recordSale`. */
+interface SaleRow {
+  createdAt: number;
+  totalCents: number;
+  globalDiscountPercent?: number;
+  items: {
+    name: string;
+    unitPriceCents: number;
+    quantity: number;
+    totalCents?: number;
+  }[];
+}
+
 export interface CreateSaleResult {
   /** Timestamp (ms) recorded in Convex; the ticket prints this date. */
   createdAt: number;
@@ -315,6 +328,8 @@ export const createSale = createServerFn({ method: "POST" })
     z.object({
       items: itemsSchema,
       globalDiscountPercent: globalDiscountPercentSchema,
+      /** Per-cart idempotency key; a retry with the same key is a no-op. */
+      operationId: z.string().uuid(),
     }),
   )
   .handler(({ data }): Promise<CreateSaleResult> =>
@@ -325,31 +340,37 @@ export const createSale = createServerFn({ method: "POST" })
       if (totals.totalCents <= 0) {
         throw new Error("El total con descuentos debe ser mayor a cero.");
       }
-      const createdAt = Date.now();
       const recordedItems = lines.map((line) => ({
         ...line,
         totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
       }));
 
-      await callConvex(session.convex, (convex) =>
+      // On a replay this is the sale recorded by the first attempt, so the
+      // result (and the ticket) describe what was actually stored.
+      const sale = (await callConvex(session.convex, (convex) =>
         convex.mutation(api.sales.recordSale, {
-          createdAt,
+          createdAt: Date.now(),
           totalCents: totals.totalCents,
           globalDiscountPercent: data.globalDiscountPercent,
           items: recordedItems,
+          operationId: data.operationId,
         }),
-      );
+      )) as SaleRow;
 
+      const listCents = sale.items.reduce(
+        (sum, item) => sum + listLineTotalCents(item),
+        0,
+      );
       return {
-        createdAt,
-        items: recordedItems.map((item) => ({
+        createdAt: sale.createdAt,
+        items: sale.items.map((item) => ({
           name: item.name,
           quantity: item.quantity,
-          totalCents: item.totalCents,
+          totalCents: item.totalCents ?? listLineTotalCents(item),
         })),
-        totalCents: totals.totalCents,
-        discountCents: totals.listCents - totals.totalCents,
-        globalDiscountPercent: data.globalDiscountPercent,
+        totalCents: sale.totalCents,
+        discountCents: listCents - sale.totalCents,
+        globalDiscountPercent: sale.globalDiscountPercent,
       };
     }),
   );
