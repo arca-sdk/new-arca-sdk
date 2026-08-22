@@ -106,7 +106,7 @@ function AppShell() {
         <Outlet />
       </main>
       <footer className="border-t py-4 text-xs text-muted-foreground">
-        Factura C · WSFEv1 · ARCA
+        Facturación electrónica · WSFEv1 · ARCA
       </footer>
     </div>
   );

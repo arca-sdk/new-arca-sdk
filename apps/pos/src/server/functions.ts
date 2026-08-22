@@ -85,9 +85,8 @@ function toMessages(
  */
 export const getAuthState = createServerFn({ method: "GET" }).handler(
   async () => {
-    const { userId, getToken } = await auth();
-    const token = await getToken();
-    return { userId, token };
+    const { userId } = await auth();
+    return { userId };
   },
 );
 

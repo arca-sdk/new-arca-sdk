@@ -68,5 +68,5 @@ registrados; la mesa solo se libera si el cobro se concreta.
 pnpm dev    # http://localhost:4002
 pnpm build
 pnpm check
-pnpm test   # unit tests de la lógica de IVA/descuentos (src/lib/*.test.ts)
+pnpm test   # todavía no hay unit tests en la app; pasa con --passWithNoTests
 ```
