@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       # The pnpm version comes from the `packageManager` field in package.json.
       - uses: pnpm/action-setup@v4
