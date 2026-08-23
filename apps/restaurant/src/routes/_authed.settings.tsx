@@ -53,7 +53,9 @@ const issuerConditionItems = [
 function SettingsPage() {
   const { data: settings, error, refetch } = useQuery(settingsQueryOptions);
 
-  if (error) {
+  // A failed background refetch keeps the cached data; only a load with
+  // nothing to show is an error state, so typed form state survives.
+  if (error && !settings) {
     return <QueryError error={error} onRetry={() => void refetch()} />;
   }
   if (!settings) {

@@ -12,7 +12,11 @@ function errorMessage(error: unknown): string {
 }
 
 function QueryLoading({ label }: { label?: string }) {
-  return <p className="text-sm text-muted-foreground">{label ?? "Cargando…"}</p>
+  return (
+    <p role="status" className="text-sm text-muted-foreground">
+      {label ?? "Cargando…"}
+    </p>
+  )
 }
 
 function QueryError({

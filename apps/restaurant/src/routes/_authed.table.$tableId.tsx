@@ -122,7 +122,9 @@ function TableDetail() {
     }),
   );
 
-  if (error) {
+  // A failed background refetch keeps the cached data; only a load with
+  // nothing to show is an error state, so typed form state survives.
+  if (error && !detail) {
     return (
       <QueryError error={error} onRetry={() => void refetch()}>
         <Link to="/" className="text-sm underline underline-offset-4">

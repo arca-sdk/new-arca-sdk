@@ -58,7 +58,9 @@ function Floor() {
     refetch,
   } = useQuery(convexQuery(api.tables.listFloor, {}));
 
-  if (error) {
+  // A failed background refetch keeps the cached data; only a load with
+  // nothing to show is an error state, so typed form state survives.
+  if (error && !floor) {
     return <QueryError error={error} onRetry={() => void refetch()} />;
   }
   if (!floor) {
