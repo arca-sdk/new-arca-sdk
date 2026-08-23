@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -123,9 +123,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     issuerCondition,
     settings.facturaALeyenda,
   );
-  const { data: products } = useQuery(
-    convexQuery(api.products.listProducts, {}),
-  );
+  const {
+    data: products,
+    error: productsError,
+    refetch: refetchProducts,
+  } = useQuery(convexQuery(api.products.listProducts, {}));
   const [lines, setLines] = useState<CartLine[]>([]);
   const [barcode, setBarcode] = useState("");
   const [scanError, setScanError] = useState<string | undefined>();
@@ -160,6 +162,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const globalDiscountInvalid =
     globalDiscount.trim() !== "" && globalDiscountPercent === undefined;
   const totals = cartTotals(lines, globalDiscountPercent);
+
+  // The scan input mounts disabled (no catalog yet), so its autoFocus never
+  // fires; hand it the focus once the catalog is in.
+  const catalogReady = products !== undefined;
+  useEffect(() => {
+    if (catalogReady) inputRef.current?.focus();
+  }, [catalogReady]);
 
   const mutation = useMutation({
     mutationFn: ({
@@ -312,7 +321,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               placeholder={
                 products
                   ? "Código de barras (Enter para agregar)"
-                  : "Cargando catálogo…"
+                  : productsError
+                    ? "No se pudo cargar el catálogo"
+                    : "Cargando catálogo…"
               }
               disabled={!products}
               inputMode="numeric"
@@ -324,6 +335,20 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </Button>
           </form>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
+          {productsError && !products && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm text-destructive">
+                No se pudo cargar el catálogo: {productsError.message}
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void refetchProducts()}
+              >
+                Reintentar
+              </Button>
+            </div>
+          )}
           {products && products.length === 0 && (
             <p className="text-sm text-muted-foreground">
               El catálogo está vacío.{" "}
