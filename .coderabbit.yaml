@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  auto_review:
+    # Fixes are often stacked on an open feature branch (e.g. PRs based on
+    # feat/non-fiscal-sale-ticket); by default CodeRabbit skips any PR whose
+    # base is not main, so those went unreviewed.
+    base_branches:
+      - ".*"
