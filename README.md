@@ -52,6 +52,13 @@ in Convex. Endpoints:
 | WSAA | `https://wsaahomo.afip.gov.ar/ws/services/LoginCms` | `https://wsaa.afip.gov.ar/ws/services/LoginCms` |
 | WSFEv1 | `https://wswhomo.afip.gov.ar/wsfev1/service.asmx` | `https://servicios1.afip.gov.ar/wsfev1/service.asmx` |
 
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`:
+`pnpm install --frozen-lockfile`, then `pnpm check` (`tsc --noEmit` in every
+package, after building `@arca-sdk/core`) and `pnpm test` (Vitest). It needs no
+secrets or env vars because the apps' `vite build` is never part of it.
+
 ## Requirements
 
 - Node.js >= 24, pnpm 11
