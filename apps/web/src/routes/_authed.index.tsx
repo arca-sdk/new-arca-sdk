@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -23,6 +23,7 @@ import {
   useHotkey,
   useHotkeyLabel,
 } from "@arca-sdk/ui/lib/hotkeys";
+import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import {
   Table,
   TableBody,
@@ -142,27 +143,18 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   /** Whether the approved invoice should go straight to the printer. */
   const [printRequested, setPrintRequested] = useState(false);
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
-  /**
-   * Idempotency key of the pending factura: a retry after a lost response
-   * reuses it and gets the factura already authorized back instead of a
-   * second one.
-   */
-  const operationId = useRef<string | undefined>(undefined);
-  const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
-  const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
-
-  // Editing any field the server puts in the invoice request — the amount or
-  // the fiscal fields (class and receiver) — starts a new operation, so a
-  // retry can never replay a factura recorded for other fiscal data.
-  useEffect(() => {
-    operationId.current = undefined;
-  }, [
+  // Idempotency key of the pending factura. It covers the fiscal fields —
+  // class and receiver — as well as the amount, so a retry can never replay
+  // a factura recorded for other fiscal data.
+  const invoiceOperation = useOperationId([
     rawAmount,
     invoiceClass,
     receptorCuit,
     receptorCondicionIVAId,
     receptorDoc,
   ]);
+  const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
+  const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
 
   const mutation = useMutation({
     mutationFn: ({
@@ -194,7 +186,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
       setResult(data);
       if (data.status === "approved") {
         setRawAmount("");
-        operationId.current = undefined;
+        invoiceOperation.clear();
       }
       if (data.status === "approved" && data.cae) {
         setPrintRequested(print);
@@ -251,8 +243,11 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     setPrintable(undefined);
     setSaleResult(undefined);
     saleMutation.reset();
-    operationId.current ??= crypto.randomUUID();
-    mutation.mutate({ amountCents, print, operationId: operationId.current });
+    mutation.mutate({
+      amountCents,
+      print,
+      operationId: invoiceOperation.acquire(),
+    });
   }
 
   function sell() {

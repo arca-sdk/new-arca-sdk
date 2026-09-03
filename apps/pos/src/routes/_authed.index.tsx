@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -24,6 +24,7 @@ import {
   useHotkey,
   useHotkeyLabel,
 } from "@arca-sdk/ui/lib/hotkeys";
+import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import {
   Table,
   TableBody,
@@ -143,10 +144,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  /** Idempotency key of the cart's pending non-fiscal sale; see handleSale. */
-  const saleOperationId = useRef<string | undefined>(undefined);
-  /** Idempotency key of the cart's pending factura; see handleInvoice. */
-  const invoiceOperationId = useRef<string | undefined>(undefined);
   const createHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.create);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
@@ -163,15 +160,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     globalDiscount.trim() !== "" && globalDiscountPercent === undefined;
   const totals = cartTotals(lines, globalDiscountPercent);
 
-  // An operation id identifies one request as it will be sent: editing any
-  // field the server puts in it starts a new operation, while a plain retry
-  // (the response got lost) keeps the same id and replays the recorded
-  // result. For the factura that includes the fiscal fields — class and
-  // receiver — not just the cart, so a retry can never replay a factura
-  // recorded for other fiscal data.
-  useEffect(() => {
-    invoiceOperationId.current = undefined;
-  }, [
+  // Idempotency keys, one per pending request. The factura's covers the
+  // fiscal fields too — class and receiver — so a retry can never replay a
+  // factura recorded for other fiscal data; the sale has none of those.
+  const invoiceOperation = useOperationId([
     lines,
     globalDiscountPercent,
     invoiceClass,
@@ -179,9 +171,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     receptorCondicionIVAId,
     receptorDoc,
   ]);
-  useEffect(() => {
-    saleOperationId.current = undefined;
-  }, [lines, globalDiscountPercent]);
+  const saleOperation = useOperationId([lines, globalDiscountPercent]);
 
   const mutation = useMutation({
     mutationFn: ({
@@ -214,7 +204,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setResult(invoice);
       setPrintRequested(print);
       if (invoice.status === "approved") {
-        invoiceOperationId.current = undefined;
+        invoiceOperation.clear();
         setLines([]);
         setReceptorCuit("");
         setReceptorDoc("");
@@ -239,7 +229,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setSaleResult(sale);
       setLines([]);
       setGlobalDiscount("");
-      saleOperationId.current = undefined;
+      saleOperation.clear();
     },
     onSettled: () => inputRef.current?.focus(),
   });
@@ -286,11 +276,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     saleMutation.reset();
     // Same key on a retry, so a factura already authorized for this cart is
     // returned rather than emitted twice.
-    invoiceOperationId.current ??= crypto.randomUUID();
     mutation.mutate({
       items: cartItems(),
       print,
-      operationId: invoiceOperationId.current,
+      operationId: invoiceOperation.acquire(),
     });
   }
 
@@ -299,13 +288,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     setResult(undefined);
     setSaleResult(undefined);
     mutation.reset();
-    // One id per cart: a retry after a lost response reuses it, so the
+    // One key per cart: a retry after a lost response reuses it, so the
     // server can hand back the sale it already recorded instead of a second
     // one (and a second stock decrement).
-    saleOperationId.current ??= crypto.randomUUID();
     saleMutation.mutate({
       items: cartItems(),
-      operationId: saleOperationId.current,
+      operationId: saleOperation.acquire(),
     });
   }
 
