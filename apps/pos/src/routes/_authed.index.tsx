@@ -163,11 +163,23 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     globalDiscount.trim() !== "" && globalDiscountPercent === undefined;
   const totals = cartTotals(lines, globalDiscountPercent);
 
-  // An operation id identifies one cart as it will be charged: editing the
-  // lines or the discount starts a new operation, while a plain retry (the
-  // response got lost) keeps the same id and replays the recorded result.
+  // An operation id identifies one request as it will be sent: editing any
+  // field the server puts in it starts a new operation, while a plain retry
+  // (the response got lost) keeps the same id and replays the recorded
+  // result. For the factura that includes the fiscal fields — class and
+  // receiver — not just the cart, so a retry can never replay a factura
+  // recorded for other fiscal data.
   useEffect(() => {
     invoiceOperationId.current = undefined;
+  }, [
+    lines,
+    globalDiscountPercent,
+    invoiceClass,
+    receptorCuit,
+    receptorCondicionIVAId,
+    receptorDoc,
+  ]);
+  useEffect(() => {
     saleOperationId.current = undefined;
   }, [lines, globalDiscountPercent]);
 

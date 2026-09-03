@@ -209,6 +209,24 @@ export default defineSchema({
     .index("by_user_operation", ["userId", "operationId"]),
 
   /**
+   * One row per createInvoice operation id, claimed atomically BEFORE the
+   * WSFE call. FECAESolicitar happens outside any Convex transaction, so
+   * this row is what makes the idempotency race-free: a second request for a
+   * "pending" claim is refused instead of asking ARCA again, and if the
+   * invoice row can't be persisted after approval the claim stays pending,
+   * blocking retries rather than double-authorizing.
+   */
+  invoiceOperations: defineTable({
+    userId: v.string(),
+    operationId: v.string(),
+    /** "pending" from the claim until recordInvoice persists the outcome. */
+    status: v.union(v.literal("pending"), v.literal("recorded")),
+    claimedAt: v.number(),
+    /** The invoices row of the recorded outcome (approved or rejected). */
+    invoiceId: v.optional(v.id("invoices")),
+  }).index("by_user_operation", ["userId", "operationId"]),
+
+  /**
    * Sales recorded without an ARCA invoice (e.g. while WSFE is down). They
    * only get a non-fiscal ticket; nothing here is ever sent to ARCA. Like an
    * approved invoice, a sale consumes stock.

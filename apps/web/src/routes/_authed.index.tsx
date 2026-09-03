@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -145,11 +145,24 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   /**
    * Idempotency key of the pending factura: a retry after a lost response
    * reuses it and gets the factura already authorized back instead of a
-   * second one. Typing a new amount starts a new operation.
+   * second one.
    */
   const operationId = useRef<string | undefined>(undefined);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
+
+  // Editing any field the server puts in the invoice request — the amount or
+  // the fiscal fields (class and receiver) — starts a new operation, so a
+  // retry can never replay a factura recorded for other fiscal data.
+  useEffect(() => {
+    operationId.current = undefined;
+  }, [
+    rawAmount,
+    invoiceClass,
+    receptorCuit,
+    receptorCondicionIVAId,
+    receptorDoc,
+  ]);
 
   const mutation = useMutation({
     mutationFn: ({
@@ -308,10 +321,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 autoComplete="off"
                 autoFocus
                 value={rawAmount}
-                onChange={(event) => {
-                  setRawAmount(event.target.value);
-                  operationId.current = undefined;
-                }}
+                onChange={(event) => setRawAmount(event.target.value)}
                 aria-invalid={rawAmount !== "" && amountCents === undefined}
                 className="h-12 text-2xl font-semibold md:text-2xl"
               />
