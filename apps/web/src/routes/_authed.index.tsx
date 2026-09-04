@@ -154,6 +154,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     receptorCondicionIVAId,
     receptorDoc,
   ]);
+  const saleOperation = useOperationId([rawAmount]);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
 
@@ -190,10 +191,16 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     },
   });
 
-  // The non-fiscal path: same amount, no ARCA, straight to the printer.
+  // The non-fiscal path: same amount, no ARCA, straight to the printer. The
+  // key travels in the variables for the same reason as the factura's: the
+  // Reintentar button must replay the request the key was issued for.
   const saleMutation = useMutation({
-    mutationFn: (amountCents: number) => createSale({ data: { amountCents } }),
-    onSuccess: setSaleResult,
+    mutationFn: (data: { amountCents: number; operationId: string }) =>
+      createSale({ data }),
+    onSuccess: (sale) => {
+      setSaleResult(sale);
+      saleOperation.clear();
+    },
   });
 
   const parsedCents = parsePriceToCents(rawAmount);
@@ -249,7 +256,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     setPrintable(undefined);
     setSaleResult(undefined);
     mutation.reset();
-    saleMutation.mutate(amountCents);
+    saleMutation.mutate({
+      amountCents,
+      operationId: saleOperation.acquire(),
+    });
     setRawAmount("");
   }
 
@@ -348,7 +358,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 onClick={sell}
               >
                 {saleMutation.isPending
-                  ? `Registrando… ${formatCents(saleMutation.variables)}`
+                  ? `Registrando… ${formatCents(saleMutation.variables.amountCents)}`
                   : "Ticket sin factura"}
                 <Kbd>{saleHotkeyLabel}</Kbd>
               </Button>
@@ -369,7 +379,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
         {saleMutation.isError ? (
           <RetryError
             message={(saleMutation.error as Error).message}
-            amountCents={saleMutation.variables}
+            amountCents={saleMutation.variables.amountCents}
             disabled={busy}
             onRetry={() => saleMutation.mutate(saleMutation.variables)}
           />

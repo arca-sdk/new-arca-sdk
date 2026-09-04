@@ -143,5 +143,13 @@ export default defineSchema({
     createdAt: v.number(),
     /** Final amount in integer ARS cents. */
     totalCents: v.number(),
-  }).index("by_user_createdAt", ["userId", "createdAt"]),
+    /**
+     * Client-generated idempotency key of the createSale call; a retry after
+     * a lost response gets this row back instead of recording a second sale.
+     * Absent on rows recorded before the key existed.
+     */
+    operationId: v.optional(v.string()),
+  })
+    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_user_operation", ["userId", "operationId"]),
 });

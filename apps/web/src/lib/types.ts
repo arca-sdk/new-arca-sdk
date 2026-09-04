@@ -36,4 +36,6 @@ export interface SaleRow {
   createdAt: number;
   /** Final amount in integer ARS cents. */
   totalCents: number;
+  /** Idempotency key of the createSale call; absent on older rows. */
+  operationId?: string;
 }
