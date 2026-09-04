@@ -26,7 +26,7 @@ body {
    positions of adhesive sheets. */
 @media print {
   @page {
-    size: A4;
+    size: a4;
     margin: 0;
   }
 

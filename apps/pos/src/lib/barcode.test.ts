@@ -5,7 +5,15 @@ import {
   code128Modules,
   ean13Modules,
   isValidEan13,
+  quietZoneModules,
 } from "./barcode.ts";
+
+describe("quietZoneModules", () => {
+  it("follows each symbology's spec", () => {
+    expect(quietZoneModules("EAN13")).toEqual({ left: 11, right: 7 });
+    expect(quietZoneModules("CODE128")).toEqual({ left: 10, right: 10 });
+  });
+});
 
 describe("isValidEan13", () => {
   it("accepts real EAN-13 codes", () => {

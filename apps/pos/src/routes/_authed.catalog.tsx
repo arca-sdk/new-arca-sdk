@@ -596,7 +596,8 @@ function ProductList({
       ? products
       : products.filter(
           (p) =>
-            p.name.toLowerCase().includes(query) || p.barcode.includes(query),
+            p.name.toLowerCase().includes(query) ||
+            p.barcode.toLowerCase().includes(query),
         );
 
   return (

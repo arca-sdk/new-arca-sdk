@@ -32,7 +32,11 @@ import {
 } from "@arca-sdk/ui/components/table";
 import { ivaRateLabel, netFromGrossCents } from "@arca-sdk/core/invoice";
 import { formatCents } from "@arca-sdk/core/format";
-import { barcodeModules } from "#/lib/barcode.ts";
+import {
+  barcodeFormat,
+  barcodeModules,
+  quietZoneModules,
+} from "#/lib/barcode.ts";
 import {
   chunkIntoPages,
   DEFAULT_PRESET_KEY,
@@ -119,7 +123,8 @@ function Labels() {
       ? products
       : products.filter(
           (p) =>
-            p.name.toLowerCase().includes(query) || p.barcode.includes(query),
+            p.name.toLowerCase().includes(query) ||
+            p.barcode.toLowerCase().includes(query),
         );
 
   /** The selection expanded to one entry per physical label, in catalog order. */
@@ -368,17 +373,19 @@ function ProductLabel({
 
 /**
  * One module (the narrowest bar) in millimetres. 0.33 mm is GS1's nominal
- * (100%) EAN-13 magnification: 95 modules ≈ 31,4 mm, which still fits the
- * 38,1 mm cells of the 65-label sheet with its 2 mm side padding. Longer
- * Code 128 symbols are capped by `max-w-full` and shrink to the cell.
+ * (100%) EAN-13 magnification. With its quiet zones an EAN-13 is 113
+ * modules ≈ 37,3 mm; in the 65-label sheet's 38,1 mm cells (34,1 mm inside
+ * the padding) `max-w-full` shrinks it to ≈ 0,30 mm modules — 91%, still
+ * above GS1's 80% floor. Longer Code 128 symbols shrink the same way.
  */
 const BAR_MODULE_MM = 0.33;
 
 /**
- * Renders the barcode as plain SVG rects from the encoder's module string;
- * the surrounding white label is the scanner's quiet zone. If the code can't
- * be encoded, the label falls back to the plain text so the sheet still
- * prints.
+ * Renders the barcode as plain SVG rects from the encoder's module string.
+ * The quiet zones are part of the drawing (a white margin on each side), so
+ * they scale with the bars and can't be eaten by a cut guide or the cell
+ * edge. If the code can't be encoded, the label falls back to the plain
+ * text so the sheet still prints.
  */
 function BarcodeSvg({ value, heightMm }: { value: string; heightMm: number }) {
   const modules = barcodeModules(value);
@@ -389,26 +396,29 @@ function BarcodeSvg({ value, heightMm }: { value: string; heightMm: number }) {
       </div>
     );
   }
+  const quiet = quietZoneModules(barcodeFormat(value));
+  const totalModules = quiet.left + modules.length + quiet.right;
   const bars: { x: number; width: number }[] = [];
   for (let x = 0; x < modules.length; x++) {
     if (modules[x] === "1") {
       const start = x;
       while (modules[x + 1] === "1") x++;
-      bars.push({ x: start, width: x - start + 1 });
+      bars.push({ x: quiet.left + start, width: x - start + 1 });
     }
   }
   return (
     <svg
-      viewBox={`0 0 ${modules.length} 10`}
+      viewBox={`0 0 ${totalModules} 10`}
       preserveAspectRatio="none"
       className="max-w-full"
       style={{
-        width: `${modules.length * BAR_MODULE_MM}mm`,
+        width: `${totalModules * BAR_MODULE_MM}mm`,
         height: `${heightMm}mm`,
       }}
       role="img"
       aria-label={`Código de barras ${value}`}
     >
+      <rect x={0} y={0} width={totalModules} height={10} fill="white" />
       {bars.map((bar) => (
         <rect
           key={bar.x}

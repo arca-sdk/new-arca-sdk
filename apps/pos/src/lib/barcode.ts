@@ -161,6 +161,20 @@ export function code128Modules(text: string): string | null {
   return out;
 }
 
+/**
+ * Light margin each symbology needs on both sides, in modules, so a scanner
+ * can tell where the symbol starts and ends: EAN-13 asks for 11 on the left
+ * and 7 on the right (ISO/IEC 15420), Code 128 for 10 on each side
+ * (ISO/IEC 15417). Rendered as part of the symbol so the white space
+ * survives whatever surrounds it — tight cells, cut guides, neighbours.
+ */
+export function quietZoneModules(format: "EAN13" | "CODE128"): {
+  left: number;
+  right: number;
+} {
+  return format === "EAN13" ? { left: 11, right: 7 } : { left: 10, right: 10 };
+}
+
 /** The product code as printable modules, or null if it can't be encoded. */
 export function barcodeModules(value: string): string | null {
   return barcodeFormat(value) === "EAN13"
