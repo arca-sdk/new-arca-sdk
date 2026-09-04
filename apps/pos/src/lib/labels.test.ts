@@ -1,35 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { computeInvoiceAmounts } from "@arca-sdk/core/invoice";
 import {
   chunkIntoPages,
-  netPriceCents,
   presetByKey,
   SHEET_PRESETS,
 } from "./labels.ts";
-
-describe("netPriceCents", () => {
-  it("removes 21% IVA the same way the invoice math does", () => {
-    const amounts = computeInvoiceAmounts(
-      [{ unitPriceCents: 21_000, quantity: 1, ivaRateId: 5 }],
-      "A",
-    );
-    expect(netPriceCents(21_000, 5)).toBe(amounts.netCents);
-    expect(netPriceCents(21_000, 5)).toBe(17_355);
-  });
-
-  it("defaults a missing rate id to 21%", () => {
-    expect(netPriceCents(21_000, undefined)).toBe(17_355);
-  });
-
-  it("handles 10,5% products", () => {
-    const amounts = computeInvoiceAmounts(
-      [{ unitPriceCents: 22_100, quantity: 1, ivaRateId: 4 }],
-      "A",
-    );
-    expect(netPriceCents(22_100, 4)).toBe(amounts.netCents);
-    expect(netPriceCents(22_100, 4)).toBe(20_000);
-  });
-});
 
 describe("chunkIntoPages", () => {
   it("splits labels into full sheets plus a remainder", () => {

@@ -1,5 +1,3 @@
-import { DEFAULT_IVA_RATE_ID, divideHalfEven, IVA_RATES } from "@arca-sdk/core/invoice";
-
 /**
  * A4 adhesive label sheet layout. Label cells are absolute millimetres so the
  * printed grid lands on the stickers — the print dialog must be at 100% scale
@@ -66,19 +64,6 @@ export const DEFAULT_PRESET_KEY = "a4-65";
 
 export function presetByKey(key: string): SheetPreset {
   return SHEET_PRESETS.find((p) => p.key === key) ?? SHEET_PRESETS[0];
-}
-
-/**
- * Price without IVA from the stored final price. Same criterion as the
- * invoice math in @arca-sdk/core: net = gross / (1 + rate), half-even.
- */
-export function netPriceCents(
-  unitPriceCents: number,
-  ivaRateId: number | undefined,
-): number {
-  const rate = IVA_RATES.find((r) => r.id === (ivaRateId ?? DEFAULT_IVA_RATE_ID));
-  const basisPoints = rate?.basisPoints ?? 0;
-  return divideHalfEven(unitPriceCents * 10_000, 10_000 + basisPoints);
 }
 
 export function chunkIntoPages<T>(items: T[], perPage: number): T[][] {

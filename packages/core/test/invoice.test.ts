@@ -12,6 +12,7 @@ import {
   invoiceClassLabel,
   isFacturaAFamily,
   isValidIvaRateId,
+  netFromGrossCents,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "../src/invoice";
@@ -390,6 +391,33 @@ describe("resolveReceptor", () => {
         issuerCuit,
       ),
     ).toEqual(expected);
+  });
+});
+
+describe("netFromGrossCents", () => {
+  it("removes 21% with half-even rounding: 210.00 → 173.55", () => {
+    expect(netFromGrossCents(21_000, 5)).toBe(17_355);
+  });
+
+  it("defaults a missing rate id to 21%", () => {
+    expect(netFromGrossCents(21_000, undefined)).toBe(17_355);
+  });
+
+  it("handles 10,5% and 0%", () => {
+    expect(netFromGrossCents(22_100, 4)).toBe(20_000);
+    expect(netFromGrossCents(22_100, 3)).toBe(22_100);
+  });
+
+  it("matches the BaseImp computeInvoiceAmounts sends for the same gross", () => {
+    const amounts = computeInvoiceAmounts(
+      [{ unitPriceCents: 99_999, quantity: 1, ivaRateId: 6 }],
+      "A",
+    );
+    expect(netFromGrossCents(99_999, 6)).toBe(amounts.buckets[0]?.baseCents);
+  });
+
+  it("rejects an unknown rate id", () => {
+    expect(() => netFromGrossCents(1_000, 7)).toThrow(/desconocida/);
   });
 });
 

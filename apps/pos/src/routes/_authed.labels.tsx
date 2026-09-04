@@ -30,12 +30,12 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
-import { ivaRateLabel } from "@arca-sdk/core/invoice";
+import { ivaRateLabel, netFromGrossCents } from "@arca-sdk/core/invoice";
+import { formatCents } from "@arca-sdk/core/format";
 import { barcodeModules } from "#/lib/barcode.ts";
 import {
   chunkIntoPages,
   DEFAULT_PRESET_KEY,
-  netPriceCents,
   presetByKey,
   SHEET_PRESETS,
   type SheetPreset,
@@ -43,11 +43,6 @@ import {
 
 export const Route = createFileRoute("/_authed/labels")({
   component: LabelsPage,
-});
-
-const currency = new Intl.NumberFormat("es-AR", {
-  style: "currency",
-  currency: "ARS",
 });
 
 const PRESET_STORAGE_KEY = "label-sheet-preset";
@@ -204,14 +199,14 @@ function Labels() {
                       {product.name}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {currency.format(product.unitPriceCents / 100)}
+                      {formatCents(product.unitPriceCents)}
                     </TableCell>
                     <TableCell className="text-right tabular-nums text-muted-foreground">
-                      {currency.format(
-                        netPriceCents(
+                      {formatCents(
+                        netFromGrossCents(
                           product.unitPriceCents,
                           product.ivaRateId,
-                        ) / 100,
+                        ),
                       )}
                     </TableCell>
                     <TableCell className="text-right text-muted-foreground">
@@ -299,7 +294,7 @@ function ProductLabel({
 }) {
   /* The 65-per-sheet cells (21,2 mm tall) need tighter type than the rest. */
   const small = preset.labelHeightMm < 26;
-  const net = netPriceCents(product.unitPriceCents, product.ivaRateId);
+  const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
   return (
     <div
       className="flex flex-col items-center overflow-hidden px-[2mm] py-[1mm] text-center"
@@ -323,10 +318,10 @@ function ProductLabel({
         <span
           className={`font-bold leading-tight ${small ? "text-[9pt]" : "text-[12pt]"}`}
         >
-          {currency.format(product.unitPriceCents / 100)}
+          {formatCents(product.unitPriceCents)}
         </span>
         <span className={small ? "text-[5pt]" : "text-[6.5pt]"}>
-          sin IVA {currency.format(net / 100)}
+          sin IVA {formatCents(net)}
         </span>
       </div>
     </div>
