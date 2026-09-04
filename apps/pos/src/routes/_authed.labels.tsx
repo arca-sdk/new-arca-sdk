@@ -46,10 +46,20 @@ export const Route = createFileRoute("/_authed/labels")({
 });
 
 const PRESET_STORAGE_KEY = "label-sheet-preset";
+const BORDERS_STORAGE_KEY = "label-borders";
 
 function storedPresetKey(): string {
   if (typeof window === "undefined") return DEFAULT_PRESET_KEY;
   return window.localStorage.getItem(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
+}
+
+/**
+ * Cut guides default to on: plain A4 paper is the common case and the lines
+ * show where to cut. Adhesive sheets are pre-cut, so there they're turned off.
+ */
+function storedBorders(): boolean {
+  if (typeof window === "undefined") return true;
+  return window.localStorage.getItem(BORDERS_STORAGE_KEY) !== "off";
 }
 
 const presetItems = SHEET_PRESETS.map((preset) => ({
@@ -74,12 +84,18 @@ function Labels() {
   /** Product → number of label copies to print. */
   const [copies, setCopies] = useState<Map<Id<"products">, number>>(new Map());
   const [presetKey, setPresetKey] = useState(storedPresetKey);
+  const [borders, setBorders] = useState(storedBorders);
   const preset = presetByKey(presetKey);
 
   function onPresetChange(value: string | null) {
     if (!value) return;
     setPresetKey(value);
     window.localStorage.setItem(PRESET_STORAGE_KEY, value);
+  }
+
+  function onBordersChange(next: boolean) {
+    setBorders(next);
+    window.localStorage.setItem(BORDERS_STORAGE_KEY, next ? "on" : "off");
   }
 
   function setCopyCount(id: Id<"products">, raw: string) {
@@ -124,7 +140,8 @@ function Labels() {
             IVA. Se imprimen en hojas A4 comunes o autoadhesivas desde el
             diálogo de impresión del navegador; imprimí al 100% de escala
             (&ldquo;sin ajustar a página&rdquo;) para que la grilla coincida
-            con las etiquetas de la hoja.
+            con las etiquetas de la hoja. En papel común, los bordes marcan
+            por dónde cortar.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -154,6 +171,14 @@ function Labels() {
                 ))}
               </SelectContent>
             </Select>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={borders}
+                onChange={(event) => onBordersChange(event.target.checked)}
+              />
+              Bordes para cortar
+            </label>
             <div className="ml-auto flex items-center gap-3">
               <span className="text-sm text-muted-foreground tabular-nums">
                 {labels.length === 0
@@ -243,6 +268,7 @@ function Labels() {
                   key={index}
                   page={page}
                   preset={preset}
+                  borders={borders}
                   isLast={index === pages.length - 1}
                 />
               ))}
@@ -258,10 +284,12 @@ function Labels() {
 function LabelSheet({
   page,
   preset,
+  borders,
   isLast,
 }: {
   page: Doc<"products">[];
   preset: SheetPreset;
+  borders: boolean;
   isLast: boolean;
 }) {
   return (
@@ -279,7 +307,12 @@ function LabelSheet({
       }}
     >
       {page.map((product, index) => (
-        <ProductLabel key={index} product={product} preset={preset} />
+        <ProductLabel
+          key={index}
+          product={product}
+          preset={preset}
+          border={borders}
+        />
       ))}
     </div>
   );
@@ -288,16 +321,21 @@ function LabelSheet({
 function ProductLabel({
   product,
   preset,
+  border,
 }: {
   product: Doc<"products">;
   preset: SheetPreset;
+  /** Draw a thin cut guide around the cell (for plain, non-adhesive paper). */
+  border: boolean;
 }) {
   /* The 65-per-sheet cells (21,2 mm tall) need tighter type than the rest. */
   const small = preset.labelHeightMm < 26;
   const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
   return (
     <div
-      className="flex flex-col items-center overflow-hidden px-[2mm] py-[1mm] text-center"
+      /* border-box: the guide sits inside the mm-exact cell, so the grid
+         doesn't grow and adjacent guides meet on the cut line. */
+      className={`flex flex-col items-center overflow-hidden px-[2mm] py-[1mm] text-center ${border ? "border-[0.2mm] border-neutral-400" : ""}`}
       style={{ breakInside: "avoid" }}
     >
       <div
