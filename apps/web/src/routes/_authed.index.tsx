@@ -488,7 +488,13 @@ function InvoiceResult({
         <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">
           {invoiceClassLabel(result.voucherType)} aprobada
         </p>
-        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <p className="text-xs text-muted-foreground">Importe</p>
+            <p className="font-mono text-lg font-semibold">
+              {formatCents(result.totalCents)}
+            </p>
+          </div>
           <div>
             <p className="text-xs text-muted-foreground">Comprobante</p>
             <p className="font-mono text-lg font-semibold">

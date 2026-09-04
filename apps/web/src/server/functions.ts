@@ -55,6 +55,8 @@ export interface CreateInvoiceResult {
   /** CbteTipo as sent to WSFE (1 = A, 6 = B, 11 = C). */
   voucherType: number;
   voucherNumber: number;
+  /** ImpTotal in integer ARS cents, as sent to WSFE. */
+  totalCents: number;
   /** Receiver identification as sent to WSFE (99 / 0 when unidentified). */
   docTipo: number;
   docNro: number;
@@ -286,6 +288,7 @@ function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
     invoiceClass,
     voucherType: row.voucherType,
     voucherNumber: row.voucherNumber,
+    totalCents: Math.round(row.amount * 100),
     docTipo: row.receptorDocTipo ?? DOC_TIPO_OTRO,
     docNro: row.receptorDocNro ?? 0,
     condicionIVAId: row.receptorCondicionIVAId ?? CONSUMIDOR_FINAL,
@@ -472,6 +475,7 @@ export const createInvoice = createServerFn({ method: "POST" })
           invoiceClass: data.invoiceClass,
           voucherType,
           voucherNumber,
+          totalCents: amountCents,
           docTipo: receptor.docTipo,
           docNro: receptor.docNro,
           condicionIVAId: receptor.condicionIVAId,
@@ -701,6 +705,7 @@ export const createCreditNote = createServerFn({ method: "POST" })
         invoiceClass,
         voucherType,
         voucherNumber,
+        totalCents: Math.round(original.amount * 100),
         docTipo,
         docNro,
         condicionIVAId,
