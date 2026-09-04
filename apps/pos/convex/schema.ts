@@ -147,6 +147,11 @@ export default defineSchema({
     unitPriceCents: v.number(),
     /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
     ivaRateId: v.optional(v.number()),
+    /**
+     * Net weight in whole grams; absent → not by weight. Only informative:
+     * labels print it with the derived price per kilo.
+     */
+    weightGrams: v.optional(v.number()),
     /** Product-level discount; absent → sells at list price. */
     discount: v.optional(productDiscountValidator),
     /**

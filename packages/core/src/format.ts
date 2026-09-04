@@ -30,6 +30,21 @@ export function formatCents(cents: number): string {
   return ars().format(cents / 100);
 }
 
+let gramsFormatter: Intl.NumberFormat | undefined;
+
+/**
+ * Formats a net weight for labels and lists: whole grams below 1 kg, kilos
+ * with up to three decimals from there on — 500 → "500 g", 1000 → "1 kg",
+ * 1250 → "1,25 kg".
+ */
+export function formatGrams(grams: number): string {
+  if (grams < 1000) return `${grams} g`;
+  gramsFormatter ??= new Intl.NumberFormat("es-AR", {
+    maximumFractionDigits: 3,
+  });
+  return `${gramsFormatter.format(grams / 1000)} kg`;
+}
+
 /**
  * The largest amount the apps accept, in integer cents: $9.999.999.999,99.
  * Server validators and price inputs share it so the form never enables a

@@ -30,8 +30,12 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
-import { ivaRateLabel, netFromGrossCents } from "@arca-sdk/core/invoice";
-import { formatCents } from "@arca-sdk/core/format";
+import {
+  ivaRateLabel,
+  netFromGrossCents,
+  pricePerKiloCents,
+} from "@arca-sdk/core/invoice";
+import { formatCents, formatGrams } from "@arca-sdk/core/format";
 import {
   barcodeFormat,
   barcodeModules,
@@ -158,8 +162,9 @@ function Labels() {
           <CardTitle>Etiquetas de góndola</CardTitle>
           <CardDescription>
             Elegí cuántas etiquetas imprimir de cada producto: cada una lleva
-            el código de barras, el nombre, el precio final y el precio sin
-            IVA. Se imprimen en hojas A4 comunes o autoadhesivas desde el
+            el código de barras, el nombre, el precio final, el precio sin
+            IVA y, si el producto tiene peso cargado, el peso y el precio por
+            kilo. Se imprimen en hojas A4 comunes o autoadhesivas desde el
             diálogo de impresión del navegador; imprimí al 100% de escala
             (&ldquo;sin ajustar a página&rdquo;) para que la grilla coincida
             con las etiquetas de la hoja. En papel común, los bordes marcan
@@ -240,6 +245,7 @@ function Labels() {
                   <TableHead>Nombre</TableHead>
                   <TableHead className="text-right">Precio</TableHead>
                   <TableHead className="text-right">Sin IVA</TableHead>
+                  <TableHead className="text-right">Peso</TableHead>
                   <TableHead className="text-right">IVA</TableHead>
                   <TableHead className="w-28 text-right">Etiquetas</TableHead>
                 </TableRow>
@@ -263,6 +269,11 @@ function Labels() {
                           product.ivaRateId,
                         ),
                       )}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
+                      {product.weightGrams === undefined
+                        ? "—"
+                        : `${formatGrams(product.weightGrams)} · ${formatCents(pricePerKiloCents(product.unitPriceCents, product.weightGrams))}/kg`}
                     </TableCell>
                     <TableCell className="text-right text-muted-foreground">
                       {ivaRateLabel(product.ivaRateId)}
@@ -405,6 +416,17 @@ function ProductLabel({
           sin IVA {formatCents(net)}
         </span>
       </div>
+      {product.weightGrams !== undefined && (
+        <div
+          className={`w-full truncate leading-tight ${small ? "text-[5pt]" : "text-[6.5pt]"}`}
+        >
+          {formatGrams(product.weightGrams)} ·{" "}
+          {formatCents(
+            pricePerKiloCents(product.unitPriceCents, product.weightGrams),
+          )}
+          /kg
+        </div>
+      )}
     </div>
   );
 }

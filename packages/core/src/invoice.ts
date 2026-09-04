@@ -327,6 +327,21 @@ export function ivaRateLabel(id: number | undefined): string {
 }
 
 /**
+ * Unit price scaled to one kilogram from the product's net weight in grams,
+ * half-even to the cent: $50 for 500 g → $100/kg. Shelf labels show it so
+ * shoppers can compare pack sizes; it never enters an invoice.
+ */
+export function pricePerKiloCents(
+  unitPriceCents: number,
+  weightGrams: number,
+): number {
+  if (!Number.isInteger(weightGrams) || weightGrams <= 0) {
+    throw new Error("El peso debe ser un número entero de gramos mayor a cero.");
+  }
+  return divideHalfEven(unitPriceCents * 1000, weightGrams);
+}
+
+/**
  * The net (IVA-excluded) part of a gross amount: gross / (1 + rate), rounded
  * half-even like the service (§6). This is the one place the apps derive a
  * net from a final price, so a label's "sin IVA" and an invoice's BaseImp
