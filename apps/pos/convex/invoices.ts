@@ -1,10 +1,58 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { requireUserId } from "./auth";
 import { productForBarcode } from "./products";
-import { mutation, query } from "./_generated/server";
+import { mutation, query, type MutationCtx } from "./_generated/server";
 import { environmentValidator, invoiceItemValidator } from "./schema";
+import type { Id } from "./_generated/dataModel";
+
+/** The invoiceOperations row for one (user, operationId), if any. */
+function operationByKey(ctx: MutationCtx, userId: string, operationId: string) {
+  return ctx.db
+    .query("invoiceOperations")
+    .withIndex("by_user_operation", (q) =>
+      q.eq("userId", userId).eq("operationId", operationId),
+    )
+    .unique();
+}
 
 const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }));
+
+/**
+ * Subtracts every sold line from its tracked product and appends the matching
+ * stockMovements rows. Must run in the same Convex transaction as the insert
+ * of the invoice/sale it references, so the sale, the stock counter and the
+ * movement ledger never diverge.
+ *
+ * Quantities are checked here rather than trusted: the mutations that call
+ * this are public, and a zero or negative quantity would add stock.
+ */
+export async function consumeStock(
+  ctx: MutationCtx,
+  userId: string,
+  items: Infer<typeof invoiceItemValidator>[],
+  ref: { invoiceId: Id<"invoices"> } | { saleId: Id<"sales"> },
+): Promise<void> {
+  for (const item of items) {
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      throw new Error(
+        `La cantidad de ${item.name} debe ser un entero positivo.`,
+      );
+    }
+    const product = await productForBarcode(ctx, userId, item.barcode);
+    if (product && product.stockQuantity !== undefined) {
+      await ctx.db.patch(product._id, {
+        stockQuantity: product.stockQuantity - item.quantity,
+      });
+      await ctx.db.insert("stockMovements", {
+        userId,
+        productId: product._id,
+        delta: -item.quantity,
+        reason: "sale",
+        ...ref,
+      });
+    }
+  }
+}
 
 /** Persists the outcome of a FECAESolicitar call for the calling user. */
 export const recordInvoice = mutation({
@@ -29,34 +77,92 @@ export const recordInvoice = mutation({
     items: v.optional(v.array(invoiceItemValidator)),
     observations: v.optional(detailValidator),
     errors: v.optional(detailValidator),
+    operationId: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     const invoiceId = await ctx.db.insert("invoices", { userId, ...args });
 
     // An approved invoice consumes stock from every tracked product it sold;
-    // rejected attempts leave the catalog untouched. Runs in the same Convex
-    // transaction as the insert, so the invoice, the stock counter and the
-    // movement ledger never diverge.
+    // rejected attempts leave the catalog untouched.
     if (args.status === "approved" && args.items) {
-      for (const item of args.items) {
-        const product = await productForBarcode(ctx, userId, item.barcode);
-        if (product && product.stockQuantity !== undefined) {
-          await ctx.db.patch(product._id, {
-            stockQuantity: product.stockQuantity - item.quantity,
-          });
-          await ctx.db.insert("stockMovements", {
-            userId,
-            productId: product._id,
-            delta: -item.quantity,
-            reason: "sale",
-            invoiceId,
-          });
-        }
+      await consumeStock(ctx, userId, args.items, { invoiceId });
+    }
+
+    // Same transaction as the insert, so the claim can never say "recorded"
+    // without the invoice row existing (or stay pending after it exists).
+    if (args.operationId) {
+      const operation = await operationByKey(ctx, userId, args.operationId);
+      if (operation) {
+        await ctx.db.patch(operation._id, { status: "recorded", invoiceId });
+      } else {
+        await ctx.db.insert("invoiceOperations", {
+          userId,
+          operationId: args.operationId,
+          status: "recorded",
+          claimedAt: args.createdAt,
+          invoiceId,
+        });
       }
     }
 
     return invoiceId;
+  },
+});
+
+/**
+ * Atomically claims an operation id before createInvoice talks to WSFE.
+ * Exactly one of three outcomes, decided inside one Convex transaction:
+ *
+ * - "claimed": no live claim existed (or the recorded attempt was rejected,
+ *   which never replays) — the caller may ask ARCA for a CAE.
+ * - "pending": another request already claimed this id and its outcome is
+ *   unknown — the caller must NOT ask ARCA.
+ * - "recorded" + the approved invoice: a previous attempt already got this
+ *   factura authorized; the caller returns it instead of emitting a second.
+ */
+export const claimOperation = mutation({
+  args: { operationId: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const existing = await operationByKey(ctx, userId, args.operationId);
+    if (!existing) {
+      await ctx.db.insert("invoiceOperations", {
+        userId,
+        operationId: args.operationId,
+        status: "pending",
+        claimedAt: Date.now(),
+      });
+      return { state: "claimed" as const };
+    }
+    if (existing.status === "pending") return { state: "pending" as const };
+    const invoice = existing.invoiceId
+      ? await ctx.db.get(existing.invoiceId)
+      : null;
+    if (invoice && invoice.status === "approved") {
+      return { state: "recorded" as const, invoice };
+    }
+    // The recorded attempt was rejected: re-claim so the retry is fresh.
+    await ctx.db.patch(existing._id, { status: "pending", claimedAt: Date.now() });
+    return { state: "claimed" as const };
+  },
+});
+
+/**
+ * Frees a pending claim after a failure that happened BEFORE ARCA answered
+ * (validation, correlativity lookup, transport error on the way out), so the
+ * user can retry. createInvoice deliberately does not call this once
+ * FECAESolicitar has responded: from there only recordInvoice may resolve
+ * the claim, and if it can't, the claim keeps blocking retries.
+ */
+export const releaseOperation = mutation({
+  args: { operationId: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const existing = await operationByKey(ctx, userId, args.operationId);
+    if (existing && existing.status === "pending") {
+      await ctx.db.delete(existing._id);
+    }
   },
 });
 

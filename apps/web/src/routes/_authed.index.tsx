@@ -23,6 +23,7 @@ import {
   useHotkey,
   useHotkeyLabel,
 } from "@arca-sdk/ui/lib/hotkeys";
+import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import {
   Table,
   TableBody,
@@ -42,21 +43,30 @@ import {
   type InvoiceClass,
 } from "@arca-sdk/core/invoice";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
-import type { BusinessInfo, PrintableInvoice } from "@arca-sdk/print/lib/receipt";
+import {
+  buildFacturaTicket,
+  buildSaleTicket,
+  type BusinessInfo,
+  type PrintableInvoice,
+  type PrintableSale,
+} from "@arca-sdk/print/lib/receipt";
 import { settingsQueryOptions } from "#/lib/queries";
 import {
   formatArs,
+  formatCents,
   formatTimestamp,
   formatVoucher,
   formatYyyymmdd,
   MAX_AMOUNT_CENTS,
   parsePriceToCents,
 } from "@arca-sdk/core/format";
-import type { InvoiceRow } from "#/lib/types";
+import type { InvoiceRow, SaleRow } from "#/lib/types";
 import {
   createCreditNote,
   createInvoice,
+  createSale,
   type CreateInvoiceResult,
+  type CreateSaleResult,
   type SettingsView,
 } from "#/server/functions";
 
@@ -132,13 +142,33 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   const [printable, setPrintable] = useState<PrintableInvoice | undefined>();
   /** Whether the approved invoice should go straight to the printer. */
   const [printRequested, setPrintRequested] = useState(false);
+  const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
+  // Idempotency key of the pending factura. It covers the fiscal fields —
+  // class and receiver — as well as the amount, so a retry can never replay
+  // a factura recorded for other fiscal data.
+  const invoiceOperation = useOperationId([
+    rawAmount,
+    invoiceClass,
+    receptorCuit,
+    receptorCondicionIVAId,
+    receptorDoc,
+  ]);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
+  const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
 
   const mutation = useMutation({
-    mutationFn: ({ amountCents }: { amountCents: number; print: boolean }) =>
+    mutationFn: ({
+      amountCents,
+      operationId,
+    }: {
+      amountCents: number;
+      print: boolean;
+      operationId: string;
+    }) =>
       createInvoice({
         data: {
           amountCents,
+          operationId,
           invoiceClass,
           receptorCuit: isFacturaAFamily(invoiceClass)
             ? receptorCuit.trim()
@@ -154,7 +184,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
       }),
     onSuccess: (data, { amountCents, print }) => {
       setResult(data);
-      if (data.status === "approved") setRawAmount("");
+      if (data.status === "approved") {
+        setRawAmount("");
+        invoiceOperation.clear();
+      }
       if (data.status === "approved" && data.cae) {
         setPrintRequested(print);
         setPrintable({
@@ -179,6 +212,15 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     },
   });
 
+  // The non-fiscal path: same amount, no ARCA, straight to the printer.
+  const saleMutation = useMutation({
+    mutationFn: (amountCents: number) => createSale({ data: { amountCents } }),
+    onSuccess: (data) => {
+      setSaleResult(data);
+      setRawAmount("");
+    },
+  });
+
   const parsedCents = parsePriceToCents(rawAmount);
   // Mirror the server's bound so the form never offers a submit it will refuse.
   const amountCents =
@@ -190,14 +232,31 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     !isFacturaAFamily(invoiceClass) ||
     receptorCuit.replaceAll(/\D/g, "").length === 11;
 
-  const canSubmit =
-    amountCents !== undefined && receptorReady && !mutation.isPending;
+  const busy = mutation.isPending || saleMutation.isPending;
+  const canSubmit = amountCents !== undefined && receptorReady && !busy;
+  // A sale without invoice needs no receiver, only an amount.
+  const canSell = amountCents !== undefined && !busy;
 
   function submit(print: boolean) {
     if (!canSubmit) return;
     setResult(undefined);
     setPrintable(undefined);
-    mutation.mutate({ amountCents, print });
+    setSaleResult(undefined);
+    saleMutation.reset();
+    mutation.mutate({
+      amountCents,
+      print,
+      operationId: invoiceOperation.acquire(),
+    });
+  }
+
+  function sell() {
+    if (!canSell) return;
+    setResult(undefined);
+    setPrintable(undefined);
+    setSaleResult(undefined);
+    mutation.reset();
+    saleMutation.mutate(amountCents);
   }
 
   function onSubmit(event: React.FormEvent) {
@@ -207,6 +266,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
 
   // Plain Enter submits the form; the chord also prints the ticket.
   useHotkey(INVOICE_HOTKEYS.createAndPrint, () => submit(true), canSubmit);
+  useHotkey(INVOICE_HOTKEYS.saleAndPrint, sell, canSell);
 
   return (
     <Card>
@@ -223,7 +283,8 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
           ,
           punto de venta {String(pointOfSale).padStart(4, "0")}. Ingresá el
           importe y presioná Enter, o {printHotkeyLabel} para crear e
-          imprimir.
+          imprimir. {saleHotkeyLabel} registra la venta sin factura e imprime
+          un ticket no fiscal.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -280,6 +341,17 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 Crear e imprimir
                 <Kbd>{printHotkeyLabel}</Kbd>
               </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                className="h-12 flex-1 px-4 sm:flex-none"
+                disabled={!canSell}
+                onClick={sell}
+              >
+                {saleMutation.isPending ? "Registrando…" : "Ticket sin factura"}
+                <Kbd>{saleHotkeyLabel}</Kbd>
+              </Button>
             </div>
           </div>
         </form>
@@ -287,6 +359,11 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
         {mutation.isError ? (
           <p className="text-sm text-destructive">
             Error: {(mutation.error as Error).message}
+          </p>
+        ) : null}
+        {saleMutation.isError ? (
+          <p className="text-sm text-destructive">
+            Error: {(saleMutation.error as Error).message}
           </p>
         ) : null}
 
@@ -299,8 +376,59 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
             business={businessInfo(settings)}
           />
         ) : null}
+
+        {saleResult ? (
+          <SaleResult
+            sale={saleResult}
+            business={businessInfo(settings)}
+            printOnMount
+          />
+        ) : null}
       </CardContent>
     </Card>
+  );
+}
+
+function SaleResult({
+  sale,
+  business,
+  printOnMount = false,
+}: {
+  sale: CreateSaleResult;
+  business: BusinessInfo;
+  printOnMount?: boolean;
+}) {
+  const printable: PrintableSale = {
+    createdAt: sale.createdAt,
+    amount: sale.totalCents / 100,
+  };
+  return (
+    <div className="rounded-lg border border-amber-600/30 bg-amber-600/5 p-4">
+      <p className="text-sm font-medium text-amber-700 dark:text-amber-400">
+        Venta registrada sin factura
+      </p>
+      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div>
+          <p className="text-xs text-muted-foreground">Importe</p>
+          <p className="font-mono text-lg font-semibold">
+            {formatCents(sale.totalCents)}
+          </p>
+        </div>
+        <div>
+          <p className="text-xs text-muted-foreground">Fecha</p>
+          <p className="font-mono text-lg font-semibold">
+            {formatTimestamp(sale.createdAt)}
+          </p>
+        </div>
+      </div>
+      <div className="mt-4">
+        <PrintTicketButton
+          buildTicket={(width) => buildSaleTicket(printable, business, width)}
+          showWidthToggle
+          printOnMount={printOnMount}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -353,8 +481,9 @@ function InvoiceResult({
         {printable ? (
           <div className="mt-4">
             <PrintTicketButton
-              invoice={printable}
-              business={business}
+              buildTicket={(width) =>
+                buildFacturaTicket(printable, business, width)
+              }
               showWidthToggle
               printOnMount={printOnMount}
             />
@@ -435,7 +564,14 @@ function rowToPrintable(
   };
 }
 
-function StatusBadge({ status }: { status: InvoiceRow["status"] }) {
+function StatusBadge({ status }: { status: InvoiceRow["status"] | "sale" }) {
+  if (status === "sale") {
+    return (
+      <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
+        Sin factura
+      </Badge>
+    );
+  }
   return status === "approved" ? (
     <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
       Aprobada
@@ -445,9 +581,23 @@ function StatusBadge({ status }: { status: InvoiceRow["status"] }) {
   );
 }
 
+/** One history line, whether it came from `invoices` or `sales`. */
+interface HistoryEntry {
+  key: string;
+  createdAt: number;
+  title: string;
+  voucher?: string;
+  amountLabel: string;
+  status: InvoiceRow["status"] | "sale";
+  cae?: string;
+  actions: React.ReactNode;
+}
+
 function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
   const { data } = useQuery(convexQuery(api.invoices.listInvoices, {}));
+  const { data: salesData } = useQuery(convexQuery(api.sales.listSales, {}));
   const invoices = (data ?? []) as InvoiceRow[];
+  const sales = (salesData ?? []) as SaleRow[];
   const business = businessInfo(settings);
   const byId = new Map(invoices.map((row) => [row._id, row]));
   // Originals already annulled by an approved NC lose their NC button. The
@@ -502,99 +652,118 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
     ncMutation.mutate(invoice);
   }
 
-  const rows = invoices.map((invoice) => {
+  const invoiceEntries: HistoryEntry[] = invoices.map((invoice) => {
     const annulled = invoice.annulsId ? byId.get(invoice.annulsId) : undefined;
+    const printable = rowToPrintable(invoice, annulled);
+    const canCreditNote =
+      invoice.status === "approved" &&
+      invoice.voucherType in INVOICE_CLASS_BY_VOUCHER_TYPE &&
+      !annulledIds.has(invoice._id);
     return {
-      invoice,
-      printable: rowToPrintable(invoice, annulled),
-      canCreditNote:
-        invoice.status === "approved" &&
-        invoice.voucherType in INVOICE_CLASS_BY_VOUCHER_TYPE &&
-        !annulledIds.has(invoice._id),
+      key: invoice._id,
+      createdAt: invoice.createdAt,
+      title: invoiceClassLabel(invoice.voucherType),
+      voucher: formatVoucher(invoice.pointOfSale, invoice.voucherNumber),
+      amountLabel: formatArs(invoice.amount),
+      status: invoice.status,
+      cae: invoice.cae,
+      actions: (
+        <>
+          {canCreditNote ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={ncMutation.isPending}
+              onClick={() => onCreditNote(invoice)}
+            >
+              Crear nota de crédito
+            </Button>
+          ) : null}
+          {printable ? (
+            <PrintTicketButton
+              buildTicket={(width) =>
+                buildFacturaTicket(printable, business, width)
+              }
+              size="sm"
+            />
+          ) : null}
+        </>
+      ),
     };
   });
-
-  // Shared by the mobile cards and the desktop table rows.
-  function rowActions({ invoice, printable, canCreditNote }: (typeof rows)[number]) {
-    return (
-      <>
-        {canCreditNote ? (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={ncMutation.isPending}
-            onClick={() => onCreditNote(invoice)}
-          >
-            Crear nota de crédito
-          </Button>
-        ) : null}
-        {printable ? (
-          <PrintTicketButton
-            invoice={printable}
-            business={business}
-            size="sm"
-          />
-        ) : null}
-      </>
-    );
-  }
+  const saleEntries: HistoryEntry[] = sales.map((sale) => {
+    const printable: PrintableSale = {
+      createdAt: sale.createdAt,
+      amount: sale.totalCents / 100,
+    };
+    return {
+      key: sale._id,
+      createdAt: sale.createdAt,
+      title: "Ticket sin factura",
+      amountLabel: formatCents(sale.totalCents),
+      status: "sale",
+      actions: (
+        <PrintTicketButton
+          buildTicket={(width) => buildSaleTicket(printable, business, width)}
+          size="sm"
+        />
+      ),
+    };
+  });
+  // Both queries return their own latest 20, so the merged top 20 is exact.
+  const entries = [...invoiceEntries, ...saleEntries]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 20);
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Últimas facturas</CardTitle>
-        <CardDescription>Las 20 más recientes.</CardDescription>
+        <CardTitle>Últimos comprobantes</CardTitle>
+        <CardDescription>Los 20 más recientes.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {invoices.length === 0 ? (
+        {entries.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Todavía no hay facturas emitidas.
+            Todavía no hay comprobantes emitidos.
           </p>
         ) : (
           <>
             {/* Mobile: one card per row so the actions never hide behind a
                 horizontal scroll. */}
             <div className="flex flex-col gap-3 md:hidden">
-              {rows.map((row) => {
-                const { invoice } = row;
-                return (
-                  <div
-                    key={invoice._id}
-                    className="flex flex-col gap-2 rounded-lg border p-3"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium">
-                          {invoiceClassLabel(invoice.voucherType)}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          <span className="font-mono">
-                            {formatVoucher(
-                              invoice.pointOfSale,
-                              invoice.voucherNumber,
-                            )}
-                          </span>{" "}
-                          · {formatTimestamp(invoice.createdAt)}
-                        </p>
-                      </div>
-                      <StatusBadge status={invoice.status} />
-                    </div>
-                    <p className="font-mono text-lg font-semibold">
-                      {formatArs(invoice.amount)}
-                    </p>
-                    {invoice.cae ? (
+              {entries.map((entry) => (
+                <div
+                  key={entry.key}
+                  className="flex flex-col gap-2 rounded-lg border p-3"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium">{entry.title}</p>
                       <p className="text-xs text-muted-foreground">
-                        CAE: <span className="font-mono">{invoice.cae}</span>
+                        {entry.voucher ? (
+                          <>
+                            <span className="font-mono">{entry.voucher}</span>{" "}
+                            ·{" "}
+                          </>
+                        ) : null}
+                        {formatTimestamp(entry.createdAt)}
                       </p>
-                    ) : null}
-                    {row.canCreditNote || row.printable ? (
-                      <div className="mt-1 flex flex-wrap gap-2">
-                        {rowActions(row)}
-                      </div>
-                    ) : null}
+                    </div>
+                    <StatusBadge status={entry.status} />
                   </div>
-                );
-              })}
+                  <p className="font-mono text-lg font-semibold">
+                    {entry.amountLabel}
+                  </p>
+                  {entry.cae ? (
+                    <p className="text-xs text-muted-foreground">
+                      CAE: <span className="font-mono">{entry.cae}</span>
+                    </p>
+                  ) : null}
+                  <div className="mt-1 flex flex-wrap gap-2 empty:hidden">
+                    {entry.actions}
+                  </div>
+                </div>
+              ))}
             </div>
 
             <div className="hidden md:block">
@@ -610,41 +779,35 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rows.map((row) => {
-                    const { invoice } = row;
-                    return (
-                      <TableRow key={invoice._id}>
-                        <TableCell className="whitespace-nowrap">
-                          {formatTimestamp(invoice.createdAt)}
-                        </TableCell>
-                        <TableCell>
-                          <p className="font-medium">
-                            {invoiceClassLabel(invoice.voucherType)}
-                          </p>
+                  {entries.map((entry) => (
+                    <TableRow key={entry.key}>
+                      <TableCell className="whitespace-nowrap">
+                        {formatTimestamp(entry.createdAt)}
+                      </TableCell>
+                      <TableCell>
+                        <p className="font-medium">{entry.title}</p>
+                        {entry.voucher ? (
                           <p className="font-mono text-xs text-muted-foreground">
-                            {formatVoucher(
-                              invoice.pointOfSale,
-                              invoice.voucherNumber,
-                            )}
+                            {entry.voucher}
                           </p>
-                        </TableCell>
-                        <TableCell className="text-right font-mono">
-                          {formatArs(invoice.amount)}
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge status={invoice.status} />
-                        </TableCell>
-                        <TableCell className="hidden font-mono lg:table-cell">
-                          {invoice.cae ?? "—"}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-wrap justify-end gap-2">
-                            {rowActions(row)}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="text-right font-mono">
+                        {entry.amountLabel}
+                      </TableCell>
+                      <TableCell>
+                        <StatusBadge status={entry.status} />
+                      </TableCell>
+                      <TableCell className="hidden font-mono lg:table-cell">
+                        {entry.cae ?? "—"}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {entry.actions}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
                 </TableBody>
               </Table>
             </div>

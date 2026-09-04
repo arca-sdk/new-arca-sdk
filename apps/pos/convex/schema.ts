@@ -139,7 +139,7 @@ export default defineSchema({
     globalDiscountApplies: v.optional(v.boolean()),
     /**
      * Units on hand; absent → stock is not tracked for this product. Approved
-     * invoices subtract the sold quantity (invoices.recordInvoice), so an
+     * invoices and non-invoiced sales subtract the sold quantity, so an
      * oversell shows up as a negative count instead of blocking the sale.
      * Every change also appends a stockMovements row in the same mutation.
      */
@@ -160,8 +160,10 @@ export default defineSchema({
     /** Signed units applied to stockQuantity; corrections store counted − previous. */
     delta: v.number(),
     reason: stockMovementReasonValidator,
-    /** The approved invoice behind a "sale" row. */
+    /** The approved invoice behind a "sale" row (when it was invoiced). */
     invoiceId: v.optional(v.id("invoices")),
+    /** The non-invoiced sale behind a "sale" row (when it was not). */
+    saleId: v.optional(v.id("sales")),
   }).index("by_product", ["productId"]),
 
   /** Every FECAESolicitar attempt, approved or rejected. */
@@ -195,5 +197,55 @@ export default defineSchema({
     errors: v.optional(
       v.array(v.object({ code: v.number(), msg: v.string() })),
     ),
-  }).index("by_user_createdAt", ["userId", "createdAt"]),
+    /**
+     * Client-generated idempotency key of the createInvoice call (one per
+     * cart). A retry after a lost response finds the approved factura it
+     * already got instead of asking ARCA for another; absent on rows
+     * recorded before the key existed.
+     */
+    operationId: v.optional(v.string()),
+  })
+    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_user_operation", ["userId", "operationId"]),
+
+  /**
+   * One row per createInvoice operation id, claimed atomically BEFORE the
+   * WSFE call. FECAESolicitar happens outside any Convex transaction, so
+   * this row is what makes the idempotency race-free: a second request for a
+   * "pending" claim is refused instead of asking ARCA again, and if the
+   * invoice row can't be persisted after approval the claim stays pending,
+   * blocking retries rather than double-authorizing.
+   */
+  invoiceOperations: defineTable({
+    userId: v.string(),
+    operationId: v.string(),
+    /** "pending" from the claim until recordInvoice persists the outcome. */
+    status: v.union(v.literal("pending"), v.literal("recorded")),
+    claimedAt: v.number(),
+    /** The invoices row of the recorded outcome (approved or rejected). */
+    invoiceId: v.optional(v.id("invoices")),
+  }).index("by_user_operation", ["userId", "operationId"]),
+
+  /**
+   * Sales recorded without an ARCA invoice (e.g. while WSFE is down). They
+   * only get a non-fiscal ticket; nothing here is ever sent to ARCA. Like an
+   * approved invoice, a sale consumes stock.
+   */
+  sales: defineTable({
+    userId: v.string(),
+    createdAt: v.number(),
+    /** Final amount in integer ARS cents. */
+    totalCents: v.number(),
+    /** Whole-ticket percentage discount (integer 1–99); absent → none. */
+    globalDiscountPercent: v.optional(v.number()),
+    items: v.array(invoiceItemValidator),
+    /**
+     * Client-generated idempotency key (one per cart). A retry after a lost
+     * response finds the sale it already recorded instead of inserting a
+     * second one; absent only on rows recorded before the key existed.
+     */
+    operationId: v.optional(v.string()),
+  })
+    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_user_operation", ["userId", "operationId"]),
 });

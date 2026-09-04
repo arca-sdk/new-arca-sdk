@@ -104,7 +104,44 @@ export default defineSchema({
     ),
     /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
     annulsId: v.optional(v.id("invoices")),
+    /**
+     * Client-generated idempotency key of the createInvoice call (one per
+     * form submission). A retry after a lost response finds the approved
+     * factura it already got instead of asking ARCA for another; absent on
+     * rows recorded before the key existed and on notas de crédito.
+     */
+    operationId: v.optional(v.string()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
-    .index("by_user_annuls", ["userId", "annulsId"]),
+    .index("by_user_annuls", ["userId", "annulsId"])
+    .index("by_user_operation", ["userId", "operationId"]),
+
+  /**
+   * One row per createInvoice operation id, claimed atomically BEFORE the
+   * WSFE call. FECAESolicitar happens outside any Convex transaction, so
+   * this row is what makes the idempotency race-free: a second request for a
+   * "pending" claim is refused instead of asking ARCA again, and if the
+   * invoice row can't be persisted after approval the claim stays pending,
+   * blocking retries rather than double-authorizing.
+   */
+  invoiceOperations: defineTable({
+    userId: v.string(),
+    operationId: v.string(),
+    /** "pending" from the claim until recordInvoice persists the outcome. */
+    status: v.union(v.literal("pending"), v.literal("recorded")),
+    claimedAt: v.number(),
+    /** The invoices row of the recorded outcome (approved or rejected). */
+    invoiceId: v.optional(v.id("invoices")),
+  }).index("by_user_operation", ["userId", "operationId"]),
+
+  /**
+   * Sales recorded without an ARCA invoice (e.g. while WSFE is down). They
+   * only get a non-fiscal ticket; nothing here is ever sent to ARCA.
+   */
+  sales: defineTable({
+    userId: v.string(),
+    createdAt: v.number(),
+    /** Final amount in integer ARS cents. */
+    totalCents: v.number(),
+  }).index("by_user_createdAt", ["userId", "createdAt"]),
 });

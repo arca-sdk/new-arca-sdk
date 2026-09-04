@@ -6,9 +6,12 @@ import {
 } from "@arca-sdk/core";
 import {
   availableInvoiceClasses,
+  cartTotals,
   computeInvoiceAmounts,
+  CONSUMIDOR_FINAL,
   DOC_TIPO_OTRO,
   finalLineTotalCents,
+  INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
   listLineTotalCents,
   resolveReceptor,
@@ -21,6 +24,7 @@ import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
+import type { Doc } from "../../convex/_generated/dataModel";
 import { getArcaClient, getPadronClient, loadArcaConfig } from "./arca";
 import { requireSession } from "./auth";
 import { callConvex } from "./convex";
@@ -84,9 +88,8 @@ function toMessages(
  */
 export const getAuthState = createServerFn({ method: "GET" }).handler(
   async () => {
-    const { userId, getToken } = await auth();
-    const token = await getToken();
-    return { userId, token };
+    const { userId } = await auth();
+    return { userId };
   },
 );
 
@@ -249,18 +252,137 @@ interface ProductRow {
   globalDiscountApplies?: boolean;
 }
 
+const itemsSchema = z
+  .array(
+    z.object({
+      barcode: z.string().trim().min(1),
+      quantity: z.number().int().positive().max(9_999),
+    }),
+  )
+  .min(1, "El ticket está vacío");
+
+/** Whole-ticket discount (e.g. cash payment), integer percent 1–99. */
+const globalDiscountPercentSchema = z.number().int().min(1).max(99).optional();
+
+/**
+ * Resolves the scanned lines against the caller's catalog. Prices and
+ * discounts come from Convex, never from the browser, so the total can't be
+ * tampered with.
+ */
+async function resolveLines(
+  session: Awaited<ReturnType<typeof requireSession>>,
+  items: z.infer<typeof itemsSchema>,
+) {
+  const catalog = (await callConvex(session.convex, (convex) =>
+    convex.query(api.products.listProducts, {}),
+  )) as ProductRow[];
+  const byBarcode = new Map(catalog.map((p) => [p.barcode, p]));
+
+  return items.map((item) => {
+    const product = byBarcode.get(item.barcode);
+    if (!product) {
+      throw new Error(`El código ${item.barcode} ya no está en el catálogo.`);
+    }
+    return {
+      barcode: product.barcode,
+      name: product.name,
+      unitPriceCents: product.unitPriceCents,
+      quantity: item.quantity,
+      ivaRateId: product.ivaRateId,
+      discount: product.discount,
+      globalDiscountApplies: product.globalDiscountApplies,
+    };
+  });
+}
+
+/** The `sales` row as returned by `recordSale`. */
+interface SaleRow {
+  createdAt: number;
+  totalCents: number;
+  globalDiscountPercent?: number;
+  items: {
+    name: string;
+    unitPriceCents: number;
+    quantity: number;
+    totalCents?: number;
+  }[];
+}
+
+export interface CreateSaleResult {
+  /** Timestamp (ms) recorded in Convex; the ticket prints this date. */
+  createdAt: number;
+  /** The ticket lines with their final charged totals, for the printed ticket. */
+  items: { name: string; quantity: number; totalCents: number }[];
+  totalCents: number;
+  /** List-price total minus every discount; 0 when nothing was discounted. */
+  discountCents: number;
+  globalDiscountPercent?: number;
+}
+
+/**
+ * Records a sale that is not invoiced through ARCA (the fallback while WSFE
+ * is unreachable): the lines are priced from the catalog, stored with the
+ * ticket total and the stock is consumed, exactly like an approved invoice
+ * minus the CAE. The browser then prints the non-fiscal ticket.
+ */
+export const createSale = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      items: itemsSchema,
+      globalDiscountPercent: globalDiscountPercentSchema,
+      /** Per-cart idempotency key; a retry with the same key is a no-op. */
+      operationId: z.string().uuid(),
+    }),
+  )
+  .handler(({ data }): Promise<CreateSaleResult> =>
+    withErrorDetail("Registro de venta", async () => {
+      const session = await requireSession();
+      const lines = await resolveLines(session, data.items);
+      const totals = cartTotals(lines, data.globalDiscountPercent);
+      if (totals.totalCents <= 0) {
+        throw new Error("El total con descuentos debe ser mayor a cero.");
+      }
+      const recordedItems = lines.map((line) => ({
+        ...line,
+        totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
+      }));
+
+      // On a replay this is the sale recorded by the first attempt, so the
+      // result (and the ticket) describe what was actually stored.
+      const sale = (await callConvex(session.convex, (convex) =>
+        convex.mutation(api.sales.recordSale, {
+          createdAt: Date.now(),
+          totalCents: totals.totalCents,
+          globalDiscountPercent: data.globalDiscountPercent,
+          items: recordedItems,
+          operationId: data.operationId,
+        }),
+      )) as SaleRow;
+
+      const listCents = sale.items.reduce(
+        (sum, item) => sum + listLineTotalCents(item),
+        0,
+      );
+      return {
+        createdAt: sale.createdAt,
+        items: sale.items.map((item) => ({
+          name: item.name,
+          quantity: item.quantity,
+          totalCents: item.totalCents ?? listLineTotalCents(item),
+        })),
+        totalCents: sale.totalCents,
+        discountCents: listCents - sale.totalCents,
+        globalDiscountPercent: sale.globalDiscountPercent,
+      };
+    }),
+  );
+
 const createInvoiceSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        barcode: z.string().trim().min(1),
-        quantity: z.number().int().positive().max(9_999),
-      }),
-    )
-    .min(1, "El ticket está vacío"),
+  items: itemsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
-  /** Whole-ticket discount (e.g. cash payment), integer percent 1–99. */
-  globalDiscountPercent: z.number().int().min(1).max(99).optional(),
+  globalDiscountPercent: globalDiscountPercentSchema,
+  /** Per-cart idempotency key; a retry with the same key replays the result. */
+  operationId: z.string().uuid(),
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
   /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
@@ -269,6 +391,59 @@ const createInvoiceSchema = z.object({
   receptorDoc: z.string().trim().optional(),
 });
 
+/** What claimOperation decided for this operation id (see convex/invoices.ts). */
+type InvoiceOperationClaim =
+  | { state: "claimed" }
+  | { state: "pending" }
+  | { state: "recorded"; invoice: Doc<"invoices"> };
+
+/**
+ * Rebuilds the createInvoice result from the row a previous attempt recorded,
+ * so a replay describes exactly what ARCA authorized, not the current cart.
+ */
+function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
+  const invoiceClass = INVOICE_CLASS_BY_VOUCHER_TYPE[row.voucherType];
+  if (!invoiceClass) {
+    throw new Error(
+      `La factura registrada tiene un tipo inesperado (${row.voucherType}).`,
+    );
+  }
+  const items = (row.items ?? []).map((item) => ({
+    ...item,
+    totalCents: item.totalCents ?? listLineTotalCents(item),
+  }));
+  const listCents = items.reduce(
+    (sum, item) => sum + listLineTotalCents(item),
+    0,
+  );
+  const totalCents = Math.round(row.amount * 100);
+  return {
+    status: row.status,
+    invoiceClass,
+    voucherNumber: row.voucherNumber,
+    pointOfSale: row.pointOfSale,
+    createdAt: row.createdAt,
+    receptorDocTipo: row.receptorDocTipo ?? DOC_TIPO_OTRO,
+    receptorDocNro: row.receptorDocNro ?? 0,
+    receptorCondicionIVAId: row.receptorCondicionIVAId ?? CONSUMIDOR_FINAL,
+    items: items.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      totalCents: item.totalCents,
+    })),
+    totalCents,
+    netCents:
+      row.netAmount === undefined ? totalCents : Math.round(row.netAmount * 100),
+    ivaCents: Math.round((row.ivaAmount ?? 0) * 100),
+    discountCents: listCents - totalCents,
+    globalDiscountPercent: row.globalDiscountPercent,
+    cae: row.cae,
+    caeExpiration: row.caeExpiration,
+    errors: row.errors ?? [],
+    observations: row.observations ?? [],
+  };
+}
+
 /**
  * Issues a Factura C (voucher type 11) to an unidentified final consumer for
  * the ticket total. The client only sends barcode + quantity; prices come from
@@ -276,192 +451,213 @@ const createInvoiceSchema = z.object({
  *
  * WSFEv1 authorizes voucher totals, not line items — the item detail is
  * recorded alongside the invoice in Convex and belongs on the printed ticket.
+ *
+ * Idempotent on `operationId`: the key is claimed atomically in Convex before
+ * WSFE is asked anything, so a concurrent request (or a retry while the
+ * outcome is unknown) is refused instead of authorizing a second factura, and
+ * a retry after a lost response gets the recorded factura back. Rejected
+ * attempts are not replayed — a retry gets a fresh request.
  */
 export const createInvoice = createServerFn({ method: "POST" })
   .validator(createInvoiceSchema)
   .handler(({ data }): Promise<CreateInvoiceResult> =>
     withErrorDetail("Creación de factura", async () => {
       const session = await requireSession();
-      const config = await loadArcaConfig(session);
-      const client = getArcaClient(session, config);
-
-      const allowedClasses = availableInvoiceClasses(
-        config.issuerIvaCondition,
-        config.facturaALeyenda,
-      );
-      if (!allowedClasses.includes(data.invoiceClass)) {
+      const claim = (await callConvex(session.convex, (convex) =>
+        convex.mutation(api.invoices.claimOperation, {
+          operationId: data.operationId,
+        }),
+      )) as InvoiceOperationClaim;
+      if (claim.state === "recorded") return resultFromRecorded(claim.invoice);
+      if (claim.state === "pending") {
         throw new Error(
-          config.issuerIvaCondition === "monotributo"
-            ? "Un Monotributista solo puede emitir Factura C."
-            : `Según la configuración del emisor solo se puede emitir ${allowedClasses
-                .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
-                .join(" o ")}.`,
+          "Ya hay una emisión en curso o sin resultado registrado para este " +
+            "ticket. Revisá los últimos comprobantes (o ARCA) antes de " +
+            "reintentar; editar el ticket empieza una operación nueva.",
         );
       }
-      const voucherType = VOUCHER_TYPE_BY_CLASS[data.invoiceClass];
-      const receptor = resolveReceptor(data, config.cuit);
 
-      const catalog = (await callConvex(session.convex, (convex) =>
-        convex.query(api.products.listProducts, {}),
-      )) as ProductRow[];
-      const byBarcode = new Map(catalog.map((p) => [p.barcode, p]));
+      // The claim is ours. `authorized` flips once FECAESolicitar answered:
+      // before that, a failure releases the claim so a retry runs free; after
+      // it, only recordInvoice may resolve the claim — if persisting fails,
+      // the pending claim keeps blocking retries instead of double-emitting.
+      let authorized = false;
+      try {
+        const config = await loadArcaConfig(session);
+        const client = getArcaClient(session, config);
 
-      const lines = data.items.map((item) => {
-        const product = byBarcode.get(item.barcode);
-        if (!product) {
+        const allowedClasses = availableInvoiceClasses(
+          config.issuerIvaCondition,
+          config.facturaALeyenda,
+        );
+        if (!allowedClasses.includes(data.invoiceClass)) {
           throw new Error(
-            `El código ${item.barcode} ya no está en el catálogo.`,
+            config.issuerIvaCondition === "monotributo"
+              ? "Un Monotributista solo puede emitir Factura C."
+              : `Según la configuración del emisor solo se puede emitir ${allowedClasses
+                  .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
+                  .join(" o ")}.`,
           );
         }
-        return {
-          barcode: product.barcode,
-          name: product.name,
-          unitPriceCents: product.unitPriceCents,
-          quantity: item.quantity,
-          ivaRateId: product.ivaRateId,
-          // Discounts come from the catalog too, never from the browser.
-          discount: product.discount,
-          globalDiscountApplies: product.globalDiscountApplies,
-        };
-      });
-      const amounts = computeInvoiceAmounts(
-        lines,
-        data.invoiceClass,
-        data.globalDiscountPercent,
-      );
-      if (amounts.totalCents <= 0) {
-        throw new Error("El total con descuentos debe ser mayor a cero.");
-      }
-      const listCents = lines.reduce(
-        (sum, line) => sum + listLineTotalCents(line),
-        0,
-      );
-      const amount = amounts.totalCents / 100;
+        const voucherType = VOUCHER_TYPE_BY_CLASS[data.invoiceClass];
+        const receptor = resolveReceptor(data, config.cuit);
 
-      const last = await client.wsfe.FECompUltimoAutorizado({
-        PtoVta: config.pointOfSale,
-        CbteTipo: voucherType,
-      });
-      const lastErrors = toMessages(last.Errors?.Err);
-      if (lastErrors.length > 0) {
-        throw new Error(
-          `FECompUltimoAutorizado falló: ${lastErrors
-            .map((e) => `[${e.code}] ${e.msg}`)
-            .join("; ")}`,
+        const lines = await resolveLines(session, data.items);
+        const amounts = computeInvoiceAmounts(
+          lines,
+          data.invoiceClass,
+          data.globalDiscountPercent,
         );
-      }
-      const voucherNumber = (last.CbteNro ?? 0) + 1;
+        if (amounts.totalCents <= 0) {
+          throw new Error("El total con descuentos debe ser mayor a cero.");
+        }
+        const listCents = lines.reduce(
+          (sum, line) => sum + listLineTotalCents(line),
+          0,
+        );
+        const amount = amounts.totalCents / 100;
 
-      const response = await client.wsfe.FECAESolicitar({
-        FeCAEReq: {
-          FeCabReq: {
-            CantReg: 1,
-            PtoVta: config.pointOfSale,
-            CbteTipo: voucherType,
+        const last = await client.wsfe.FECompUltimoAutorizado({
+          PtoVta: config.pointOfSale,
+          CbteTipo: voucherType,
+        });
+        const lastErrors = toMessages(last.Errors?.Err);
+        if (lastErrors.length > 0) {
+          throw new Error(
+            `FECompUltimoAutorizado falló: ${lastErrors
+              .map((e) => `[${e.code}] ${e.msg}`)
+              .join("; ")}`,
+          );
+        }
+        const voucherNumber = (last.CbteNro ?? 0) + 1;
+
+        const response = await client.wsfe.FECAESolicitar({
+          FeCAEReq: {
+            FeCabReq: {
+              CantReg: 1,
+              PtoVta: config.pointOfSale,
+              CbteTipo: voucherType,
+            },
+            FeDetReq: {
+              FECAEDetRequest: [
+                {
+                  Concepto: 1, // Productos
+                  DocTipo: receptor.docTipo,
+                  DocNro: receptor.docNro,
+                  CbteDesde: voucherNumber,
+                  CbteHasta: voucherNumber,
+                  CbteFch: todayInBuenosAires(),
+                  ImpTotal: amount,
+                  ImpTotConc: 0,
+                  ImpNeto: amounts.netCents / 100,
+                  ImpOpEx: 0,
+                  ImpTrib: 0,
+                  // C: must be 0 and the Iva array must not be sent (1438/1443).
+                  // A/B: one AlicIva per rate, Importe = gross − net per bucket.
+                  ImpIVA: amounts.ivaCents / 100,
+                  ...(amounts.buckets.length > 0
+                    ? {
+                        Iva: {
+                          AlicIva: amounts.buckets.map((bucket) => ({
+                            Id: bucket.id,
+                            BaseImp: bucket.baseCents / 100,
+                            Importe: bucket.importeCents / 100,
+                          })),
+                        },
+                      }
+                    : {}),
+                  MonId: "PES",
+                  MonCotiz: 1,
+                  CondicionIVAReceptorId: receptor.condicionIVAId,
+                },
+              ],
+            },
           },
-          FeDetReq: {
-            FECAEDetRequest: [
-              {
-                Concepto: 1, // Productos
-                DocTipo: receptor.docTipo,
-                DocNro: receptor.docNro,
-                CbteDesde: voucherNumber,
-                CbteHasta: voucherNumber,
-                CbteFch: todayInBuenosAires(),
-                ImpTotal: amount,
-                ImpTotConc: 0,
-                ImpNeto: amounts.netCents / 100,
-                ImpOpEx: 0,
-                ImpTrib: 0,
-                // C: must be 0 and the Iva array must not be sent (1438/1443).
-                // A/B: one AlicIva per rate, Importe = gross − net per bucket.
-                ImpIVA: amounts.ivaCents / 100,
-                ...(amounts.buckets.length > 0
-                  ? {
-                      Iva: {
-                        AlicIva: amounts.buckets.map((bucket) => ({
-                          Id: bucket.id,
-                          BaseImp: bucket.baseCents / 100,
-                          Importe: bucket.importeCents / 100,
-                        })),
-                      },
-                    }
-                  : {}),
-                MonId: "PES",
-                MonCotiz: 1,
-                CondicionIVAReceptorId: receptor.condicionIVAId,
-              },
-            ],
-          },
-        },
-      });
+        });
+        // ARCA has answered: whatever happens next, don't release the claim.
+        authorized = true;
 
-      const detail = response.FeDetResp?.FECAEDetResponse?.[0];
-      const errors = toMessages(response.Errors?.Err);
-      const observations = toMessages(detail?.Observaciones?.Obs);
+        const detail = response.FeDetResp?.FECAEDetResponse?.[0];
+        const errors = toMessages(response.Errors?.Err);
+        const observations = toMessages(detail?.Observaciones?.Obs);
 
-      const status: CreateInvoiceResult["status"] =
-        detail?.Resultado === "A" ? "approved" : "rejected";
-      const cae = detail?.CAE ? detail.CAE : undefined;
-      const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
-      const createdAt = Date.now();
-      const recordedItems = lines.map((line) => ({
-        ...line,
-        totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
-      }));
+        const status: CreateInvoiceResult["status"] =
+          detail?.Resultado === "A" ? "approved" : "rejected";
+        const cae = detail?.CAE ? detail.CAE : undefined;
+        const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
+        const createdAt = Date.now();
+        const recordedItems = lines.map((line) => ({
+          ...line,
+          totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
+        }));
 
-      await callConvex(session.convex, (convex) =>
-        convex.mutation(api.invoices.recordInvoice, {
-          createdAt,
-          environment: config.environment,
-          cuit: config.cuit,
-          pointOfSale: config.pointOfSale,
-          voucherType,
-          voucherNumber,
-          amount,
-          currency: "PES",
+        await callConvex(session.convex, (convex) =>
+          convex.mutation(api.invoices.recordInvoice, {
+            createdAt,
+            environment: config.environment,
+            cuit: config.cuit,
+            pointOfSale: config.pointOfSale,
+            voucherType,
+            voucherNumber,
+            amount,
+            currency: "PES",
+            status,
+            cae,
+            caeExpiration,
+            netAmount:
+              data.invoiceClass === "C" ? undefined : amounts.netCents / 100,
+            ivaAmount:
+              data.invoiceClass === "C" ? undefined : amounts.ivaCents / 100,
+            receptorDocTipo:
+              receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
+            receptorDocNro:
+              receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
+            receptorCondicionIVAId: receptor.condicionIVAId,
+            globalDiscountPercent: data.globalDiscountPercent,
+            items: recordedItems,
+            observations: observations.length > 0 ? observations : undefined,
+            errors: errors.length > 0 ? errors : undefined,
+            operationId: data.operationId,
+          }),
+        );
+
+        return {
           status,
+          invoiceClass: data.invoiceClass,
+          voucherNumber,
+          pointOfSale: config.pointOfSale,
+          createdAt,
+          receptorDocTipo: receptor.docTipo,
+          receptorDocNro: receptor.docNro,
+          receptorCondicionIVAId: receptor.condicionIVAId,
+          items: recordedItems.map((item) => ({
+            name: item.name,
+            quantity: item.quantity,
+            totalCents: item.totalCents,
+          })),
+          totalCents: amounts.totalCents,
+          netCents: amounts.netCents,
+          ivaCents: amounts.ivaCents,
+          discountCents: listCents - amounts.totalCents,
+          globalDiscountPercent: data.globalDiscountPercent,
           cae,
           caeExpiration,
-          netAmount:
-            data.invoiceClass === "C" ? undefined : amounts.netCents / 100,
-          ivaAmount:
-            data.invoiceClass === "C" ? undefined : amounts.ivaCents / 100,
-          receptorDocTipo:
-            receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
-          receptorDocNro:
-            receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
-          receptorCondicionIVAId: receptor.condicionIVAId,
-          globalDiscountPercent: data.globalDiscountPercent,
-          items: recordedItems,
-          observations: observations.length > 0 ? observations : undefined,
-          errors: errors.length > 0 ? errors : undefined,
-        }),
-      );
-
-      return {
-        status,
-        invoiceClass: data.invoiceClass,
-        voucherNumber,
-        pointOfSale: config.pointOfSale,
-        createdAt,
-        receptorDocTipo: receptor.docTipo,
-        receptorDocNro: receptor.docNro,
-        receptorCondicionIVAId: receptor.condicionIVAId,
-        items: recordedItems.map((item) => ({
-          name: item.name,
-          quantity: item.quantity,
-          totalCents: item.totalCents,
-        })),
-        totalCents: amounts.totalCents,
-        netCents: amounts.netCents,
-        ivaCents: amounts.ivaCents,
-        discountCents: listCents - amounts.totalCents,
-        globalDiscountPercent: data.globalDiscountPercent,
-        cae,
-        caeExpiration,
-        errors,
-        observations,
-      };
+          errors,
+          observations,
+        };
+      } catch (error) {
+        if (!authorized) {
+          await callConvex(session.convex, (convex) =>
+            convex.mutation(api.invoices.releaseOperation, {
+              operationId: data.operationId,
+            }),
+          ).catch((releaseError: unknown) => {
+            // The claim could not be freed; the original error still matters
+            // more, and a later retry will surface the stuck claim clearly.
+            console.error("[Liberación de operación]", releaseError);
+          });
+        }
+        throw error;
+      }
     }),
   );

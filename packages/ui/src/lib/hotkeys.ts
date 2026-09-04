@@ -8,6 +8,8 @@ export interface Hotkey {
   key: string;
   mod?: boolean;
   shift?: boolean;
+  /** Alt on Windows/Linux, ⌥ on macOS. */
+  alt?: boolean;
 }
 
 /** Chords shared by the receipt forms so every app answers the same keys. */
@@ -16,6 +18,11 @@ export const INVOICE_HOTKEYS = {
   createAndPrint: { key: "Enter", mod: true } satisfies Hotkey,
   /** Create the receipt without printing (where plain Enter is taken). */
   create: { key: "Enter", mod: true, shift: true } satisfies Hotkey,
+  /**
+   * Record a sale without an ARCA invoice and print its non-fiscal ticket
+   * (the fallback when ARCA is unreachable).
+   */
+  saleAndPrint: { key: "Enter", mod: true, alt: true } satisfies Hotkey,
 };
 
 export function matchesHotkey(event: KeyboardEvent, hotkey: Hotkey): boolean {
@@ -23,7 +30,7 @@ export function matchesHotkey(event: KeyboardEvent, hotkey: Hotkey): boolean {
     event.key === hotkey.key &&
     (event.ctrlKey || event.metaKey) === (hotkey.mod ?? false) &&
     event.shiftKey === (hotkey.shift ?? false) &&
-    !event.altKey
+    event.altKey === (hotkey.alt ?? false)
   );
 }
 
@@ -39,18 +46,18 @@ export function useHotkey(
   handler: () => void,
   enabled = true,
 ): void {
-  const { key, mod, shift } = hotkey;
+  const { key, mod, shift, alt } = hotkey;
   useEffect(() => {
     if (!enabled) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.repeat || event.defaultPrevented) return;
-      if (!matchesHotkey(event, { key, mod, shift })) return;
+      if (!matchesHotkey(event, { key, mod, shift, alt })) return;
       event.preventDefault();
       handler();
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [enabled, handler, key, mod, shift]);
+  }, [enabled, handler, key, mod, shift, alt]);
 }
 
 const subscribeNever = () => () => {};
@@ -64,6 +71,7 @@ export function useHotkeyLabel(hotkey: Hotkey): string {
   const isMac = useSyncExternalStore(subscribeNever, isMacClient, () => false);
   const parts: string[] = [];
   if (hotkey.mod) parts.push(isMac ? "⌘" : "Ctrl");
+  if (hotkey.alt) parts.push(isMac ? "⌥" : "Alt");
   if (hotkey.shift) parts.push("Shift");
   parts.push(hotkey.key);
   return parts.join("+");
