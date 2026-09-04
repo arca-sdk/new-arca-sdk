@@ -23,6 +23,8 @@ export const INVOICE_HOTKEYS = {
    * (the fallback when ARCA is unreachable).
    */
   saleAndPrint: { key: "Enter", mod: true, alt: true } satisfies Hotkey,
+  /** Record a sale without an ARCA invoice and without printing anything. */
+  sale: { key: "Enter", mod: true, alt: true, shift: true } satisfies Hotkey,
 };
 
 export function matchesHotkey(event: KeyboardEvent, hotkey: Hotkey): boolean {

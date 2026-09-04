@@ -132,7 +132,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
-  /** Whether the approved invoice should go straight to the printer. */
+  /** Whether the approved invoice or recorded sale goes straight to print. */
   const [printRequested, setPrintRequested] = useState(false);
   /* classes[0] is the issuer's default: C for Monotributo, B for RI. */
   const [invoiceClass, setInvoiceClass] = useState<InvoiceClass>(classes[0]!);
@@ -146,7 +146,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const createHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.create);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
-  const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
+  const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.sale);
+  const salePrintHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
 
   const catalog = new Map<string, ScannedProduct>(
     (products ?? []).map((p) => [p.barcode, p]),
@@ -216,17 +217,20 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     onSettled: () => inputRef.current?.focus(),
   });
 
-  // The non-fiscal path: same cart, no ARCA, straight to the printer.
+  // The non-fiscal path: same cart, no ARCA, optionally straight to the
+  // printer.
   const saleMutation = useMutation({
     mutationFn: ({
       items,
       operationId,
     }: {
       items: { barcode: string; quantity: number }[];
+      print: boolean;
       operationId: string;
     }) => createSale({ data: { items, globalDiscountPercent, operationId } }),
-    onSuccess: (sale) => {
+    onSuccess: (sale, { print }) => {
       setSaleResult(sale);
+      setPrintRequested(print);
       setLines([]);
       setGlobalDiscount("");
       saleOperation.clear();
@@ -283,7 +287,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     });
   }
 
-  function handleSale() {
+  function handleSale(print: boolean) {
     if (!canSell) return;
     setResult(undefined);
     setSaleResult(undefined);
@@ -293,6 +297,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     // one (and a second stock decrement).
     saleMutation.mutate({
       items: cartItems(),
+      print,
       operationId: saleOperation.acquire(),
     });
   }
@@ -304,7 +309,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     () => handleInvoice(true),
     canInvoice,
   );
-  useHotkey(INVOICE_HOTKEYS.saleAndPrint, handleSale, canSell);
+  useHotkey(INVOICE_HOTKEYS.sale, () => handleSale(false), canSell);
+  useHotkey(INVOICE_HOTKEYS.saleAndPrint, () => handleSale(true), canSell);
 
   return (
     <div className="flex flex-col gap-6">
@@ -561,10 +567,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               size="lg"
               variant="secondary"
               disabled={!canSell}
-              onClick={handleSale}
+              onClick={() => handleSale(false)}
             >
-              {saleMutation.isPending ? "Registrando…" : "Ticket sin factura"}
+              {saleMutation.isPending ? "Registrando…" : "Venta sin factura"}
               <Kbd>{saleHotkeyLabel}</Kbd>
+            </Button>
+            <Button
+              size="lg"
+              variant="secondary"
+              disabled={!canSell}
+              onClick={() => handleSale(true)}
+            >
+              Venta sin factura e imprimir
+              <Kbd>{salePrintHotkeyLabel}</Kbd>
             </Button>
           </div>
 
@@ -590,19 +605,28 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       )}
 
       {saleResult && (
-        <SaleResult sale={saleResult} business={businessInfo(settings)} />
+        <SaleResult
+          sale={saleResult}
+          business={businessInfo(settings)}
+          printOnMount={printRequested}
+        />
       )}
     </div>
   );
 }
 
-/** The non-fiscal sale just recorded; its ticket prints as soon as it shows. */
+/**
+ * The non-fiscal sale just recorded. With `printOnMount` its ticket prints as
+ * soon as it shows; otherwise the print button is there if the customer asks.
+ */
 function SaleResult({
   sale,
   business,
+  printOnMount = false,
 }: {
   sale: CreateSaleResult;
   business: BusinessInfo;
+  printOnMount?: boolean;
 }) {
   const printable: PrintableSale = {
     createdAt: sale.createdAt,
@@ -636,7 +660,7 @@ function SaleResult({
           <PrintTicketButton
             buildTicket={(width) => buildSaleTicket(printable, business, width)}
             showWidthToggle
-            printOnMount
+            printOnMount={printOnMount}
           />
         </div>
       </CardContent>
