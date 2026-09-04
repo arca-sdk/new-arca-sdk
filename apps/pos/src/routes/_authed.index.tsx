@@ -3,12 +3,13 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
-import { Minus, Plus, ScanBarcode, Trash2 } from "lucide-react";
+import { Minus, Plus, Redo2, ScanBarcode, Trash2, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -20,10 +21,12 @@ import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-sele
 import { ReceptorFields } from "@arca-sdk/ui/components/receptor-fields";
 import { Separator } from "@arca-sdk/ui/components/separator";
 import {
+  EDIT_HOTKEYS,
   INVOICE_HOTKEYS,
   useHotkey,
   useHotkeyLabel,
 } from "@arca-sdk/ui/lib/hotkeys";
+import { useHistoryState } from "@arca-sdk/ui/lib/history";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import {
   Table,
@@ -127,7 +130,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: products } = useQuery(
     convexQuery(api.products.listProducts, {}),
   );
-  const [lines, setLines] = useState<CartLine[]>([]);
+  // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
+  // resets the history so nothing can be walked back past a recorded sale.
+  const cart = useHistoryState<CartLine[]>([]);
+  const lines = cart.value;
+  const setLines = cart.set;
   const [barcode, setBarcode] = useState("");
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
@@ -148,6 +155,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.sale);
   const salePrintHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
+  const undoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.undo);
+  const redoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.redo);
 
   const catalog = new Map<string, ScannedProduct>(
     (products ?? []).map((p) => [p.barcode, p]),
@@ -206,7 +215,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setPrintRequested(print);
       if (invoice.status === "approved") {
         invoiceOperation.clear();
-        setLines([]);
+        cart.reset([]);
         setReceptorCuit("");
         setReceptorDoc("");
         // The global discount is per ticket (it depends on how this customer
@@ -231,7 +240,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     onSuccess: (sale, { print }) => {
       setSaleResult(sale);
       setPrintRequested(print);
-      setLines([]);
+      cart.reset([]);
       setGlobalDiscount("");
       saleOperation.clear();
     },
@@ -311,6 +320,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   );
   useHotkey(INVOICE_HOTKEYS.sale, () => handleSale(false), canSell);
   useHotkey(INVOICE_HOTKEYS.saleAndPrint, () => handleSale(true), canSell);
+  // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) walk the cart back and forward, unless
+  // the cashier is editing text in a field, where they keep their native
+  // meaning.
+  const editing = { yieldToTextEditing: true };
+  useHotkey(EDIT_HOTKEYS.undo, cart.undo, cart.canUndo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redo, cart.redo, cart.canRedo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redoAlt, cart.redo, cart.canRedo && !busy, editing);
 
   return (
     <div className="flex flex-col gap-6">
@@ -351,6 +367,30 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       <Card>
         <CardHeader>
           <CardTitle>Ticket</CardTitle>
+          <CardAction className="flex gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!cart.canUndo || busy}
+              onClick={cart.undo}
+              aria-label="Deshacer el último cambio del ticket"
+            >
+              <Undo2 />
+              Deshacer
+              <Kbd>{undoHotkeyLabel}</Kbd>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!cart.canRedo || busy}
+              onClick={cart.redo}
+              aria-label="Rehacer el cambio deshecho del ticket"
+            >
+              <Redo2 />
+              Rehacer
+              <Kbd>{redoHotkeyLabel}</Kbd>
+            </Button>
+          </CardAction>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {lines.length === 0 ? (
