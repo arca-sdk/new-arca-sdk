@@ -367,11 +367,12 @@ function ProductLabel({
 }
 
 /**
- * One module (the narrowest bar) in millimetres. 0.25 mm keeps an EAN-13
- * under 24 mm wide — near GS1's 80% minimum magnification, which common
- * laser/CCD scanners read fine — instead of stretching across the label.
+ * One module (the narrowest bar) in millimetres. 0.33 mm is GS1's nominal
+ * (100%) EAN-13 magnification: 95 modules ≈ 31,4 mm, which still fits the
+ * 38,1 mm cells of the 65-label sheet with its 2 mm side padding. Longer
+ * Code 128 symbols are capped by `max-w-full` and shrink to the cell.
  */
-const BAR_MODULE_MM = 0.25;
+const BAR_MODULE_MM = 0.33;
 
 /**
  * Renders the barcode as plain SVG rects from the encoder's module string;
