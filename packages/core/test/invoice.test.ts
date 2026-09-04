@@ -432,6 +432,9 @@ describe("pricePerKiloCents", () => {
     // 299.00 / 460 g → 650.000 → exact; 1.00 / 3 g → 333.333… → 333.33
     expect(pricePerKiloCents(29_900, 460)).toBe(65_000);
     expect(pricePerKiloCents(100, 3)).toBe(33_333);
+    // Exact .5 ties go to the even cent: 62.5 → 62, 187.5 → 188.
+    expect(pricePerKiloCents(1, 16)).toBe(62);
+    expect(pricePerKiloCents(3, 16)).toBe(188);
   });
 
   it("rejects a weight that isn't whole positive grams", () => {
