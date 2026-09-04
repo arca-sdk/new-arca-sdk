@@ -306,8 +306,8 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
             receptorDoc={receptorDoc}
             onReceptorDocChange={setReceptorDoc}
           />
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-            <div className="flex flex-1 flex-col gap-2">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+            <div className="flex flex-1 flex-col gap-2 sm:min-w-64">
               <Label htmlFor="amount">Importe (ARS)</Label>
               <Input
                 id="amount"
@@ -321,7 +321,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 className="h-12 text-2xl font-semibold md:text-2xl"
               />
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button
                 type="submit"
                 size="lg"
@@ -802,7 +802,7 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
                         {entry.cae ?? "—"}
                       </TableCell>
                       <TableCell>
-                        <div className="flex flex-wrap justify-end gap-2">
+                        <div className="flex flex-col items-end gap-2">
                           {entry.actions}
                         </div>
                       </TableCell>

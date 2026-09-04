@@ -26,7 +26,7 @@ function InvoiceClassSelector<C extends string>({
 }: InvoiceClassSelectorProps<C>) {
   if (classes.length < 2) return null
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <span className="text-sm text-muted-foreground">Comprobante:</span>
       {classes.map((cls) => (
         <Button

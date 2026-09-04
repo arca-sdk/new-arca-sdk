@@ -70,7 +70,7 @@ function RootLayout() {
 
 function AppShell() {
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-3xl flex-col px-4">
+    <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4">
       <header className="flex items-center justify-between gap-4 border-b py-4">
         <div className="flex items-center gap-3">
           <Link to="/" className="text-base font-semibold tracking-tight">
