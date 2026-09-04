@@ -65,6 +65,7 @@ import {
   createCreditNote,
   createInvoice,
   createSale,
+  type CreateInvoiceInput,
   type CreateInvoiceResult,
   type CreateSaleResult,
   type SettingsView,
@@ -156,38 +157,15 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
 
+  // The whole request lives in the variables so a retry after a failure
+  // resends exactly what the idempotency key was issued for, even if the
+  // operator changed the class or receiver in the meantime.
   const mutation = useMutation({
-    mutationFn: ({
-      amountCents,
-      operationId,
-    }: {
-      amountCents: number;
-      print: boolean;
-      operationId: string;
-    }) =>
-      createInvoice({
-        data: {
-          amountCents,
-          operationId,
-          invoiceClass,
-          receptorCuit: isFacturaAFamily(invoiceClass)
-            ? receptorCuit.trim()
-            : undefined,
-          receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
-            ? Number(receptorCondicionIVAId)
-            : undefined,
-          receptorDoc:
-            invoiceClass === "B" && receptorDoc.trim() !== ""
-              ? receptorDoc.trim()
-              : undefined,
-        },
-      }),
-    onSuccess: (data, { amountCents, print }) => {
+    mutationFn: ({ data }: { data: CreateInvoiceInput; print: boolean }) =>
+      createInvoice({ data }),
+    onSuccess: (data, { data: { amountCents }, print }) => {
       setResult(data);
-      if (data.status === "approved") {
-        setRawAmount("");
-        invoiceOperation.clear();
-      }
+      if (data.status === "approved") invoiceOperation.clear();
       if (data.status === "approved" && data.cae) {
         setPrintRequested(print);
         setPrintable({
@@ -215,10 +193,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   // The non-fiscal path: same amount, no ARCA, straight to the printer.
   const saleMutation = useMutation({
     mutationFn: (amountCents: number) => createSale({ data: { amountCents } }),
-    onSuccess: (data) => {
-      setSaleResult(data);
-      setRawAmount("");
-    },
+    onSuccess: setSaleResult,
   });
 
   const parsedCents = parsePriceToCents(rawAmount);
@@ -244,10 +219,28 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     setSaleResult(undefined);
     saleMutation.reset();
     mutation.mutate({
-      amountCents,
       print,
-      operationId: invoiceOperation.acquire(),
+      data: {
+        amountCents,
+        operationId: invoiceOperation.acquire(),
+        invoiceClass,
+        receptorCuit: isFacturaAFamily(invoiceClass)
+          ? receptorCuit.trim()
+          : undefined,
+        receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+          ? Number(receptorCondicionIVAId)
+          : undefined,
+        receptorDoc:
+          invoiceClass === "B" && receptorDoc.trim() !== ""
+            ? receptorDoc.trim()
+            : undefined,
+      },
     });
+    // Clear the field as the request leaves, not when the CAE arrives: the
+    // amount travels in the mutation variables, and the operator is often
+    // already typing the next one before ARCA answers. Clearing later would
+    // wipe those keystrokes.
+    setRawAmount("");
   }
 
   function sell() {
@@ -257,6 +250,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     setSaleResult(undefined);
     mutation.reset();
     saleMutation.mutate(amountCents);
+    setRawAmount("");
   }
 
   function onSubmit(event: React.FormEvent) {
@@ -328,7 +322,11 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 className="h-12 flex-1 px-6 sm:flex-none"
                 disabled={!canSubmit}
               >
-                {mutation.isPending ? "Solicitando CAE…" : "Crear factura"}
+                {mutation.isPending
+                  ? `Solicitando CAE… ${formatCents(
+                      mutation.variables.data.amountCents,
+                    )}`
+                  : "Crear factura"}
               </Button>
               <Button
                 type="button"
@@ -349,22 +347,32 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 disabled={!canSell}
                 onClick={sell}
               >
-                {saleMutation.isPending ? "Registrando…" : "Ticket sin factura"}
+                {saleMutation.isPending
+                  ? `Registrando… ${formatCents(saleMutation.variables)}`
+                  : "Ticket sin factura"}
                 <Kbd>{saleHotkeyLabel}</Kbd>
               </Button>
             </div>
           </div>
         </form>
 
+        {/* The field was cleared on submit, so a failed attempt is retried
+            from its own variables: same amount, same idempotency key. */}
         {mutation.isError ? (
-          <p className="text-sm text-destructive">
-            Error: {(mutation.error as Error).message}
-          </p>
+          <RetryError
+            message={(mutation.error as Error).message}
+            amountCents={mutation.variables.data.amountCents}
+            disabled={busy}
+            onRetry={() => mutation.mutate(mutation.variables)}
+          />
         ) : null}
         {saleMutation.isError ? (
-          <p className="text-sm text-destructive">
-            Error: {(saleMutation.error as Error).message}
-          </p>
+          <RetryError
+            message={(saleMutation.error as Error).message}
+            amountCents={saleMutation.variables}
+            disabled={busy}
+            onRetry={() => saleMutation.mutate(saleMutation.variables)}
+          />
         ) : null}
 
         {result ? (
@@ -386,6 +394,35 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
         ) : null}
       </CardContent>
     </Card>
+  );
+}
+
+function RetryError({
+  message,
+  amountCents,
+  disabled,
+  onRetry,
+}: {
+  message: string;
+  amountCents: number;
+  disabled: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <p className="text-sm text-destructive">
+        Error al enviar {formatCents(amountCents)}: {message}
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={disabled}
+        onClick={onRetry}
+      >
+        Reintentar
+      </Button>
+    </div>
   );
 }
 

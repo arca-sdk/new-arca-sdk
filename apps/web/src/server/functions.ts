@@ -262,6 +262,8 @@ const createInvoiceSchema = z.object({
   receptorDoc: z.string().trim().optional(),
 });
 
+export type CreateInvoiceInput = z.input<typeof createInvoiceSchema>;
+
 /** What claimOperation decided for this operation id (see convex/invoices.ts). */
 type InvoiceOperationClaim =
   | { state: "claimed" }
