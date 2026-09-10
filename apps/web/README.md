@@ -87,9 +87,16 @@ CUIT, certificate, point of sale, WSAA tickets and invoice history:
    - `VITE_CLERK_PUBLISHABLE_KEY` / `CLERK_SECRET_KEY` (required): Clerk API
      keys.
    - `CONFIG_ENCRYPTION_KEY` (required): 32-byte base64 key that encrypts the
-     ARCA certificate and private key at rest. Generate one with
-     `openssl rand -base64 32` and keep it — rotating it makes stored
-     credentials undecryptable and every user has to re-upload them.
+     ARCA certificate and private key at rest (and the Mercado Pago access
+     token). Generate one with `openssl rand -base64 32` and keep it —
+     rotating it makes stored credentials undecryptable and every user has
+     to re-upload them.
+   - `VITE_CONVEX_SITE_URL` (optional): the deployment's `…convex.site` host,
+     written by `npx convex dev`; only used to show the Mercado Pago webhook
+     URL in settings.
+   - On the Convex deployment, `MERCADOPAGO_WEBHOOK_SECRET` (optional): the
+     webhook secret from Mercado Pago's dashboard, needed for signed
+     notifications (`npx convex env set MERCADOPAGO_WEBHOOK_SECRET …`).
 
 5. **Run the app**:
 
@@ -166,6 +173,48 @@ and a live history of the signed-in user's latest 20 invoices via Convex
 Note that two accounts configured with the same CUIT and point of sale can
 race between `FECompUltimoAutorizado` and `FECAESolicitar` and try to use the
 same voucher number; ARCA rejects the loser. Nothing serializes that today.
+
+## Charging on a Mercado Pago Point terminal
+
+With a **Point Smart** paired to the account, the app can push the typed
+amount to the terminal and emit the factura automatically once the payment is
+approved:
+
+1. **Settings › Mercado Pago Point**: paste the production access token of a
+   Mercado Pago Developers application (stored encrypted like the ARCA key
+   material), list the account's terminals, pick one and **switch it to PDV
+   mode** (integrated; restart the device afterwards). In PDV mode the
+   terminal no longer accepts amounts typed on it — it only charges what the
+   app sends.
+2. **Cobrar con Point** (or **… e imprimir**) creates a Mercado Pago order
+   (`POST /v1/orders`, type `point`) for the amount; the customer picks card
+   or QR and installments on the device. The request (amount, class,
+   receiver) is frozen server-side in the `terminalPayments` table.
+3. When Mercado Pago reports the charge approved, the app emits the factura
+   under the same `operationId` claim as a manual emission (so it can never
+   be issued twice), records brand, last four digits, installments and the
+   authorization code on the invoice row and the ticket, and prints if asked.
+   A failed emission (WSFE down, ARCA rejection) leaves the charge in the
+   **Cobros con Point sin terminar** list to retry from.
+
+How the app learns the outcome:
+
+- **Webhook** (recommended): in Mercado Pago Developers › Webhooks register
+  `https://<deployment>.convex.site/webhooks/mercadopago` for the *Order
+  (Mercado Pago)* topic and store the secret with
+  `npx convex env set MERCADOPAGO_WEBHOOK_SECRET …`. `convex/http.ts` checks
+  the HMAC in `x-signature` and updates the row; the browser, subscribed to
+  it, reacts at once.
+- **Polling**: while a charge is pending the app also re-reads it every 5 s
+  (`GET /v1/orders/{id}`), so without a webhook — e.g. in local development —
+  everything still works, just a few seconds slower.
+
+Sandbox: use the application's *test* access token, the virtual terminal
+`NEWLAND_N950__SBX0000001`, and resolve the order with
+`POST /v1/orders/{id}/events` (`{"status":"processed","payment_method_type":"credit_card","payment_method_id":"visa"}`).
+
+Payments typed directly on the terminal (STANDALONE mode) never reach the app
+and produce no factura.
 
 ## Scripts
 

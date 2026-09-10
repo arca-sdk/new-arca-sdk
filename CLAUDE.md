@@ -26,7 +26,9 @@ is the main thing to avoid:
   import from the browser, server functions and Convex functions — do that
   instead of mirroring a helper inside an app.
 - Thermal ticket rendering lives in `@arca-sdk/print`; UI primitives and
-  receipt-form pieces in `@arca-sdk/ui`; tsconfig/Vite/Vitest presets in
+  receipt-form pieces in `@arca-sdk/ui`; payment-terminal integrations
+  (Mercado Pago Point client, webhook verification, the charge panel and
+  settings card) in `@arca-sdk/payments`; tsconfig/Vite/Vitest presets in
   `@arca-sdk/config`.
 - Dependency versions used by two or more packages live in the `catalog:` of
   `pnpm-workspace.yaml`; reference them with `"catalog:"`.

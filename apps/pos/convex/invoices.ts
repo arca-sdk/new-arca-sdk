@@ -2,7 +2,11 @@ import { v, type Infer } from "convex/values";
 import { requireUserId } from "./auth";
 import { productForBarcode } from "./products";
 import { mutation, query, type MutationCtx } from "./_generated/server";
-import { environmentValidator, invoiceItemValidator } from "./schema";
+import {
+  environmentValidator,
+  invoiceItemValidator,
+  paymentInfoValidator,
+} from "./schema";
 import type { Id } from "./_generated/dataModel";
 
 /** The invoiceOperations row for one (user, operationId), if any. */
@@ -78,6 +82,8 @@ export const recordInvoice = mutation({
     observations: v.optional(detailValidator),
     errors: v.optional(detailValidator),
     operationId: v.optional(v.string()),
+    /** How the customer paid, when an integrated terminal charged it. */
+    payment: v.optional(paymentInfoValidator),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);

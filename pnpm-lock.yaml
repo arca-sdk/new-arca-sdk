@@ -101,6 +101,9 @@ importers:
       '@arca-sdk/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@arca-sdk/payments':
+        specifier: workspace:*
+        version: link:../../packages/payments
       '@arca-sdk/print':
         specifier: workspace:*
         version: link:../../packages/print
@@ -292,6 +295,9 @@ importers:
       '@arca-sdk/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@arca-sdk/payments':
+        specifier: workspace:*
+        version: link:../../packages/payments
       '@arca-sdk/print':
         specifier: workspace:*
         version: link:../../packages/print
@@ -430,6 +436,43 @@ importers:
       vite:
         specifier: 'catalog:'
         version: 8.2.1(@types/node@24.13.3)(esbuild@0.27.0)(jiti@2.7.0)
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@types/node@24.13.3)(vite@8.2.1(@types/node@24.13.3)(esbuild@0.27.0)(jiti@2.7.0))
+
+  packages/payments:
+    dependencies:
+      '@arca-sdk/core':
+        specifier: workspace:*
+        version: link:../core
+      '@arca-sdk/ui':
+        specifier: workspace:*
+        version: link:../ui
+      lucide-react:
+        specifier: 'catalog:'
+        version: 1.31.0(react@19.2.8)
+      react:
+        specifier: 'catalog:'
+        version: 19.2.8
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.2.8(react@19.2.8)
+    devDependencies:
+      '@arca-sdk/config':
+        specifier: workspace:*
+        version: link:../config
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.13.3
+      '@types/react':
+        specifier: 'catalog:'
+        version: 19.2.18
+      '@types/react-dom':
+        specifier: 'catalog:'
+        version: 19.2.4(@types/react@19.2.18)
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
       vitest:
         specifier: 'catalog:'
         version: 4.1.10(@types/node@24.13.3)(vite@8.2.1(@types/node@24.13.3)(esbuild@0.27.0)(jiti@2.7.0))

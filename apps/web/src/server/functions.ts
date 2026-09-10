@@ -22,13 +22,19 @@ import {
   todayInBuenosAires,
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
+import type { PaymentInfo } from "@arca-sdk/payments/lib/terminal-payment";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
-import { getArcaClient, getPadronClient, loadArcaConfig } from "./arca";
-import { requireSession } from "./auth";
+import {
+  getArcaClient,
+  getPadronClient,
+  loadArcaConfig,
+  type ArcaConfig,
+} from "./arca";
+import { requireSession, type UserSession } from "./auth";
 import { callConvex } from "./convex";
 import { encrypt } from "./crypto";
 
@@ -37,7 +43,10 @@ import { encrypt } from "./crypto";
  * fetch reports every network problem as a bare "fetch failed" — so log the
  * full error here and rethrow with the flattened cause chain in the message.
  */
-function withErrorDetail<T>(stage: string, run: () => Promise<T>): Promise<T> {
+export function withErrorDetail<T>(
+  stage: string,
+  run: () => Promise<T>,
+): Promise<T> {
   return run().catch((error: unknown) => {
     console.error(`[${stage}]`, error);
     throw new Error(`${stage}: ${describeErrorChain(error)}`, { cause: error });
@@ -71,6 +80,8 @@ export interface CreateInvoiceResult {
   caeExpiration?: string;
   errors: InvoiceDetailMessage[];
   observations: InvoiceDetailMessage[];
+  /** How the customer paid, when an integrated terminal charged the amount. */
+  payment?: PaymentInfo;
 }
 
 function toMessages(
@@ -251,17 +262,23 @@ const amountCentsSchema = z
   .positive("El importe debe ser mayor a cero")
   .max(MAX_AMOUNT_CENTS, "El importe supera el máximo permitido");
 
-const createInvoiceSchema = z.object({
+/** The amount and fiscal choices of a factura, shared by manual emission and terminal charges. */
+export const invoiceRequestSchema = z.object({
   amountCents: amountCentsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
-  /** Per-submission idempotency key; a retry with the same key replays the result. */
-  operationId: z.string().uuid(),
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
   /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
   receptorCondicionIVAId: z.number().int().optional(),
   /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
   receptorDoc: z.string().trim().optional(),
+});
+
+export type InvoiceRequest = z.infer<typeof invoiceRequestSchema>;
+
+export const createInvoiceSchema = invoiceRequestSchema.extend({
+  /** Per-submission idempotency key; a retry with the same key replays the result. */
+  operationId: z.string().uuid(),
 });
 
 export type CreateInvoiceInput = z.input<typeof createInvoiceSchema>;
@@ -298,208 +315,272 @@ function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
     caeExpiration: row.caeExpiration,
     errors: row.errors ?? [],
     observations: row.observations ?? [],
+    payment: row.payment,
   };
 }
 
+/** The emission outcome plus the Convex row it was recorded in. */
+export interface EmittedInvoice {
+  result: CreateInvoiceResult;
+  invoiceId: Id<"invoices">;
+}
+
 /**
- * Creates a Factura A, B or C for the typed amount: asks WSFE for the last
- * authorized voucher number, requests a CAE for the next one, records the
- * outcome in Convex and returns a typed summary.
+ * Checks the requested class against the emitter's settings and returns its
+ * CbteTipo. Runs before anything is sent to Mercado Pago or ARCA so a wrong
+ * class fails fast.
+ */
+export function assertClassAllowed(
+  config: ArcaConfig,
+  invoiceClass: InvoiceClass,
+): number {
+  const allowedClasses = availableInvoiceClasses(
+    config.issuerIvaCondition,
+    config.facturaALeyenda,
+  );
+  if (!allowedClasses.includes(invoiceClass)) {
+    throw new Error(
+      config.issuerIvaCondition === "monotributo"
+        ? "Un Monotributista solo puede emitir Factura C."
+        : `Según la configuración del emisor solo se puede emitir ${allowedClasses
+            .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
+            .join(" o ")}.`,
+    );
+  }
+  return VOUCHER_TYPE_BY_CLASS[invoiceClass];
+}
+
+/**
+ * Runs `emit` under the idempotency claim of `operationId`: the key is
+ * claimed atomically in Convex before WSFE is asked anything, so a concurrent
+ * request (or a retry while the outcome is unknown) is refused instead of
+ * authorizing a second factura, and a retry after a lost response gets the
+ * recorded factura back. Rejected attempts are not replayed — a retry gets a
+ * fresh request.
+ *
+ * `emit` must call `markAuthorized` the moment FECAESolicitar answers: before
+ * that, a failure releases the claim so a retry runs free; after it, only
+ * recordInvoice may resolve the claim — if persisting fails, the pending
+ * claim keeps blocking retries instead of double-emitting.
+ */
+export async function withInvoiceOperation(
+  session: UserSession,
+  operationId: string,
+  emit: (markAuthorized: () => void) => Promise<EmittedInvoice>,
+): Promise<EmittedInvoice> {
+  const claim = (await callConvex(session.convex, (convex) =>
+    convex.mutation(api.invoices.claimOperation, { operationId }),
+  )) as InvoiceOperationClaim;
+  if (claim.state === "recorded") {
+    return {
+      result: resultFromRecorded(claim.invoice),
+      invoiceId: claim.invoice._id,
+    };
+  }
+  if (claim.state === "pending") {
+    throw new Error(
+      "Ya hay una emisión en curso o sin resultado registrado para este " +
+        "importe. Revisá los últimos comprobantes (o ARCA) antes de " +
+        "reintentar; cambiar el importe empieza una operación nueva.",
+    );
+  }
+
+  let authorized = false;
+  try {
+    return await emit(() => {
+      authorized = true;
+    });
+  } catch (error) {
+    if (!authorized) {
+      await callConvex(session.convex, (convex) =>
+        convex.mutation(api.invoices.releaseOperation, { operationId }),
+      ).catch((releaseError: unknown) => {
+        // The claim could not be freed; the original error still matters
+        // more, and a later retry will surface the stuck claim clearly.
+        console.error("[Liberación de operación]", releaseError);
+      });
+    }
+    throw error;
+  }
+}
+
+/**
+ * Asks WSFE for the next voucher number and a CAE for the requested amount,
+ * records the outcome in Convex and returns the typed summary. Must run
+ * inside withInvoiceOperation.
  *
  * The amount is gross (IVA included). For A/B the whole amount is treated as
  * carrying the standard 21% rate and the net/IVA split is derived with the
  * shared half-even arithmetic; for C there is no IVA breakdown and the Iva
  * array must not be sent (ARCA errors 1438/1443).
  *
- * Idempotent on `operationId`: the key is claimed atomically in Convex before
- * WSFE is asked anything, so a concurrent request (or a retry while the
- * outcome is unknown) is refused instead of authorizing a second factura, and
- * a retry after a lost response gets the recorded factura back. Rejected
- * attempts are not replayed — a retry gets a fresh request.
+ * `payment` is what an integrated terminal reported about how the customer
+ * paid; WSFE does not carry it, so it only goes to the row and the ticket.
+ */
+export async function emitInvoice(
+  session: UserSession,
+  data: InvoiceRequest,
+  operationId: string,
+  markAuthorized: () => void,
+  payment?: PaymentInfo,
+): Promise<EmittedInvoice> {
+  const config = await loadArcaConfig(session);
+  const client = getArcaClient(session, config);
+
+  const voucherType = assertClassAllowed(config, data.invoiceClass);
+  const receptor = resolveReceptor(data, config.cuit);
+
+  const amountCents = data.amountCents;
+  const amount = amountCents / 100;
+  // A single gross line at the standard rate; for C the helper returns the
+  // whole amount as net with no buckets, matching the class's rules.
+  const amounts = computeInvoiceAmounts(
+    [{ unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID }],
+    data.invoiceClass,
+  );
+
+  const last = await client.wsfe.FECompUltimoAutorizado({
+    PtoVta: config.pointOfSale,
+    CbteTipo: voucherType,
+  });
+  const lastErrors = toMessages(last.Errors?.Err);
+  if (lastErrors.length > 0) {
+    throw new Error(
+      `FECompUltimoAutorizado falló: ${lastErrors
+        .map((e) => `[${e.code}] ${e.msg}`)
+        .join("; ")}`,
+    );
+  }
+  const voucherNumber = (last.CbteNro ?? 0) + 1;
+
+  const response = await client.wsfe.FECAESolicitar({
+    FeCAEReq: {
+      FeCabReq: {
+        CantReg: 1,
+        PtoVta: config.pointOfSale,
+        CbteTipo: voucherType,
+      },
+      FeDetReq: {
+        FECAEDetRequest: [
+          {
+            Concepto: 1, // Productos
+            DocTipo: receptor.docTipo,
+            DocNro: receptor.docNro,
+            CbteDesde: voucherNumber,
+            CbteHasta: voucherNumber,
+            CbteFch: todayInBuenosAires(),
+            ImpTotal: amount,
+            ImpTotConc: 0,
+            ImpNeto: amounts.netCents / 100,
+            ImpOpEx: 0,
+            ImpTrib: 0,
+            // C: must be 0 and the Iva array must not be sent (1438/1443).
+            // A/B: one AlicIva per rate, Importe = gross − net per bucket.
+            ImpIVA: amounts.ivaCents / 100,
+            ...(amounts.buckets.length > 0
+              ? {
+                  Iva: {
+                    AlicIva: amounts.buckets.map((bucket) => ({
+                      Id: bucket.id,
+                      BaseImp: bucket.baseCents / 100,
+                      Importe: bucket.importeCents / 100,
+                    })),
+                  },
+                }
+              : {}),
+            MonId: "PES",
+            MonCotiz: 1,
+            CondicionIVAReceptorId: receptor.condicionIVAId,
+          },
+        ],
+      },
+    },
+  });
+  // ARCA has answered: whatever happens next, don't release the claim.
+  markAuthorized();
+
+  const detail = response.FeDetResp?.FECAEDetResponse?.[0];
+  const errors = toMessages(response.Errors?.Err);
+  const observations = toMessages(detail?.Observaciones?.Obs);
+
+  const status: CreateInvoiceResult["status"] =
+    detail?.Resultado === "A" ? "approved" : "rejected";
+  const cae = detail?.CAE ? detail.CAE : undefined;
+  const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
+
+  const netAmount =
+    data.invoiceClass === "C" ? undefined : amounts.netCents / 100;
+  const ivaAmount =
+    data.invoiceClass === "C" ? undefined : amounts.ivaCents / 100;
+
+  const invoiceId = (await callConvex(session.convex, (convex) =>
+    convex.mutation(api.invoices.recordInvoice, {
+      createdAt: Date.now(),
+      environment: config.environment,
+      cuit: config.cuit,
+      pointOfSale: config.pointOfSale,
+      voucherType,
+      voucherNumber,
+      amount,
+      currency: "PES",
+      status,
+      cae,
+      caeExpiration,
+      netAmount,
+      ivaAmount,
+      receptorDocTipo:
+        receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
+      receptorDocNro:
+        receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
+      receptorCondicionIVAId: receptor.condicionIVAId,
+      observations: observations.length > 0 ? observations : undefined,
+      errors: errors.length > 0 ? errors : undefined,
+      operationId,
+      payment,
+    }),
+  )) as Id<"invoices">;
+
+  return {
+    invoiceId,
+    result: {
+      status,
+      invoiceClass: data.invoiceClass,
+      voucherType,
+      voucherNumber,
+      totalCents: amountCents,
+      docTipo: receptor.docTipo,
+      docNro: receptor.docNro,
+      condicionIVAId: receptor.condicionIVAId,
+      netAmount,
+      ivaAmount,
+      cae,
+      caeExpiration,
+      errors,
+      observations,
+      payment,
+    },
+  };
+}
+
+/**
+ * Creates a Factura A, B or C for the typed amount: asks WSFE for the last
+ * authorized voucher number, requests a CAE for the next one, records the
+ * outcome in Convex and returns a typed summary (see emitInvoice).
+ *
+ * Idempotent on `operationId` (see withInvoiceOperation).
  */
 export const createInvoice = createServerFn({ method: "POST" })
   .validator(createInvoiceSchema)
   .handler(({ data }): Promise<CreateInvoiceResult> =>
     withErrorDetail("Creación de factura", async () => {
       const session = await requireSession();
-      const claim = (await callConvex(session.convex, (convex) =>
-        convex.mutation(api.invoices.claimOperation, {
-          operationId: data.operationId,
-        }),
-      )) as InvoiceOperationClaim;
-      if (claim.state === "recorded") return resultFromRecorded(claim.invoice);
-      if (claim.state === "pending") {
-        throw new Error(
-          "Ya hay una emisión en curso o sin resultado registrado para este " +
-            "importe. Revisá los últimos comprobantes (o ARCA) antes de " +
-            "reintentar; cambiar el importe empieza una operación nueva.",
-        );
-      }
-
-      // The claim is ours. `authorized` flips once FECAESolicitar answered:
-      // before that, a failure releases the claim so a retry runs free; after
-      // it, only recordInvoice may resolve the claim — if persisting fails,
-      // the pending claim keeps blocking retries instead of double-emitting.
-      let authorized = false;
-      try {
-        const config = await loadArcaConfig(session);
-        const client = getArcaClient(session, config);
-
-        const allowedClasses = availableInvoiceClasses(
-          config.issuerIvaCondition,
-          config.facturaALeyenda,
-        );
-        if (!allowedClasses.includes(data.invoiceClass)) {
-          throw new Error(
-            config.issuerIvaCondition === "monotributo"
-              ? "Un Monotributista solo puede emitir Factura C."
-              : `Según la configuración del emisor solo se puede emitir ${allowedClasses
-                  .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
-                  .join(" o ")}.`,
-          );
-        }
-        const voucherType = VOUCHER_TYPE_BY_CLASS[data.invoiceClass];
-        const receptor = resolveReceptor(data, config.cuit);
-
-        const amountCents = data.amountCents;
-        const amount = amountCents / 100;
-        // A single gross line at the standard rate; for C the helper returns the
-        // whole amount as net with no buckets, matching the class's rules.
-        const amounts = computeInvoiceAmounts(
-          [{ unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID }],
-          data.invoiceClass,
-        );
-
-        const last = await client.wsfe.FECompUltimoAutorizado({
-          PtoVta: config.pointOfSale,
-          CbteTipo: voucherType,
-        });
-        const lastErrors = toMessages(last.Errors?.Err);
-        if (lastErrors.length > 0) {
-          throw new Error(
-            `FECompUltimoAutorizado falló: ${lastErrors
-              .map((e) => `[${e.code}] ${e.msg}`)
-              .join("; ")}`,
-          );
-        }
-        const voucherNumber = (last.CbteNro ?? 0) + 1;
-
-        const response = await client.wsfe.FECAESolicitar({
-          FeCAEReq: {
-            FeCabReq: {
-              CantReg: 1,
-              PtoVta: config.pointOfSale,
-              CbteTipo: voucherType,
-            },
-            FeDetReq: {
-              FECAEDetRequest: [
-                {
-                  Concepto: 1, // Productos
-                  DocTipo: receptor.docTipo,
-                  DocNro: receptor.docNro,
-                  CbteDesde: voucherNumber,
-                  CbteHasta: voucherNumber,
-                  CbteFch: todayInBuenosAires(),
-                  ImpTotal: amount,
-                  ImpTotConc: 0,
-                  ImpNeto: amounts.netCents / 100,
-                  ImpOpEx: 0,
-                  ImpTrib: 0,
-                  // C: must be 0 and the Iva array must not be sent (1438/1443).
-                  // A/B: one AlicIva per rate, Importe = gross − net per bucket.
-                  ImpIVA: amounts.ivaCents / 100,
-                  ...(amounts.buckets.length > 0
-                    ? {
-                        Iva: {
-                          AlicIva: amounts.buckets.map((bucket) => ({
-                            Id: bucket.id,
-                            BaseImp: bucket.baseCents / 100,
-                            Importe: bucket.importeCents / 100,
-                          })),
-                        },
-                      }
-                    : {}),
-                  MonId: "PES",
-                  MonCotiz: 1,
-                  CondicionIVAReceptorId: receptor.condicionIVAId,
-                },
-              ],
-            },
-          },
-        });
-        // ARCA has answered: whatever happens next, don't release the claim.
-        authorized = true;
-
-        const detail = response.FeDetResp?.FECAEDetResponse?.[0];
-        const errors = toMessages(response.Errors?.Err);
-        const observations = toMessages(detail?.Observaciones?.Obs);
-
-        const status: CreateInvoiceResult["status"] =
-          detail?.Resultado === "A" ? "approved" : "rejected";
-        const cae = detail?.CAE ? detail.CAE : undefined;
-        const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
-
-        const netAmount =
-          data.invoiceClass === "C" ? undefined : amounts.netCents / 100;
-        const ivaAmount =
-          data.invoiceClass === "C" ? undefined : amounts.ivaCents / 100;
-
-        await callConvex(session.convex, (convex) =>
-          convex.mutation(api.invoices.recordInvoice, {
-            createdAt: Date.now(),
-            environment: config.environment,
-            cuit: config.cuit,
-            pointOfSale: config.pointOfSale,
-            voucherType,
-            voucherNumber,
-            amount,
-            currency: "PES",
-            status,
-            cae,
-            caeExpiration,
-            netAmount,
-            ivaAmount,
-            receptorDocTipo:
-              receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
-            receptorDocNro:
-              receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
-            receptorCondicionIVAId: receptor.condicionIVAId,
-            observations: observations.length > 0 ? observations : undefined,
-            errors: errors.length > 0 ? errors : undefined,
-            operationId: data.operationId,
-          }),
-        );
-
-        return {
-          status,
-          invoiceClass: data.invoiceClass,
-          voucherType,
-          voucherNumber,
-          totalCents: amountCents,
-          docTipo: receptor.docTipo,
-          docNro: receptor.docNro,
-          condicionIVAId: receptor.condicionIVAId,
-          netAmount,
-          ivaAmount,
-          cae,
-          caeExpiration,
-          errors,
-          observations,
-        };
-      } catch (error) {
-        if (!authorized) {
-          await callConvex(session.convex, (convex) =>
-            convex.mutation(api.invoices.releaseOperation, {
-              operationId: data.operationId,
-            }),
-          ).catch((releaseError: unknown) => {
-            // The claim could not be freed; the original error still matters
-            // more, and a later retry will surface the stuck claim clearly.
-            console.error("[Liberación de operación]", releaseError);
-          });
-        }
-        throw error;
-      }
+      const { result } = await withInvoiceOperation(
+        session,
+        data.operationId,
+        (markAuthorized) =>
+          emitInvoice(session, data, data.operationId, markAuthorized),
+      );
+      return result;
     }),
   );
 

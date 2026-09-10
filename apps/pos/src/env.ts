@@ -37,6 +37,11 @@ export const env = createEnv({
 
   client: {
     VITE_CONVEX_URL: z.url(),
+    /**
+     * The deployment's HTTP actions host (…convex.site), written by
+     * `npx convex dev`; only used to show the webhook URL in Configuración.
+     */
+    VITE_CONVEX_SITE_URL: z.url().optional(),
     VITE_CLERK_PUBLISHABLE_KEY: z.string().min(1),
   },
 

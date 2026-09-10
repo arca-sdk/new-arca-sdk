@@ -50,7 +50,10 @@ import {
   type PrintableInvoice,
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
-import { settingsQueryOptions } from "#/lib/queries";
+import {
+  settingsQueryOptions,
+  terminalSettingsQueryOptions,
+} from "#/lib/queries";
 import {
   formatArs,
   formatCents,
@@ -70,6 +73,15 @@ import {
   type CreateSaleResult,
   type SettingsView,
 } from "#/server/functions";
+import {
+  cancelTerminalPayment,
+  dismissTerminalPayment,
+  startTerminalPayment,
+  syncTerminalPayment,
+} from "#/server/mercadopago";
+import { TerminalPaymentList } from "@arca-sdk/payments/components/terminal-payment-list";
+import { TerminalPaymentPanel } from "@arca-sdk/payments/components/terminal-payment-panel";
+import { describePaymentMethod } from "@arca-sdk/payments/lib/terminal-payment";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
 
@@ -82,6 +94,40 @@ function businessInfo(settings: ConfiguredSettings): BusinessInfo {
     grossIncome: settings.grossIncome,
     activityStart: settings.activityStart,
     ivaCondition: settings.issuerIvaCondition,
+  };
+}
+
+/** The thermal ticket of an approved factura, from the emission result. */
+function printableFrom(
+  result: CreateInvoiceResult,
+  settings: ConfiguredSettings,
+): PrintableInvoice | undefined {
+  if (result.status !== "approved" || !result.cae) return undefined;
+  return {
+    createdAt: Date.now(),
+    environment: settings.environment,
+    cuit: settings.cuit,
+    pointOfSale: settings.pointOfSale,
+    voucherType: result.voucherType,
+    voucherNumber: result.voucherNumber,
+    amount: result.totalCents / 100,
+    currency: "PES",
+    cae: result.cae,
+    caeExpiration: result.caeExpiration,
+    // Receiver identification exactly as it was sent to WSFE.
+    docTipo: result.docTipo,
+    docNro: result.docNro,
+    receptorCondicionIVAId: result.condicionIVAId,
+    netAmount: result.netAmount,
+    ivaAmount: result.ivaAmount,
+    payment: result.payment
+      ? {
+          description: describePaymentMethod(result.payment),
+          lastFourDigits: result.payment.lastFourDigits,
+          installments: result.payment.installments,
+          authorizationCode: result.payment.authorizationCode,
+        }
+      : undefined,
   };
 }
 
@@ -144,6 +190,17 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   /** Whether the approved invoice should go straight to the printer. */
   const [printRequested, setPrintRequested] = useState(false);
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
+  const { data: terminal } = useQuery(terminalSettingsQueryOptions);
+  /** A Point terminal is linked, so the amount can be charged on it. */
+  const pointReady =
+    terminal?.configured === true && terminal.terminalId !== undefined;
+  /**
+   * The charge currently on the terminal. `fromList` marks one reopened from
+   * the unfinished list, unrelated to the amount typed now.
+   */
+  const [activePayment, setActivePayment] = useState<
+    { reference: string; print: boolean; fromList: boolean } | undefined
+  >();
   // Idempotency key of the pending factura. It covers the fiscal fields —
   // class and receiver — as well as the amount, so a retry can never replay
   // a factura recorded for other fiscal data.
@@ -163,30 +220,22 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   const mutation = useMutation({
     mutationFn: ({ data }: { data: CreateInvoiceInput; print: boolean }) =>
       createInvoice({ data }),
-    onSuccess: (data, { data: { amountCents }, print }) => {
+    onSuccess: (data, { print }) => {
       setResult(data);
       if (data.status === "approved") invoiceOperation.clear();
-      if (data.status === "approved" && data.cae) {
-        setPrintRequested(print);
-        setPrintable({
-          createdAt: Date.now(),
-          environment: settings.environment,
-          cuit: settings.cuit,
-          pointOfSale: settings.pointOfSale,
-          voucherType: data.voucherType,
-          voucherNumber: data.voucherNumber,
-          amount: amountCents / 100,
-          currency: "PES",
-          cae: data.cae,
-          caeExpiration: data.caeExpiration,
-          // Receiver identification exactly as it was sent to WSFE.
-          docTipo: data.docTipo,
-          docNro: data.docNro,
-          receptorCondicionIVAId: data.condicionIVAId,
-          netAmount: data.netAmount,
-          ivaAmount: data.ivaAmount,
-        });
-      }
+      setPrintRequested(print);
+      setPrintable(printableFrom(data, settings));
+    },
+  });
+
+  // The terminal path: the same request goes to the server, which sends the
+  // amount to the Point and freezes the request; the factura follows once
+  // the charge is approved (ActiveTerminalPayment).
+  const pointMutation = useMutation({
+    mutationFn: ({ data }: { data: CreateInvoiceInput; print: boolean }) =>
+      startTerminalPayment({ data }),
+    onSuccess: (payment, { print }) => {
+      setActivePayment({ reference: payment.reference, print, fromList: false });
     },
   });
 
@@ -207,10 +256,58 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     !isFacturaAFamily(invoiceClass) ||
     receptorCuit.replaceAll(/\D/g, "").length === 11;
 
-  const busy = mutation.isPending || saleMutation.isPending;
+  const busy =
+    mutation.isPending ||
+    saleMutation.isPending ||
+    pointMutation.isPending ||
+    activePayment !== undefined;
   const canSubmit = amountCents !== undefined && receptorReady && !busy;
   // A sale without invoice needs no receiver, only an amount.
   const canSell = amountCents !== undefined && !busy;
+  const canCharge = canSubmit && pointReady;
+
+  /** The request as the server functions expect it, under the cart's key. */
+  function buildInput(amount: number): CreateInvoiceInput {
+    return {
+      amountCents: amount,
+      operationId: invoiceOperation.acquire(),
+      invoiceClass,
+      receptorCuit: isFacturaAFamily(invoiceClass)
+        ? receptorCuit.trim()
+        : undefined,
+      receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+        ? Number(receptorCondicionIVAId)
+        : undefined,
+      receptorDoc:
+        invoiceClass === "B" && receptorDoc.trim() !== ""
+          ? receptorDoc.trim()
+          : undefined,
+    };
+  }
+
+  function chargeWithPoint(print: boolean) {
+    if (!canCharge) return;
+    setResult(undefined);
+    setPrintable(undefined);
+    setSaleResult(undefined);
+    mutation.reset();
+    saleMutation.reset();
+    // The factura keeps this amount's key (so it can never be emitted twice
+    // for it); each charge gets its own reference on the server.
+    pointMutation.mutate({ print, data: buildInput(amountCents) });
+    setRawAmount("");
+  }
+
+  /** The factura the terminal charge turned into (approved or rejected). */
+  function handleTerminalInvoice(invoice: CreateInvoiceResult) {
+    setResult(invoice);
+    setPrintRequested(activePayment?.print ?? false);
+    setPrintable(printableFrom(invoice, settings));
+    if (invoice.status === "approved") {
+      if (!activePayment?.fromList) invoiceOperation.clear();
+      setActivePayment(undefined);
+    }
+  }
 
   function submit(print: boolean) {
     if (!canSubmit) return;
@@ -218,24 +315,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     setPrintable(undefined);
     setSaleResult(undefined);
     saleMutation.reset();
-    mutation.mutate({
-      print,
-      data: {
-        amountCents,
-        operationId: invoiceOperation.acquire(),
-        invoiceClass,
-        receptorCuit: isFacturaAFamily(invoiceClass)
-          ? receptorCuit.trim()
-          : undefined,
-        receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
-          ? Number(receptorCondicionIVAId)
-          : undefined,
-        receptorDoc:
-          invoiceClass === "B" && receptorDoc.trim() !== ""
-            ? receptorDoc.trim()
-            : undefined,
-      },
-    });
+    mutation.mutate({ print, data: buildInput(amountCents) });
     // Clear the field as the request leaves, not when the CAE arrives: the
     // amount travels in the mutation variables, and the operator is often
     // already typing the next one before ARCA answers. Clearing later would
@@ -354,6 +434,36 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
               </Button>
             </div>
           </div>
+          {pointReady && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm text-muted-foreground">
+                Mercado Pago Point
+              </span>
+              <Button
+                type="button"
+                size="lg"
+                className="h-12 px-6"
+                disabled={!canCharge}
+                onClick={() => chargeWithPoint(false)}
+              >
+                {pointMutation.isPending
+                  ? `Enviando a la terminal… ${formatCents(
+                      pointMutation.variables.data.amountCents,
+                    )}`
+                  : "Cobrar con Point"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="h-12 px-4"
+                disabled={!canCharge}
+                onClick={() => chargeWithPoint(true)}
+              >
+                Cobrar con Point e imprimir
+              </Button>
+            </div>
+          )}
         </form>
 
         {/* The field was cleared on submit, so a failed attempt is retried
@@ -374,6 +484,38 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
             onRetry={() => saleMutation.mutate(saleMutation.variables)}
           />
         ) : null}
+        {pointMutation.isError ? (
+          <RetryError
+            message={(pointMutation.error as Error).message}
+            amountCents={pointMutation.variables.data.amountCents}
+            disabled={busy}
+            onRetry={() => pointMutation.mutate(pointMutation.variables)}
+          />
+        ) : null}
+
+        {/* The charge rows need the Clerk identity on the Convex socket. */}
+        <Authenticated>
+          {activePayment ? (
+            <ActiveTerminalPayment
+              key={activePayment.reference}
+              reference={activePayment.reference}
+              onInvoice={handleTerminalInvoice}
+              onClose={() => setActivePayment(undefined)}
+            />
+          ) : null}
+          {pointReady ? (
+            <UnfinishedTerminalPayments
+              exclude={activePayment?.reference}
+              disabled={busy}
+              onResume={(reference) => {
+                setResult(undefined);
+                setPrintable(undefined);
+                setSaleResult(undefined);
+                setActivePayment({ reference, print: false, fromList: true });
+              }}
+            />
+          ) : null}
+        </Authenticated>
 
         {result ? (
           <InvoiceResult
@@ -394,6 +536,59 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
         ) : null}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Follows the charge on the terminal through its live Convex row and hands
+ * the shared panel the server functions that poll, emit and cancel.
+ */
+function ActiveTerminalPayment({
+  reference,
+  onInvoice,
+  onClose,
+}: {
+  reference: string;
+  onInvoice: (invoice: CreateInvoiceResult) => void;
+  onClose: () => void;
+}) {
+  const { data: payment } = useQuery(
+    convexQuery(api.terminalPayments.getByReference, { reference }),
+  );
+  return (
+    <TerminalPaymentPanel
+      payment={payment}
+      sync={() => syncTerminalPayment({ data: { reference } })}
+      cancel={() => cancelTerminalPayment({ data: { reference } })}
+      onInvoice={onInvoice}
+      onClose={onClose}
+    />
+  );
+}
+
+/** Charges sent to the terminal that still lack their factura. */
+function UnfinishedTerminalPayments({
+  exclude,
+  disabled,
+  onResume,
+}: {
+  exclude?: string;
+  disabled: boolean;
+  onResume: (reference: string) => void;
+}) {
+  const { data } = useQuery(
+    convexQuery(api.terminalPayments.listUnfinished, {}),
+  );
+  const payments = (data ?? []).filter(
+    (payment) => payment.reference !== exclude,
+  );
+  return (
+    <TerminalPaymentList
+      payments={payments}
+      disabled={disabled}
+      onResume={onResume}
+      onDismiss={(reference) => dismissTerminalPayment({ data: { reference } })}
+    />
   );
 }
 
@@ -512,6 +707,18 @@ function InvoiceResult({
             </p>
           </div>
         </div>
+        {result.payment ? (
+          <p className="mt-3 text-sm text-muted-foreground">
+            Pago: {describePaymentMethod(result.payment)}
+            {result.payment.lastFourDigits
+              ? ` •••• ${result.payment.lastFourDigits}`
+              : ""}
+            {result.payment.installments !== undefined &&
+            result.payment.installments > 1
+              ? ` · ${result.payment.installments} cuotas`
+              : ""}
+          </p>
+        ) : null}
         {result.observations.length > 0 ? (
           <ul className="mt-3 space-y-1 text-sm text-muted-foreground">
             {result.observations.map((obs) => (

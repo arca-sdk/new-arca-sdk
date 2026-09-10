@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
 import { mutation, query, type MutationCtx } from "./_generated/server";
-import { environmentValidator } from "./schema";
+import { environmentValidator, paymentInfoValidator } from "./schema";
 
 const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }));
 
@@ -44,6 +44,8 @@ export const recordInvoice = mutation({
     /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
     annulsId: v.optional(v.id("invoices")),
     operationId: v.optional(v.string()),
+    /** How the customer paid, when an integrated terminal charged it. */
+    payment: v.optional(paymentInfoValidator),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);

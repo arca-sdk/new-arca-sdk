@@ -65,7 +65,10 @@ import {
   type IssuerIvaCondition,
 } from "@arca-sdk/core/invoice";
 import { createSearchIndex } from "@arca-sdk/core/search";
-import { settingsQueryOptions } from "#/lib/queries";
+import {
+  settingsQueryOptions,
+  terminalSettingsQueryOptions,
+} from "#/lib/queries";
 import {
   formatCents,
   formatVoucher,
@@ -78,6 +81,15 @@ import {
   type CreateSaleResult,
   type SettingsView,
 } from "#/server/functions";
+import {
+  cancelTerminalPayment,
+  dismissTerminalPayment,
+  startTerminalPayment,
+  syncTerminalPayment,
+} from "#/server/mercadopago";
+import { TerminalPaymentList } from "@arca-sdk/payments/components/terminal-payment-list";
+import { TerminalPaymentPanel } from "@arca-sdk/payments/components/terminal-payment-panel";
+import { describePaymentMethod } from "@arca-sdk/payments/lib/terminal-payment";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
 
@@ -129,6 +141,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: products } = useQuery(
     convexQuery(api.products.listProducts, {}),
   );
+  const { data: terminal } = useQuery(terminalSettingsQueryOptions);
+  /** A Point terminal is linked, so the ticket can be charged on it. */
+  const pointReady =
+    terminal?.configured === true && terminal.terminalId !== undefined;
   const [lines, setLines] = useState<CartLine[]>([]);
   /** What the scanner or the cashier typed: a barcode or part of a name. */
   const [query, setQuery] = useState("");
@@ -139,6 +155,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
   /** Whether the approved invoice or recorded sale goes straight to print. */
   const [printRequested, setPrintRequested] = useState(false);
+  /**
+   * The charge currently on the terminal. `fromList` marks one reopened from
+   * the unfinished list, whose factura must not clear the cart on screen.
+   */
+  const [activePayment, setActivePayment] = useState<
+    { reference: string; print: boolean; fromList: boolean } | undefined
+  >();
   /* classes[0] is the issuer's default: C for Monotributo, B for RI. */
   const [invoiceClass, setInvoiceClass] = useState<InvoiceClass>(classes[0]!);
   const [receptorCuit, setReceptorCuit] = useState("");
@@ -199,6 +222,22 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   ]);
   const saleOperation = useOperationId([lines, globalDiscountPercent]);
 
+  /** Class and receiver exactly as the server functions expect them. */
+  const fiscalData = () => ({
+    invoiceClass,
+    globalDiscountPercent,
+    receptorCuit: isFacturaAFamily(invoiceClass)
+      ? receptorCuit.trim()
+      : undefined,
+    receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+      ? Number(receptorCondicionIVAId)
+      : undefined,
+    receptorDoc:
+      invoiceClass === "B" && receptorDoc.trim() !== ""
+        ? receptorDoc.trim()
+        : undefined,
+  });
+
   const mutation = useMutation({
     mutationFn: ({
       items,
@@ -207,25 +246,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: { barcode: string; quantity: number }[];
       print: boolean;
       operationId: string;
-    }) =>
-      createInvoice({
-        data: {
-          items,
-          invoiceClass,
-          globalDiscountPercent,
-          operationId,
-          receptorCuit: isFacturaAFamily(invoiceClass)
-            ? receptorCuit.trim()
-            : undefined,
-          receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
-            ? Number(receptorCondicionIVAId)
-            : undefined,
-          receptorDoc:
-            invoiceClass === "B" && receptorDoc.trim() !== ""
-              ? receptorDoc.trim()
-              : undefined,
-        },
-      }),
+    }) => createInvoice({ data: { items, operationId, ...fiscalData() } }),
     onSuccess: (invoice, { print }) => {
       setResult(invoice);
       setPrintRequested(print);
@@ -261,6 +282,23 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       saleOperation.clear();
     },
     onSettled: () => inputRef.current?.focus(),
+  });
+
+  // The terminal path: the same cart and fiscal data go to the server, which
+  // prices the lines, sends the total to the Point and freezes the request;
+  // the factura follows once the charge is approved (ActiveTerminalPayment).
+  const pointMutation = useMutation({
+    mutationFn: ({
+      items,
+      operationId,
+    }: {
+      items: { barcode: string; quantity: number }[];
+      print: boolean;
+      operationId: string;
+    }) => startTerminalPayment({ data: { items, operationId, ...fiscalData() } }),
+    onSuccess: (payment, { print }) => {
+      setActivePayment({ reference: payment.reference, print, fromList: false });
+    },
   });
 
   /** The A family needs an identified receiver before the button enables. */
@@ -313,11 +351,16 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     }
   }
 
-  const busy = mutation.isPending || saleMutation.isPending;
+  const busy =
+    mutation.isPending ||
+    saleMutation.isPending ||
+    pointMutation.isPending ||
+    activePayment !== undefined;
   const canInvoice =
     lines.length > 0 && receptorReady && !globalDiscountInvalid && !busy;
   // A sale without invoice needs no receiver, only a non-empty cart.
   const canSell = lines.length > 0 && !globalDiscountInvalid && !busy;
+  const canCharge = canInvoice && pointReady;
 
   const cartItems = () =>
     lines.map((line) => ({ barcode: line.barcode, quantity: line.quantity }));
@@ -349,6 +392,38 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       print,
       operationId: saleOperation.acquire(),
     });
+  }
+
+  function handlePoint(print: boolean) {
+    if (!canCharge) return;
+    setResult(undefined);
+    setSaleResult(undefined);
+    mutation.reset();
+    saleMutation.reset();
+    // The factura keeps the cart's key (so it can never be emitted twice for
+    // this ticket); each charge gets its own reference on the server.
+    pointMutation.mutate({
+      items: cartItems(),
+      print,
+      operationId: invoiceOperation.acquire(),
+    });
+  }
+
+  /** The factura the terminal charge turned into (approved or rejected). */
+  function handleTerminalInvoice(invoice: CreateInvoiceResult) {
+    setResult(invoice);
+    setPrintRequested(activePayment?.print ?? false);
+    if (invoice.status === "approved") {
+      if (!activePayment?.fromList) {
+        invoiceOperation.clear();
+        setLines([]);
+        setReceptorCuit("");
+        setReceptorDoc("");
+        setGlobalDiscount("");
+      }
+      setActivePayment(undefined);
+      inputRef.current?.focus();
+    }
   }
 
   // Enter belongs to the scanner, so every billing action lives on a chord.
@@ -679,6 +754,36 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </Button>
           </div>
 
+          {pointReady && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <span className="mr-auto text-sm text-muted-foreground">
+                Mercado Pago Point
+              </span>
+              <Button
+                size="lg"
+                disabled={!canCharge}
+                onClick={() => handlePoint(false)}
+              >
+                {pointMutation.isPending
+                  ? "Enviando a la terminal…"
+                  : "Cobrar con Point"}
+              </Button>
+              <Button
+                size="lg"
+                variant="outline"
+                disabled={!canCharge}
+                onClick={() => handlePoint(true)}
+              >
+                Cobrar con Point e imprimir
+              </Button>
+            </div>
+          )}
+          {pointMutation.isError && (
+            <p className="text-sm break-words text-destructive">
+              {(pointMutation.error as Error).message}
+            </p>
+          )}
+
           {mutation.isError && (
             <p className="text-sm break-words text-destructive">
               {(mutation.error as Error).message}
@@ -691,6 +796,27 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           )}
         </CardContent>
       </Card>
+
+      {activePayment && (
+        <ActiveTerminalPayment
+          key={activePayment.reference}
+          reference={activePayment.reference}
+          onInvoice={handleTerminalInvoice}
+          onClose={() => setActivePayment(undefined)}
+        />
+      )}
+
+      {pointReady && (
+        <UnfinishedTerminalPayments
+          exclude={activePayment?.reference}
+          disabled={busy}
+          onResume={(reference) => {
+            setResult(undefined);
+            setSaleResult(undefined);
+            setActivePayment({ reference, print: false, fromList: true });
+          }}
+        />
+      )}
 
       {result && (
         <InvoiceResult
@@ -797,7 +923,68 @@ function toPrintable(
       quantity: item.quantity,
       totalAmount: item.totalCents / 100,
     })),
+    payment: result.payment
+      ? {
+          description: describePaymentMethod(result.payment),
+          lastFourDigits: result.payment.lastFourDigits,
+          installments: result.payment.installments,
+          authorizationCode: result.payment.authorizationCode,
+        }
+      : undefined,
   };
+}
+
+/**
+ * Follows the charge on the terminal through its live Convex row and hands
+ * the shared panel the server functions that poll, emit and cancel.
+ */
+function ActiveTerminalPayment({
+  reference,
+  onInvoice,
+  onClose,
+}: {
+  reference: string;
+  onInvoice: (invoice: CreateInvoiceResult) => void;
+  onClose: () => void;
+}) {
+  const { data: payment } = useQuery(
+    convexQuery(api.terminalPayments.getByReference, { reference }),
+  );
+  return (
+    <TerminalPaymentPanel
+      payment={payment}
+      sync={() => syncTerminalPayment({ data: { reference } })}
+      cancel={() => cancelTerminalPayment({ data: { reference } })}
+      onInvoice={onInvoice}
+      onClose={onClose}
+    />
+  );
+}
+
+/** Charges sent to the terminal that still lack their factura. */
+function UnfinishedTerminalPayments({
+  exclude,
+  disabled,
+  onResume,
+}: {
+  exclude?: string;
+  disabled: boolean;
+  onResume: (reference: string) => void;
+}) {
+  const { data } = useQuery(
+    convexQuery(api.terminalPayments.listUnfinished, {}),
+  );
+  const payments = (data ?? []).filter(
+    (payment) => payment.reference !== exclude,
+  );
+  return (
+    <TerminalPaymentList
+      payments={payments}
+      disabled={disabled}
+      onResume={onResume}
+      onDismiss={(reference) => dismissTerminalPayment({ data: { reference } })}
+    />
+  );
 }
 
 function businessInfo(settings: ConfiguredSettings): BusinessInfo {
@@ -850,6 +1037,16 @@ function InvoiceResult({
             Descuento −{formatCents(result.discountCents)}
             {result.globalDiscountPercent !== undefined &&
               ` (incluye ${result.globalDiscountPercent}% global)`}
+          </p>
+        )}
+        {result.payment && (
+          <p className="text-muted-foreground">
+            Pago: {describePaymentMethod(result.payment)}
+            {result.payment.lastFourDigits &&
+              ` •••• ${result.payment.lastFourDigits}`}
+            {result.payment.installments !== undefined &&
+              result.payment.installments > 1 &&
+              ` · ${result.payment.installments} cuotas`}
           </p>
         )}
         {result.invoiceClass !== "C" && (
