@@ -177,7 +177,10 @@ rule is tunable in `SearchTuning`):
 ```ts
 createSearchIndex(items, { text, code?, tuning? }): SearchIndex<T>;
 //   text: (item) => string | string[]   name, then aliases
-//   code: (item) => string | undefined  barcode/SKU, matched exactly or by leading digits
+//   code: (item) => string | undefined  barcode/SKU: a query equal to the whole
+//                                       code (folded like names, "AB-123" = "ab 123")
+//                                       hits it; an all-digit query also matches
+//                                       codes starting with those digits
 index.search(query, limit?): T[];                 // every term must match; best first
 index.searchWithScores(query, limit?): SearchHit<T>[];
 normalizeSearchText(text): string;   // "Azúcar Ñoquis 2,25L" → "azucar noquis 225l"
@@ -192,4 +195,5 @@ Matching per term, best kind wins: whole word > word prefix > inside a word
 (3+ letters) > one edit for 5+ letters, two for 9+ (insert, delete,
 substitute, adjacent swap) > the words run together ("cocacola"). Accents
 and ñ are folded, words match in any order, and the result order breaks
-ties by typed order, position of the first term, then name length.
+ties by typed order, position of the first term, the code itself for code
+hits (so leading-digit matches list in code order), then name length.

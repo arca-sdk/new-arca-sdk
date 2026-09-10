@@ -82,7 +82,11 @@ export interface SearchIndexOptions<T> {
    * other words the customer might use ("coca" for "Gaseosa cola").
    */
   text: (item: T) => string | readonly string[];
-  /** A product code (barcode, SKU) matched exactly or by leading digits. */
+  /**
+   * A product code (barcode, SKU). A query equal to the whole code, after
+   * the same folding as names ("AB-123" = "ab 123"), hits it; an all-digit
+   * query also narrows to the codes starting with those digits.
+   */
   code?: (item: T) => string | undefined;
   tuning?: Partial<SearchTuning>;
 }
@@ -113,7 +117,7 @@ export interface SearchIndex<T> {
 export function normalizeSearchText(text: string): string {
   return text
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/(?<=\d)[.,](?=\d)/g, "")
     .replace(/[^a-z0-9]+/g, " ")
@@ -166,7 +170,10 @@ export function createSearchIndex<T>(
     const terms = searchTerms(query);
     if (terms.length === 0) return [];
     const normalizedQuery = terms.join(" ");
-    const isCodeQuery = terms.length === 1 && /^\d+$/.test(normalizedQuery);
+    // Any query equal to a whole code hits it; only an all-digit query also
+    // narrows by leading digits, the way a cashier types a barcode.
+    const isDigitsQuery =
+      terms.length === 1 && /^\d+$/.test(normalizedQuery);
     const prefilters = new Map(
       terms.map((term) => [term, fuzzyPrefilter(term, typoBudget(term, tuning))]),
     );
@@ -174,12 +181,13 @@ export function createSearchIndex<T>(
     const scored: ScoredEntry<T>[] = [];
 
     for (const entry of indexed) {
-      if (isCodeQuery && entry.code !== undefined) {
+      if (entry.code !== undefined) {
         if (entry.code === normalizedQuery) {
           scored.push(scoredEntry(entry, tuning.codeExactScore, 0, true, true));
           continue;
         }
         if (
+          isDigitsQuery &&
           normalizedQuery.length >= tuning.minCodePrefixLength &&
           entry.code.startsWith(normalizedQuery)
         ) {

@@ -263,6 +263,22 @@ describe("createSearchIndex — product codes", () => {
     ]);
   });
 
+  it("hits an alphanumeric code typed whole, but never narrows by its prefix", () => {
+    const skus = createSearchIndex(
+      [
+        { name: "Pañales Pampers M x30", sku: "AB-123" },
+        { name: "Pañales Pampers G x30", sku: "AB-124" },
+      ],
+      { text: (p) => p.name, code: (p) => p.sku },
+    );
+    expect(skus.searchWithScores("AB-123")).toEqual([
+      { item: { name: "Pañales Pampers M x30", sku: "AB-123" }, score: 2 },
+    ]);
+    expect(skus.search("ab 123")).toHaveLength(1);
+    expect(skus.search("AB-12")).toEqual([]);
+    expect(skus.search("AB")).toEqual([]);
+  });
+
   it("works without a code accessor and with aliases in the text", () => {
     const withAliases = createSearchIndex(
       [
