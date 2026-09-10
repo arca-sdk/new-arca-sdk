@@ -167,3 +167,29 @@ yyyymmddInBuenosAires(timestamp: number): string;  // "20260815" (CbteFch)
 todayInBuenosAires(): string;
 formatTimestamp(timestamp: number): string;  // "15/8/26 10:20", viewer's timezone
 ```
+
+### `@arca-sdk/core/search`
+
+Typo-tolerant in-memory product search for the catalogs the apps already
+hold client-side (a from-scratch TypeScript take on uFuzzy's ideas, so every
+rule is tunable in `SearchTuning`):
+
+```ts
+createSearchIndex(items, { text, code?, tuning? }): SearchIndex<T>;
+//   text: (item) => string | string[]   name, then aliases
+//   code: (item) => string | undefined  barcode/SKU, matched exactly or by leading digits
+index.search(query, limit?): T[];                 // every term must match; best first
+index.searchWithScores(query, limit?): SearchHit<T>[];
+normalizeSearchText(text): string;   // "Azúcar Ñoquis 2,25L" → "azucar noquis 225l"
+searchTerms(text): string[];
+approximateSubstringEdits(term, text, budget): number; // -1 when over budget
+fuzzyPrefilter(term, budget): FuzzyPrefilter;    // bigram bound tried before the alignment
+passesPrefilter(prefilter, text): boolean;
+DEFAULT_SEARCH_TUNING: SearchTuning;
+```
+
+Matching per term, best kind wins: whole word > word prefix > inside a word
+(3+ letters) > one edit for 5+ letters, two for 9+ (insert, delete,
+substitute, adjacent swap) > the words run together ("cocacola"). Accents
+and ñ are folded, words match in any order, and the result order breaks
+ties by typed order, position of the first term, then name length.

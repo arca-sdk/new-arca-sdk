@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -25,6 +25,7 @@ import {
   useHotkeyLabel,
 } from "@arca-sdk/ui/lib/hotkeys";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
+import { cn } from "@arca-sdk/ui/lib/utils";
 import {
   Table,
   TableBody,
@@ -63,6 +64,7 @@ import {
   type InvoiceClass,
   type IssuerIvaCondition,
 } from "@arca-sdk/core/invoice";
+import { createSearchIndex } from "@arca-sdk/core/search";
 import { settingsQueryOptions } from "#/lib/queries";
 import {
   formatCents,
@@ -128,7 +130,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     convexQuery(api.products.listProducts, {}),
   );
   const [lines, setLines] = useState<CartLine[]>([]);
-  const [barcode, setBarcode] = useState("");
+  /** What the scanner or the cashier typed: a barcode or part of a name. */
+  const [query, setQuery] = useState("");
+  /** Index into `suggestions` of the row Enter would add. */
+  const [highlighted, setHighlighted] = useState(0);
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
@@ -149,9 +154,29 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.sale);
   const salePrintHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
 
-  const catalog = new Map<string, ScannedProduct>(
-    (products ?? []).map((p) => [p.barcode, p]),
+  const catalog = useMemo(
+    () =>
+      new Map<string, ScannedProduct>(
+        (products ?? []).map((p) => [p.barcode, p]),
+      ),
+    [products],
   );
+  const searchIndex = useMemo(
+    () =>
+      createSearchIndex(products ?? [], {
+        text: (p) => p.name,
+        code: (p) => p.barcode,
+      }),
+    [products],
+  );
+  // An exact barcode is the scanner's path and never opens the list, so a
+  // scan adds the product on Enter no matter what else would match.
+  const suggestions = useMemo(() => {
+    const text = query.trim();
+    if (text === "" || catalog.has(text)) return [];
+    return searchIndex.search(text, 8);
+  }, [catalog, searchIndex, query]);
+  const active = Math.min(highlighted, Math.max(suggestions.length - 1, 0));
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
     const percent = Number(globalDiscount.trim());
@@ -243,25 +268,49 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     !isFacturaAFamily(invoiceClass) ||
     receptorCuit.replaceAll(/\D/g, "").length === 11;
 
+  function addProduct(product: ScannedProduct) {
+    setLines((current) => addScan(current, product));
+    setScanError(undefined);
+    // A new scan starts a new ticket view; drop the previous result.
+    setResult(undefined);
+    setSaleResult(undefined);
+    mutation.reset();
+    saleMutation.reset();
+    setQuery("");
+    setHighlighted(0);
+    inputRef.current?.focus();
+  }
+
   function handleScan(event: React.FormEvent) {
     event.preventDefault();
-    const code = barcode.trim();
-    if (!code) return;
+    const text = query.trim();
+    if (!text) return;
 
-    const product = catalog.get(code);
-    if (!product) {
-      setScanError(`Código no encontrado en el catálogo: ${code}`);
-    } else {
-      setLines((current) => addScan(current, product));
-      setScanError(undefined);
-      // A new scan starts a new ticket view; drop the previous result.
-      setResult(undefined);
-      setSaleResult(undefined);
-      mutation.reset();
-      saleMutation.reset();
+    const product = catalog.get(text) ?? suggestions[active];
+    if (product) {
+      addProduct(product);
+      return;
     }
-    setBarcode("");
+    setScanError(`Ningún producto coincide con «${text}».`);
+    setQuery("");
+    setHighlighted(0);
     inputRef.current?.focus();
+  }
+
+  function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Escape") {
+      setQuery("");
+      setHighlighted(0);
+      return;
+    }
+    if (suggestions.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setHighlighted(Math.min(active + 1, suggestions.length - 1));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setHighlighted(Math.max(active - 1, 0));
+    }
   }
 
   const busy = mutation.isPending || saleMutation.isPending;
@@ -318,22 +367,69 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <ScanBarcode className="size-4" />
-            Escanear producto
+            Escanear o buscar producto
           </CardTitle>
+          <CardDescription>
+            Escaneá el código o escribí parte del nombre (sirve con errores de
+            tipeo). <Kbd>↑</Kbd> <Kbd>↓</Kbd> para elegir, <Kbd>Enter</Kbd>{" "}
+            para agregar.
+          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
-          <form onSubmit={handleScan} className="flex gap-2">
+          <form onSubmit={handleScan} className="relative flex gap-2">
             <Input
               ref={inputRef}
               autoFocus
-              value={barcode}
-              onChange={(event) => setBarcode(event.target.value)}
-              placeholder="Código de barras (Enter para agregar)"
-              inputMode="numeric"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setHighlighted(0);
+              }}
+              onKeyDown={handleQueryKeyDown}
+              placeholder="Código de barras o nombre (Enter para agregar)"
               autoComplete="off"
-              aria-label="Código de barras"
+              aria-label="Código de barras o nombre"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={suggestions.length > 0}
+              aria-controls="product-suggestions"
+              aria-activedescendant={
+                suggestions.length > 0
+                  ? `product-suggestion-${active}`
+                  : undefined
+              }
             />
             <Button type="submit">Agregar</Button>
+            {suggestions.length > 0 && (
+              <ul
+                id="product-suggestions"
+                role="listbox"
+                aria-label="Productos que coinciden"
+                className="absolute inset-x-0 top-full z-10 mt-1 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md"
+              >
+                {suggestions.map((product, index) => (
+                  <li
+                    key={product._id}
+                    id={`product-suggestion-${index}`}
+                    role="option"
+                    aria-selected={index === active}
+                    className={cn(
+                      "flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-sm",
+                      index === active && "bg-accent text-accent-foreground",
+                    )}
+                    // Keep the focus (and the list) in the input on click.
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setHighlighted(index)}
+                    onClick={() => addProduct(product)}
+                  >
+                    <span className="truncate font-medium">{product.name}</span>
+                    <span className="shrink-0 text-muted-foreground tabular-nums">
+                      {product.barcode} · {formatCents(product.unitPriceCents)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </form>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
           {products && products.length === 0 && (
