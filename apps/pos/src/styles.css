@@ -20,3 +20,17 @@ body {
 body {
   margin: 0;
 }
+
+/* Barcode label sheets (/labels): the pages are mm-exact A4 divs, so the
+   printer must add no margin of its own for the grid to land on the sticker
+   positions of adhesive sheets. */
+@media print {
+  @page {
+    size: a4;
+    margin: 0;
+  }
+
+  .label-sheet {
+    print-color-adjust: exact;
+  }
+}
