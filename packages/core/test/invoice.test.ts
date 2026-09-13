@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertInvoiceClassAllowed,
   availableInvoiceClasses,
   classAAuthorizationHint,
   computeInvoiceAmounts,
@@ -34,6 +35,32 @@ describe("availableInvoiceClasses", () => {
       "B",
       "ALEY",
     ]);
+  });
+});
+
+describe("assertInvoiceClassAllowed", () => {
+  it("returns the CbteTipo of an allowed class", () => {
+    expect(
+      assertInvoiceClassAllowed({ issuerIvaCondition: "monotributo" }, "C"),
+    ).toBe(11);
+    expect(
+      assertInvoiceClassAllowed(
+        { issuerIvaCondition: "responsable_inscripto", facturaALeyenda: true },
+        "ALEY",
+      ),
+    ).toBe(51);
+  });
+
+  it("refuses a class the issuer cannot emit", () => {
+    expect(() =>
+      assertInvoiceClassAllowed({ issuerIvaCondition: "monotributo" }, "B"),
+    ).toThrow("Un Monotributista solo puede emitir Factura C.");
+    expect(() =>
+      assertInvoiceClassAllowed(
+        { issuerIvaCondition: "responsable_inscripto" },
+        "ALEY",
+      ),
+    ).toThrow("solo se puede emitir Factura B o Factura A.");
   });
 });
 

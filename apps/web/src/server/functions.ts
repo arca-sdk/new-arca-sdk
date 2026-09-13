@@ -5,16 +5,14 @@ import {
   type PadronPersonaResult,
 } from "@arca-sdk/core";
 import {
-  availableInvoiceClasses,
+  assertInvoiceClassAllowed,
   computeInvoiceAmounts,
   CONSUMIDOR_FINAL,
   CREDIT_NOTE_TYPE_BY_CLASS,
   DEFAULT_IVA_RATE_ID,
   DOC_TIPO_OTRO,
   INVOICE_CLASS_BY_VOUCHER_TYPE,
-  invoiceClassLabel,
   resolveReceptor,
-  VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
 } from "@arca-sdk/core/invoice";
 import {
@@ -22,6 +20,7 @@ import {
   todayInBuenosAires,
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
+import { withOperationClaim } from "@arca-sdk/core/operation";
 import type { PaymentInfo } from "@arca-sdk/payments/lib/terminal-payment";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
@@ -32,7 +31,6 @@ import {
   getArcaClient,
   getPadronClient,
   loadArcaConfig,
-  type ArcaConfig,
 } from "./arca";
 import { requireSession, type UserSession } from "./auth";
 import { callConvex } from "./convex";
@@ -326,82 +324,43 @@ export interface EmittedInvoice {
 }
 
 /**
- * Checks the requested class against the emitter's settings and returns its
- * CbteTipo. Runs before anything is sent to Mercado Pago or ARCA so a wrong
- * class fails fast.
+ * Runs `emit` under the idempotency claim of `operationId` (see
+ * withOperationClaim): the key is claimed atomically in Convex before WSFE
+ * is asked anything, a retry after a lost response gets the recorded factura
+ * back, and `emit` must call `markAuthorized` the moment FECAESolicitar
+ * answers so a later failure keeps the claim instead of double-emitting.
  */
-export function assertClassAllowed(
-  config: ArcaConfig,
-  invoiceClass: InvoiceClass,
-): number {
-  const allowedClasses = availableInvoiceClasses(
-    config.issuerIvaCondition,
-    config.facturaALeyenda,
-  );
-  if (!allowedClasses.includes(invoiceClass)) {
-    throw new Error(
-      config.issuerIvaCondition === "monotributo"
-        ? "Un Monotributista solo puede emitir Factura C."
-        : `Según la configuración del emisor solo se puede emitir ${allowedClasses
-            .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
-            .join(" o ")}.`,
-    );
-  }
-  return VOUCHER_TYPE_BY_CLASS[invoiceClass];
-}
-
-/**
- * Runs `emit` under the idempotency claim of `operationId`: the key is
- * claimed atomically in Convex before WSFE is asked anything, so a concurrent
- * request (or a retry while the outcome is unknown) is refused instead of
- * authorizing a second factura, and a retry after a lost response gets the
- * recorded factura back. Rejected attempts are not replayed — a retry gets a
- * fresh request.
- *
- * `emit` must call `markAuthorized` the moment FECAESolicitar answers: before
- * that, a failure releases the claim so a retry runs free; after it, only
- * recordInvoice may resolve the claim — if persisting fails, the pending
- * claim keeps blocking retries instead of double-emitting.
- */
-export async function withInvoiceOperation(
+export function withInvoiceOperation(
   session: UserSession,
   operationId: string,
   emit: (markAuthorized: () => void) => Promise<EmittedInvoice>,
 ): Promise<EmittedInvoice> {
-  const claim = (await callConvex(session.convex, (convex) =>
-    convex.mutation(api.invoices.claimOperation, { operationId }),
-  )) as InvoiceOperationClaim;
-  if (claim.state === "recorded") {
-    return {
-      result: resultFromRecorded(claim.invoice),
-      invoiceId: claim.invoice._id,
-    };
-  }
-  if (claim.state === "pending") {
-    throw new Error(
-      "Ya hay una emisión en curso o sin resultado registrado para este " +
+  return withOperationClaim<Doc<"invoices">, EmittedInvoice>(
+    {
+      claim: async () => {
+        const claim = (await callConvex(session.convex, (convex) =>
+          convex.mutation(api.invoices.claimOperation, { operationId }),
+        )) as InvoiceOperationClaim;
+        return claim.state === "recorded"
+          ? { state: "recorded", recorded: claim.invoice }
+          : claim;
+      },
+      release: async () => {
+        await callConvex(session.convex, (convex) =>
+          convex.mutation(api.invoices.releaseOperation, { operationId }),
+        );
+      },
+      replay: (invoice) => ({
+        result: resultFromRecorded(invoice),
+        invoiceId: invoice._id,
+      }),
+      pendingMessage:
+        "Ya hay una emisión en curso o sin resultado registrado para este " +
         "importe. Revisá los últimos comprobantes (o ARCA) antes de " +
         "reintentar; cambiar el importe empieza una operación nueva.",
-    );
-  }
-
-  let authorized = false;
-  try {
-    return await emit(() => {
-      authorized = true;
-    });
-  } catch (error) {
-    if (!authorized) {
-      await callConvex(session.convex, (convex) =>
-        convex.mutation(api.invoices.releaseOperation, { operationId }),
-      ).catch((releaseError: unknown) => {
-        // The claim could not be freed; the original error still matters
-        // more, and a later retry will surface the stuck claim clearly.
-        console.error("[Liberación de operación]", releaseError);
-      });
-    }
-    throw error;
-  }
+    },
+    emit,
+  );
 }
 
 /**
@@ -427,7 +386,7 @@ export async function emitInvoice(
   const config = await loadArcaConfig(session);
   const client = getArcaClient(session, config);
 
-  const voucherType = assertClassAllowed(config, data.invoiceClass);
+  const voucherType = assertInvoiceClassAllowed(config, data.invoiceClass);
   const receptor = resolveReceptor(data, config.cuit);
 
   const amountCents = data.amountCents;

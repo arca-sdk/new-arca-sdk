@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   canTransition,
   describePaymentMethod,
+  needsAttention,
   needsInvoice,
   type TerminalPaymentSnapshot,
 } from "./terminal-payment";
@@ -83,5 +84,25 @@ describe("needsInvoice", () => {
     expect(needsInvoice({ ...base, invoiceStatus: "approved" })).toBe(false);
     expect(needsInvoice({ ...base, status: "pending" })).toBe(false);
     expect(needsInvoice({ ...base, status: "failed" })).toBe(false);
+  });
+});
+
+describe("needsAttention", () => {
+  it("follows charges the customer can still pay or that need a check", () => {
+    expect(needsAttention({ status: "pending" })).toBe(true);
+    expect(needsAttention({ status: "action_required" })).toBe(true);
+  });
+
+  it("keeps a paid charge until its factura is approved", () => {
+    expect(needsAttention({ status: "approved" })).toBe(true);
+    expect(needsAttention({ status: "approved", invoiceStatus: "rejected" })).toBe(true);
+    expect(needsAttention({ status: "approved", invoiceStatus: "approved" })).toBe(false);
+  });
+
+  it("lets settled failures go", () => {
+    expect(needsAttention({ status: "failed" })).toBe(false);
+    expect(needsAttention({ status: "canceled" })).toBe(false);
+    expect(needsAttention({ status: "expired" })).toBe(false);
+    expect(needsAttention({ status: "refunded" })).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { v, type Infer } from "convex/values";
 import {
   canTransition,
+  needsAttention,
   type PaymentInfo,
 } from "@arca-sdk/payments/lib/terminal-payment";
 import { requireUserId } from "./auth";
@@ -74,32 +75,46 @@ async function applyUpdate(
 }
 
 /**
- * Records a charge just created at the vendor. Idempotent on `reference`:
- * a replay returns the row already stored.
+ * Opens a charge before it is sent to the vendor, so the order can never
+ * outlive the row that follows it. Idempotent on `operationId`: while a
+ * charge for the same operation still needs attention (waiting on the
+ * device, to be verified, or paid but not invoiced) it is returned instead
+ * of a second one being opened, so a retry after a lost response can never
+ * ask the customer to pay twice. A settled failure lets a new charge open.
+ * The caller sends the order when the row comes back without `orderId`.
  */
-export const create = mutation({
+export const open = mutation({
   args: {
     reference: v.string(),
     operationId: v.string(),
-    orderId: v.string(),
     terminalId: v.string(),
     amountCents: v.number(),
-    status: terminalPaymentStatusValidator,
-    statusDetail: v.optional(v.string()),
     expiresAt: v.number(),
     request: terminalInvoiceRequestValidator,
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    const existing = await byReference(ctx, userId, args.reference);
-    if (existing) return existing;
+    const previous = await ctx.db
+      .query("terminalPayments")
+      .withIndex("by_user_operation", (q) =>
+        q.eq("userId", userId).eq("operationId", args.operationId),
+      )
+      .collect();
+    const current = previous.find(needsAttention);
+    if (current) return current;
     if (!Number.isInteger(args.amountCents) || args.amountCents <= 0) {
       throw new Error("El importe debe ser un entero positivo en centavos.");
+    }
+    if (args.request.amountCents !== args.amountCents) {
+      throw new Error(
+        "El importe a facturar debe coincidir con el importe enviado a la terminal.",
+      );
     }
     const now = Date.now();
     const id = await ctx.db.insert("terminalPayments", {
       userId,
       provider: "mercadopago_point",
+      status: "pending",
       createdAt: now,
       updatedAt: now,
       ...args,
@@ -117,34 +132,49 @@ export const getByReference = query({
   },
 });
 
+/** Most unfinished charges the list shows, and how far back it looks for them. */
+const UNFINISHED_LIMIT = 50;
+const UNFINISHED_SCAN_LIMIT = 2000;
+
 /**
- * The caller's recent charges that still need attention: waiting on the
- * device, waiting for the cashier to verify, or paid without an approved
- * factura. Bounded to the latest 50 charges; older ones are history.
+ * The caller's charges that still need attention (see needsAttention),
+ * newest first. Finished charges do not count against the limit, so a busy
+ * register cannot push a paid-but-uninvoiced charge out of sight; only the
+ * scan itself is bounded, and that far back a charge is history.
  */
 export const listUnfinished = query({
   args: {},
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
-    const recent = await ctx.db
+    const unfinished: Doc<"terminalPayments">[] = [];
+    let scanned = 0;
+    for await (const row of ctx.db
       .query("terminalPayments")
       .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
-      .order("desc")
-      .take(50);
-    return recent.filter(
-      (row) =>
-        row.dismissedAt === undefined &&
-        (row.status === "pending" ||
-          row.status === "action_required" ||
-          (row.status === "approved" && row.invoiceStatus !== "approved")),
-    );
+      .order("desc")) {
+      if (row.dismissedAt === undefined && needsAttention(row)) {
+        unfinished.push(row);
+      }
+      scanned += 1;
+      if (
+        unfinished.length >= UNFINISHED_LIMIT ||
+        scanned >= UNFINISHED_SCAN_LIMIT
+      ) {
+        break;
+      }
+    }
+    return unfinished;
   },
 });
 
-/** What the server learned from the vendor (a GET on the order). */
+/**
+ * What the server learned from the vendor: the order just created (with its
+ * `orderId`, which links the webhook to the row from then on) or a GET on it.
+ */
 export const applyOrder = mutation({
   args: {
     reference: v.string(),
+    orderId: v.optional(v.string()),
     status: terminalPaymentStatusValidator,
     statusDetail: v.optional(v.string()),
     payment: v.optional(paymentInfoValidator),
@@ -153,6 +183,9 @@ export const applyOrder = mutation({
     const userId = await requireUserId(ctx);
     const row = await byReference(ctx, userId, args.reference);
     if (!row) throw new Error("No se encontró el cobro.");
+    if (args.orderId !== undefined && row.orderId === undefined) {
+      await ctx.db.patch(row._id, { orderId: args.orderId });
+    }
     return await applyUpdate(ctx, row, args);
   },
 });

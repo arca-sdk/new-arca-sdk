@@ -84,8 +84,25 @@ export function isSettled(status: TerminalPaymentStatus): boolean {
 }
 
 /** The charge was paid but its factura is still missing or was rejected. */
-export function needsInvoice(payment: TerminalPaymentSnapshot): boolean {
+export function needsInvoice(
+  payment: Pick<TerminalPaymentSnapshot, "status" | "invoiceStatus">,
+): boolean {
   return payment.status === "approved" && payment.invoiceStatus !== "approved";
+}
+
+/**
+ * The charge is not done with: the customer may still pay, the cashier has
+ * to verify the device, or it was paid without an approved factura. These
+ * are the rows the register follows and lists as unfinished.
+ */
+export function needsAttention(
+  payment: Pick<TerminalPaymentSnapshot, "status" | "invoiceStatus">,
+): boolean {
+  return (
+    payment.status === "pending" ||
+    payment.status === "action_required" ||
+    needsInvoice(payment)
+  );
 }
 
 const STATUS_LABELS: Record<TerminalPaymentStatus, string> = {

@@ -222,8 +222,12 @@ export default defineSchema({
     /** Idempotency key of the factura this charge turns into. */
     operationId: v.string(),
     provider: v.literal("mercadopago_point"),
-    /** The vendor's order id. */
-    orderId: v.string(),
+    /**
+     * The vendor's order id. Absent while the order is being created: the row
+     * is written first so a charge can never exist without the row that
+     * follows it, and a retry finishes the creation under the same reference.
+     */
+    orderId: v.optional(v.string()),
     terminalId: v.string(),
     amountCents: v.number(),
     status: terminalPaymentStatusValidator,
@@ -246,6 +250,7 @@ export default defineSchema({
     dismissedAt: v.optional(v.number()),
   })
     .index("by_user_reference", ["userId", "reference"])
+    .index("by_user_operation", ["userId", "operationId"])
     .index("by_order", ["orderId"])
     .index("by_user_createdAt", ["userId", "createdAt"]),
 });

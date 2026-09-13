@@ -289,6 +289,31 @@ export function availableInvoiceClasses(
   return facturaALeyenda ? ["B", "ALEY"] : ["B", "A"];
 }
 
+/**
+ * Checks the requested class against the emitter's settings and returns its
+ * CbteTipo; throws the message the cashier sees otherwise. Runs before
+ * anything is sent to a terminal or to ARCA so a wrong class fails fast.
+ */
+export function assertInvoiceClassAllowed(
+  issuer: { issuerIvaCondition: IssuerIvaCondition; facturaALeyenda?: boolean },
+  invoiceClass: InvoiceClass,
+): number {
+  const allowedClasses = availableInvoiceClasses(
+    issuer.issuerIvaCondition,
+    issuer.facturaALeyenda,
+  );
+  if (!allowedClasses.includes(invoiceClass)) {
+    throw new Error(
+      issuer.issuerIvaCondition === "monotributo"
+        ? "Un Monotributista solo puede emitir Factura C."
+        : `Según la configuración del emisor solo se puede emitir ${allowedClasses
+            .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
+            .join(" o ")}.`,
+    );
+  }
+  return VOUCHER_TYPE_BY_CLASS[invoiceClass];
+}
+
 /** CondicionIVAReceptorId values valid per class (§3.6; covers ClaseCmp A and ALEY). */
 export const RECEPTOR_CONDITIONS_A = [
   { id: 1, label: "IVA Responsable Inscripto" },

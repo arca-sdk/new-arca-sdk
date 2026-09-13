@@ -38,8 +38,11 @@ export const getCredentials = query({
 });
 
 /**
- * Upserts the caller's Mercado Pago configuration. The token is optional on
- * update: omitted, the stored one is kept, so the UI never echoes it back.
+ * Upserts the caller's Mercado Pago configuration. `terminalId` and
+ * `printOnTerminal` are the whole desired state (the settings form always
+ * sends both, and an omitted terminal unpairs it). Only the token is
+ * optional on update: omitted, the stored one is kept, so the UI never
+ * echoes it back.
  */
 export const saveConfig = mutation({
   args: {

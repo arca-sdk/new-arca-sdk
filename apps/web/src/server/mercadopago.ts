@@ -1,11 +1,17 @@
 import { describeErrorChain } from "@arca-sdk/core";
-import { resolveReceptor } from "@arca-sdk/core/invoice";
+import {
+  assertInvoiceClassAllowed,
+  resolveReceptor,
+} from "@arca-sdk/core/invoice";
 import {
   createPointClient,
   mapOrderStatus,
+  MercadoPagoApiError,
   paymentInfoFromOrder,
+  type PointOrder,
   type PointTerminal,
 } from "@arca-sdk/payments/lib/mercadopago-point";
+import { needsAttention } from "@arca-sdk/payments/lib/terminal-payment";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
@@ -15,7 +21,6 @@ import { requireSession, type UserSession } from "./auth";
 import { callConvex } from "./convex";
 import { decrypt, encrypt, type EncryptedValue } from "./crypto";
 import {
-  assertClassAllowed,
   createInvoiceSchema,
   emitInvoice,
   withErrorDetail,
@@ -175,32 +180,21 @@ export const startTerminalPayment = createServerFn({ method: "POST" })
         throw new Error("Elegí la terminal Point en Configuración.");
       }
       const config = await loadArcaConfig(session);
-      assertClassAllowed(config, data.invoiceClass);
+      assertInvoiceClassAllowed(config, data.invoiceClass);
       resolveReceptor(data, config.cuit);
 
-      // One reference per attempt: a charge that failed on the device is
-      // retried as a new order, while the factura keeps its operationId.
-      const reference = crypto.randomUUID();
-      const order = await createPointClient({
-        accessToken: mercadoPago.accessToken,
-      }).createOrder({
-        reference,
-        amountCents: data.amountCents,
-        terminalId: mercadoPago.terminalId,
-        printOnTerminal: mercadoPago.printOnTerminal,
-        expiration: ORDER_EXPIRATION,
-        description: "Venta",
-      });
-
-      return (await callConvex(session.convex, (convex) =>
-        convex.mutation(api.terminalPayments.create, {
-          reference,
+      // The row is opened before Mercado Pago hears about the charge, so an
+      // order can never exist without the row the webhook needs. The open is
+      // keyed on the operationId: a retry after a lost response gets the
+      // charge already on the device back instead of queueing a second one,
+      // while a charge that failed on the device is retried as a new order
+      // under a new reference (the factura keeps its operationId either way).
+      let payment = (await callConvex(session.convex, (convex) =>
+        convex.mutation(api.terminalPayments.open, {
+          reference: crypto.randomUUID(),
           operationId: data.operationId,
-          orderId: order.id,
           terminalId: mercadoPago.terminalId!,
           amountCents: data.amountCents,
-          status: mapOrderStatus(order.status),
-          statusDetail: order.status_detail,
           expiresAt: Date.now() + ORDER_EXPIRATION_MS,
           request: {
             amountCents: data.amountCents,
@@ -209,6 +203,47 @@ export const startTerminalPayment = createServerFn({ method: "POST" })
             receptorCondicionIVAId: data.receptorCondicionIVAId,
             receptorDoc: data.receptorDoc,
           },
+        }),
+      )) as TerminalPaymentRow;
+      if (payment.orderId !== undefined) return payment;
+
+      // The reference doubles as Mercado Pago's idempotency key, so finishing
+      // a creation the previous attempt lost never queues a second order.
+      let order: PointOrder;
+      try {
+        order = await createPointClient({
+          accessToken: mercadoPago.accessToken,
+        }).createOrder({
+          reference: payment.reference,
+          amountCents: payment.amountCents,
+          terminalId: payment.terminalId,
+          printOnTerminal: mercadoPago.printOnTerminal,
+          expiration: ORDER_EXPIRATION,
+          description: "Venta",
+        });
+      } catch (error) {
+        // Mercado Pago answered, so no order exists: settle the row and let
+        // the next attempt open a new one. A network failure leaves it
+        // pending — the order may exist — and the retry finishes it.
+        if (error instanceof MercadoPagoApiError) {
+          await callConvex(session.convex, (convex) =>
+            convex.mutation(api.terminalPayments.applyOrder, {
+              reference: payment.reference,
+              status: "failed",
+              statusDetail: error.message,
+            }),
+          ).catch((applyError: unknown) => {
+            console.error("[Cobro con Point rechazado]", applyError);
+          });
+        }
+        throw error;
+      }
+      return (await callConvex(session.convex, (convex) =>
+        convex.mutation(api.terminalPayments.applyOrder, {
+          reference: payment.reference,
+          orderId: order.id,
+          status: mapOrderStatus(order.status),
+          statusDetail: order.status_detail,
         }),
       )) as TerminalPaymentRow;
     }),
@@ -221,15 +256,6 @@ export interface TerminalSyncResult {
 }
 
 const referenceSchema = z.object({ reference: z.string().uuid() });
-
-/** A charge the app still has to follow. */
-function isOpen(row: TerminalPaymentRow): boolean {
-  return (
-    row.status === "pending" ||
-    row.status === "action_required" ||
-    (row.status === "approved" && row.invoiceStatus !== "approved")
-  );
-}
 
 /**
  * Re-reads the charge from Mercado Pago and, once approved, emits its
@@ -249,7 +275,21 @@ export const syncTerminalPayment = createServerFn({ method: "POST" })
         }),
       )) as TerminalPaymentRow | null;
       if (!payment) throw new Error("No se encontró el cobro.");
-      if (!isOpen(payment)) return { payment };
+      if (!needsAttention(payment)) return { payment };
+      if (payment.orderId === undefined) {
+        // The order was never confirmed by Mercado Pago (see
+        // startTerminalPayment); once its window has passed, no customer can
+        // pay it anymore, so the row settles as expired.
+        if (Date.now() < payment.expiresAt) return { payment };
+        payment = (await callConvex(session.convex, (convex) =>
+          convex.mutation(api.terminalPayments.applyOrder, {
+            reference: data.reference,
+            status: "expired",
+            statusDetail: "El cobro no llegó a Mercado Pago.",
+          }),
+        )) as TerminalPaymentRow;
+        return { payment };
+      }
 
       const mercadoPago = await loadMercadoPagoConfig(session);
       const order = await createPointClient({
@@ -319,6 +359,15 @@ export const cancelTerminalPayment = createServerFn({ method: "POST" })
       )) as TerminalPaymentRow | null;
       if (!payment) throw new Error("No se encontró el cobro.");
       if (payment.status !== "pending") return payment;
+      if (payment.orderId === undefined) {
+        // Never confirmed at Mercado Pago: nothing to cancel there.
+        return (await callConvex(session.convex, (convex) =>
+          convex.mutation(api.terminalPayments.applyOrder, {
+            reference: data.reference,
+            status: "canceled",
+          }),
+        )) as TerminalPaymentRow;
+      }
 
       const mercadoPago = await loadMercadoPagoConfig(session);
       let order;
