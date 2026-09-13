@@ -47,7 +47,15 @@ const LEGACY_IVA_TO_RATE_ID: Record<number, number> = {
   3: 3, // (Sin Tasa)
 };
 
-const REQUIRED_COLUMNS = ["EAN", "NOMLARGO", "PRECVTA", "IVA", "STOCK", "BORRADO"];
+const REQUIRED_COLUMNS = [
+  "EAN",
+  "NOMLARGO",
+  "PRECVTA",
+  "IVA",
+  "STOCK",
+  "BORRADO",
+  "ULTMODI",
+];
 
 const WEIGHED_SALE_TYPE = 3;
 

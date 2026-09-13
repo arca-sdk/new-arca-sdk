@@ -83,7 +83,13 @@ export function readDbf(buffer: ArrayBuffer, options: DbfOptions = {}): DbfTable
   const records: DbfRecord[] = [];
   for (let i = 0; i < recordCount; i++) {
     const start = headerLength + i * recordLength;
-    if (start + recordLength > buffer.byteLength) break; // truncated tail
+    if (start + recordLength > buffer.byteLength) {
+      // Returning the rows read so far would let an import report success
+      // on a partial catalog.
+      throw new Error(
+        `El archivo DBF está truncado: declara ${recordCount} registros pero termina en el ${i}.`,
+      );
+    }
     const values: Record<string, DbfValue> = {};
     for (const field of fields) {
       if (field.system) continue;

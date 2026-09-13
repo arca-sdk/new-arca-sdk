@@ -611,12 +611,11 @@ function ProductList() {
     convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
   );
 
+  // Undefined while the first page or a new search term is in flight. The
+  // card (and the search input, with its focus) stays mounted meanwhile.
   const visible = searching ? hits : page.results;
+  const loading = visible === undefined;
   const empty = !searching && page.status === "Exhausted" && page.results.length === 0;
-
-  if (!visible) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
-  }
 
   return (
     <Card>
@@ -633,18 +632,20 @@ function ProductList() {
             onChange={(event) => setFilter(event.target.value)}
           />
         )}
-        {searching && visible.length === 0 && (
+        {searching && visible?.length === 0 && (
           <p className="text-sm text-muted-foreground">
             Ningún producto coincide con «{term}».
           </p>
         )}
-        {searching && visible.length >= SEARCH_LIMIT && (
+        {searching && visible !== undefined && visible.length >= SEARCH_LIMIT && (
           <p className="text-sm text-muted-foreground">
             Se muestran los primeros {SEARCH_LIMIT} resultados; afiná la
             búsqueda para ver el resto.
           </p>
         )}
-        {empty ? (
+        {loading ? (
+          <p className="text-sm text-muted-foreground">Cargando…</p>
+        ) : empty ? (
           <div className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">
               Todavía no hay productos.

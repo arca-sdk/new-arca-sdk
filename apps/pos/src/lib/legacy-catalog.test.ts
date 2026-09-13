@@ -165,3 +165,11 @@ describe("parseLegacyCatalog", () => {
     expect(() => parseLegacyCatalog(other)).toThrow(/faltan las columnas EAN/);
   });
 });
+
+describe("readDbf", () => {
+  it("rejects a file whose record area is shorter than the header declares", () => {
+    const whole = buildDbf([{ ean: "1", name: "A", price: 1 }, { ean: "2", name: "B", price: 1 }]);
+    const truncated = whole.slice(0, whole.byteLength - 40);
+    expect(() => parseLegacyCatalog(truncated)).toThrow(/truncado/);
+  });
+});
