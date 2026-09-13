@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
@@ -7,6 +7,7 @@ import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
+import { useDebounced } from "#/lib/use-debounced.ts";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -285,16 +286,6 @@ function Catalog() {
       <LegacyImportCard />
     </div>
   );
-}
-
-/** `value` as of `delay` ms ago, so a query runs per pause, not per keystroke. */
-function useDebounced<T>(value: T, delay: number): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(timer);
-  }, [value, delay]);
-  return debounced;
 }
 
 function ProductForm() {

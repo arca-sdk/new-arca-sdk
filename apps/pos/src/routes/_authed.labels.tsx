@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { Authenticated, usePaginatedQuery } from "convex/react";
 import { Printer } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
@@ -44,6 +44,7 @@ import {
   SHEET_PRESETS,
   type SheetPreset,
 } from "#/lib/labels.ts";
+import { useDebounced } from "#/lib/use-debounced.ts";
 
 export const Route = createFileRoute("/_authed/labels")({
   component: LabelsPage,
@@ -71,6 +72,14 @@ const presetItems = SHEET_PRESETS.map((preset) => ({
   value: preset.key,
 }));
 
+/** Products per page of the picker. */
+const PAGE_SIZE = 50;
+/** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
+const SEARCH_LIMIT = 50;
+
+/** A product picked for printing and how many labels of it to print. */
+type Selection = { product: Doc<"products">; count: number };
+
 function LabelsPage() {
   return (
     /* The product query needs the Clerk identity on the Convex socket. */
@@ -80,13 +89,31 @@ function LabelsPage() {
   );
 }
 
+/**
+ * The catalog is browsed a page at a time and searched on the server, like
+ * the catalog page: a migrated catalog holds tens of thousands of products.
+ * The picked products travel with their counts so the sheets can be built
+ * without the whole catalog in memory.
+ */
 function Labels() {
-  const { data: products } = useQuery(
-    convexQuery(api.products.listProducts, {}),
+  const { data: hasProducts } = useQuery(
+    convexQuery(api.products.hasProducts, {}),
   );
   const [filter, setFilter] = useState("");
-  /** Product → number of label copies to print. */
-  const [copies, setCopies] = useState<Map<Id<"products">, number>>(new Map());
+  const term = useDebounced(filter.trim(), 250);
+  const searching = term !== "";
+  const page = usePaginatedQuery(
+    api.products.listProducts,
+    searching ? "skip" : {},
+    { initialNumItems: PAGE_SIZE },
+  );
+  const { data: hits } = useQuery(
+    convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
+  );
+  /** Product → the product and the number of label copies, in pick order. */
+  const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
+    new Map(),
+  );
   const [presetKey, setPresetKey] = useState(storedPresetKey);
   const [borders, setBorders] = useState(storedBorders);
   const preset = presetByKey(presetKey);
@@ -102,36 +129,26 @@ function Labels() {
     window.localStorage.setItem(BORDERS_STORAGE_KEY, next ? "on" : "off");
   }
 
-  function setCopyCount(id: Id<"products">, raw: string) {
+  function setCopyCount(product: Doc<"products">, raw: string) {
     const next = new Map(copies);
     const value = Number(raw);
     if (raw.trim() === "" || !Number.isInteger(value) || value <= 0) {
-      next.delete(id);
+      next.delete(product._id);
     } else {
-      next.set(id, Math.min(value, 999));
+      next.set(product._id, { product, count: Math.min(value, 999) });
     }
     setCopies(next);
   }
 
-  if (!products) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
-  }
+  // Undefined while the first page or a new search term is in flight. The
+  // card (and the search input, with its focus) stays mounted meanwhile.
+  const visible = searching ? hits : page.results;
+  const loading = hasProducts === undefined || visible === undefined;
 
-  const query = filter.trim().toLowerCase();
-  const visible =
-    query === ""
-      ? products
-      : products.filter(
-          (p) =>
-            p.name.toLowerCase().includes(query) ||
-            p.barcode.toLowerCase().includes(query),
-        );
-
-  /** The selection expanded to one entry per physical label, in catalog order. */
-  const labels = products.flatMap((product) => {
-    const count = copies.get(product._id) ?? 0;
-    return Array.from({ length: count }, () => product);
-  });
+  /** The selection expanded to one entry per physical label, in pick order. */
+  const labels = Array.from(copies.values()).flatMap(({ product, count }) =>
+    Array.from({ length: count }, () => product),
+  );
   const pages = chunkIntoPages(labels, preset.cols * preset.rows);
 
   return (
@@ -151,10 +168,10 @@ function Labels() {
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-3">
-            {products.length > 0 && (
+            {hasProducts && (
               <Input
-                placeholder="Filtrar por nombre o código…"
-                aria-label="Filtrar catálogo"
+                placeholder="Buscar por nombre o inicio del código…"
+                aria-label="Buscar en el catálogo"
                 className="sm:max-w-xs"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
@@ -199,13 +216,21 @@ function Labels() {
               </Button>
             </div>
           </div>
-          {products.length === 0 ? (
+          {searching && visible !== undefined && visible.length >= SEARCH_LIMIT && (
+            <p className="text-sm text-muted-foreground">
+              Se muestran los primeros {SEARCH_LIMIT} resultados; afiná la
+              búsqueda para ver el resto.
+            </p>
+          )}
+          {loading ? (
+            <p className="text-sm text-muted-foreground">Cargando…</p>
+          ) : !hasProducts ? (
             <p className="text-sm text-muted-foreground">
               Todavía no hay productos. Cargalos desde el catálogo.
             </p>
           ) : visible.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              Ningún producto coincide con «{filter.trim()}».
+              Ningún producto coincide con «{term}».
             </p>
           ) : (
             <Table>
@@ -248,9 +273,9 @@ function Labels() {
                         inputMode="numeric"
                         placeholder="0"
                         aria-label={`Etiquetas de ${product.name}`}
-                        value={String(copies.get(product._id) ?? "")}
+                        value={String(copies.get(product._id)?.count ?? "")}
                         onChange={(event) =>
-                          setCopyCount(product._id, event.target.value)
+                          setCopyCount(product, event.target.value)
                         }
                       />
                     </TableCell>
@@ -258,6 +283,19 @@ function Labels() {
                 ))}
               </TableBody>
             </Table>
+          )}
+          {!searching && page.status === "CanLoadMore" && (
+            <div>
+              <Button
+                variant="outline"
+                onClick={() => page.loadMore(PAGE_SIZE)}
+              >
+                Cargar más
+              </Button>
+            </div>
+          )}
+          {!searching && page.status === "LoadingMore" && (
+            <p className="text-sm text-muted-foreground">Cargando…</p>
           )}
         </CardContent>
       </Card>
