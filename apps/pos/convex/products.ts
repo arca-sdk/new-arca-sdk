@@ -3,6 +3,7 @@ import {
   DEFAULT_IVA_RATE_ID,
   isValidIvaRateId,
 } from "@arca-sdk/core/invoice";
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
 import { productDiscountValidator } from "./schema";
@@ -20,17 +21,116 @@ export async function productForBarcode(ctx: QueryCtx, userId: string, barcode: 
     .unique();
 }
 
-/** The calling user's whole catalog. Catalogs are small; the POS keeps it in memory for instant barcode lookup. */
+/**
+ * The calling user's catalog, one page at a time in creation order. A
+ * migrated catalog holds tens of thousands of products, more than a single
+ * query result may return, so nothing loads the whole list anymore: the POS
+ * looks barcodes up one by one and the catalog page pages and searches.
+ */
 export const listProducts = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     return await ctx.db
       .query("products")
       .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+      .paginate(args.paginationOpts);
   },
 });
+
+/** Whether the calling user has any product at all (for the empty states). */
+export const hasProducts = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const first = await ctx.db
+      .query("products")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .first();
+    return first !== null;
+  },
+});
+
+/** The product with this exact barcode, or null: the scan-time lookup. */
+export const productByBarcode = query({
+  args: { barcode: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const barcode = args.barcode.trim();
+    if (barcode === "") return null;
+    return await productForBarcode(ctx, userId, barcode);
+  },
+});
+
+/**
+ * The products behind a ticket's barcodes, for pricing on the server. A
+ * code that is not in the catalog is simply absent from the result.
+ */
+export const productsByBarcodes = query({
+  args: { barcodes: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const found = await Promise.all(
+      [...new Set(args.barcodes)].map((barcode) =>
+        productForBarcode(ctx, userId, barcode),
+      ),
+    );
+    return found.filter((product) => product !== null);
+  },
+});
+
+/** Most results a catalog search returns; refine the term to see the rest. */
+const SEARCH_LIMIT = 50;
+
+/**
+ * Catalog search for the catalog page. A term made only of digits is
+ * treated as the start of a barcode (index range on by_user_barcode); any
+ * other term is a full-text search on the name, where the last word may be
+ * a prefix ("garrap" finds GARRAPINADAS).
+ */
+export const searchProducts = query({
+  args: { term: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const term = args.term.trim();
+    if (term === "") return [];
+    if (/^\d+$/.test(term)) {
+      return await ctx.db
+        .query("products")
+        .withIndex("by_user_barcode", (q) =>
+          q.eq("userId", userId).gte("barcode", term).lt("barcode", `${term}\uffff`),
+        )
+        .take(SEARCH_LIMIT);
+    }
+    return await ctx.db
+      .query("products")
+      .withSearchIndex("search_name", (q) =>
+        q.search("name", term).eq("userId", userId),
+      )
+      .take(SEARCH_LIMIT);
+  },
+});
+
+/** Trims and validates the fields every product write shares. */
+function validateProductFields(args: {
+  barcode: string;
+  name: string;
+  unitPriceCents: number;
+  ivaRateId?: number;
+}) {
+  const barcode = args.barcode.trim();
+  const name = args.name.trim();
+  if (barcode === "") throw new Error("El código de barras es obligatorio.");
+  if (name === "") throw new Error("El nombre es obligatorio.");
+  if (!Number.isInteger(args.unitPriceCents) || args.unitPriceCents <= 0) {
+    throw new Error("El precio debe ser mayor a cero.");
+  }
+  const ivaRateId = args.ivaRateId ?? DEFAULT_IVA_RATE_ID;
+  if (!isValidIvaRateId(ivaRateId)) {
+    throw new Error("Alícuota de IVA inválida.");
+  }
+  return { barcode, name, ivaRateId };
+}
 
 /**
  * Creates or updates the product with the given barcode. The barcode is the
@@ -57,17 +157,7 @@ export const upsertProduct = mutation({
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
 
-    const barcode = args.barcode.trim();
-    const name = args.name.trim();
-    if (barcode === "") throw new Error("El código de barras es obligatorio.");
-    if (name === "") throw new Error("El nombre es obligatorio.");
-    if (!Number.isInteger(args.unitPriceCents) || args.unitPriceCents <= 0) {
-      throw new Error("El precio debe ser mayor a cero.");
-    }
-    const ivaRateId = args.ivaRateId ?? DEFAULT_IVA_RATE_ID;
-    if (!isValidIvaRateId(ivaRateId)) {
-      throw new Error("Alícuota de IVA inválida.");
-    }
+    const { barcode, name, ivaRateId } = validateProductFields(args);
     assertValidProductDiscount(args.discount, args.unitPriceCents);
     if (
       typeof args.stockQuantity === "number" &&
@@ -139,6 +229,89 @@ async function correctStock(
     reason: wasTracked ? "correction" : "initial",
   });
 }
+
+/**
+ * Largest slice the browser may send per importProducts call: 500 products
+ * stay far below Convex's per-mutation write and argument limits even when
+ * every one is new and also journals an opening stock movement.
+ */
+const IMPORT_BATCH_LIMIT = 500;
+
+/**
+ * Bulk upsert used to migrate a catalog from another system (see
+ * src/lib/legacy-catalog.ts). A barcode already in the catalog gets its name,
+ * price and IVA rate overwritten but keeps its discount and its stock (the
+ * count in the POS is the live one); a new barcode is created with the
+ * imported count as its opening stock. Re-running an import is therefore
+ * safe: it converges instead of duplicating.
+ */
+export const importProducts = mutation({
+  args: {
+    products: v.array(
+      v.object({
+        barcode: v.string(),
+        name: v.string(),
+        unitPriceCents: v.number(),
+        ivaRateId: v.optional(v.number()),
+        stockQuantity: v.optional(v.number()),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    if (args.products.length > IMPORT_BATCH_LIMIT) {
+      throw new Error(
+        `Cada lote admite hasta ${IMPORT_BATCH_LIMIT} productos.`,
+      );
+    }
+
+    let created = 0;
+    let updated = 0;
+    const seen = new Set<string>();
+    for (const item of args.products) {
+      const { barcode, name, ivaRateId } = validateProductFields(item);
+      if (seen.has(barcode)) {
+        throw new Error(`Código de barras repetido en el lote: ${barcode}.`);
+      }
+      seen.add(barcode);
+      if (
+        item.stockQuantity !== undefined &&
+        !Number.isInteger(item.stockQuantity)
+      ) {
+        throw new Error(`El stock de ${barcode} debe ser un número entero.`);
+      }
+
+      const existing = await productForBarcode(ctx, userId, barcode);
+      if (existing) {
+        await ctx.db.patch(existing._id, {
+          name,
+          unitPriceCents: item.unitPriceCents,
+          ivaRateId,
+        });
+        updated++;
+        continue;
+      }
+      const productId = await ctx.db.insert("products", {
+        userId,
+        barcode,
+        name,
+        unitPriceCents: item.unitPriceCents,
+        ivaRateId,
+        stockQuantity: item.stockQuantity,
+      });
+      if (item.stockQuantity !== undefined) {
+        await ctx.db.insert("stockMovements", {
+          userId,
+          productId,
+          delta: item.stockQuantity,
+          reason: "initial",
+        });
+      }
+      created++;
+    }
+    return { created, updated };
+  },
+});
 
 export const removeProduct = mutation({
   args: { id: v.id("products") },
