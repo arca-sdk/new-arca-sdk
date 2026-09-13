@@ -3,6 +3,7 @@ import {
   centsToPriceInput,
   formatArs,
   formatCents,
+  formatGrams,
   formatVoucher,
   formatYyyymmdd,
   isoDateInBuenosAires,
@@ -19,6 +20,16 @@ describe("formatArs / formatCents", () => {
     expect(plain(formatArs(1234.5))).toBe("$ 1.234,50");
     expect(plain(formatCents(123_450))).toBe("$ 1.234,50");
     expect(plain(formatCents(0))).toBe("$ 0,00");
+  });
+});
+
+describe("formatGrams", () => {
+  it("shows grams below a kilo and kilos from there on", () => {
+    expect(formatGrams(500)).toBe("500 g");
+    expect(formatGrams(999)).toBe("999 g");
+    expect(formatGrams(1000)).toBe("1 kg");
+    expect(formatGrams(1250)).toBe("1,25 kg");
+    expect(formatGrams(2_275)).toBe("2,275 kg");
   });
 });
 

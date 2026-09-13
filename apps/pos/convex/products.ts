@@ -143,6 +143,8 @@ export const upsertProduct = mutation({
     name: v.string(),
     unitPriceCents: v.number(),
     ivaRateId: v.optional(v.number()),
+    /** Net weight in whole grams; absent (or omitted on update) clears it. */
+    weightGrams: v.optional(v.number()),
     discount: v.optional(productDiscountValidator),
     globalDiscountApplies: v.optional(v.boolean()),
     /**
@@ -160,6 +162,12 @@ export const upsertProduct = mutation({
     const { barcode, name, ivaRateId } = validateProductFields(args);
     assertValidProductDiscount(args.discount, args.unitPriceCents);
     if (
+      args.weightGrams !== undefined &&
+      (!Number.isInteger(args.weightGrams) || args.weightGrams <= 0)
+    ) {
+      throw new Error("El peso debe ser un número entero de gramos mayor a cero.");
+    }
+    if (
       typeof args.stockQuantity === "number" &&
       !Number.isInteger(args.stockQuantity)
     ) {
@@ -170,8 +178,10 @@ export const upsertProduct = mutation({
       name,
       unitPriceCents: args.unitPriceCents,
       ivaRateId,
-      // Undefined deletes on patch, so saving without a discount clears it;
-      // the opt-out flag is only stored when false (absent means "applies").
+      // Undefined deletes on patch, so saving without a weight or a discount
+      // clears it; the opt-out flag is only stored when false (absent means
+      // "applies").
+      weightGrams: args.weightGrams,
       discount: args.discount,
       globalDiscountApplies:
         args.globalDiscountApplies === false ? false : undefined,
@@ -331,20 +341,21 @@ const DEMO_PRODUCTS: {
   name: string;
   unitPriceCents: number;
   ivaRateId: number;
+  weightGrams?: number;
   discount?: Infer<typeof productDiscountValidator>;
   globalDiscountApplies?: boolean;
   stockQuantity?: number;
 }[] = [
   { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3, stockQuantity: 36 },
-  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, stockQuantity: 12 },
-  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4 },
-  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4 },
+  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, weightGrams: 460, stockQuantity: 12 },
+  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4, weightGrams: 1000 },
+  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4, weightGrams: 1000 },
   { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4 },
-  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4 },
-  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4 },
-  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, discount: { kind: "percent", percent: 20 } },
+  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4, weightGrams: 1000 },
+  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4, weightGrams: 500 },
+  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, weightGrams: 300, discount: { kind: "percent", percent: 20 } },
   { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
-  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5 },
+  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5, weightGrams: 1000 },
 ];
 
 /** Fills an empty catalog with demo products so the POS can be tried immediately. */
