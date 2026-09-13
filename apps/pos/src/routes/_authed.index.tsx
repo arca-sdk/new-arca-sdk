@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { Authenticated, useConvex } from "convex/react";
 import { Minus, Plus, Redo2, ScanBarcode, Trash2, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
@@ -67,6 +67,7 @@ import {
   type IssuerIvaCondition,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
+import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import {
   formatCents,
   formatVoucher,
@@ -127,8 +128,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     issuerCondition,
     settings.facturaALeyenda,
   );
-  const { data: products } = useQuery(
-    convexQuery(api.products.listProducts, {}),
+  const convex = useConvex();
+  const { data: hasProducts } = useQuery(
+    convexQuery(api.products.hasProducts, {}),
+  );
+  const { data: scaleTemplates } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
   );
   // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
   // resets the history so nothing can be walked back past a recorded sale.
@@ -158,9 +163,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const undoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.undo);
   const redoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.redo);
 
-  const catalog = new Map<string, ScannedProduct>(
-    (products ?? []).map((p) => [p.barcode, p]),
-  );
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
     const percent = Number(globalDiscount.trim());
@@ -252,25 +254,43 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     !isFacturaAFamily(invoiceClass) ||
     receptorCuit.replaceAll(/\D/g, "").length === 11;
 
-  function handleScan(event: React.FormEvent) {
+  /**
+   * Each scan asks Convex for the handful of barcodes the code could be
+   * stored under (as scanned, padded, unpadded, or the header + PLU of a
+   * scale label): the catalog is too large to hold in the browser, and one
+   * indexed lookup returns well within the time a scanner takes to read the
+   * next code.
+   */
+  async function handleScan(event: React.FormEvent) {
     event.preventDefault();
     const code = barcode.trim();
     if (!code) return;
-
-    const product = catalog.get(code);
-    if (!product) {
-      setScanError(`Código no encontrado en el catálogo: ${code}`);
-    } else {
-      setLines((current) => addScan(current, product));
-      setScanError(undefined);
-      // A new scan starts a new ticket view; drop the previous result.
-      setResult(undefined);
-      setSaleResult(undefined);
-      mutation.reset();
-      saleMutation.reset();
-    }
     setBarcode("");
     inputRef.current?.focus();
+
+    const templates = scaleTemplates ?? [];
+    let line: ScannedProduct;
+    try {
+      const found = await convex.query(api.products.productsByBarcodes, {
+        barcodes: scanLookup(code, templates).barcodes,
+      });
+      const resolved = resolveScan(code, templates, found);
+      if (!resolved) {
+        setScanError(`Código no encontrado en el catálogo: ${code}`);
+        return;
+      }
+      line = scannedLine(code, resolved.product, resolved.scale);
+    } catch (error) {
+      setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
+      return;
+    }
+    setLines((current) => addScan(current, line));
+    setScanError(undefined);
+    // A new scan starts a new ticket view; drop the previous result.
+    setResult(undefined);
+    setSaleResult(undefined);
+    mutation.reset();
+    saleMutation.reset();
   }
 
   const busy = mutation.isPending || saleMutation.isPending;
@@ -352,7 +372,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Button type="submit">Agregar</Button>
           </form>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
-          {products && products.length === 0 && (
+          {hasProducts === false && (
             <p className="text-sm text-muted-foreground">
               El catálogo está vacío.{" "}
               <Link to="/catalog" className="underline underline-offset-4">
