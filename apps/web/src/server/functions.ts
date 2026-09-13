@@ -513,20 +513,31 @@ export interface CreateSaleResult {
  * Records a sale that is not invoiced through ARCA (the fallback while WSFE
  * is unreachable). Only the amount is stored; the browser then prints the
  * non-fiscal ticket.
+ *
+ * Idempotent on `operationId`: a retry after a lost response gets the sale
+ * recorded by the first attempt back instead of a second row.
  */
 export const createSale = createServerFn({ method: "POST" })
-  .validator(z.object({ amountCents: amountCentsSchema }))
+  .validator(
+    z.object({
+      amountCents: amountCentsSchema,
+      /** Per-submission idempotency key; a retry with the same key replays the result. */
+      operationId: z.string().uuid(),
+    }),
+  )
   .handler(({ data }): Promise<CreateSaleResult> =>
     withErrorDetail("Registro de venta", async () => {
       const session = await requireSession();
-      const createdAt = Date.now();
-      await callConvex(session.convex, (convex) =>
+      // On a replay this is the sale recorded by the first attempt, so the
+      // result (and the ticket) describe what was actually stored.
+      const sale = (await callConvex(session.convex, (convex) =>
         convex.mutation(api.sales.recordSale, {
-          createdAt,
+          createdAt: Date.now(),
           totalCents: data.amountCents,
+          operationId: data.operationId,
         }),
-      );
-      return { createdAt, totalCents: data.amountCents };
+      )) as Doc<"sales">;
+      return { createdAt: sale.createdAt, totalCents: sale.totalCents };
     }),
   );
 

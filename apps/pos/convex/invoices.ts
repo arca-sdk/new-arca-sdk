@@ -38,7 +38,11 @@ export async function consumeStock(
         `La cantidad de ${item.name} debe ser un entero positivo.`,
       );
     }
-    const product = await productForBarcode(ctx, userId, item.barcode);
+    const product = await productForBarcode(
+      ctx,
+      userId,
+      item.productBarcode ?? item.barcode,
+    );
     if (product && product.stockQuantity !== undefined) {
       await ctx.db.patch(product._id, {
         stockQuantity: product.stockQuantity - item.quantity,

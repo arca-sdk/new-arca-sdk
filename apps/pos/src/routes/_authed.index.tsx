@@ -2,13 +2,14 @@ import { useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
-import { Minus, Plus, ScanBarcode, Trash2 } from "lucide-react";
+import { Authenticated, useConvex } from "convex/react";
+import { Minus, Plus, Redo2, ScanBarcode, Trash2, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -20,10 +21,12 @@ import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-sele
 import { ReceptorFields } from "@arca-sdk/ui/components/receptor-fields";
 import { Separator } from "@arca-sdk/ui/components/separator";
 import {
+  EDIT_HOTKEYS,
   INVOICE_HOTKEYS,
   useHotkey,
   useHotkeyLabel,
 } from "@arca-sdk/ui/lib/hotkeys";
+import { useHistoryState } from "@arca-sdk/ui/lib/history";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import {
   Table,
@@ -64,6 +67,7 @@ import {
   type IssuerIvaCondition,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
+import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import {
   formatCents,
   formatVoucher,
@@ -124,10 +128,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     issuerCondition,
     settings.facturaALeyenda,
   );
-  const { data: products } = useQuery(
-    convexQuery(api.products.listProducts, {}),
+  const convex = useConvex();
+  const { data: hasProducts } = useQuery(
+    convexQuery(api.products.hasProducts, {}),
   );
-  const [lines, setLines] = useState<CartLine[]>([]);
+  const { data: scaleTemplates } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
+  );
+  // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
+  // resets the history so nothing can be walked back past a recorded sale.
+  const cart = useHistoryState<CartLine[]>([]);
+  const lines = cart.value;
+  const setLines = cart.set;
   const [barcode, setBarcode] = useState("");
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
@@ -148,10 +160,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.sale);
   const salePrintHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
+  const undoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.undo);
+  const redoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.redo);
 
-  const catalog = new Map<string, ScannedProduct>(
-    (products ?? []).map((p) => [p.barcode, p]),
-  );
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
     const percent = Number(globalDiscount.trim());
@@ -206,7 +217,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setPrintRequested(print);
       if (invoice.status === "approved") {
         invoiceOperation.clear();
-        setLines([]);
+        cart.reset([]);
         setReceptorCuit("");
         setReceptorDoc("");
         // The global discount is per ticket (it depends on how this customer
@@ -231,7 +242,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     onSuccess: (sale, { print }) => {
       setSaleResult(sale);
       setPrintRequested(print);
-      setLines([]);
+      cart.reset([]);
       setGlobalDiscount("");
       saleOperation.clear();
     },
@@ -243,25 +254,43 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     !isFacturaAFamily(invoiceClass) ||
     receptorCuit.replaceAll(/\D/g, "").length === 11;
 
-  function handleScan(event: React.FormEvent) {
+  /**
+   * Each scan asks Convex for the handful of barcodes the code could be
+   * stored under (as scanned, padded, unpadded, or the header + PLU of a
+   * scale label): the catalog is too large to hold in the browser, and one
+   * indexed lookup returns well within the time a scanner takes to read the
+   * next code.
+   */
+  async function handleScan(event: React.FormEvent) {
     event.preventDefault();
     const code = barcode.trim();
     if (!code) return;
-
-    const product = catalog.get(code);
-    if (!product) {
-      setScanError(`Código no encontrado en el catálogo: ${code}`);
-    } else {
-      setLines((current) => addScan(current, product));
-      setScanError(undefined);
-      // A new scan starts a new ticket view; drop the previous result.
-      setResult(undefined);
-      setSaleResult(undefined);
-      mutation.reset();
-      saleMutation.reset();
-    }
     setBarcode("");
     inputRef.current?.focus();
+
+    const templates = scaleTemplates ?? [];
+    let line: ScannedProduct;
+    try {
+      const found = await convex.query(api.products.productsByBarcodes, {
+        barcodes: scanLookup(code, templates).barcodes,
+      });
+      const resolved = resolveScan(code, templates, found);
+      if (!resolved) {
+        setScanError(`Código no encontrado en el catálogo: ${code}`);
+        return;
+      }
+      line = scannedLine(code, resolved.product, resolved.scale);
+    } catch (error) {
+      setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
+      return;
+    }
+    setLines((current) => addScan(current, line));
+    setScanError(undefined);
+    // A new scan starts a new ticket view; drop the previous result.
+    setResult(undefined);
+    setSaleResult(undefined);
+    mutation.reset();
+    saleMutation.reset();
   }
 
   const busy = mutation.isPending || saleMutation.isPending;
@@ -311,6 +340,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   );
   useHotkey(INVOICE_HOTKEYS.sale, () => handleSale(false), canSell);
   useHotkey(INVOICE_HOTKEYS.saleAndPrint, () => handleSale(true), canSell);
+  // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) walk the cart back and forward, unless
+  // the cashier is editing text in a field, where they keep their native
+  // meaning.
+  const editing = { yieldToTextEditing: true };
+  useHotkey(EDIT_HOTKEYS.undo, cart.undo, cart.canUndo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redo, cart.redo, cart.canRedo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redoAlt, cart.redo, cart.canRedo && !busy, editing);
 
   return (
     <div className="flex flex-col gap-6">
@@ -336,7 +372,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Button type="submit">Agregar</Button>
           </form>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
-          {products && products.length === 0 && (
+          {hasProducts === false && (
             <p className="text-sm text-muted-foreground">
               El catálogo está vacío.{" "}
               <Link to="/catalog" className="underline underline-offset-4">
@@ -351,6 +387,30 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       <Card>
         <CardHeader>
           <CardTitle>Ticket</CardTitle>
+          <CardAction className="flex gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!cart.canUndo || busy}
+              onClick={cart.undo}
+              aria-label="Deshacer el último cambio del ticket"
+            >
+              <Undo2 />
+              Deshacer
+              <Kbd>{undoHotkeyLabel}</Kbd>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!cart.canRedo || busy}
+              onClick={cart.redo}
+              aria-label="Rehacer el cambio deshecho del ticket"
+            >
+              <Redo2 />
+              Rehacer
+              <Kbd>{redoHotkeyLabel}</Kbd>
+            </Button>
+          </CardAction>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {lines.length === 0 ? (

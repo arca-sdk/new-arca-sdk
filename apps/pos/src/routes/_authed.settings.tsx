@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
+import { Authenticated } from "convex/react";
+import { Trash2 } from "lucide-react";
+import { api } from "../../convex/_generated/api";
+import { validateScaleTemplate, type ScaleTemplate } from "#/lib/barcodes";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
@@ -59,6 +64,10 @@ function SettingsPage() {
         initial={settings}
       />
       {settings.configured ? <ServiceCheck /> : null}
+      {/* The templates live in Convex, read with the Clerk identity. */}
+      <Authenticated>
+        <ScaleTemplatesCard />
+      </Authenticated>
     </div>
   );
 }
@@ -522,3 +531,212 @@ function ServiceCheck() {
     </Card>
   );
 }
+
+function ScaleTemplatesCard() {
+  const { data: saved } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
+  );
+  if (!saved) return null;
+  // Keyed on the stored value so the form resets to what was last saved.
+  return <ScaleTemplatesForm key={JSON.stringify(saved)} initial={saved} />;
+}
+
+interface TemplateRow {
+  template: string;
+  amountDecimals: string;
+  quantityDecimals: string;
+}
+
+const amountDecimalsItems = ["0", "1", "2"].map((value) => ({
+  value,
+  label: value,
+}));
+const quantityDecimalsItems = ["0", "1", "2", "3"].map((value) => ({
+  value,
+  label: value,
+}));
+
+function DecimalsSelect({
+  items,
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  items: { value: string; label: string }[];
+  value: string;
+  onChange: (value: string) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <Select
+      items={items}
+      value={value}
+      onValueChange={(next) => onChange(next as string)}
+    >
+      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {items.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/**
+ * Editor for the scale label layouts (see src/lib/barcodes.ts). Each row
+ * mirrors one entry of the scale's "Configuración EAN-13" menu.
+ */
+function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
+  const [rows, setRows] = useState<TemplateRow[]>(
+    initial.map((t) => ({
+      template: t.template,
+      amountDecimals: String(t.amountDecimals),
+      quantityDecimals: String(t.quantityDecimals),
+    })),
+  );
+  const save = useMutation({
+    mutationFn: useConvexMutation(api.settings.saveScaleTemplates),
+  });
+
+  const parsed: ScaleTemplate[] = rows.map((row) => ({
+    template: row.template.trim().toUpperCase(),
+    amountDecimals: Number(row.amountDecimals),
+    quantityDecimals: Number(row.quantityDecimals),
+  }));
+  const problems = parsed.map(validateScaleTemplate);
+  const canSave = problems.every((p) => p === undefined) && !save.isPending;
+
+  function update(index: number, patch: Partial<TemplateRow>) {
+    setRows((current) =>
+      current.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Balanza con etiquetas</CardTitle>
+        <CardDescription>
+          Plantillas del código EAN-13 que imprime la balanza (menú
+          &ldquo;Configuración EAN-13&rdquo;), tal como las muestra el equipo:
+          12 caracteres donde los dígitos son fijos, P es el código PLU del
+          artículo, I el importe total y C la cantidad (kg o unidades); el
+          dígito de control no se escribe. En el catálogo el artículo se carga
+          con la cabecera más el PLU (por ejemplo, con la plantilla
+          200PPPIIII00 el PLU 209 es el código 200209). Al escanear una
+          etiqueta, el precio de la línea sale del importe impreso (con los
+          decimales indicados) o, si la plantilla lleva cantidad, del precio
+          por kilo del catálogo multiplicado por la cantidad.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canSave) save.mutate({ templates: parsed });
+          }}
+        >
+          <FieldGroup>
+            {rows.length === 0 && (
+              <p className="text-sm text-muted-foreground">
+                Sin plantillas: las etiquetas de balanza no se reconocen.
+              </p>
+            )}
+            {rows.map((row, index) => (
+              <div key={index} className="flex flex-col gap-1">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_8rem_8rem_auto] sm:items-end">
+                  <Field>
+                    <FieldLabel htmlFor={`scale-template-${index}`}>
+                      Plantilla
+                    </FieldLabel>
+                    <Input
+                      id={`scale-template-${index}`}
+                      className="font-mono"
+                      maxLength={12}
+                      autoComplete="off"
+                      placeholder="200PPPIIII00"
+                      value={row.template}
+                      onChange={(event) =>
+                        update(index, { template: event.target.value })
+                      }
+                      aria-invalid={
+                        row.template !== "" && problems[index] !== undefined
+                      }
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel>Decimales importe</FieldLabel>
+                    <DecimalsSelect
+                      items={amountDecimalsItems}
+                      value={row.amountDecimals}
+                      onChange={(value) =>
+                        update(index, { amountDecimals: value })
+                      }
+                      ariaLabel={`Decimales del importe de la plantilla ${index + 1}`}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel>Decimales cantidad</FieldLabel>
+                    <DecimalsSelect
+                      items={quantityDecimalsItems}
+                      value={row.quantityDecimals}
+                      onChange={(value) =>
+                        update(index, { quantityDecimals: value })
+                      }
+                      ariaLabel={`Decimales de la cantidad de la plantilla ${index + 1}`}
+                    />
+                  </Field>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Quitar plantilla ${index + 1}`}
+                    onClick={() =>
+                      setRows((current) => current.filter((_, i) => i !== index))
+                    }
+                  >
+                    <Trash2 />
+                  </Button>
+                </div>
+                {row.template !== "" && problems[index] && (
+                  <p className="text-sm text-destructive">{problems[index]}</p>
+                )}
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  setRows((current) => [
+                    ...current,
+                    { template: "", amountDecimals: "0", quantityDecimals: "0" },
+                  ])
+                }
+              >
+                Agregar plantilla
+              </Button>
+              <Button type="submit" disabled={!canSave}>
+                {save.isPending ? "Guardando…" : "Guardar plantillas"}
+              </Button>
+            </div>
+            {save.isSuccess && (
+              <p className="text-sm text-muted-foreground">Plantillas guardadas.</p>
+            )}
+            {save.isError && (
+              <p className="text-sm text-destructive">
+                {(save.error as Error).message}
+              </p>
+            )}
+          </FieldGroup>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+

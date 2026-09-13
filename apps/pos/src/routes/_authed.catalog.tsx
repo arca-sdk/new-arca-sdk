@@ -1,11 +1,12 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { Authenticated, usePaginatedQuery } from "convex/react";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -277,23 +278,26 @@ function CatalogPage() {
 }
 
 function Catalog() {
-  const { data: products } = useQuery(
-    convexQuery(api.products.listProducts, {}),
-  );
-
   return (
     <div className="flex flex-col gap-6">
-      <ProductForm products={products} />
-      <ProductList products={products} />
+      <ProductForm />
+      <ProductList />
+      <LegacyImportCard />
     </div>
   );
 }
 
-function ProductForm({
-  products,
-}: {
-  products: Doc<"products">[] | undefined;
-}) {
+/** `value` as of `delay` ms ago, so a query runs per pause, not per keystroke. */
+function useDebounced<T>(value: T, delay: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, delay]);
+  return debounced;
+}
+
+function ProductForm() {
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
@@ -333,7 +337,12 @@ function ProductForm({
   });
 
   /** The product this barcode would update, if it already exists. */
-  const existing = products?.find((p) => p.barcode === barcode.trim());
+  const { data: existing } = useQuery(
+    convexQuery(
+      api.products.productByBarcode,
+      barcode.trim() === "" ? "skip" : { barcode: barcode.trim() },
+    ),
+  );
 
   /**
    * A scanner types the code and sends Enter. Instead of submitting a
@@ -573,54 +582,70 @@ function ProductForm({
   );
 }
 
-function ProductList({
-  products,
-}: {
-  products: Doc<"products">[] | undefined;
-}) {
+/** Products per page of the catalog list. */
+const PAGE_SIZE = 50;
+/** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
+const SEARCH_LIMIT = 50;
+
+/**
+ * The catalog is browsed a page at a time and searched on the server: a
+ * migrated catalog has tens of thousands of products, far too many to send
+ * to the browser or to filter and render on every keystroke.
+ */
+function ProductList() {
   const [filter, setFilter] = useState("");
+  const term = useDebounced(filter.trim(), 250);
+  const searching = term !== "";
   const remove = useMutation({
     mutationFn: useConvexMutation(api.products.removeProduct),
   });
   const seed = useMutation({
     mutationFn: useConvexMutation(api.products.seedDemoProducts),
   });
+  const page = usePaginatedQuery(
+    api.products.listProducts,
+    searching ? "skip" : {},
+    { initialNumItems: PAGE_SIZE },
+  );
+  const { data: hits } = useQuery(
+    convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
+  );
 
-  if (!products) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
-  }
-
-  const query = filter.trim().toLowerCase();
-  const visible =
-    query === ""
-      ? products
-      : products.filter(
-          (p) =>
-            p.name.toLowerCase().includes(query) ||
-            p.barcode.toLowerCase().includes(query),
-        );
+  // Undefined while the first page or a new search term is in flight. The
+  // card (and the search input, with its focus) stays mounted meanwhile.
+  const visible = searching ? hits : page.results;
+  const loading = visible === undefined;
+  const empty = !searching && page.status === "Exhausted" && page.results.length === 0;
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Catálogo ({products.length})</CardTitle>
+        <CardTitle>Catálogo</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {products.length > 0 && (
+        {!empty && (
           <Input
-            placeholder="Filtrar por nombre o código…"
-            aria-label="Filtrar catálogo"
+            placeholder="Buscar por nombre o inicio del código…"
+            aria-label="Buscar en el catálogo"
             className="sm:max-w-xs"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
           />
         )}
-        {products.length > 0 && visible.length === 0 && (
+        {searching && visible?.length === 0 && (
           <p className="text-sm text-muted-foreground">
-            Ningún producto coincide con «{filter.trim()}».
+            Ningún producto coincide con «{term}».
           </p>
         )}
-        {products.length === 0 ? (
+        {searching && visible !== undefined && visible.length >= SEARCH_LIMIT && (
+          <p className="text-sm text-muted-foreground">
+            Se muestran los primeros {SEARCH_LIMIT} resultados; afiná la
+            búsqueda para ver el resto.
+          </p>
+        )}
+        {loading ? (
+          <p className="text-sm text-muted-foreground">Cargando…</p>
+        ) : empty ? (
           <div className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">
               Todavía no hay productos.
@@ -664,6 +689,16 @@ function ProductList({
               ))}
             </TableBody>
           </Table>
+        )}
+        {!searching && page.status === "CanLoadMore" && (
+          <div>
+            <Button variant="outline" onClick={() => page.loadMore(PAGE_SIZE)}>
+              Cargar más
+            </Button>
+          </div>
+        )}
+        {!searching && page.status === "LoadingMore" && (
+          <p className="text-sm text-muted-foreground">Cargando…</p>
         )}
         {remove.isError && (
           <p className="text-sm text-destructive">
@@ -900,5 +935,189 @@ function ProductRow({
         </div>
       </TableCell>
     </TableRow>
+  );
+}
+
+/**
+ * Products per importProducts call. Must not exceed the mutation's own
+ * limit; smaller slices keep each request well under Convex's size caps and
+ * make the progress counter move.
+ */
+const IMPORT_BATCH_SIZE = 500;
+
+/**
+ * One-time migration from the previous point-of-sale system: the cashier
+ * picks its ARTICULOS.DBF, sees what the file contains and confirms. The
+ * file is parsed in the browser and sent in slices, so a failure midway
+ * leaves a partially imported catalog that a second run completes.
+ */
+function LegacyImportCard() {
+  const importBatch = useConvexMutation(api.products.importProducts);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [parsed, setParsed] = useState<
+    { fileName: string; catalog: LegacyCatalog } | undefined
+  >();
+  const [parseError, setParseError] = useState<string | undefined>();
+  const [importStock, setImportStock] = useState(true);
+  const [progress, setProgress] = useState<
+    { done: number; total: number } | undefined
+  >();
+  const [result, setResult] = useState<
+    { created: number; updated: number } | undefined
+  >();
+  const [importError, setImportError] = useState<string | undefined>();
+
+  async function onFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    setParsed(undefined);
+    setParseError(undefined);
+    setResult(undefined);
+    setImportError(undefined);
+    if (!file) return;
+    try {
+      const catalog = parseLegacyCatalog(await file.arrayBuffer());
+      setParsed({ fileName: file.name, catalog });
+    } catch (error) {
+      setParseError((error as Error).message);
+    }
+  }
+
+  async function runImport() {
+    if (!parsed || progress) return;
+    const products = importStock
+      ? parsed.catalog.products
+      : parsed.catalog.products.map(({ stockQuantity: _, ...rest }) => rest);
+    const totals = { created: 0, updated: 0 };
+    setImportError(undefined);
+    setResult(undefined);
+    setProgress({ done: 0, total: products.length });
+    try {
+      for (let i = 0; i < products.length; i += IMPORT_BATCH_SIZE) {
+        const batch = products.slice(i, i + IMPORT_BATCH_SIZE);
+        const { created, updated } = await importBatch({ products: batch });
+        totals.created += created;
+        totals.updated += updated;
+        setProgress({ done: i + batch.length, total: products.length });
+      }
+      setResult(totals);
+      setParsed(undefined);
+      if (fileRef.current) fileRef.current.value = "";
+    } catch (error) {
+      setImportError((error as Error).message);
+    } finally {
+      setProgress(undefined);
+    }
+  }
+
+  const catalog = parsed?.catalog;
+  const withStock =
+    catalog?.products.filter((p) => p.stockQuantity !== undefined).length ?? 0;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Importar del sistema anterior</CardTitle>
+        <CardDescription>
+          Elegí el archivo <span className="font-mono">ARTICULOS.DBF</span>{" "}
+          del sistema anterior para cargar su lista de artículos. Se importan
+          el código de barras, el nombre largo, el precio de venta, la
+          alícuota de IVA y, si querés, el stock. Un código que ya existe en
+          este catálogo actualiza nombre, precio e IVA y conserva su descuento
+          y su stock; el resto se crea. Se puede repetir sin duplicar.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <Field className="sm:max-w-sm">
+          <FieldLabel htmlFor="legacy-file">Archivo ARTICULOS.DBF</FieldLabel>
+          <Input
+            id="legacy-file"
+            ref={fileRef}
+            type="file"
+            accept=".dbf,.DBF"
+            disabled={progress !== undefined}
+            onChange={onFileChange}
+          />
+        </Field>
+        {parseError && <p className="text-sm text-destructive">{parseError}</p>}
+        {parsed && catalog && (
+          <div className="flex flex-col gap-3 text-sm">
+            <p>
+              <span className="font-medium tabular-nums">
+                {catalog.products.length}
+              </span>{" "}
+              productos listos para importar de{" "}
+              <span className="font-mono">{parsed.fileName}</span> (
+              {catalog.total} filas en el archivo).
+            </p>
+            <ul className="list-disc pl-5 text-muted-foreground tabular-nums">
+              {catalog.deleted > 0 && (
+                <li>{catalog.deleted} borrados en el sistema anterior: se omiten.</li>
+              )}
+              {catalog.duplicates > 0 && (
+                <li>
+                  {catalog.duplicates} códigos repetidos: se conserva la fila
+                  modificada más recientemente.
+                </li>
+              )}
+              {catalog.withoutIva > 0 && (
+                <li>
+                  {catalog.withoutIva} sin alícuota de IVA cargada: se importan
+                  al 21%.
+                </li>
+              )}
+              {catalog.weighed > 0 && (
+                <li>
+                  {catalog.weighed} vendidos por peso: el precio por kilo queda
+                  como precio unitario.
+                </li>
+              )}
+              {catalog.negativeStock > 0 && (
+                <li>{catalog.negativeStock} con stock negativo en el sistema anterior.</li>
+              )}
+              {catalog.invalid.length > 0 && (
+                <li>
+                  {catalog.invalid.length} no se importan:{" "}
+                  {catalog.invalid
+                    .slice(0, 5)
+                    .map((row) => `${row.barcode || row.name} (${row.reason})`)
+                    .join(", ")}
+                  {catalog.invalid.length > 5 && "…"}
+                </li>
+              )}
+            </ul>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={importStock}
+                disabled={progress !== undefined}
+                onChange={(event) => setImportStock(event.target.checked)}
+              />
+              Importar el stock del sistema anterior ({withStock} productos
+              con existencias distintas de cero; el resto queda sin control de
+              stock)
+            </label>
+            <div>
+              <Button onClick={runImport} disabled={progress !== undefined}>
+                {progress
+                  ? `Importando ${progress.done} / ${progress.total}…`
+                  : `Importar ${catalog.products.length} productos`}
+              </Button>
+            </div>
+          </div>
+        )}
+        {result && (
+          <p className="text-sm">
+            Importación terminada: {result.created} productos creados y{" "}
+            {result.updated} actualizados.
+          </p>
+        )}
+        {importError && (
+          <p className="text-sm text-destructive">
+            {importError} Los productos ya enviados quedaron guardados; volvé a
+            elegir el archivo e importá de nuevo para completar el resto.
+          </p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
