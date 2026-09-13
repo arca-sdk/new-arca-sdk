@@ -179,8 +179,9 @@ createSearchIndex(items, { text, code?, tuning? }): SearchIndex<T>;
 //   text: (item) => string | string[]   name, then aliases
 //   code: (item) => string | undefined  barcode/SKU: a query equal to the whole
 //                                       code (folded like names, "AB-123" = "ab 123")
-//                                       hits it; an all-digit query also matches
-//                                       codes starting with those digits
+//                                       hits it; an all-digit query of at least
+//                                       tuning.minCodePrefixLength digits (3) also
+//                                       matches codes starting with those digits
 index.search(query, limit?): T[];                 // every term must match; best first
 index.searchWithScores(query, limit?): SearchHit<T>[];
 normalizeSearchText(text): string;   // "Azúcar Ñoquis 2,25L" → "azucar noquis 225l"

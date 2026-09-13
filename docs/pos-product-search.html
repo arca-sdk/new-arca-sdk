@@ -211,7 +211,7 @@ export function createSearchIndex&lt;T&gt;(items: readonly T[], {
 }): { search(query, limit?): T[]; searchWithScores(query, limit?): SearchHit&lt;T&gt;[] }</code></pre>
 <ul>
   <li>Per term, best kind wins: whole word &gt; word prefix &gt; inside a word (3+ letters) &gt; one edit for 5+ letters, two for 9+ (insert, delete, substitute, adjacent swap) &gt; the words run together (<code>cocacola</code>). Every term must match; order is free.</li>
-  <li>A query equal to a whole code hits it; an all‑digit query also narrows to codes starting with those digits. Code hits rank above name hits. Short terms (1–2 letters) only match word starts, which avoids noise while the cashier starts typing.</li>
+  <li>A query equal to a whole code hits it; an all‑digit query of at least <code>minCodePrefixLength</code> digits (3 by default) also narrows to codes starting with those digits. Code hits rank above name hits. Short terms (1–2 letters) only match word starts, which avoids noise while the cashier starts typing.</li>
   <li>Callers wrap it in <code>useMemo(() =&gt; createSearchIndex(products, …), [products])</code>; building is just folding strings, so a catalog edit costs nothing noticeable.</li>
 </ul>
 
