@@ -76,12 +76,14 @@ async function applyUpdate(
 
 /**
  * Opens a charge before it is sent to the vendor, so the order can never
- * outlive the row that follows it. Idempotent on `operationId`: while a
- * charge for the same operation still needs attention (waiting on the
- * device, to be verified, or paid but not invoiced) it is returned instead
- * of a second one being opened, so a retry after a lost response can never
- * ask the customer to pay twice. A settled failure lets a new charge open.
- * The caller sends the order when the row comes back without `orderId`.
+ * outlive the row that follows it. Idempotent on `operationId`: a charge for
+ * the same operation that still needs attention (waiting on the device, to
+ * be verified, or paid but not invoiced) or that the customer already paid
+ * (approved and invoiced, or refunded) is returned instead of a second one
+ * being opened, so a replay can never ask the customer to pay twice. Only a
+ * charge that settled unpaid (failed, canceled, expired) lets a new one
+ * open. The caller sends the order when the row comes back without
+ * `orderId`.
  */
 export const open = mutation({
   args: {
@@ -100,7 +102,12 @@ export const open = mutation({
         q.eq("userId", userId).eq("operationId", args.operationId),
       )
       .collect();
-    const current = previous.find(needsAttention);
+    const current = previous.find(
+      (row) =>
+        needsAttention(row) ||
+        row.status === "approved" ||
+        row.status === "refunded",
+    );
     if (current) return current;
     if (!Number.isInteger(args.amountCents) || args.amountCents <= 0) {
       throw new Error("El importe debe ser un entero positivo en centavos.");
