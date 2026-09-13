@@ -45,6 +45,7 @@ import {
 import {
   formatCents,
   formatVoucher,
+  formatYyyymmdd,
   parsePriceToCents,
 } from "@arca-sdk/core/format";
 import { formatTime } from "#/lib/format";
@@ -111,6 +112,15 @@ function TableDetail() {
       tableId: tableId as Id<"tables">,
     }),
   );
+  // Held here rather than in SettleCard: closing the order makes the live
+  // query report the table as free, which unmounts the open-order tree and
+  // would take the confirmation (voucher, CAE) with it. Keyed by table so a
+  // stale result never shows on another table's page.
+  const [settled, setSettled] = useState<{
+    tableId: string;
+    result: SettleResult;
+    method: PaymentMethod;
+  } | null>(null);
 
   if (!detail) {
     return <p className="text-sm text-muted-foreground">Cargando mesa…</p>;
@@ -141,7 +151,9 @@ function TableDetail() {
         ) : null}
       </div>
 
-      {detail.order === null ? (
+      {settled && settled.tableId === tableId ? (
+        <SettledCard result={settled.result} method={settled.method} />
+      ) : detail.order === null ? (
         <FreeTable tableId={detail.table._id} number={detail.table.number} />
       ) : (
         <OpenOrder
@@ -149,9 +161,73 @@ function TableDetail() {
           state={detail.table.state}
           order={detail.order}
           isCashier={isCashier}
+          onSettled={(result, method) =>
+            setSettled({ tableId, result, method })
+          }
         />
       )}
     </div>
+  );
+}
+
+/** What the cashier needs after the charge: the amount, the voucher and its CAE. */
+function SettledCard({
+  result,
+  method,
+}: {
+  result: SettleResult;
+  method: PaymentMethod;
+}) {
+  const invoice = result.invoice;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Mesa cobrada</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2 text-sm">
+        <p>
+          Se cobró <strong>{formatCents(result.totalCents)}</strong> (
+          {PAYMENT_LABELS[method]}).
+        </p>
+        {invoice ? (
+          <>
+            <p>
+              {formatVoucher(invoice.pointOfSale, invoice.voucherNumber)}
+              {invoice.cae ? (
+                <>
+                  {" "}
+                  · CAE <span className="font-mono">{invoice.cae}</span>
+                </>
+              ) : null}
+              {invoice.caeExpiration ? (
+                <span className="text-muted-foreground">
+                  {" "}
+                  · vence {formatYyyymmdd(invoice.caeExpiration)}
+                </span>
+              ) : null}
+            </p>
+            {invoice.reused ? (
+              <p className="text-muted-foreground">
+                La factura ya había sido emitida en un intento anterior; se
+                cerró la mesa con esa misma, sin emitir otra.
+              </p>
+            ) : null}
+            {invoice.observations.length > 0 ? (
+              <ul className="list-inside list-disc text-muted-foreground">
+                {invoice.observations.map((obs) => (
+                  <li key={obs.code}>
+                    [{obs.code}] {obs.msg}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        ) : null}
+        <Button className="mt-2 self-start" render={<Link to="/" />}>
+          Volver a mesas
+        </Button>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -197,11 +273,13 @@ function OpenOrder({
   state,
   order,
   isCashier,
+  onSettled,
 }: {
   tableId: Id<"tables">;
   state: "available" | "occupied" | "bill_requested";
   order: OrderView;
   isCashier: boolean;
+  onSettled: (result: SettleResult, method: PaymentMethod) => void;
 }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
@@ -217,7 +295,7 @@ function OpenOrder({
           isCashier={isCashier}
         />
         {isCashier ? (
-          <SettleCard tableId={tableId} order={order} />
+          <SettleCard tableId={tableId} order={order} onSettled={onSettled} />
         ) : null}
         {isCashier ? <CancelCard tableId={tableId} /> : null}
       </div>
@@ -736,9 +814,11 @@ function wsfeErrors(message: string): { code: number; msg: string }[] {
 function SettleCard({
   tableId,
   order,
+  onSettled,
 }: {
   tableId: Id<"tables">;
   order: OrderView;
+  onSettled: (result: SettleResult, method: PaymentMethod) => void;
 }) {
   const { data: settings } = useQuery(settingsQueryOptions);
   const [method, setMethod] = useState<PaymentMethod>("cash");
@@ -749,12 +829,11 @@ function SettleCard({
     String(RECEPTOR_CONDITIONS_A[0]?.id ?? 1),
   );
   const [receptorDoc, setReceptorDoc] = useState("");
-  const [result, setResult] = useState<SettleResult | null>(null);
 
   const settle = useMutation({
     mutationFn: (data: Parameters<typeof settleTable>[0]["data"]) =>
       settleTable({ data }),
-    onSuccess: setResult,
+    onSuccess: (result) => onSettled(result, method),
   });
 
   const configured = settings?.configured === true;
@@ -781,31 +860,6 @@ function SettleCard({
         wsfeErrors(settle.error.message),
       )
     : undefined;
-
-  if (result) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Mesa cobrada</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2 text-sm">
-          <p>
-            Se cobró <strong>{formatCents(result.totalCents)}</strong> (
-            {PAYMENT_LABELS[method]}).
-          </p>
-          {result.invoice ? (
-            <p className="text-muted-foreground">
-              Factura {formatVoucher(result.invoice.pointOfSale, result.invoice.voucherNumber)}
-              {result.invoice.cae ? ` · CAE ${result.invoice.cae}` : ""}
-            </p>
-          ) : null}
-          <Button className="mt-2 self-start" render={<Link to="/" />}>
-            Volver a mesas
-          </Button>
-        </CardContent>
-      </Card>
-    );
-  }
 
   return (
     <Card>
