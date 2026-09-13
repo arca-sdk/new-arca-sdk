@@ -107,6 +107,8 @@ export function MercadoPagoSettings({
       printOnTerminal,
     });
     setAccessToken("");
+    // useAsync shows the "saved" hint off `data`, so a bare `undefined` won't do.
+    return true;
   });
   const remove = useAsync(async () => {
     if (!window.confirm("¿Desvincular Mercado Pago Point de esta cuenta?")) {

@@ -53,6 +53,9 @@ describe("parseSignatureHeader", () => {
   });
 });
 
+/** The clock at which the fixtures below were "sent" (ts=1704908010). */
+const SENT = { now: 1704908010 * 1000 };
+
 describe("verifyWebhookSignature", () => {
   it("matches Node's HMAC for the same manifest", async () => {
     const manifest = signatureManifest({ dataId: "ord1", requestId: "r", ts: "9" });
@@ -70,16 +73,57 @@ describe("verifyWebhookSignature", () => {
       dataId: "ORD1",
       secret: SECRET,
     };
-    expect(await verifyWebhookSignature(input)).toBe(true);
+    expect(await verifyWebhookSignature(input, SENT)).toBe(true);
     expect(
-      await verifyWebhookSignature({ ...input, dataId: "ORD2" }),
+      await verifyWebhookSignature({ ...input, dataId: "ORD2" }, SENT),
     ).toBe(false);
     expect(
-      await verifyWebhookSignature({ ...input, secret: "other" }),
+      await verifyWebhookSignature({ ...input, secret: "other" }, SENT),
     ).toBe(false);
     expect(
-      await verifyWebhookSignature({ ...input, signatureHeader: undefined }),
+      await verifyWebhookSignature(
+        { ...input, signatureHeader: undefined },
+        SENT,
+      ),
     ).toBe(false);
+  });
+
+  it("rejects a delivery outside the freshness window, even if signed", async () => {
+    const ts = "1704908010";
+    const v1 = sign(signatureManifest({ dataId: "ORD1", requestId: "req-1", ts }));
+    const input = {
+      signatureHeader: `ts=${ts},v1=${v1}`,
+      requestId: "req-1",
+      dataId: "ORD1",
+      secret: SECRET,
+    };
+    const late = { now: SENT.now + 5 * 60 * 1000 + 1 };
+    expect(await verifyWebhookSignature(input, late)).toBe(false);
+    // A replay a year later, with the default clock, is refused too.
+    expect(await verifyWebhookSignature(input)).toBe(false);
+    // The window is symmetric and configurable.
+    expect(
+      await verifyWebhookSignature(input, { ...late, toleranceMs: 10 * 60 * 1000 }),
+    ).toBe(true);
+    expect(
+      await verifyWebhookSignature(input, { now: SENT.now - 60 * 1000 }),
+    ).toBe(true);
+  });
+
+  it("accepts a ts given in milliseconds", async () => {
+    const ts = String(SENT.now);
+    const v1 = sign(signatureManifest({ dataId: "ORD1", requestId: "req-1", ts }));
+    expect(
+      await verifyWebhookSignature(
+        {
+          signatureHeader: `ts=${ts},v1=${v1}`,
+          requestId: "req-1",
+          dataId: "ORD1",
+          secret: SECRET,
+        },
+        SENT,
+      ),
+    ).toBe(true);
   });
 });
 
@@ -171,7 +215,7 @@ describe("readOrderWebhook", () => {
   }
 
   it("returns the notification for a valid delivery", async () => {
-    const result = await readOrderWebhook(delivery(processedBody), SECRET);
+    const result = await readOrderWebhook(delivery(processedBody), SECRET, SENT);
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.notification?.orderId).toBe("ORD01JYH1Z1YJN4HZ8J3Q0RB3YP6D");
@@ -183,7 +227,15 @@ describe("readOrderWebhook", () => {
     const result = await readOrderWebhook(
       delivery(processedBody, { secret: "other" }),
       SECRET,
+      SENT,
     );
+    expect(result).toMatchObject({ ok: false, status: 401 });
+  });
+
+  it("refuses a stale delivery", async () => {
+    const result = await readOrderWebhook(delivery(processedBody), SECRET, {
+      now: SENT.now + 60 * 60 * 1000,
+    });
     expect(result).toMatchObject({ ok: false, status: 401 });
   });
 

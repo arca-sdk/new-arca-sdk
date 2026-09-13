@@ -190,11 +190,20 @@ export function paymentInfoFromOrder(order: PointOrder): PaymentInfo {
   return info;
 }
 
+/** How long a call to Mercado Pago may take before it is abandoned. */
+export const DEFAULT_TIMEOUT_MS = 15_000;
+
 export interface PointClientOptions {
   accessToken: string;
   /** Overridable for tests. */
   fetch?: typeof fetch;
   baseUrl?: string;
+  /**
+   * Milliseconds before a call is aborted. The register waits on these calls
+   * inside a server function, so a Mercado Pago outage must turn into an
+   * error the cashier sees rather than a request that hangs.
+   */
+  timeoutMs?: number;
 }
 
 export interface PointClient {
@@ -230,6 +239,7 @@ export interface PointClient {
 export function createPointClient(options: PointClientOptions): PointClient {
   const doFetch = options.fetch ?? fetch;
   const baseUrl = options.baseUrl ?? MERCADOPAGO_API_URL;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   async function call<T>(
     method: string,
@@ -237,16 +247,32 @@ export function createPointClient(options: PointClientOptions): PointClient {
     body?: unknown,
     headers: Record<string, string> = {},
   ): Promise<T> {
-    const response = await doFetch(`${baseUrl}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${options.accessToken}`,
-        Accept: "application/json",
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-        ...headers,
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await doFetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${options.accessToken}`,
+          Accept: "application/json",
+          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...headers,
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: abort.signal,
+      });
+    } catch (error) {
+      if (abort.signal.aborted) {
+        throw new Error(
+          `Mercado Pago no respondió en ${Math.round(timeoutMs / 1000)} s.`,
+          { cause: error },
+        );
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
     const text = await response.text();
     let json: unknown = undefined;
     if (text) {

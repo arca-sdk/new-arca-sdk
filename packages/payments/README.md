@@ -7,7 +7,8 @@ Point** through the Orders API.
   order, list terminals, switch PDV ↔ STANDALONE, simulate an outcome in the
   sandbox; plus `mapOrderStatus`, `paymentInfoFromOrder`, `formatOrderAmount`.
 - `lib/mercadopago-webhook` — `x-signature` verification (Web Crypto, so it
-  runs inside a Convex HTTP action) and parsing of `orders` notifications.
+  runs inside a Convex HTTP action; deliveries older than five minutes are
+  rejected as replays) and parsing of `orders` notifications.
 - `lib/terminal-payment` — the vendor-agnostic charge lifecycle the apps'
   Convex rows follow (`pending → approved | failed | …`), transition rules,
   `PaymentInfo`, Spanish labels.

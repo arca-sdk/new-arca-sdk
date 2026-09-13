@@ -80,8 +80,9 @@ export function TerminalPaymentPanel<TInvoice>({
   const onInvoiceRef = useRef(onInvoice);
   onInvoiceRef.current = onInvoice;
 
-  const runSync = useCallback(async () => {
-    if (inFlight.current) return;
+  /** Resolves to whether a sync ran (false when one was already in flight). */
+  const runSync = useCallback(async (): Promise<boolean> => {
+    if (inFlight.current) return false;
     inFlight.current = true;
     setSyncing(true);
     setError(undefined);
@@ -94,6 +95,7 @@ export function TerminalPaymentPanel<TInvoice>({
       inFlight.current = false;
       setSyncing(false);
     }
+    return true;
   }, []);
 
   // While the customer can still pay, poll as a fallback for the webhook.
@@ -107,14 +109,18 @@ export function TerminalPaymentPanel<TInvoice>({
 
   // The webhook flipped the charge to approved: emit the factura right away.
   // Only once per charge — after a failed or rejected emission the cashier
-  // decides when to retry.
+  // decides when to retry. A poll still in flight (it may have read the
+  // charge as pending) skips the run, so the mark is cleared and the next
+  // row update arms the emission again.
   const autoEmitted = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!payment || !needsInvoice(payment)) return;
     if (payment.invoiceError || payment.invoiceStatus === "rejected") return;
     if (autoEmitted.current === payment.reference) return;
     autoEmitted.current = payment.reference;
-    void runSync();
+    void runSync().then((ran) => {
+      if (!ran) autoEmitted.current = undefined;
+    });
   }, [payment, runSync]);
 
   async function handleCancel() {

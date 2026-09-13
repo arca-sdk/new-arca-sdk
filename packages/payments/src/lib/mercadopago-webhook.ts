@@ -77,14 +77,43 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export async function verifyWebhookSignature(input: {
-  signatureHeader: string | null | undefined;
-  requestId: string | null | undefined;
-  dataId: string | null | undefined;
-  secret: string;
-}): Promise<boolean> {
+/**
+ * Deliveries whose `ts` is further than this from now are treated as
+ * replays: the HMAC alone would stay valid forever for a captured delivery.
+ * A late but genuine delivery is answered 401, which Mercado Pago retries,
+ * and the register's polling covers the gap meanwhile.
+ */
+export const SIGNATURE_TOLERANCE_MS = 5 * 60 * 1000;
+
+/** Mercado Pago documents `ts` in seconds; a millisecond value is tolerated. */
+function signatureTimestampMs(ts: string): number | undefined {
+  if (!/^\d+$/.test(ts)) return undefined;
+  const value = Number(ts);
+  return value < 1e12 ? value * 1000 : value;
+}
+
+export interface VerifyWebhookOptions {
+  /** The current time (ms), overridable for tests. */
+  now?: number;
+  toleranceMs?: number;
+}
+
+export async function verifyWebhookSignature(
+  input: {
+    signatureHeader: string | null | undefined;
+    requestId: string | null | undefined;
+    dataId: string | null | undefined;
+    secret: string;
+  },
+  options: VerifyWebhookOptions = {},
+): Promise<boolean> {
   const signature = parseSignatureHeader(input.signatureHeader);
   if (!signature) return false;
+  const sentAt = signatureTimestampMs(signature.ts);
+  if (sentAt === undefined) return false;
+  const now = options.now ?? Date.now();
+  const tolerance = options.toleranceMs ?? SIGNATURE_TOLERANCE_MS;
+  if (Math.abs(now - sentAt) > tolerance) return false;
   const expected = await hmacSha256Hex(
     input.secret,
     signatureManifest({
@@ -165,6 +194,7 @@ export type WebhookReadResult =
 export async function readOrderWebhook(
   request: Request,
   secret: string,
+  options: VerifyWebhookOptions = {},
 ): Promise<WebhookReadResult> {
   const url = new URL(request.url);
   let body: unknown;
@@ -178,14 +208,21 @@ export async function readOrderWebhook(
       ? (body as NotificationBody).data?.id
       : undefined;
   const dataId = url.searchParams.get("data.id") ?? bodyId ?? undefined;
-  const valid = await verifyWebhookSignature({
-    signatureHeader: request.headers.get("x-signature"),
-    requestId: request.headers.get("x-request-id"),
-    dataId,
-    secret,
-  });
+  const valid = await verifyWebhookSignature(
+    {
+      signatureHeader: request.headers.get("x-signature"),
+      requestId: request.headers.get("x-request-id"),
+      dataId,
+      secret,
+    },
+    options,
+  );
   if (!valid) {
-    return { ok: false, status: 401, reason: "Firma x-signature inválida." };
+    return {
+      ok: false,
+      status: 401,
+      reason: "Firma x-signature inválida o vencida.",
+    };
   }
   return { ok: true, notification: parseOrderNotification(body) };
 }
