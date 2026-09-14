@@ -12,6 +12,8 @@ import {
   invoiceClassLabel,
   isFacturaAFamily,
   isValidIvaRateId,
+  netFromGrossCents,
+  pricePerKiloCents,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "../src/invoice";
@@ -390,6 +392,54 @@ describe("resolveReceptor", () => {
         issuerCuit,
       ),
     ).toEqual(expected);
+  });
+});
+
+describe("netFromGrossCents", () => {
+  it("removes 21% with half-even rounding: 210.00 → 173.55", () => {
+    expect(netFromGrossCents(21_000, 5)).toBe(17_355);
+  });
+
+  it("defaults a missing rate id to 21%", () => {
+    expect(netFromGrossCents(21_000, undefined)).toBe(17_355);
+  });
+
+  it("handles 10,5% and 0%", () => {
+    expect(netFromGrossCents(22_100, 4)).toBe(20_000);
+    expect(netFromGrossCents(22_100, 3)).toBe(22_100);
+  });
+
+  it("matches the BaseImp computeInvoiceAmounts sends for the same gross", () => {
+    const amounts = computeInvoiceAmounts(
+      [{ unitPriceCents: 99_999, quantity: 1, ivaRateId: 6 }],
+      "A",
+    );
+    expect(netFromGrossCents(99_999, 6)).toBe(amounts.buckets[0]?.baseCents);
+  });
+
+  it("rejects an unknown rate id", () => {
+    expect(() => netFromGrossCents(1_000, 7)).toThrow(/desconocida/);
+  });
+});
+
+describe("pricePerKiloCents", () => {
+  it("scales the unit price to a kilo: $50 for 500 g is $100/kg", () => {
+    expect(pricePerKiloCents(5_000, 500)).toBe(10_000);
+    expect(pricePerKiloCents(84_500, 1000)).toBe(84_500);
+  });
+
+  it("rounds half-even to the cent", () => {
+    // 299.00 / 460 g → 650.000 → exact; 1.00 / 3 g → 333.333… → 333.33
+    expect(pricePerKiloCents(29_900, 460)).toBe(65_000);
+    expect(pricePerKiloCents(100, 3)).toBe(33_333);
+    // Exact .5 ties go to the even cent: 62.5 → 62, 187.5 → 188.
+    expect(pricePerKiloCents(1, 16)).toBe(62);
+    expect(pricePerKiloCents(3, 16)).toBe(188);
+  });
+
+  it("rejects a weight that isn't whole positive grams", () => {
+    expect(() => pricePerKiloCents(5_000, 0)).toThrow(/peso/);
+    expect(() => pricePerKiloCents(5_000, 12.5)).toThrow(/peso/);
   });
 });
 

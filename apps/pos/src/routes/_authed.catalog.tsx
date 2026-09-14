@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
@@ -7,6 +7,7 @@ import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
+import { useDebounced } from "#/lib/use-debounced.ts";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -49,11 +50,13 @@ import {
   isValidNForM,
   IVA_RATES,
   ivaRateLabel,
+  pricePerKiloCents,
   type ProductDiscount,
 } from "@arca-sdk/core/invoice";
 import {
   centsToPriceInput,
   formatCents,
+  formatGrams,
   formatTimestamp,
   parsePriceToCents,
 } from "@arca-sdk/core/format";
@@ -107,6 +110,35 @@ function parseStock(raw: string): number | undefined | "invalid" {
 
 function stockValueOf(stockQuantity: number | undefined): string {
   return stockQuantity === undefined ? "" : String(stockQuantity);
+}
+
+/** Empty → not sold by weight; otherwise whole grams above zero. */
+function parseWeight(raw: string): number | undefined | "invalid" {
+  const trimmed = raw.trim();
+  if (trimmed === "") return undefined;
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value <= 0) return "invalid";
+  return value;
+}
+
+function weightValueOf(weightGrams: number | undefined): string {
+  return weightGrams === undefined ? "" : String(weightGrams);
+}
+
+/** "500 g · $ 100,00/kg" for the catalog list. */
+function WeightCell({ product }: { product: Doc<"products"> }) {
+  if (product.weightGrams === undefined) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+  return (
+    <>
+      {formatGrams(product.weightGrams)}
+      <span className="block text-xs text-muted-foreground">
+        {formatCents(pricePerKiloCents(product.unitPriceCents, product.weightGrams))}
+        /kg
+      </span>
+    </>
+  );
 }
 
 const MOVEMENT_LABELS: Record<Doc<"stockMovements">["reason"], string> = {
@@ -287,20 +319,11 @@ function Catalog() {
   );
 }
 
-/** `value` as of `delay` ms ago, so a query runs per pause, not per keystroke. */
-function useDebounced<T>(value: T, delay: number): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(timer);
-  }, [value, delay]);
-  return debounced;
-}
-
 function ProductForm() {
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
+  const [weight, setWeight] = useState("");
   const [stock, setStock] = useState("");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
   const [discountKind, setDiscountKind] = useState<DiscountKind>("none");
@@ -315,6 +338,7 @@ function ProductForm() {
   function clearFields() {
     setName("");
     setPrice("");
+    setWeight("");
     setStock("");
     setIvaRateId(String(DEFAULT_IVA_RATE_ID));
     setDiscountKind("none");
@@ -357,6 +381,7 @@ function ProductForm() {
     if (existing) {
       setName(existing.name);
       setPrice(centsToPriceInput(existing.unitPriceCents));
+      setWeight(weightValueOf(existing.weightGrams));
       // For an existing product the stock field is a receive delta, not the
       // total, so it starts empty; the current count shows below the form.
       setStock("");
@@ -377,6 +402,7 @@ function ProductForm() {
   }
 
   const priceCents = parsePriceToCents(price);
+  const weightGrams = parseWeight(weight);
   const stockInput = parseStock(stock);
   /** For an existing product the field is a receive delta, so 0 says nothing. */
   const stockInvalid =
@@ -386,17 +412,20 @@ function ProductForm() {
     barcode.trim() !== "" &&
     name.trim() !== "" &&
     priceCents !== undefined &&
+    weightGrams !== "invalid" &&
     !stockInvalid &&
     discount !== "invalid";
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
+    // canSave already rules out an invalid weight (TS narrows through it).
     if (!canSave || upsert.isPending) return;
     upsert.mutate({
       barcode: barcode.trim(),
       name: name.trim(),
       unitPriceCents: priceCents!,
       ivaRateId: Number(ivaRateId),
+      weightGrams,
       discount,
       globalDiscountApplies: globalApplies === "no" ? false : undefined,
       // Only a new product takes its opening count from this form; edits
@@ -420,7 +449,9 @@ function ProductForm() {
           crearlo. Guardar un código existente lo actualiza en lugar de
           duplicarlo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
-          Facturas A y B. El descuento puede ser un porcentaje, un precio de
+          Facturas A y B. El peso es opcional: si lo cargás, las etiquetas
+          de góndola muestran el peso y el precio por kilo. El descuento
+          puede ser un porcentaje, un precio de
           oferta o una promo NxM (2x1, 3x2, 3x1…); &ldquo;Aplica desc.
           global&rdquo; decide si el
           descuento de todo el ticket (por ejemplo, por pago en efectivo) se
@@ -435,7 +466,7 @@ function ProductForm() {
       <CardContent>
         <form onSubmit={onSubmit}>
           <FieldGroup>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_2fr_1fr_5rem_auto_auto] sm:items-end">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_2fr_1fr_5rem_5rem_auto_auto] sm:items-end">
               <Field>
                 <FieldLabel htmlFor="barcode">Código de barras</FieldLabel>
                 <Input
@@ -483,6 +514,18 @@ function ProductForm() {
                   value={price}
                   onChange={(event) => setPrice(event.target.value)}
                   aria-invalid={price !== "" && priceCents === undefined}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="weight">Peso (g)</FieldLabel>
+                <Input
+                  id="weight"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  placeholder="—"
+                  value={weight}
+                  onChange={(event) => setWeight(event.target.value)}
+                  aria-invalid={weightGrams === "invalid"}
                 />
               </Field>
               <Field>
@@ -672,6 +715,7 @@ function ProductList() {
                 <TableHead>Código</TableHead>
                 <TableHead>Nombre</TableHead>
                 <TableHead className="text-right">Precio</TableHead>
+                <TableHead className="text-right">Peso</TableHead>
                 <TableHead className="text-right">Stock</TableHead>
                 <TableHead className="text-right">Descuento</TableHead>
                 <TableHead className="text-right">IVA</TableHead>
@@ -737,6 +781,7 @@ function ProductRow({
     product.globalDiscountApplies === false ? "no" : "yes",
   );
   const [stock, setStock] = useState(stockValueOf(product.stockQuantity));
+  const [weight, setWeight] = useState(weightValueOf(product.weightGrams));
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
@@ -744,6 +789,7 @@ function ProductRow({
   });
 
   const priceCents = parsePriceToCents(price);
+  const weightGrams = parseWeight(weight);
   const stockInput = parseStock(stock);
   /** An untouched field must not correct stock a concurrent sale moved. */
   const stockDirty = stock !== stockValueOf(product.stockQuantity);
@@ -751,6 +797,7 @@ function ProductRow({
   const canSave =
     name.trim() !== "" &&
     priceCents !== undefined &&
+    weightGrams !== "invalid" &&
     stockInput !== "invalid" &&
     discount !== "invalid";
 
@@ -761,6 +808,9 @@ function ProductRow({
         <TableCell className="font-medium">{product.name}</TableCell>
         <TableCell className="text-right tabular-nums">
           {formatCents(product.unitPriceCents)}
+        </TableCell>
+        <TableCell className="text-right tabular-nums">
+          <WeightCell product={product} />
         </TableCell>
         <TableCell className="text-right tabular-nums">
           {product.stockQuantity === undefined ? (
@@ -803,6 +853,7 @@ function ProductRow({
               onClick={() => {
                 setName(product.name);
                 setPrice(centsToPriceInput(product.unitPriceCents));
+                setWeight(weightValueOf(product.weightGrams));
                 setStock(stockValueOf(product.stockQuantity));
                 setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
                 setDiscountKind(discountKindOf(product.discount));
@@ -848,6 +899,17 @@ function ProductRow({
           aria-label={`Precio de ${product.barcode}`}
           onChange={(event) => setPrice(event.target.value)}
           aria-invalid={priceCents === undefined}
+        />
+      </TableCell>
+      <TableCell>
+        <Input
+          className="text-right"
+          inputMode="numeric"
+          placeholder="—"
+          value={weight}
+          aria-label={`Peso en gramos de ${product.barcode}`}
+          onChange={(event) => setWeight(event.target.value)}
+          aria-invalid={weightGrams === "invalid"}
         />
       </TableCell>
       <TableCell>
@@ -903,12 +965,19 @@ function ProductRow({
             size="sm"
             disabled={!canSave || upsert.isPending}
             onClick={() => {
-              if (discount === "invalid" || stockInput === "invalid") return;
+              if (
+                discount === "invalid" ||
+                stockInput === "invalid" ||
+                weightGrams === "invalid"
+              ) {
+                return;
+              }
               upsert.mutate({
                 barcode: product.barcode,
                 name: name.trim(),
                 unitPriceCents: priceCents!,
                 ivaRateId: Number(ivaRateId),
+                weightGrams,
                 discount,
                 globalDiscountApplies:
                   globalApplies === "no" ? false : undefined,

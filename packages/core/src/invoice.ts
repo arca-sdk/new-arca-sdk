@@ -326,6 +326,37 @@ export function ivaRateLabel(id: number | undefined): string {
   return rate ? rate.label : "?";
 }
 
+/**
+ * Unit price scaled to one kilogram from the product's net weight in grams,
+ * half-even to the cent: $50 for 500 g → $100/kg. Shelf labels show it so
+ * shoppers can compare pack sizes; it never enters an invoice.
+ */
+export function pricePerKiloCents(
+  unitPriceCents: number,
+  weightGrams: number,
+): number {
+  if (!Number.isInteger(weightGrams) || weightGrams <= 0) {
+    throw new Error("El peso debe ser un número entero de gramos mayor a cero.");
+  }
+  return divideHalfEven(unitPriceCents * 1000, weightGrams);
+}
+
+/**
+ * The net (IVA-excluded) part of a gross amount: gross / (1 + rate), rounded
+ * half-even like the service (§6). This is the one place the apps derive a
+ * net from a final price, so a label's "sin IVA" and an invoice's BaseImp
+ * always agree to the cent.
+ */
+export function netFromGrossCents(
+  grossCents: number,
+  ivaRateId: number | undefined,
+): number {
+  const id = ivaRateId ?? DEFAULT_IVA_RATE_ID;
+  const rate = IVA_RATES.find((r) => r.id === id);
+  if (!rate) throw new Error(`Alícuota de IVA desconocida: ${id}`);
+  return divideHalfEven(grossCents * 10_000, 10_000 + rate.basisPoints);
+}
+
 export interface InvoiceLineAmounts extends DiscountableLine {
   /** AlicIva Id; defaults to {@link DEFAULT_IVA_RATE_ID}. */
   ivaRateId?: number;
@@ -389,12 +420,7 @@ export function computeInvoiceAmounts(
     // A fully discounted rate contributes nothing, and BaseImp must be > 0.
     .filter(([, grossCents]) => grossCents > 0)
     .map(([id, grossCents]) => {
-      const rate = IVA_RATES.find((r) => r.id === id);
-      if (!rate) throw new Error(`Alícuota de IVA desconocida: ${id}`);
-      const baseCents = divideHalfEven(
-        grossCents * 10_000,
-        10_000 + rate.basisPoints,
-      );
+      const baseCents = netFromGrossCents(grossCents, id);
       return { id, baseCents, importeCents: grossCents - baseCents };
     });
 
