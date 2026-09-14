@@ -29,6 +29,12 @@ import { getArcaClient, getPadronClient, loadArcaConfig } from "./arca";
 import { requireSession } from "./auth";
 import { callConvex } from "./convex";
 import { encrypt } from "./crypto";
+import {
+  resolveScan,
+  scanLookup,
+  scannedLine,
+  type ScaleTemplate,
+} from "#/lib/barcodes";
 
 /**
  * Server functions only forward `Error.message` to the browser, and native
@@ -265,32 +271,42 @@ const itemsSchema = z
 const globalDiscountPercentSchema = z.number().int().min(1).max(99).optional();
 
 /**
- * Resolves the scanned lines against the caller's catalog. Prices and
+ * Resolves the scanned codes against the caller's catalog. Prices and
  * discounts come from Convex, never from the browser, so the total can't be
- * tampered with.
+ * tampered with; a scale label's amount is re-read here from the code
+ * itself with the same templates the register used (src/lib/barcodes.ts).
  */
 async function resolveLines(
   session: Awaited<ReturnType<typeof requireSession>>,
   items: z.infer<typeof itemsSchema>,
 ) {
+  const templates = (await callConvex(session.convex, (convex) =>
+    convex.query(api.settings.getScaleTemplates, {}),
+  )) as ScaleTemplate[];
+  const barcodes = [
+    ...new Set(
+      items.flatMap((item) => scanLookup(item.barcode, templates).barcodes),
+    ),
+  ];
   const catalog = (await callConvex(session.convex, (convex) =>
-    convex.query(api.products.listProducts, {}),
+    convex.query(api.products.productsByBarcodes, { barcodes }),
   )) as ProductRow[];
-  const byBarcode = new Map(catalog.map((p) => [p.barcode, p]));
 
   return items.map((item) => {
-    const product = byBarcode.get(item.barcode);
-    if (!product) {
+    const resolved = resolveScan(item.barcode, templates, catalog);
+    if (!resolved) {
       throw new Error(`El código ${item.barcode} ya no está en el catálogo.`);
     }
+    const line = scannedLine(item.barcode, resolved.product, resolved.scale);
     return {
-      barcode: product.barcode,
-      name: product.name,
-      unitPriceCents: product.unitPriceCents,
+      barcode: line.barcode,
+      productBarcode: line.productBarcode,
+      name: line.name,
+      unitPriceCents: line.unitPriceCents,
       quantity: item.quantity,
-      ivaRateId: product.ivaRateId,
-      discount: product.discount,
-      globalDiscountApplies: product.globalDiscountApplies,
+      ivaRateId: line.ivaRateId,
+      discount: line.discount,
+      globalDiscountApplies: line.globalDiscountApplies,
     };
   });
 }

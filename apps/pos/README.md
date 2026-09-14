@@ -27,6 +27,31 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
    guarda junto a la factura en Convex y vive en el ticket impreso.
 
+## Importar el catálogo de otro sistema
+
+**Catálogo → Importar del sistema anterior** acepta el `ARTICULOS.DBF` de un
+punto de venta anterior (tabla Visual FoxPro). El archivo se lee en el
+navegador (`src/lib/dbf.ts` + `src/lib/legacy-catalog.ts`) y se envía a
+Convex en lotes de 500 (`products.importProducts`). Se importan código de
+barras, nombre largo, precio de venta, alícuota de IVA y, opcionalmente, el
+stock; las filas borradas se omiten y un código repetido conserva su fila
+modificada más recientemente. Un código ya existente actualiza nombre, precio
+e IVA y conserva descuento y stock, así que repetir la importación no
+duplica.
+
+## Etiquetas de balanza y códigos propios
+
+**Configuración → Balanza con etiquetas** guarda las plantillas EAN-13 de la
+balanza (por ejemplo `200PPPIIII00` con 0 decimales: cabecera fija, PLU de 3
+dígitos, importe de 4 dígitos en pesos). El artículo se carga en el catálogo
+con cabecera + PLU (`200209`); al escanear la etiqueta la caja la reconoce por
+la plantilla, busca ese artículo y arma la línea con el importe impreso (o,
+con un campo C de cantidad, con el precio por kilo del catálogo por la
+cantidad). El servidor vuelve a leer el código con las mismas plantillas al
+facturar, así que el importe nunca viene del navegador. La lógica está en
+`src/lib/barcodes.ts`, que también tolera códigos cortos que el lector
+entrega rellenados con ceros o con dígito de control.
+
 ## Tipos de comprobante
 
 La **Condición frente al IVA** del emisor (en Configuración) decide qué

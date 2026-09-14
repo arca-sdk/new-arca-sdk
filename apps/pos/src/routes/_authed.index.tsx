@@ -1,14 +1,15 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
-import { Minus, Plus, ScanBarcode, Trash2 } from "lucide-react";
+import { Authenticated, useConvex } from "convex/react";
+import { Minus, Plus, Redo2, ScanBarcode, Trash2, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -20,12 +21,13 @@ import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-sele
 import { ReceptorFields } from "@arca-sdk/ui/components/receptor-fields";
 import { Separator } from "@arca-sdk/ui/components/separator";
 import {
+  EDIT_HOTKEYS,
   INVOICE_HOTKEYS,
   useHotkey,
   useHotkeyLabel,
 } from "@arca-sdk/ui/lib/hotkeys";
+import { useHistoryState } from "@arca-sdk/ui/lib/history";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
-import { cn } from "@arca-sdk/ui/lib/utils";
 import {
   Table,
   TableBody,
@@ -64,8 +66,8 @@ import {
   type InvoiceClass,
   type IssuerIvaCondition,
 } from "@arca-sdk/core/invoice";
-import { createSearchIndex } from "@arca-sdk/core/search";
 import { settingsQueryOptions } from "#/lib/queries";
+import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import {
   formatCents,
   formatVoucher,
@@ -126,14 +128,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     issuerCondition,
     settings.facturaALeyenda,
   );
-  const { data: products } = useQuery(
-    convexQuery(api.products.listProducts, {}),
+  const convex = useConvex();
+  const { data: hasProducts } = useQuery(
+    convexQuery(api.products.hasProducts, {}),
   );
-  const [lines, setLines] = useState<CartLine[]>([]);
-  /** What the scanner or the cashier typed: a barcode or part of a name. */
-  const [query, setQuery] = useState("");
-  /** Index into `suggestions` of the row Enter would add. */
-  const [highlighted, setHighlighted] = useState(0);
+  const { data: scaleTemplates } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
+  );
+  // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
+  // resets the history so nothing can be walked back past a recorded sale.
+  const cart = useHistoryState<CartLine[]>([]);
+  const lines = cart.value;
+  const setLines = cart.set;
+  const [barcode, setBarcode] = useState("");
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
@@ -153,30 +160,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.sale);
   const salePrintHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
+  const undoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.undo);
+  const redoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.redo);
 
-  const catalog = useMemo(
-    () =>
-      new Map<string, ScannedProduct>(
-        (products ?? []).map((p) => [p.barcode, p]),
-      ),
-    [products],
-  );
-  const searchIndex = useMemo(
-    () =>
-      createSearchIndex(products ?? [], {
-        text: (p) => p.name,
-        code: (p) => p.barcode,
-      }),
-    [products],
-  );
-  // An exact barcode is the scanner's path and never opens the list, so a
-  // scan adds the product on Enter no matter what else would match.
-  const suggestions = useMemo(() => {
-    const text = query.trim();
-    if (text === "" || catalog.has(text)) return [];
-    return searchIndex.search(text, 8);
-  }, [catalog, searchIndex, query]);
-  const active = Math.min(highlighted, Math.max(suggestions.length - 1, 0));
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
     const percent = Number(globalDiscount.trim());
@@ -231,7 +217,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setPrintRequested(print);
       if (invoice.status === "approved") {
         invoiceOperation.clear();
-        setLines([]);
+        cart.reset([]);
         setReceptorCuit("");
         setReceptorDoc("");
         // The global discount is per ticket (it depends on how this customer
@@ -256,7 +242,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     onSuccess: (sale, { print }) => {
       setSaleResult(sale);
       setPrintRequested(print);
-      setLines([]);
+      cart.reset([]);
       setGlobalDiscount("");
       saleOperation.clear();
     },
@@ -268,49 +254,43 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     !isFacturaAFamily(invoiceClass) ||
     receptorCuit.replaceAll(/\D/g, "").length === 11;
 
-  function addProduct(product: ScannedProduct) {
-    setLines((current) => addScan(current, product));
+  /**
+   * Each scan asks Convex for the handful of barcodes the code could be
+   * stored under (as scanned, padded, unpadded, or the header + PLU of a
+   * scale label): the catalog is too large to hold in the browser, and one
+   * indexed lookup returns well within the time a scanner takes to read the
+   * next code.
+   */
+  async function handleScan(event: React.FormEvent) {
+    event.preventDefault();
+    const code = barcode.trim();
+    if (!code) return;
+    setBarcode("");
+    inputRef.current?.focus();
+
+    const templates = scaleTemplates ?? [];
+    let line: ScannedProduct;
+    try {
+      const found = await convex.query(api.products.productsByBarcodes, {
+        barcodes: scanLookup(code, templates).barcodes,
+      });
+      const resolved = resolveScan(code, templates, found);
+      if (!resolved) {
+        setScanError(`Código no encontrado en el catálogo: ${code}`);
+        return;
+      }
+      line = scannedLine(code, resolved.product, resolved.scale);
+    } catch (error) {
+      setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
+      return;
+    }
+    setLines((current) => addScan(current, line));
     setScanError(undefined);
     // A new scan starts a new ticket view; drop the previous result.
     setResult(undefined);
     setSaleResult(undefined);
     mutation.reset();
     saleMutation.reset();
-    setQuery("");
-    setHighlighted(0);
-    inputRef.current?.focus();
-  }
-
-  function handleScan(event: React.FormEvent) {
-    event.preventDefault();
-    const text = query.trim();
-    if (!text) return;
-
-    const product = catalog.get(text) ?? suggestions[active];
-    if (product) {
-      addProduct(product);
-      return;
-    }
-    setScanError(`Ningún producto coincide con «${text}».`);
-    setQuery("");
-    setHighlighted(0);
-    inputRef.current?.focus();
-  }
-
-  function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "Escape") {
-      setQuery("");
-      setHighlighted(0);
-      return;
-    }
-    if (suggestions.length === 0) return;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      setHighlighted(Math.min(active + 1, suggestions.length - 1));
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setHighlighted(Math.max(active - 1, 0));
-    }
   }
 
   const busy = mutation.isPending || saleMutation.isPending;
@@ -360,6 +340,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   );
   useHotkey(INVOICE_HOTKEYS.sale, () => handleSale(false), canSell);
   useHotkey(INVOICE_HOTKEYS.saleAndPrint, () => handleSale(true), canSell);
+  // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) walk the cart back and forward, unless
+  // the cashier is editing text in a field, where they keep their native
+  // meaning.
+  const editing = { yieldToTextEditing: true };
+  useHotkey(EDIT_HOTKEYS.undo, cart.undo, cart.canUndo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redo, cart.redo, cart.canRedo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redoAlt, cart.redo, cart.canRedo && !busy, editing);
 
   return (
     <div className="flex flex-col gap-6">
@@ -367,72 +354,25 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <ScanBarcode className="size-4" />
-            Escanear o buscar producto
+            Escanear producto
           </CardTitle>
-          <CardDescription>
-            Escaneá el código o escribí parte del nombre (sirve con errores de
-            tipeo). <Kbd>↑</Kbd> <Kbd>↓</Kbd> para elegir, <Kbd>Enter</Kbd>{" "}
-            para agregar.
-          </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
-          <form onSubmit={handleScan} className="relative flex gap-2">
+          <form onSubmit={handleScan} className="flex gap-2">
             <Input
               ref={inputRef}
               autoFocus
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setHighlighted(0);
-              }}
-              onKeyDown={handleQueryKeyDown}
-              placeholder="Código de barras o nombre (Enter para agregar)"
+              value={barcode}
+              onChange={(event) => setBarcode(event.target.value)}
+              placeholder="Código de barras (Enter para agregar)"
+              inputMode="numeric"
               autoComplete="off"
-              aria-label="Código de barras o nombre"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={suggestions.length > 0}
-              aria-controls="product-suggestions"
-              aria-activedescendant={
-                suggestions.length > 0
-                  ? `product-suggestion-${active}`
-                  : undefined
-              }
+              aria-label="Código de barras"
             />
             <Button type="submit">Agregar</Button>
-            {suggestions.length > 0 && (
-              <ul
-                id="product-suggestions"
-                role="listbox"
-                aria-label="Productos que coinciden"
-                className="absolute inset-x-0 top-full z-10 mt-1 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md"
-              >
-                {suggestions.map((product, index) => (
-                  <li
-                    key={product._id}
-                    id={`product-suggestion-${index}`}
-                    role="option"
-                    aria-selected={index === active}
-                    className={cn(
-                      "flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-sm",
-                      index === active && "bg-accent text-accent-foreground",
-                    )}
-                    // Keep the focus (and the list) in the input on click.
-                    onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => setHighlighted(index)}
-                    onClick={() => addProduct(product)}
-                  >
-                    <span className="truncate font-medium">{product.name}</span>
-                    <span className="shrink-0 text-muted-foreground tabular-nums">
-                      {product.barcode} · {formatCents(product.unitPriceCents)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
           </form>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
-          {products && products.length === 0 && (
+          {hasProducts === false && (
             <p className="text-sm text-muted-foreground">
               El catálogo está vacío.{" "}
               <Link to="/catalog" className="underline underline-offset-4">
@@ -447,6 +387,30 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       <Card>
         <CardHeader>
           <CardTitle>Ticket</CardTitle>
+          <CardAction className="flex gap-1">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!cart.canUndo || busy}
+              onClick={cart.undo}
+              aria-label="Deshacer el último cambio del ticket"
+            >
+              <Undo2 />
+              Deshacer
+              <Kbd>{undoHotkeyLabel}</Kbd>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!cart.canRedo || busy}
+              onClick={cart.redo}
+              aria-label="Rehacer el cambio deshecho del ticket"
+            >
+              <Redo2 />
+              Rehacer
+              <Kbd>{redoHotkeyLabel}</Kbd>
+            </Button>
+          </CardAction>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {lines.length === 0 ? (

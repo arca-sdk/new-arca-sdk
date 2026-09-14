@@ -54,9 +54,26 @@ export const stockMovementReasonValidator = v.union(
   v.literal("correction"),
 );
 
+/**
+ * A scale label layout (see src/lib/barcodes.ts): 12 characters of fixed
+ * digits and P / I / C fields, plus the decimals the scale prints in the
+ * amount and quantity fields.
+ */
+export const scaleTemplateValidator = v.object({
+  template: v.string(),
+  amountDecimals: v.number(),
+  quantityDecimals: v.number(),
+});
+
 /** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
 export const invoiceItemValidator = v.object({
   barcode: v.string(),
+  /**
+   * For a scale label, the catalog barcode (header + PLU) the line came
+   * from, so stock is consumed from the article; absent when `barcode` is
+   * the article itself.
+   */
+  productBarcode: v.optional(v.string()),
   name: v.string(),
   unitPriceCents: v.number(),
   quantity: v.number(),
@@ -151,7 +168,19 @@ export default defineSchema({
     stockQuantity: v.optional(v.number()),
   })
     .index("by_user", ["userId"])
-    .index("by_user_barcode", ["userId", "barcode"]),
+    .index("by_user_barcode", ["userId", "barcode"])
+    /** Catalog search by name; a numeric term goes through by_user_barcode instead. */
+    .searchIndex("search_name", {
+      searchField: "name",
+      filterFields: ["userId"],
+    }),
+
+  /** Per-user POS preferences that are not ARCA credentials. */
+  posSettings: defineTable({
+    userId: v.string(),
+    /** Scale label layouts the cash register recognises, first match wins. */
+    scaleTemplates: v.array(scaleTemplateValidator),
+  }).index("by_user", ["userId"]),
 
   /**
    * Audit trail of every stockQuantity change, appended in the same mutation
