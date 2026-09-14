@@ -67,6 +67,6 @@ export const listSales = query({
         q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
       )
       .order("desc")
-      .take(HISTORY_DAY_LIMIT);
+      .take(HISTORY_DAY_LIMIT + 1);
   },
 });

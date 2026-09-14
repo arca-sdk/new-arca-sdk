@@ -173,8 +173,10 @@ export const releaseOperation = mutation({
 });
 
 /**
- * Most rows the history page loads for one day, per table. A register does
+ * Most rows the history page shows for one day, per table. A register does
  * not reach this in a day; if it ever does, the page says the list is cut.
+ * The queries fetch one row more than this so the page can tell "exactly
+ * the limit" from "cut" without a second query.
  */
 export const HISTORY_DAY_LIMIT = 1000;
 
@@ -194,6 +196,6 @@ export const listInvoices = query({
         q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
       )
       .order("desc")
-      .take(HISTORY_DAY_LIMIT);
+      .take(HISTORY_DAY_LIMIT + 1);
   },
 });

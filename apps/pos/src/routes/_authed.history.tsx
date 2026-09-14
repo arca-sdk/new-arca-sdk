@@ -59,7 +59,10 @@ export const Route = createFileRoute("/_authed/history")({
   component: HistoryPage,
 });
 
-/** Mirrors HISTORY_DAY_LIMIT in convex/invoices.ts (the browser can't import it). */
+/**
+ * Mirrors HISTORY_DAY_LIMIT in convex/invoices.ts (the browser can't import
+ * it). The queries return one extra row as the "there is more" signal.
+ */
 const DAY_LIMIT = 1000;
 
 /**
@@ -181,21 +184,27 @@ interface Receipt {
 function DayReceipts({ day }: { day: string }) {
   const { from, to } = localDayRange(day);
   const { data: settings } = useQuery(settingsQueryOptions);
-  const { data: invoices } = useQuery(
+  const { data: invoiceRows } = useQuery(
     convexQuery(api.invoices.listInvoices, { from, to }),
   );
-  const { data: sales } = useQuery(
+  const { data: saleRows } = useQuery(
     convexQuery(api.sales.listSales, { from, to }),
   );
 
-  if (!invoices || !sales) {
+  // Settings are waited for too: a ticket printed before they arrive would
+  // go out without the business header.
+  if (!invoiceRows || !saleRows || !settings) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
+  const truncated =
+    invoiceRows.length > DAY_LIMIT || saleRows.length > DAY_LIMIT;
+  const invoices = invoiceRows.slice(0, DAY_LIMIT);
+  const sales = saleRows.slice(0, DAY_LIMIT);
 
   // Reprints carry the issuer header as configured now, not a snapshot taken
   // when the ticket was emitted; the fiscal fields (CUIT, point of sale,
   // CAE, amounts, items) do come from the stored row.
-  const business: BusinessInfo = settings?.configured
+  const business: BusinessInfo = settings.configured
     ? {
         name: settings.businessName,
         address: settings.businessAddress,
@@ -217,7 +226,6 @@ function DayReceipts({ day }: { day: string }) {
     0,
   );
   const salesCents = sales.reduce((sum, row) => sum + row.totalCents, 0);
-  const truncated = invoices.length >= DAY_LIMIT || sales.length >= DAY_LIMIT;
   // The tiles add up what was loaded, so a cut list means cut totals too.
   const partial = truncated ? " (parcial)" : "";
 
