@@ -43,7 +43,8 @@ export const productDiscountValidator = v.union(
 );
 
 /**
- * Why a stock movement happened: the opening count ("initial"), units received
+ * Why a stock movement happened: the opening count ("initial", also when a
+ * removed product comes back to the catalog), units received
  * or removed by hand ("received"), an approved invoice ("sale"), or an
  * explicit set-to-counted-total after a recount ("correction").
  */
@@ -136,8 +137,9 @@ export default defineSchema({
   ]),
 
   /**
-   * Per-user product catalog; the barcode is unique within a user's catalog
-   * (enforced by products.upsertProduct through the by_user_barcode index).
+   * Per-user product catalog; the barcode is unique within a user's catalog,
+   * removed rows included (enforced by every write through the
+   * by_user_barcode index).
    * Prices are integer cents of ARS so cart math stays exact.
    */
   products: defineTable({
@@ -166,6 +168,14 @@ export default defineSchema({
      * Every change also appends a stockMovements row in the same mutation.
      */
     stockQuantity: v.optional(v.number()),
+    /**
+     * When the product was removed from the catalog (ms since epoch); absent
+     * → on sale. Rows are never physically deleted: the stock ledger points
+     * at them by id, and keeping the row lets the barcode come back later
+     * (see products.createProduct). Every read that serves the register, the
+     * catalog page or the labels skips removed rows.
+     */
+    deletedAt: v.optional(v.number()),
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"])

@@ -29,7 +29,15 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
-   guarda junto a la factura en Convex y vive en el ticket impreso.
+   guarda junto a la factura en Convex y vive en el ticket impreso. Cada
+   línea se copia tal como se cobró (código, nombre, precio unitario,
+   alícuota, descuento y total) sin referencia al producto, así el historial
+   no cambia si después el producto se edita o se elimina.
+4. Eliminar un producto en **Catálogo** lo marca como eliminado
+   (`deletedAt`) en vez de borrar la fila: deja de aparecer en la caja, en
+   el catálogo y en las etiquetas, su historial de stock sigue accesible y
+   su código puede volver a cargarse (la fila revive con los datos nuevos,
+   sin arrastrar descuento, peso ni stock anteriores).
 
 ## Importar el catálogo de otro sistema
 
