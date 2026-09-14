@@ -441,14 +441,29 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   // Enter belongs to the scanner, so every billing action lives on a chord.
-  useHotkey(INVOICE_HOTKEYS.create, () => handleInvoice(false), canInvoice);
+  // None of them answers from inside the product search: a chord meant for
+  // the modal must not bill the ticket behind it.
+  const billingHotkeys = !searchOpen;
+  useHotkey(
+    INVOICE_HOTKEYS.create,
+    () => handleInvoice(false),
+    canInvoice && billingHotkeys,
+  );
   useHotkey(
     INVOICE_HOTKEYS.createAndPrint,
     () => handleInvoice(true),
-    canInvoice,
+    canInvoice && billingHotkeys,
   );
-  useHotkey(INVOICE_HOTKEYS.sale, () => handleSale(false), canSell);
-  useHotkey(INVOICE_HOTKEYS.saleAndPrint, () => handleSale(true), canSell);
+  useHotkey(
+    INVOICE_HOTKEYS.sale,
+    () => handleSale(false),
+    canSell && billingHotkeys,
+  );
+  useHotkey(
+    INVOICE_HOTKEYS.saleAndPrint,
+    () => handleSale(true),
+    canSell && billingHotkeys,
+  );
   // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) walk the cart back and forward, unless
   // the cashier is editing text in a field, where they keep their native
   // meaning.

@@ -93,12 +93,13 @@ function PaletteBody({
     if (event.key === "Enter") {
       event.preventDefault();
       pickActive();
-    } else if (event.key === "ArrowDown") {
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      setHighlighted(Math.min(active + 1, hits.length - 1));
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setHighlighted(Math.max(active - 1, 0));
+      // Arrows before any hit keep the index at 0, so the first row is
+      // highlighted once the hits arrive.
+      if (hits.length === 0) return;
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setHighlighted(Math.min(Math.max(active + step, 0), hits.length - 1));
     }
   }
 
