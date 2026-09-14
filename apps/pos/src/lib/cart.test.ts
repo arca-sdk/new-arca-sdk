@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addCustomLine,
   addScan,
+  customLineKey,
   removeLine,
   setQuantity,
   type CartLine,
@@ -122,6 +123,14 @@ describe("addCustomLine", () => {
     lines = removeLine(lines, "manual:1");
     lines = addCustomLine(lines, { ...bag, name: "Carbón" });
     expect(lines.map((l) => l.barcode)).toEqual(["manual:2", "manual:3"]);
+  });
+
+  it("tells in advance which key the item will land on", () => {
+    let lines = addCustomLine([], bag);
+    expect(customLineKey(lines, bag)).toBe("manual:1");
+    expect(customLineKey(lines, { ...bag, name: "Hielo" })).toBe("manual:2");
+    lines = addCustomLine(lines, { ...bag, name: "Hielo" });
+    expect(lines[1]?.barcode).toBe("manual:2");
   });
 
   it("is edited with the same helpers as a scanned line", () => {

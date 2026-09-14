@@ -42,6 +42,31 @@ export interface CustomItem {
 const CUSTOM_KEY_PATTERN = /^manual:(\d+)$/;
 
 /**
+ * The key {@link addCustomLine} files `item` under: the line of an identical
+ * entry already on the ticket, or the next free `manual:N`. Exposed so the
+ * register can point at the line an item landed on before the cart updates.
+ */
+export function customLineKey(
+  lines: readonly CartLine[],
+  item: CustomItem,
+): string {
+  const existing = lines.find(
+    (line) =>
+      line.custom &&
+      line.name === item.name &&
+      line.unitPriceCents === item.unitPriceCents &&
+      line.ivaRateId === item.ivaRateId,
+  );
+  if (existing) return existing.barcode;
+  const next =
+    lines.reduce((max, line) => {
+      const match = CUSTOM_KEY_PATTERN.exec(line.barcode);
+      return match ? Math.max(max, Number(match[1])) : max;
+    }, 0) + 1;
+  return `manual:${next}`;
+}
+
+/**
  * Adds an item that is not in the catalog (a price typed by hand). Like a
  * scan, an identical entry — same name, price and IVA rate — does not open
  * a second line: the existing one grows by `quantity` and moves to the end.
@@ -52,28 +77,18 @@ export function addCustomLine(
   lines: readonly CartLine[],
   item: CustomItem,
 ): CartLine[] {
-  const existing = lines.find(
-    (line) =>
-      line.custom &&
-      line.name === item.name &&
-      line.unitPriceCents === item.unitPriceCents &&
-      line.ivaRateId === item.ivaRateId,
-  );
+  const key = customLineKey(lines, item);
+  const existing = lines.find((line) => line.barcode === key);
   if (existing) {
     return [
       ...lines.filter((line) => line !== existing),
       { ...existing, quantity: existing.quantity + item.quantity },
     ];
   }
-  const next =
-    lines.reduce((max, line) => {
-      const match = CUSTOM_KEY_PATTERN.exec(line.barcode);
-      return match ? Math.max(max, Number(match[1])) : max;
-    }, 0) + 1;
   return [
     ...lines,
     {
-      barcode: `manual:${next}`,
+      barcode: key,
       name: item.name,
       unitPriceCents: item.unitPriceCents,
       quantity: item.quantity,

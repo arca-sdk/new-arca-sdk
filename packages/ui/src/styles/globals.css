@@ -2,6 +2,17 @@
 
 @theme inline {
   --font-heading: var(--font-sans);
+  /* A row that was just added or grew (a scan at the register, a dish on a
+     table) flashes and fades, so the eye lands on it. */
+  --animate-line-added: line-added 1.5s ease-out;
+  @keyframes line-added {
+    from {
+      background-color: color-mix(in oklch, var(--primary) 18%, transparent);
+    }
+    to {
+      background-color: transparent;
+    }
+  }
   --font-sans: 'Inter Variable', sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -65,6 +65,7 @@ import {
 import {
   addCustomLine,
   addScan,
+  customLineKey,
   removeLine,
   setQuantity,
   type CartLine,
@@ -109,6 +110,14 @@ import {
 } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
+
+interface LastAdded {
+  /** The line key (barcode or `manual:N`). */
+  key: string;
+  /** Units that add put on the line (1 per scan; as typed for a manual item). */
+  added: number;
+  seq: number;
+}
 
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
 
@@ -177,6 +186,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** The lookup chain: each scan waits for the previous one (see addByCode). */
   const scanQueue = useRef<Promise<void>>(Promise.resolve());
   const [scanError, setScanError] = useState<string | undefined>();
+  /**
+   * The line the last scan (or manual item) landed on, so the register can
+   * flash it and say what was added. `seq` grows per add, so scanning the
+   * same product twice in a row flashes the row twice.
+   */
+  const [lastAdded, setLastAdded] = useState<LastAdded | undefined>();
+  const addSeq = useRef(0);
+  const addedRow = useRef<HTMLTableRowElement>(null);
   /** Whether the form for an item outside the catalog is open. */
   const [customOpen, setCustomOpen] = useState(false);
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
@@ -351,8 +368,25 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       return;
     }
     setLines((current) => addScan(current, line));
-    setScanError(undefined);
+    noteAdded(line.barcode, 1);
     startNewTicketView();
+  }
+
+  /** Points the feedback (row flash, status line) at the line just touched. */
+  function noteAdded(key: string, added: number) {
+    setScanError(undefined);
+    setLastAdded({ key, added, seq: (addSeq.current += 1) });
+  }
+
+  /** Undo/redo move lines the cashier did not just scan: no flash for those. */
+  function undo() {
+    setLastAdded(undefined);
+    cart.undo();
+  }
+
+  function redo() {
+    setLastAdded(undefined);
+    cart.redo();
   }
 
   /** A new line starts a new ticket view; drop the previous result. */
@@ -366,7 +400,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** An item that is not in the catalog, typed by hand (name + price). */
   function handleCustomItem(item: CustomItem) {
     setLines((current) => addCustomLine(current, item));
-    setScanError(undefined);
+    noteAdded(customLineKey(lines, item), item.quantity);
     startNewTicketView();
     setCustomOpen(false);
     inputRef.current?.focus();
@@ -481,9 +515,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // the cashier is editing text in a field, where they keep their native
   // meaning.
   const editing = { yieldToTextEditing: true };
-  useHotkey(EDIT_HOTKEYS.undo, cart.undo, cart.canUndo && !busy, editing);
-  useHotkey(EDIT_HOTKEYS.redo, cart.redo, cart.canRedo && !busy, editing);
-  useHotkey(EDIT_HOTKEYS.redoAlt, cart.redo, cart.canRedo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.undo, undo, cart.canUndo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redo, redo, cart.canRedo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redoAlt, redo, cart.canRedo && !busy, editing);
+
+  // The line the feedback points at, as it is now (gone once removed).
+  const addedLine =
+    lastAdded && lines.find((line) => line.barcode === lastAdded.key);
+  // Bring the row into view once per add (a long ticket scrolls), not on
+  // every re-render while the cashier types.
+  useEffect(() => {
+    addedRow.current?.scrollIntoView({ block: "nearest" });
+  }, [lastAdded?.seq]);
   useHotkey(CART_HOTKEYS.customItem, () => setCustomOpen(true), !busy);
 
   return (
@@ -571,7 +614,26 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               </ul>
             )}
           </form>
-          {scanError && <p className="text-sm text-destructive">{scanError}</p>}
+          {scanError ? (
+            <p className="text-sm text-destructive">{scanError}</p>
+          ) : (
+            // Announced even when the ticket is long and its last row has
+            // scrolled out of view.
+            <p role="status" aria-live="polite" className="min-h-5 text-sm">
+              {lastAdded && addedLine && (
+                <>
+                  Se agregó {lastAdded.added > 1 && `${lastAdded.added} × `}
+                  <span className="font-medium">{addedLine.name}</span>
+                  {addedLine.quantity > lastAdded.added && (
+                    <span className="text-muted-foreground">
+                      {" "}
+                      · ahora {addedLine.quantity} en el ticket
+                    </span>
+                  )}
+                </>
+              )}
+            </p>
+          )}
           {customOpen && (
             <CustomItemForm
               id="custom-item-form"
@@ -609,7 +671,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               variant="outline"
               size="sm"
               disabled={!cart.canUndo || busy}
-              onClick={cart.undo}
+              onClick={undo}
               aria-label="Deshacer el último cambio del ticket"
             >
               <Undo2 />
@@ -620,7 +682,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               variant="outline"
               size="sm"
               disabled={!cart.canRedo || busy}
-              onClick={cart.redo}
+              onClick={redo}
               aria-label="Rehacer el cambio deshecho del ticket"
             >
               <Redo2 />
@@ -648,106 +710,137 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {lines.map((line, index) => (
-                  <TableRow key={line.barcode}>
-                    {/* Position on the ticket, so the cashier can point at
-                        "line 3" while checking the bag against the screen. */}
-                    <TableCell className="text-right tabular-nums text-muted-foreground">
-                      {index + 1}
-                    </TableCell>
-                    <TableCell className="font-medium">
-                      {line.name}
-                      {line.discount && (
-                        <Badge variant="secondary" className="ml-2">
-                          {discountLabel(line.discount)}
-                        </Badge>
+                {lines.map((line, index) => {
+                  const justAdded = line === addedLine;
+                  return (
+                    // The key changes with each add, so a re-scan of the same
+                    // product remounts the row and the flash plays again.
+                    <TableRow
+                      key={
+                        justAdded
+                          ? `${line.barcode}#${lastAdded?.seq}`
+                          : line.barcode
+                      }
+                      ref={justAdded ? addedRow : undefined}
+                      className={cn(
+                        justAdded &&
+                          "animate-line-added motion-reduce:animate-none",
                       )}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {line.custom ? (
-                        <Badge variant="outline">
-                          Manual
-                          {line.ivaRateId !== undefined &&
-                            issuerCondition === "responsable_inscripto" &&
-                            ` · IVA ${ivaRateLabel(line.ivaRateId)}`}
-                        </Badge>
-                      ) : (
-                        line.barcode
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {formatCents(line.unitPriceCents)}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-center gap-1">
-                        <Button
-                          variant="outline"
-                          size="icon-xs"
-                          aria-label={`Restar uno de ${line.name}`}
-                          onClick={() =>
-                            setLines((current) =>
-                              setQuantity(
-                                current,
-                                line.barcode,
-                                line.quantity - 1,
-                              ),
-                            )
-                          }
-                        >
-                          <Minus />
-                        </Button>
-                        <span className="w-8 text-center tabular-nums">
-                          {line.quantity}
-                        </span>
-                        <Button
-                          variant="outline"
-                          size="icon-xs"
-                          aria-label={`Sumar uno de ${line.name}`}
-                          onClick={() =>
-                            setLines((current) =>
-                              setQuantity(
-                                current,
-                                line.barcode,
-                                line.quantity + 1,
-                              ),
-                            )
-                          }
-                        >
-                          <Plus />
-                        </Button>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {discountedLineTotalCents(line) !==
-                        listLineTotalCents(line) && (
-                        <span className="mr-1.5 text-muted-foreground line-through">
-                          {formatCents(listLineTotalCents(line))}
-                        </span>
-                      )}
-                      {formatCents(discountedLineTotalCents(line))}
-                      {globalDiscountPercent !== undefined &&
-                        line.globalDiscountApplies === false && (
-                          <span className="block text-xs text-muted-foreground">
-                            sin desc. global
+                    >
+                      {/* Position on the ticket, so the cashier can point at
+                          "line 3" while checking the bag against the screen. */}
+                      <TableCell className="text-right tabular-nums text-muted-foreground">
+                        {index + 1}
+                      </TableCell>
+                      <TableCell className="font-medium">
+                        {line.name}
+                        {line.quantity > 1 && (
+                          <Badge
+                            variant={justAdded ? "default" : "secondary"}
+                            className="ml-2 tabular-nums"
+                            aria-hidden
+                          >
+                            ×{line.quantity}
+                          </Badge>
+                        )}
+                        {line.discount && (
+                          <Badge variant="secondary" className="ml-2">
+                            {discountLabel(line.discount)}
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {line.custom ? (
+                          <Badge variant="outline">
+                            Manual
+                            {line.ivaRateId !== undefined &&
+                              issuerCondition === "responsable_inscripto" &&
+                              ` · IVA ${ivaRateLabel(line.ivaRateId)}`}
+                          </Badge>
+                        ) : (
+                          line.barcode
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {formatCents(line.unitPriceCents)}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-center gap-1">
+                          <Button
+                            variant="outline"
+                            size="icon-xs"
+                            aria-label={`Restar uno de ${line.name}`}
+                            onClick={() =>
+                              setLines((current) =>
+                                setQuantity(
+                                  current,
+                                  line.barcode,
+                                  line.quantity - 1,
+                                ),
+                              )
+                            }
+                          >
+                            <Minus />
+                          </Button>
+                          <span
+                            className={cn(
+                              "w-8 text-center tabular-nums",
+                              justAdded &&
+                                "animate-in zoom-in-150 font-semibold duration-300 motion-reduce:animate-none",
+                            )}
+                          >
+                            {line.quantity}
+                          </span>
+                          <Button
+                            variant="outline"
+                            size="icon-xs"
+                            aria-label={`Sumar uno de ${line.name}`}
+                            onClick={() =>
+                              setLines((current) =>
+                                setQuantity(
+                                  current,
+                                  line.barcode,
+                                  line.quantity + 1,
+                                ),
+                              )
+                            }
+                          >
+                            <Plus />
+                          </Button>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {discountedLineTotalCents(line) !==
+                          listLineTotalCents(line) && (
+                          <span className="mr-1.5 text-muted-foreground line-through">
+                            {formatCents(listLineTotalCents(line))}
                           </span>
                         )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={`Quitar ${line.name}`}
-                        onClick={() =>
-                          setLines((current) =>
-                            removeLine(current, line.barcode),
-                          )
-                        }
-                      >
-                        <Trash2 />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                        {formatCents(discountedLineTotalCents(line))}
+                        {globalDiscountPercent !== undefined &&
+                          line.globalDiscountApplies === false && (
+                            <span className="block text-xs text-muted-foreground">
+                              sin desc. global
+                            </span>
+                          )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={`Quitar ${line.name}`}
+                          onClick={() =>
+                            setLines((current) =>
+                              removeLine(current, line.barcode),
+                            )
+                          }
+                        >
+                          <Trash2 />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           )}
