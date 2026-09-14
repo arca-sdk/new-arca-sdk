@@ -150,6 +150,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const catalog = useCatalogIndex();
   /** Barcode lookups in flight; scans may overlap, so a count, not a flag. */
   const [pendingScans, setPendingScans] = useState(0);
+  /** The lookup chain: each scan waits for the previous one (see addByCode). */
+  const scanQueue = useRef<Promise<void>>(Promise.resolve());
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
@@ -290,38 +292,44 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * next code. A name hit goes through here too, so the line is always
    * priced from the catalog row and never from the search index.
    */
-  async function addByCode(code: string) {
+  function addByCode(code: string): Promise<void> {
     // A cart being billed must not change under the request; a lookup in
     // flight likewise keeps billing disabled (see busy) until it lands.
-    if (mutation.isPending || saleMutation.isPending) return;
+    if (mutation.isPending || saleMutation.isPending) return Promise.resolve();
     setPendingScans((count) => count + 1);
+    // Lookups run one after another, so two quick scans reach the cart in
+    // the order they were read and the feedback is always the latest one's.
+    const next = scanQueue.current
+      .then(() => lookupAndAdd(code))
+      .finally(() => setPendingScans((count) => count - 1));
+    scanQueue.current = next.catch(() => {});
+    return next;
+  }
+
+  async function lookupAndAdd(code: string) {
+    const templates = scaleTemplates ?? [];
+    let line: ScannedProduct;
     try {
-      const templates = scaleTemplates ?? [];
-      let line: ScannedProduct;
-      try {
-        const found = await convex.query(api.products.productsByBarcodes, {
-          barcodes: scanLookup(code, templates).barcodes,
-        });
-        const resolved = resolveScan(code, templates, found);
-        if (!resolved) {
-          setScanError(`Código no encontrado en el catálogo: ${code}`);
-          return;
-        }
-        line = scannedLine(code, resolved.product, resolved.scale);
-      } catch (error) {
-        setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
+      const found = await convex.query(api.products.productsByBarcodes, {
+        barcodes: scanLookup(code, templates).barcodes,
+      });
+      const resolved = resolveScan(code, templates, found);
+      if (!resolved) {
+        setScanError(`Código no encontrado en el catálogo: ${code}`);
         return;
       }
-      setLines((current) => addScan(current, line));
-      setScanError(undefined);
-      // A new scan starts a new ticket view; drop the previous result.
-      setResult(undefined);
-      setSaleResult(undefined);
-      mutation.reset();
-      saleMutation.reset();
-    } finally {
-      setPendingScans((count) => count - 1);
+      line = scannedLine(code, resolved.product, resolved.scale);
+    } catch (error) {
+      setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
+      return;
     }
+    setLines((current) => addScan(current, line));
+    setScanError(undefined);
+    // A new scan starts a new ticket view; drop the previous result.
+    setResult(undefined);
+    setSaleResult(undefined);
+    mutation.reset();
+    saleMutation.reset();
   }
 
   /**
