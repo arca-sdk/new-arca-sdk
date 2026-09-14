@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthedRouteImport } from './routes/_authed'
 import { Route as AuthedIndexRouteImport } from './routes/_authed.index'
 import { Route as AuthedCatalogRouteImport } from './routes/_authed.catalog'
+import { Route as AuthedHistoryRouteImport } from './routes/_authed.history'
 import { Route as AuthedLabelsRouteImport } from './routes/_authed.labels'
 import { Route as AuthedSettingsRouteImport } from './routes/_authed.settings'
 import { Route as SignInSplatRouteImport } from './routes/sign-in.$'
@@ -29,6 +30,11 @@ const AuthedIndexRoute = AuthedIndexRouteImport.update({
 const AuthedCatalogRoute = AuthedCatalogRouteImport.update({
   id: '/catalog',
   path: '/catalog',
+  getParentRoute: () => AuthedRoute,
+} as any)
+const AuthedHistoryRoute = AuthedHistoryRouteImport.update({
+  id: '/history',
+  path: '/history',
   getParentRoute: () => AuthedRoute,
 } as any)
 const AuthedLabelsRoute = AuthedLabelsRouteImport.update({
@@ -55,6 +61,7 @@ const SignUpSplatRoute = SignUpSplatRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
   '/catalog': typeof AuthedCatalogRoute
+  '/history': typeof AuthedHistoryRoute
   '/labels': typeof AuthedLabelsRoute
   '/settings': typeof AuthedSettingsRoute
   '/sign-in/$': typeof SignInSplatRoute
@@ -62,6 +69,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/catalog': typeof AuthedCatalogRoute
+  '/history': typeof AuthedHistoryRoute
   '/labels': typeof AuthedLabelsRoute
   '/settings': typeof AuthedSettingsRoute
   '/sign-in/$': typeof SignInSplatRoute
@@ -72,6 +80,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authed': typeof AuthedRouteWithChildren
   '/_authed/catalog': typeof AuthedCatalogRoute
+  '/_authed/history': typeof AuthedHistoryRoute
   '/_authed/labels': typeof AuthedLabelsRoute
   '/_authed/settings': typeof AuthedSettingsRoute
   '/sign-in/$': typeof SignInSplatRoute
@@ -81,13 +90,27 @@ export interface FileRoutesById {
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/catalog' | '/labels' | '/settings' | '/sign-in/$' | '/sign-up/$'
+    | '/'
+    | '/catalog'
+    | '/history'
+    | '/labels'
+    | '/settings'
+    | '/sign-in/$'
+    | '/sign-up/$'
   fileRoutesByTo: FileRoutesByTo
-  to: '/catalog' | '/labels' | '/settings' | '/sign-in/$' | '/sign-up/$' | '/'
+  to:
+    | '/catalog'
+    | '/history'
+    | '/labels'
+    | '/settings'
+    | '/sign-in/$'
+    | '/sign-up/$'
+    | '/'
   id:
     | '__root__'
     | '/_authed'
     | '/_authed/catalog'
+    | '/_authed/history'
     | '/_authed/labels'
     | '/_authed/settings'
     | '/sign-in/$'
@@ -124,6 +147,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedCatalogRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/_authed/history': {
+      id: '/_authed/history'
+      path: '/history'
+      fullPath: '/history'
+      preLoaderRoute: typeof AuthedHistoryRouteImport
+      parentRoute: typeof AuthedRoute
+    }
     '/_authed/labels': {
       id: '/_authed/labels'
       path: '/labels'
@@ -157,6 +187,7 @@ declare module '@tanstack/react-router' {
 
 interface AuthedRouteChildren {
   AuthedCatalogRoute: typeof AuthedCatalogRoute
+  AuthedHistoryRoute: typeof AuthedHistoryRoute
   AuthedLabelsRoute: typeof AuthedLabelsRoute
   AuthedSettingsRoute: typeof AuthedSettingsRoute
   AuthedIndexRoute: typeof AuthedIndexRoute
@@ -164,6 +195,7 @@ interface AuthedRouteChildren {
 
 const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedCatalogRoute: AuthedCatalogRoute,
+  AuthedHistoryRoute: AuthedHistoryRoute,
   AuthedLabelsRoute: AuthedLabelsRoute,
   AuthedSettingsRoute: AuthedSettingsRoute,
   AuthedIndexRoute: AuthedIndexRoute,

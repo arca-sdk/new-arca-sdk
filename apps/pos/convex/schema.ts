@@ -68,7 +68,14 @@ export const scaleTemplateValidator = v.object({
 
 /** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
 export const invoiceItemValidator = v.object({
+  /** The scanned code; empty for a custom line (see `custom`). */
   barcode: v.string(),
+  /**
+   * True for an item typed by hand at the register (name and price entered
+   * by the cashier, not taken from the catalog). Such a line has no product
+   * behind it, so it never touches stock. Absent → a catalog product.
+   */
+  custom: v.optional(v.boolean()),
   /**
    * For a scale label, the catalog barcode (header + PLU) the line came
    * from, so stock is consumed from the article; absent when `barcode` is

@@ -86,6 +86,12 @@ export function centsToPriceInput(cents: number): string {
   return (cents / 100).toFixed(2).replace(".", ",");
 }
 
+/** Formats a CUIT as "20-12345678-9", the way it is printed on tickets. */
+export function formatCuit(cuit: number): string {
+  const digits = String(cuit).padStart(11, "0");
+  return `${digits.slice(0, 2)}-${digits.slice(2, 10)}-${digits.slice(10)}`;
+}
+
 /** Formats a voucher as "0001-00000042". */
 export function formatVoucher(pointOfSale: number, voucherNumber: number): string {
   return `${String(pointOfSale).padStart(4, "0")}-${String(voucherNumber).padStart(8, "0")}`;
@@ -121,6 +127,13 @@ export function todayInBuenosAires(): string {
 }
 
 let timestampFormatter: Intl.DateTimeFormat | undefined;
+let timeFormatter: Intl.DateTimeFormat | undefined;
+
+/** "10:20" — the time of day (viewer's timezone), for lists of one day. */
+export function formatTime(timestamp: number): string {
+  timeFormatter ??= new Intl.DateTimeFormat("es-AR", { timeStyle: "short" });
+  return timeFormatter.format(new Date(timestamp));
+}
 
 /** "15/8/26 10:20" — short es-AR date and time (viewer's timezone) for list rows. */
 export function formatTimestamp(timestamp: number): string {

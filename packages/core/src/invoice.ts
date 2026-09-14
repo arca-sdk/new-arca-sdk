@@ -9,7 +9,7 @@
  */
 
 import { normalizeCuit } from "./cuit";
-import { formatCents } from "./format";
+import { formatCents, formatCuit } from "./format";
 
 /* -------------------------------------------------------------------------
  * Discounts. All money is integer ARS cents and every percentage is an
@@ -473,6 +473,26 @@ export const DOC_TIPO_OTRO = 99;
 export const DOC_TIPO_CUIT = 80;
 /** DocTipo 96 = DNI (docs §3.3). */
 export const DOC_TIPO_DNI = 96;
+
+/**
+ * The receiver's document as shown to people ("CUIT 20-12345678-9",
+ * "DNI 12345678"), or undefined for an unidentified consumidor final —
+ * the same line on the printed ticket and in the history.
+ */
+export function receptorDocLabel(
+  docTipo: number | undefined,
+  docNro: number | undefined,
+): string | undefined {
+  if (!docNro) return undefined;
+  switch (docTipo) {
+    case DOC_TIPO_CUIT:
+      return `CUIT ${formatCuit(docNro)}`;
+    case DOC_TIPO_DNI:
+      return `DNI ${docNro}`;
+    default:
+      return `Doc. ${docNro}`;
+  }
+}
 
 /** The class-dependent receiver fields of a create-invoice request. */
 export interface ReceptorInput {

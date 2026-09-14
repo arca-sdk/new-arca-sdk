@@ -40,6 +40,31 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    a cargarse: la fila revive con los datos nuevos, sin arrastrar descuento,
    peso ni stock anteriores.
 
+## Ítems fuera del catálogo
+
+**Caja → Ítem manual** (o `F2`) abre un formulario con descripción, precio
+unitario, cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
+descripción arranca en "Almacen" y el foco cae en el precio, así que
+`F2` → precio → `Enter` alcanza para la mayoría de los casos. El
+ítem entra al ticket como una línea más (se edita y se deshace igual que una
+escaneada) pero **no** se guarda en el catálogo: sirve para un servicio, una
+bolsa o un producto sin código; lo que se vende seguido va al catálogo. Es la
+única línea cuyo precio viene del navegador: el servidor lo acota y valida la
+alícuota, y como no hay producto detrás no mueve stock. En el historial y en
+el ticket impreso la línea aparece con su descripción.
+
+## Comprobantes
+
+**Comprobantes** lista las facturas y las ventas sin factura de un día (hoy por
+defecto; el día va en la URL, `/history?date=2026-09-13`), con el total
+facturado, el total sin factura y el detalle de ítems de cada ticket, y
+permite reimprimirlos. El resultado que muestra la caja después de facturar
+es solo de pantalla; todo lo emitido queda en Convex (`invoices` y `sales`)
+y se consulta desde acá. Al reimprimir, los datos fiscales (CUIT, punto de
+venta, CAE, importes, ítems) salen de la fila guardada; el encabezado del
+negocio (nombre, domicilio, ingresos brutos) se toma de la configuración
+actual, no de una copia tomada al emitir.
+
 ## Importar el catálogo de otro sistema
 
 **Catálogo → Importar del sistema anterior** acepta el `ARTICULOS.DBF` de un
@@ -98,5 +123,5 @@ exige el manual (docs/arca-wsfev1-reference.md §4.4).
 pnpm dev    # http://localhost:4001
 pnpm build
 pnpm check
-pnpm test   # unit tests de la lógica del carrito (src/lib/cart.test.ts)
+pnpm test   # unit tests del carrito, códigos de barras, catálogo legado y fechas (src/lib/*.test.ts)
 ```

@@ -3,7 +3,15 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated, useConvex } from "convex/react";
-import { Minus, Plus, Redo2, ScanBarcode, Trash2, Undo2 } from "lucide-react";
+import {
+  Minus,
+  PencilLine,
+  Plus,
+  Redo2,
+  ScanBarcode,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -15,12 +23,21 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import { Field, FieldLabel } from "@arca-sdk/ui/components/field";
 import { Input } from "@arca-sdk/ui/components/input";
 import { Kbd } from "@arca-sdk/ui/components/kbd";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@arca-sdk/ui/components/select";
 import { InvoiceClassSelector } from "@arca-sdk/ui/components/invoice-class-selector";
 import { ReceptorFields } from "@arca-sdk/ui/components/receptor-fields";
 import { Separator } from "@arca-sdk/ui/components/separator";
 import {
+  CART_HOTKEYS,
   EDIT_HOTKEYS,
   INVOICE_HOTKEYS,
   useHotkey,
@@ -46,21 +63,26 @@ import {
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
 import {
+  addCustomLine,
   addScan,
   removeLine,
   setQuantity,
   type CartLine,
+  type CustomItem,
   type ScannedProduct,
 } from "#/lib/cart.ts";
 import {
   availableInvoiceClasses,
   cartTotals,
   classAAuthorizationHint,
+  DEFAULT_IVA_RATE_ID,
   discountedLineTotalCents,
   discountLabel,
   invoiceClassLabel,
   isFacturaAFamily,
   isValidDiscountPercent,
+  IVA_RATES,
+  ivaRateLabel,
   listLineTotalCents,
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
@@ -75,10 +97,12 @@ import {
   formatCents,
   formatVoucher,
   formatYyyymmdd,
+  parsePriceToCents,
 } from "@arca-sdk/core/format";
 import {
   createInvoice,
   createSale,
+  type CartRequestItem,
   type CreateInvoiceResult,
   type CreateSaleResult,
   type SettingsView,
@@ -153,6 +177,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** The lookup chain: each scan waits for the previous one (see addByCode). */
   const scanQueue = useRef<Promise<void>>(Promise.resolve());
   const [scanError, setScanError] = useState<string | undefined>();
+  /** Whether the form for an item outside the catalog is open. */
+  const [customOpen, setCustomOpen] = useState(false);
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
   /** Whether the approved invoice or recorded sale goes straight to print. */
@@ -173,6 +199,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const salePrintHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
   const undoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.undo);
   const redoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.redo);
+  const customHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.customItem);
 
   // Suggestions follow the typed text after a short pause, so a scanner's
   // burst of digits plus Enter never runs a search; Enter searches on the
@@ -214,7 +241,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items,
       operationId,
     }: {
-      items: { barcode: string; quantity: number }[];
+      items: CartRequestItem[];
       print: boolean;
       operationId: string;
     }) =>
@@ -259,7 +286,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items,
       operationId,
     }: {
-      items: { barcode: string; quantity: number }[];
+      items: CartRequestItem[];
       print: boolean;
       operationId: string;
     }) => createSale({ data: { items, globalDiscountPercent, operationId } }),
@@ -325,11 +352,29 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     }
     setLines((current) => addScan(current, line));
     setScanError(undefined);
-    // A new scan starts a new ticket view; drop the previous result.
+    startNewTicketView();
+  }
+
+  /** A new line starts a new ticket view; drop the previous result. */
+  function startNewTicketView() {
     setResult(undefined);
     setSaleResult(undefined);
     mutation.reset();
     saleMutation.reset();
+  }
+
+  /** An item that is not in the catalog, typed by hand (name + price). */
+  function handleCustomItem(item: CustomItem) {
+    setLines((current) => addCustomLine(current, item));
+    setScanError(undefined);
+    startNewTicketView();
+    setCustomOpen(false);
+    inputRef.current?.focus();
+  }
+
+  function closeCustomItem() {
+    setCustomOpen(false);
+    inputRef.current?.focus();
   }
 
   /**
@@ -379,8 +424,20 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // A sale without invoice needs no receiver, only a non-empty cart.
   const canSell = lines.length > 0 && !globalDiscountInvalid && !busy;
 
-  const cartItems = () =>
-    lines.map((line) => ({ barcode: line.barcode, quantity: line.quantity }));
+  // Catalog lines travel as code + count (the server prices them); custom
+  // lines travel with the name and price the cashier typed.
+  const cartItems = (): CartRequestItem[] =>
+    lines.map((line) =>
+      line.custom
+        ? {
+            kind: "custom",
+            name: line.name,
+            unitPriceCents: line.unitPriceCents,
+            quantity: line.quantity,
+            ivaRateId: line.ivaRateId,
+          }
+        : { kind: "product", barcode: line.barcode, quantity: line.quantity },
+    );
 
   function handleInvoice(print: boolean) {
     if (!canInvoice) return;
@@ -427,6 +484,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useHotkey(EDIT_HOTKEYS.undo, cart.undo, cart.canUndo && !busy, editing);
   useHotkey(EDIT_HOTKEYS.redo, cart.redo, cart.canRedo && !busy, editing);
   useHotkey(EDIT_HOTKEYS.redoAlt, cart.redo, cart.canRedo && !busy, editing);
+  useHotkey(CART_HOTKEYS.customItem, () => setCustomOpen(true), !busy);
 
   return (
     <div className="flex flex-col gap-6">
@@ -467,6 +525,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               }
             />
             <Button type="submit">Agregar</Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setCustomOpen((open) => !open)}
+              aria-expanded={customOpen}
+              aria-controls="custom-item-form"
+            >
+              <PencilLine />
+              Ítem manual
+              <Kbd>{customHotkeyLabel}</Kbd>
+            </Button>
             {suggestions.length > 0 && (
               <ul
                 id="product-suggestions"
@@ -502,6 +572,16 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             )}
           </form>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
+          {customOpen && (
+            <CustomItemForm
+              id="custom-item-form"
+              // The rate only reaches ARCA on A/B; a Monotributista's C
+              // has no IVA breakdown, so the field would only confuse.
+              withIvaRate={issuerCondition === "responsable_inscripto"}
+              onAdd={handleCustomItem}
+              onCancel={closeCustomItem}
+            />
+          )}
           {catalog.loading && hasProducts && (
             <p className="text-sm text-muted-foreground">
               {catalog.error
@@ -578,7 +658,16 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                       )}
                     </TableCell>
                     <TableCell className="text-muted-foreground">
-                      {line.barcode}
+                      {line.custom ? (
+                        <Badge variant="outline">
+                          Manual
+                          {line.ivaRateId !== undefined &&
+                            issuerCondition === "responsable_inscripto" &&
+                            ` · IVA ${ivaRateLabel(line.ivaRateId)}`}
+                        </Badge>
+                      ) : (
+                        line.barcode
+                      )}
                     </TableCell>
                     <TableCell className="text-right">
                       {formatCents(line.unitPriceCents)}
@@ -860,8 +949,177 @@ function SaleResult({
             printOnMount={printOnMount}
           />
         </div>
+        <HistoryHint reprintable />
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Where the ticket lives once this card is gone (a reload, the next sale).
+ * A rejected attempt is recorded too, but there is nothing to reprint.
+ */
+function HistoryHint({ reprintable }: { reprintable: boolean }) {
+  return (
+    <p className="text-xs text-muted-foreground">
+      Este resultado desaparece con la próxima venta;{" "}
+      {reprintable
+        ? "el comprobante queda guardado"
+        : "el intento queda registrado"}{" "}
+      en{" "}
+      <Link to="/history" className="underline underline-offset-4">
+        Comprobantes
+      </Link>
+      {reprintable ? ", donde también se reimprime." : "."}
+    </p>
+  );
+}
+
+const ivaItems = IVA_RATES.map((rate) => ({
+  label: rate.label,
+  value: String(rate.id),
+}));
+
+/**
+ * The description most custom lines get: a loose "grocery" item whose price
+ * the cashier reads off the product. The field starts with it and the focus
+ * lands on the price, so F2 → price → Enter is the whole gesture.
+ */
+const DEFAULT_CUSTOM_ITEM_NAME = "Almacen";
+
+/**
+ * Price (+ quantity, and the IVA rate when it matters) and a description for
+ * an item that is not in the catalog: a service, an odd product, a bag.
+ * Enter in any field adds it; Escape returns to the scanner. Nothing here is
+ * saved to the catalog — a recurring item belongs there, with a code.
+ */
+function CustomItemForm({
+  id,
+  withIvaRate,
+  onAdd,
+  onCancel,
+}: {
+  id: string;
+  withIvaRate: boolean;
+  onAdd: (item: CustomItem) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState(DEFAULT_CUSTOM_ITEM_NAME);
+  const [price, setPrice] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
+
+  const priceCents = parsePriceToCents(price);
+  const priceInvalid = price.trim() !== "" && priceCents === undefined;
+  const quantityValue = Number(quantity.trim());
+  const quantityValid =
+    quantity.trim() !== "" &&
+    Number.isInteger(quantityValue) &&
+    quantityValue >= 1 &&
+    quantityValue <= 9_999;
+  const canAdd = name.trim() !== "" && priceCents !== undefined && quantityValid;
+
+  function onSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canAdd) return;
+    onAdd({
+      name: name.trim(),
+      unitPriceCents: priceCents!,
+      quantity: quantityValue,
+      ivaRateId: withIvaRate ? Number(ivaRateId) : undefined,
+    });
+  }
+
+  return (
+    <form
+      id={id}
+      onSubmit={onSubmit}
+      onKeyDown={(event) => {
+        // An Escape the IVA select already used to close itself stays there.
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.preventDefault();
+          onCancel();
+        }
+      }}
+      className="flex flex-col gap-3 rounded-lg border p-3"
+      aria-label="Ítem manual"
+    >
+      <p className="text-sm font-medium">Ítem manual (no se guarda en el catálogo)</p>
+      <div className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr]">
+        <Field>
+          <FieldLabel htmlFor="custom-name">Descripción</FieldLabel>
+          <Input
+            id="custom-name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Ej. Bolsa reutilizable"
+            autoComplete="off"
+            maxLength={80}
+          />
+        </Field>
+        <Field data-invalid={priceInvalid}>
+          <FieldLabel htmlFor="custom-price">Precio unit. (ARS)</FieldLabel>
+          <Input
+            id="custom-price"
+            autoFocus
+            inputMode="decimal"
+            value={price}
+            onChange={(event) => setPrice(event.target.value)}
+            placeholder="1500,00"
+            autoComplete="off"
+            aria-invalid={priceInvalid}
+          />
+        </Field>
+        <Field data-invalid={quantity.trim() !== "" && !quantityValid}>
+          <FieldLabel htmlFor="custom-quantity">Cantidad</FieldLabel>
+          <Input
+            id="custom-quantity"
+            inputMode="numeric"
+            value={quantity}
+            onChange={(event) => setQuantity(event.target.value)}
+            autoComplete="off"
+            aria-invalid={quantity.trim() !== "" && !quantityValid}
+          />
+        </Field>
+        {withIvaRate && (
+          <Field>
+            <FieldLabel htmlFor="custom-iva">IVA</FieldLabel>
+            <Select
+              items={ivaItems}
+              value={ivaRateId}
+              onValueChange={(next) => setIvaRateId(next as string)}
+            >
+              <SelectTrigger id="custom-iva" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ivaItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        )}
+      </div>
+      {priceInvalid && (
+        <p className="text-sm text-destructive">
+          El precio debe ser un importe positivo con hasta dos decimales (ej.
+          1500,00).
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" onClick={onCancel}>
+          Cancelar
+          <Kbd>Esc</Kbd>
+        </Button>
+        <Button type="submit" disabled={!canAdd}>
+          Agregar al ticket
+          <Kbd>Enter</Kbd>
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -1002,6 +1260,7 @@ function InvoiceResult({
             />
           </div>
         )}
+        <HistoryHint reprintable={printable !== undefined} />
       </CardContent>
     </Card>
   );

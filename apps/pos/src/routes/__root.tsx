@@ -90,6 +90,9 @@ function AppShell() {
             <Link to="/" className={navLinkClass}>
               Caja
             </Link>
+            <Link to="/history" className={navLinkClass}>
+              Comprobantes
+            </Link>
             <Link to="/catalog" className={navLinkClass}>
               Catálogo
             </Link>

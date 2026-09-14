@@ -38,6 +38,8 @@ export async function consumeStock(
         `La cantidad de ${item.name} debe ser un entero positivo.`,
       );
     }
+    // A hand-typed line has no catalog product, so there is no stock to move.
+    if (item.custom) continue;
     const product = await productForBarcode(
       ctx,
       userId,
@@ -170,15 +172,30 @@ export const releaseOperation = mutation({
   },
 });
 
-/** The calling user's latest 20 invoices, newest first. */
+/**
+ * Most rows the history page shows for one day, per table. A register does
+ * not reach this in a day; if it ever does, the page says the list is cut.
+ * The queries fetch one row more than this so the page can tell "exactly
+ * the limit" from "cut" without a second query.
+ */
+export const HISTORY_DAY_LIMIT = 1000;
+
+/**
+ * The calling user's invoices with `from <= createdAt < to`, newest first.
+ * The history page asks for one calendar day at a time (see
+ * src/routes/_authed.history.tsx), which keeps the result bounded without
+ * paginating two tables that are merged on the client.
+ */
 export const listInvoices = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { from: v.number(), to: v.number() },
+  handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     return await ctx.db
       .query("invoices")
-      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+      .withIndex("by_user_createdAt", (q) =>
+        q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
+      )
       .order("desc")
-      .take(20);
+      .take(HISTORY_DAY_LIMIT + 1);
   },
 });

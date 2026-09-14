@@ -13,13 +13,14 @@ import {
   finalLineTotalCents,
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
+  isValidIvaRateId,
   listLineTotalCents,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
   type ProductDiscount,
 } from "@arca-sdk/core/invoice";
-import { todayInBuenosAires } from "@arca-sdk/core/format";
+import { MAX_AMOUNT_CENTS, todayInBuenosAires } from "@arca-sdk/core/format";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -258,41 +259,95 @@ interface ProductRow {
   globalDiscountApplies?: boolean;
 }
 
-const itemsSchema = z
-  .array(
-    z.object({
-      barcode: z.string().trim().min(1),
-      quantity: z.number().int().positive().max(9_999),
-    }),
-  )
-  .min(1, "El ticket está vacío");
+const quantitySchema = z.number().int().positive().max(9_999);
+
+/**
+ * A ticket line as the register sends it. A catalog product is only its
+ * code and count (the price is looked up here). A custom line — an item
+ * that is not in the catalog — carries the name and price the cashier typed,
+ * which is the one place the browser sets a price on purpose; the server
+ * still bounds it and validates the IVA rate.
+ */
+const itemSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("product"),
+    barcode: z.string().trim().min(1),
+    quantity: quantitySchema,
+  }),
+  z.object({
+    kind: z.literal("custom"),
+    name: z.string().trim().min(1, "El ítem necesita un nombre").max(80),
+    unitPriceCents: z.number().int().positive().max(MAX_AMOUNT_CENTS),
+    quantity: quantitySchema,
+    ivaRateId: z
+      .number()
+      .int()
+      .refine(isValidIvaRateId, "Alícuota de IVA desconocida")
+      .optional(),
+  }),
+]);
+
+const itemsSchema = z.array(itemSchema).min(1, "El ticket está vacío");
+export type CartRequestItem = z.infer<typeof itemSchema>;
 
 /** Whole-ticket discount (e.g. cash payment), integer percent 1–99. */
 const globalDiscountPercentSchema = z.number().int().min(1).max(99).optional();
+
+/** A priced ticket line, in the shape `invoiceItemValidator` stores. */
+interface ResolvedLine {
+  barcode: string;
+  productBarcode?: string;
+  custom?: boolean;
+  name: string;
+  unitPriceCents: number;
+  quantity: number;
+  ivaRateId?: number;
+  discount?: ProductDiscount;
+  globalDiscountApplies?: boolean;
+}
 
 /**
  * Resolves the scanned codes against the caller's catalog. Prices and
  * discounts come from Convex, never from the browser, so the total can't be
  * tampered with; a scale label's amount is re-read here from the code
  * itself with the same templates the register used (src/lib/barcodes.ts).
+ * Custom lines are the deliberate exception: their price is the cashier's
+ * input, already bounded by the schema, and they carry no discount.
  */
 async function resolveLines(
   session: Awaited<ReturnType<typeof requireSession>>,
   items: z.infer<typeof itemsSchema>,
-) {
+): Promise<ResolvedLine[]> {
   const templates = (await callConvex(session.convex, (convex) =>
     convex.query(api.settings.getScaleTemplates, {}),
   )) as ScaleTemplate[];
   const barcodes = [
     ...new Set(
-      items.flatMap((item) => scanLookup(item.barcode, templates).barcodes),
+      items.flatMap((item) =>
+        item.kind === "product"
+          ? scanLookup(item.barcode, templates).barcodes
+          : [],
+      ),
     ),
   ];
-  const catalog = (await callConvex(session.convex, (convex) =>
-    convex.query(api.products.productsByBarcodes, { barcodes }),
-  )) as ProductRow[];
+  const catalog =
+    barcodes.length === 0
+      ? []
+      : ((await callConvex(session.convex, (convex) =>
+          convex.query(api.products.productsByBarcodes, { barcodes }),
+        )) as ProductRow[]);
 
-  return items.map((item) => {
+  return items.map((item): ResolvedLine => {
+    if (item.kind === "custom") {
+      return {
+        barcode: "",
+        custom: true,
+        name: item.name,
+        unitPriceCents: item.unitPriceCents,
+        quantity: item.quantity,
+        ivaRateId: item.ivaRateId,
+      };
+    }
     const resolved = resolveScan(item.barcode, templates, catalog);
     if (!resolved) {
       throw new Error(`El código ${item.barcode} ya no está en el catálogo.`);
@@ -462,8 +517,9 @@ function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
 
 /**
  * Issues a Factura C (voucher type 11) to an unidentified final consumer for
- * the ticket total. The client only sends barcode + quantity; prices come from
- * the caller's catalog in Convex, so the browser can't tamper with the total.
+ * the ticket total. For catalog products the client only sends barcode +
+ * quantity and the price comes from Convex, so the browser can't tamper with
+ * the total; a custom line (not in the catalog) is the cashier's own price.
  *
  * WSFEv1 authorizes voucher totals, not line items — the item detail is
  * recorded alongside the invoice in Convex and belongs on the printed ticket.

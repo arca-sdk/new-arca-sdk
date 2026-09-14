@@ -14,12 +14,73 @@ export interface ScannedProduct {
 }
 
 export interface CartLine {
+  /**
+   * The line key: the scanned code for a catalog product, or a synthetic
+   * `manual:N` key for an item typed by hand (see {@link addCustomLine}).
+   */
   barcode: string;
   name: string;
   unitPriceCents: number;
   quantity: number;
   discount?: ProductDiscount;
   globalDiscountApplies?: boolean;
+  /** True for a line typed at the register; it is not in the catalog. */
+  custom?: true;
+  /** AlicIva Id of a custom line (a product's rate is resolved server-side). */
+  ivaRateId?: number;
+}
+
+/** What the cashier types for an item that is not in the catalog. */
+export interface CustomItem {
+  name: string;
+  unitPriceCents: number;
+  quantity: number;
+  /** AlicIva Id; only matters for Factura A/B. */
+  ivaRateId?: number;
+}
+
+const CUSTOM_KEY_PATTERN = /^manual:(\d+)$/;
+
+/**
+ * Adds an item that is not in the catalog (a price typed by hand). Like a
+ * scan, an identical entry — same name, price and IVA rate — does not open
+ * a second line: the existing one grows by `quantity` and moves to the end.
+ * Otherwise the line gets the next free `manual:N` key, so it never collides
+ * with a barcode and stays unique even after other custom lines are removed.
+ */
+export function addCustomLine(
+  lines: readonly CartLine[],
+  item: CustomItem,
+): CartLine[] {
+  const existing = lines.find(
+    (line) =>
+      line.custom &&
+      line.name === item.name &&
+      line.unitPriceCents === item.unitPriceCents &&
+      line.ivaRateId === item.ivaRateId,
+  );
+  if (existing) {
+    return [
+      ...lines.filter((line) => line !== existing),
+      { ...existing, quantity: existing.quantity + item.quantity },
+    ];
+  }
+  const next =
+    lines.reduce((max, line) => {
+      const match = CUSTOM_KEY_PATTERN.exec(line.barcode);
+      return match ? Math.max(max, Number(match[1])) : max;
+    }, 0) + 1;
+  return [
+    ...lines,
+    {
+      barcode: `manual:${next}`,
+      name: item.name,
+      unitPriceCents: item.unitPriceCents,
+      quantity: item.quantity,
+      custom: true,
+      ivaRateId: item.ivaRateId,
+    },
+  ];
 }
 
 /**
