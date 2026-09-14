@@ -25,7 +25,9 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
 ## Ítems fuera del catálogo
 
 **Caja → Ítem manual** (o `F2`) abre un formulario con descripción, precio
-unitario, cantidad y, para un Responsable Inscripto, la alícuota de IVA. El
+unitario, cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
+descripción arranca en "Almacen" y el foco cae en el precio, así que
+`F2` → precio → `Enter` alcanza para la mayoría de los casos. El
 ítem entra al ticket como una línea más (se edita y se deshace igual que una
 escaneada) pero **no** se guarda en el catálogo: sirve para un servicio, una
 bolsa o un producto sin código; lo que se vende seguido va al catálogo. Es la

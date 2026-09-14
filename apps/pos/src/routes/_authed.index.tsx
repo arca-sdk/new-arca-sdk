@@ -838,10 +838,17 @@ const ivaItems = IVA_RATES.map((rate) => ({
 }));
 
 /**
- * Name + price (+ quantity, and the IVA rate when it matters) for an item
- * that is not in the catalog: a service, an odd product, a bag. Enter in any
- * field adds it; Escape returns to the scanner. Nothing here is saved to the
- * catalog — a recurring item belongs there, with a code.
+ * The description most custom lines get: a loose "grocery" item whose price
+ * the cashier reads off the product. The field starts with it and the focus
+ * lands on the price, so F2 → price → Enter is the whole gesture.
+ */
+const DEFAULT_CUSTOM_ITEM_NAME = "Almacen";
+
+/**
+ * Price (+ quantity, and the IVA rate when it matters) and a description for
+ * an item that is not in the catalog: a service, an odd product, a bag.
+ * Enter in any field adds it; Escape returns to the scanner. Nothing here is
+ * saved to the catalog — a recurring item belongs there, with a code.
  */
 function CustomItemForm({
   id,
@@ -854,7 +861,7 @@ function CustomItemForm({
   onAdd: (item: CustomItem) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(DEFAULT_CUSTOM_ITEM_NAME);
   const [price, setPrice] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
@@ -900,7 +907,6 @@ function CustomItemForm({
           <FieldLabel htmlFor="custom-name">Descripción</FieldLabel>
           <Input
             id="custom-name"
-            autoFocus
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder="Ej. Bolsa reutilizable"
@@ -912,6 +918,7 @@ function CustomItemForm({
           <FieldLabel htmlFor="custom-price">Precio unit. (ARS)</FieldLabel>
           <Input
             id="custom-price"
+            autoFocus
             inputMode="decimal"
             value={price}
             onChange={(event) => setPrice(event.target.value)}
