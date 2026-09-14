@@ -9,16 +9,81 @@ import { requireUserId } from "./auth";
 import { productDiscountValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import type { Doc } from "./_generated/dataModel";
+import type { DataModel, Doc, Id } from "./_generated/dataModel";
+import type { FilterBuilder, WithoutSystemFields } from "convex/server";
 import type { Infer } from "convex/values";
 
-export async function productForBarcode(ctx: QueryCtx, userId: string, barcode: string) {
+/**
+ * Keeps only products still on sale. Removal is a `deletedAt` mark, not a
+ * physical delete (see the schema), so every read that feeds the register,
+ * the catalog page or the labels filters through here.
+ */
+function isActive(q: FilterBuilder<DataModel["products"]>) {
+  return q.eq(q.field("deletedAt"), undefined);
+}
+
+/**
+ * The row under this barcode, removed or not. At most one exists per
+ * catalog: re-creating a removed barcode revives its row instead of adding
+ * a second one (see createProduct), so `unique` never throws.
+ */
+async function productRowForBarcode(
+  ctx: QueryCtx,
+  userId: string,
+  barcode: string,
+) {
   return await ctx.db
     .query("products")
     .withIndex("by_user_barcode", (q) =>
       q.eq("userId", userId).eq("barcode", barcode),
     )
     .unique();
+}
+
+/** The product on sale under this barcode, or null when unknown or removed. */
+export async function productForBarcode(ctx: QueryCtx, userId: string, barcode: string) {
+  const product = await productRowForBarcode(ctx, userId, barcode);
+  return product !== null && product.deletedAt === undefined ? product : null;
+}
+
+/** The catalog fields a product is created or revived with. */
+type ProductFields = Omit<
+  WithoutSystemFields<Doc<"products">>,
+  "userId" | "barcode" | "stockQuantity" | "deletedAt"
+>;
+
+/**
+ * Puts a product on sale under a barcode nobody sells right now. When the
+ * barcode belonged to a removed product (`removed`), that row is revived in
+ * place so its id, and with it the stock ledger, stays the same; the fields
+ * and the stock are still those of a brand-new product (the old discount,
+ * weight or count do not leak back) and the opening count is journaled.
+ */
+async function createProduct(
+  ctx: MutationCtx,
+  userId: string,
+  barcode: string,
+  fields: ProductFields,
+  stockQuantity: number | undefined,
+  removed: Doc<"products"> | null,
+): Promise<Id<"products">> {
+  const row = { userId, barcode, ...fields, stockQuantity };
+  let productId: Id<"products">;
+  if (removed) {
+    productId = removed._id;
+    await ctx.db.replace(productId, row);
+  } else {
+    productId = await ctx.db.insert("products", row);
+  }
+  if (stockQuantity !== undefined) {
+    await ctx.db.insert("stockMovements", {
+      userId,
+      productId,
+      delta: stockQuantity,
+      reason: "initial",
+    });
+  }
+  return productId;
 }
 
 /**
@@ -34,6 +99,7 @@ export const listProducts = query({
     return await ctx.db
       .query("products")
       .withIndex("by_user", (q) => q.eq("userId", userId))
+      .filter(isActive)
       .paginate(args.paginationOpts);
   },
 });
@@ -53,6 +119,7 @@ export const searchEntries = query({
     const page = await ctx.db
       .query("products")
       .withIndex("by_user", (q) => q.eq("userId", userId))
+      .filter(isActive)
       .paginate(args.paginationOpts);
     return {
       ...page,
@@ -92,18 +159,23 @@ async function bumpCatalogVersion(ctx: MutationCtx, userId: string) {
   }
 }
 
-/** Whether the calling user has any product at all (for the empty states). */
+/** Whether the calling user has any product on sale (for the empty states). */
 export const hasProducts = query({
   args: {},
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
-    const first = await ctx.db
-      .query("products")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .first();
-    return first !== null;
+    return (await hasActiveProducts(ctx, userId)) !== null;
   },
 });
+
+/** The first product still on sale, or null for an empty (or fully removed) catalog. */
+async function hasActiveProducts(ctx: QueryCtx, userId: string) {
+  return await ctx.db
+    .query("products")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .filter(isActive)
+    .first();
+}
 
 /** The product with this exact barcode, or null: the scan-time lookup. */
 export const productByBarcode = query({
@@ -154,6 +226,7 @@ export const searchProducts = query({
         .withIndex("by_user_barcode", (q) =>
           q.eq("userId", userId).gte("barcode", term).lt("barcode", `${term}\uffff`),
         )
+        .filter(isActive)
         .take(SEARCH_LIMIT);
     }
     return await ctx.db
@@ -161,6 +234,7 @@ export const searchProducts = query({
       .withSearchIndex("search_name", (q) =>
         q.search("name", term).eq("userId", userId),
       )
+      .filter(isActive)
       .take(SEARCH_LIMIT);
   },
 });
@@ -189,7 +263,8 @@ function validateProductFields(args: {
 /**
  * Creates or updates the product with the given barcode. The barcode is the
  * natural key within a user's catalog, so saving an existing code edits that
- * product instead of duplicating it.
+ * product instead of duplicating it; a code that was removed is created
+ * again from scratch (the register and the form both treat it as unknown).
  */
 export const upsertProduct = mutation({
   args: {
@@ -241,28 +316,21 @@ export const upsertProduct = mutation({
         args.globalDiscountApplies === false ? false : undefined,
     };
 
-    const existing = await productForBarcode(ctx, userId, barcode);
+    const row = await productRowForBarcode(ctx, userId, barcode);
     await bumpCatalogVersion(ctx, userId);
-    if (existing) {
-      await ctx.db.patch(existing._id, fields);
-      await correctStock(ctx, existing, args.stockQuantity);
-      return existing._id;
+    if (row && row.deletedAt === undefined) {
+      await ctx.db.patch(row._id, fields);
+      await correctStock(ctx, row, args.stockQuantity);
+      return row._id;
     }
-    const productId = await ctx.db.insert("products", {
+    return await createProduct(
+      ctx,
       userId,
       barcode,
-      ...fields,
-      stockQuantity: args.stockQuantity ?? undefined,
-    });
-    if (typeof args.stockQuantity === "number") {
-      await ctx.db.insert("stockMovements", {
-        userId,
-        productId,
-        delta: args.stockQuantity,
-        reason: "initial",
-      });
-    }
-    return productId;
+      fields,
+      args.stockQuantity ?? undefined,
+      row,
+    );
   },
 });
 
@@ -346,9 +414,9 @@ export const importProducts = mutation({
         throw new Error(`El stock de ${barcode} debe ser un número entero.`);
       }
 
-      const existing = await productForBarcode(ctx, userId, barcode);
-      if (existing) {
-        await ctx.db.patch(existing._id, {
+      const row = await productRowForBarcode(ctx, userId, barcode);
+      if (row && row.deletedAt === undefined) {
+        await ctx.db.patch(row._id, {
           name,
           unitPriceCents: item.unitPriceCents,
           ivaRateId,
@@ -356,22 +424,14 @@ export const importProducts = mutation({
         updated++;
         continue;
       }
-      const productId = await ctx.db.insert("products", {
+      await createProduct(
+        ctx,
         userId,
         barcode,
-        name,
-        unitPriceCents: item.unitPriceCents,
-        ivaRateId,
-        stockQuantity: item.stockQuantity,
-      });
-      if (item.stockQuantity !== undefined) {
-        await ctx.db.insert("stockMovements", {
-          userId,
-          productId,
-          delta: item.stockQuantity,
-          reason: "initial",
-        });
-      }
+        { name, unitPriceCents: item.unitPriceCents, ivaRateId },
+        item.stockQuantity,
+        row,
+      );
       created++;
     }
     if (created + updated > 0) await bumpCatalogVersion(ctx, userId);
@@ -379,6 +439,12 @@ export const importProducts = mutation({
   },
 });
 
+/**
+ * Takes a product off sale. The row stays, marked with `deletedAt`, so the
+ * stock ledger keeps resolving and the barcode can be created again later;
+ * from here on no query serves it and a ticket line with its code is
+ * refused at billing time. Removing an already removed product is a no-op.
+ */
 export const removeProduct = mutation({
   args: { id: v.id("products") },
   handler: async (ctx, args) => {
@@ -387,7 +453,8 @@ export const removeProduct = mutation({
     if (!product || product.userId !== userId) {
       throw new Error("Producto inexistente.");
     }
-    await ctx.db.delete(args.id);
+    if (product.deletedAt !== undefined) return;
+    await ctx.db.patch(args.id, { deletedAt: Date.now() });
     await bumpCatalogVersion(ctx, userId);
   },
 });
@@ -420,23 +487,13 @@ export const seedDemoProducts = mutation({
   args: {},
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
-    const existing = await ctx.db
-      .query("products")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .first();
-    if (existing) {
+    if ((await hasActiveProducts(ctx, userId)) !== null) {
       throw new Error("El catálogo ya tiene productos.");
     }
-    for (const product of DEMO_PRODUCTS) {
-      const productId = await ctx.db.insert("products", { userId, ...product });
-      if (product.stockQuantity !== undefined) {
-        await ctx.db.insert("stockMovements", {
-          userId,
-          productId,
-          delta: product.stockQuantity,
-          reason: "initial",
-        });
-      }
+    for (const { barcode, stockQuantity, ...fields } of DEMO_PRODUCTS) {
+      // A demo code removed earlier is revived rather than duplicated.
+      const removed = await productRowForBarcode(ctx, userId, barcode);
+      await createProduct(ctx, userId, barcode, fields, stockQuantity, removed);
     }
     await bumpCatalogVersion(ctx, userId);
     return DEMO_PRODUCTS.length;

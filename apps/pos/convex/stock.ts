@@ -14,7 +14,7 @@ export const receiveStock = mutation({
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     const product = await ctx.db.get(args.productId);
-    if (!product || product.userId !== userId) {
+    if (!product || product.userId !== userId || product.deletedAt !== undefined) {
       throw new Error("Producto inexistente.");
     }
     if (!Number.isInteger(args.delta) || args.delta === 0) {
@@ -40,7 +40,9 @@ export const listStockMovements = query({
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     const product = await ctx.db.get(args.productId);
-    if (!product || product.userId !== userId) return [];
+    if (!product || product.userId !== userId || product.deletedAt !== undefined) {
+      return [];
+    }
     return await ctx.db
       .query("stockMovements")
       .withIndex("by_product", (q) => q.eq("productId", args.productId))
