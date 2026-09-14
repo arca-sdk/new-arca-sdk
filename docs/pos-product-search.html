@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>POS product text search — research and recommendation</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1a1a1a; --muted: #5c5c5c; --line: #e3e3e3;
+    --accent: #0b57d0; --soft: #f4f6fa; --ok: #1a7f37; --warn: #9a6700; --bad: #b42318;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111214; --fg: #e8e8e8; --muted: #a0a0a0; --line: #2c2e33; --accent: #7cacf8; --soft: #1b1d22; --ok: #57ab5a; --warn: #d4a72c; --bad: #f47067; }
+  }
+  html { color-scheme: light dark; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 40px 24px 96px; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 8px; }
+  h2 { font-size: 1.35rem; margin: 48px 0 12px; padding-top: 16px; border-top: 1px solid var(--line); }
+  h3 { font-size: 1.05rem; margin: 28px 0 8px; }
+  p, li { max-width: 78ch; }
+  .lede { color: var(--muted); margin: 0 0 24px; }
+  .box { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; margin: 20px 0; }
+  .box.rec { border-left: 4px solid var(--accent); }
+  code { font-family: var(--mono); font-size: 0.9em; background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-family: var(--mono); font-size: 0.85rem; line-height: 1.5; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0 20px; font-size: 0.92rem; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; background: var(--soft); }
+  td.q { font-family: var(--mono); white-space: nowrap; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .small { font-size: 0.86rem; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin: 16px 0; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  .card h4 { margin: 0 0 6px; font-size: 1rem; }
+  .verdict { display: inline-block; font-size: 0.78rem; font-weight: 600; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; margin-left: 6px; vertical-align: middle; }
+  ol li, ul li { margin: 4px 0; }
+  a { color: var(--accent); }
+  nav ul { columns: 2; padding-left: 20px; }
+  .kbd { font-family: var(--mono); font-size: 0.8em; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Product text search for the POS app</h1>
+<p class="lede">Research notes and a recommendation, September 2026. Scope: letting the cashier find a product by typing part of its name when a customer asks for it, with tolerance for typos, missing accents and word order.</p>
+
+<div class="box">
+  <strong>Status (implemented).</strong> Option A was chosen, without the library: the matcher is a from‑scratch TypeScript implementation in <code>packages/core/src/search.ts</code> (exported as <code>@arca-sdk/core/search</code>, 1.9 KB gzipped, no dependencies) so every rule and weight is ours to tune, with tests in <code>packages/core/test/search.test.ts</code>. The cashier screen now takes a barcode or part of a name in the same field; a numeric entry always goes straight to the barcode lookup so the scanner never depends on the list. Since the catalog outgrew what one Convex query can return (17k products), the register no longer holds the products: <code>useCatalogIndex</code> (<code>apps/pos/src/lib/catalog-index.ts</code>) loads a compact projection (id, barcode, name, price; about 1.3 MB for 17k) with one-shot paginated queries, builds the index in memory (about 150 ms) and rebuilds it when the per-user <code>catalogVersion</code> counter, the only live subscription, changes. Measured over 17k dense synthetic names: 4–20 ms per query, up to ~90 ms for two-typo queries, behind a 150 ms debounce. A hit is added through the same server lookup as a scan, so it is always priced from the catalog row. The spacing case (<code>cocacola</code>) is handled by also matching each term against the words run together. Aliases and the admin filters remain follow‑ups.
+</div>
+
+<div class="box rec">
+  <strong>Short answer.</strong> You do not need a SaaS, and you do not need vector search. Typo‑tolerant search over tens of thousands of short strings is a solved problem that runs in tens of milliseconds on the client, and a compact projection of the catalog is small enough to download once (see the status box); Convex’s own search index has no typo tolerance (fuzzy matching was deprecated in January 2025) and only prefix‑matches the last term, so it cannot do this server‑side. The path taken is a small, pure, dependency‑free matcher in <code>@arca-sdk/core/search</code> that borrows uFuzzy’s ideas (the library itself was evaluated and is the closest off‑the‑shelf alternative, about 7.5 KB), plus, as a follow‑up, an optional <em>aliases</em> field on products for the cases no algorithm can solve (customer says “una coca”, catalog says “Gaseosa cola 2.25L”). The hosted and vector options are described below with the point at which each would start to pay off.
+</div>
+
+<nav>
+  <strong>Contents</strong>
+  <ul>
+    <li><a href="#today">1. What the code does today</a></li>
+    <li><a href="#saas">2. Do we need a SaaS? (no)</a></li>
+    <li><a href="#others">3. How other POS systems do it</a></li>
+    <li><a href="#options">4. The options, side by side</a></li>
+    <li><a href="#bench">5. Hands‑on comparison of the libraries</a></li>
+    <li><a href="#design">6. Recommended design for this repo</a></li>
+    <li><a href="#decisions">7. Decisions for you</a></li>
+    <li><a href="#sources">8. Sources</a></li>
+  </ul>
+</nav>
+
+<h2 id="today">1. What the code did before this change</h2>
+<ul>
+  <li><strong>The cashier screen only accepted barcodes.</strong> <code>apps/pos/src/routes/_authed.index.tsx</code> kept a <code>Map&lt;barcode, product&gt;</code> built from <code>api.products.listProducts</code> and looked up the exact code on Enter. There was no way to add a product by name. (It now also takes part of a name, with suggestions under the field; the exact‑code path is unchanged.)</li>
+  <li><strong>The whole catalog was in the browser at the time.</strong> <code>listProducts</code> did a <code>.collect()</code> on the <code>by_user</code> index and the reactive query kept that copy fresh. That changed with the 17k-product import: the catalog no longer fits one Convex result, scans are looked up by barcode on the server and the catalog page pages and searches server-side. The design below therefore runs over a compact projection loaded once (status box above) rather than over the live product documents.</li>
+  <li><strong>Three naive filters already exist</strong>, all the same <code>toLowerCase().includes()</code> pattern, none accent‑aware (typing <code>azucar</code> does not find <code>Azúcar</code>):
+    <ul>
+      <li><code>apps/pos/src/routes/_authed.catalog.tsx</code> (catalog table filter)</li>
+      <li><code>apps/pos/src/routes/_authed.labels.tsx</code> (label sheet filter)</li>
+      <li><code>apps/restaurant/src/routes/_authed.table.$tableId.tsx</code> (“Buscar en la carta”)</li>
+    </ul>
+    Per <code>CLAUDE.md</code>, a helper needed by two apps belongs in a package. This feature is the fourth caller, so the matcher should live in <code>@arca-sdk/core</code> and all four should use it.</li>
+  <li><strong>The products table</strong> has <code>name</code>, <code>barcode</code>, price, IVA, weight, discount and stock. There is no brand, category, or alias field, so today the only searchable text is the name.</li>
+  <li><strong>No search library is a direct dependency.</strong> <code>fuzzysort</code> is in <code>node_modules</code> only as a transitive dependency of the <code>shadcn</code> CLI; it must not be imported from app code, and it also performed worst on typos in the comparison below.</li>
+</ul>
+
+<h2 id="saas">2. Do we need a SaaS? No, and here is why</h2>
+<p>Hosted search engines (Algolia, Typesense, Meilisearch, Orama Cloud) exist for catalogs that are too big to ship to the client, that need faceting, analytics, synonyms management, or that are queried by anonymous web visitors. A POS catalog for one merchant is the opposite case:</p>
+<ul>
+  <li><strong>Size.</strong> A kiosco or almacén has hundreds to a few thousand products. Even 20,000 names are around 1 MB of text, and search over them takes microseconds. The catalog already travels to the browser today.</li>
+  <li><strong>Latency and resilience.</strong> A cashier types while a customer waits. A local search answers on every keystroke with zero network. A hosted engine adds a round trip per keystroke and stops working when the shop’s internet flaps, exactly when the POS most needs to keep selling (the app already has a “sale without invoice” path for when WSFE is down, which shows this matters to you).</li>
+  <li><strong>Sync complexity.</strong> Every product create, edit and delete would need a Convex mutation → scheduled action → HTTP call to the search provider, with retries and a per‑user tenant filter. That is more code than the search itself.</li>
+  <li><strong>Cost.</strong> Algolia’s free tier is 10K records and 10K searches per month, shared across all your merchants, and each keystroke is a search. Typesense Cloud starts around USD 14–22/month and Meilisearch Cloud around USD 20–30/month per cluster. None of this buys anything a 7 KB library does not already give you at this scale.</li>
+</ul>
+<p>When a SaaS or a server‑side index <em>would</em> make sense: a shared multi‑merchant catalog of hundreds of thousands of SKUs, a public web shop, or if you want search analytics (“what did cashiers search that returned nothing”). See option D.</p>
+
+<h2 id="others">3. How other POS systems do it</h2>
+<p>The pattern across the industry is consistent: <strong>scanning is the primary path, text search is the fallback</strong>, and the search itself is usually simpler than people expect.</p>
+
+<div class="grid">
+  <div class="card">
+    <h4>Odoo POS (open source)</h4>
+    <p class="small">Loads the catalog into the browser. One input: an exact match on <code>barcode</code> / internal reference wins first; otherwise it runs <code>fuzzyLookup</code> (a subsequence matcher, like editor file finders) over the product name. In 2025 they tightened this because fuzzy scoring produced surprising orderings; they now prefer word‑level exact/contains matches and keep fuzzy as the fallback. Since Odoo 17 the POS can lazy‑load products and falls back to a server search when the local cache has no hit.</p>
+  </div>
+  <div class="card">
+    <h4>Shopify POS</h4>
+    <p class="small">The one big vendor that advertises typo tolerance: their “improved global search” returns results “even when there are typos, alternative spellings, or spacing issues” and is tuned for large catalogs. It runs against Shopify’s own search backend, which they can afford because they host every merchant’s catalog anyway.</p>
+  </div>
+  <div class="card">
+    <h4>Square POS</h4>
+    <p class="small">Searches item name and SKU. Typing shows every item that <em>contains</em> the text so far; scanning matches exactly. No typo tolerance is documented, and community threads complain about variation matching, not about typos. Plain substring search is “good enough” for them.</p>
+  </div>
+  <div class="card">
+    <h4>Lightspeed, Loyverse and similar</h4>
+    <p class="small">Case‑insensitive contains search on name/SKU, plus a grid of favorite items with images. No fuzzy matching is documented.</p>
+  </div>
+  <div class="card">
+    <h4>Supermarket POS (traditional)</h4>
+    <p class="small">Three tools before text: barcode scan, short numeric <strong>PLU codes</strong> for produce and bulk (the cashier memorizes “banana = 4011”), and <strong>quick keys</strong> (a screen of the 20–50 most sold items). “Búsqueda por descripción” is bound to a function key and is usually a per‑word <code>LIKE %word%</code> over the description.</p>
+  </div>
+  <div class="card">
+    <h4>Take‑away</h4>
+    <p class="small">Nobody uses vector search at the register. The differentiators that actually help a cashier are: accent‑insensitive matching, matching every typed word in any order, prefix matching while typing, one‑typo tolerance on longer words, and searchable <em>aliases</em> (“coca”, “yerba”). Shopify‑style typo tolerance is achievable locally with a library.</p>
+  </div>
+</div>
+
+<h2 id="options">4. The options, side by side</h2>
+
+<h3>A. Client‑side fuzzy search with a library <span class="verdict ok">right approach; done without the dependency (see B)</span></h3>
+<p>Run the matcher in the browser over the product list Convex already streams. No new backend, works offline, answers on every keystroke. Candidates tested (section 5), useful as reference points for the tuning of our own matcher:</p>
+<table>
+  <tr><th>Library</th><th>Approach</th><th>Size (min)</th><th>Notes for our case</th></tr>
+  <tr><td><strong>uFuzzy</strong> 1.0.19</td><td>Substring matching with per‑term single‑error mode (Damerau‑Levenshtein: insert, delete, substitute, transpose), out‑of‑order terms, built‑in <code>latinize()</code> for accents</td><td>≈7.5 KB</td><td>Best result quality in the test, no index to maintain (just an array of strings), 0.18 ms per query on 5,000 products. Ranks by match position and term boundaries, so “Leche…” beats “Dulce de leche…” for <code>lech</code>.</td></tr>
+  <tr><td><strong>MiniSearch</strong> 7.2.0</td><td>Inverted index, BM25 ranking, <code>prefix</code> + <code>fuzzy</code> (edit distance), field boosting, <code>processTerm</code> hook for accent folding</td><td>≈29 KB</td><td>Also very good; needs the index rebuilt when the catalog changes (28 ms for 5,000 docs, fine inside a <code>useMemo</code>). Missed the transposition <code>fidoes</code>. Better choice if you later want to boost a <code>brand</code> field over <code>name</code>, or search several fields with weights.</td></tr>
+  <tr><td>Fuse.js 7.5.0</td><td>Bitap approximate matching with a global threshold</td><td>≈24 KB</td><td>Most popular, but no per‑word semantics: failed out‑of‑order words and produced false positives (<code>pañal</code> → “Pan lactal”). The uFuzzy README documents the same ranking oddities.</td></tr>
+  <tr><td>fuzzysort 4.0.2</td><td>Subsequence matching (file‑finder style)</td><td>≈6 KB</td><td>Great for file names, wrong tool for typos: <code>asucar</code> and <code>fidoes</code> return nothing. Already in node_modules via shadcn, but only transitively.</td></tr>
+  <tr><td>Orama 3.1.18</td><td>Full engine: full‑text with tolerance, vectors, hybrid, facets, Spanish tokenizer</td><td>tens of KB</td><td>Works, but OR semantics by default flood results (<code>yerba 1kg</code> returned 9 hits including “Azúcar 1kg”) and it missed the transposition. Heavier than needed unless you want its vector mode.</td></tr>
+</table>
+
+<h3>B. Hand‑rolled matcher, no dependency <span class="verdict ok">chosen and implemented</span></h3>
+<p>Your instinct that “we can’t implement it ourselves” is wrong for this problem size. About 100 lines get you: normalize (NFD, strip accents, lowercase), split into tokens, require every query token to match some product token by equality, prefix, or Damerau‑Levenshtein ≤ 1 for words of 5+ letters (≤ 2 for 9+ letters, Meilisearch’s default policy). A naive version written for the comparison matched every query, including the spacing case that uFuzzy needed a tweak for, but showed the two things to get right: <strong>ranking</strong> (it produced a false positive “Jamón cocido” for <code>coca</code>) and <strong>pruning</strong> (without it, 19 ms per query on 5,000 products, 100× slower than uFuzzy). The implemented matcher in <code>packages/core/src/search.ts</code> addresses both: ranked match kinds with explicit tie‑breaks, a 5‑letter minimum for typos, and Ukkonen’s bigram bound before the edit‑distance alignment, which brings the worst query on 5,000 products to about 3 ms.</p>
+
+<h3>C. Convex full‑text search index (server side) <span class="verdict warn">not fuzzy</span></h3>
+<p>Convex has <code>.searchIndex("by_name", { searchField: "name", filterFields: ["userId"] })</code> with reactive queries and BM25 ranking. Two blockers for this use case:</p>
+<ul>
+  <li><strong>Typo tolerance was removed.</strong> The docs state: “Fuzzy search matches are deprecated. After January 15, 2025, search results will not include <code>snake</code> for a typo like <code>stake</code>.” Only the last term gets prefix matching.</li>
+  <li><strong>The tokenizer does not fold accents</strong> (Tantivy <code>SimpleTokenizer</code>: split on whitespace/punctuation, lowercase). You would need to store a normalized <code>searchText</code> field and normalize the query.</li>
+</ul>
+<p>It is still the right tool if a catalog ever outgrows the browser (say 50K+ products), because it avoids shipping the list at all. It costs one round trip per keystroke and no offline behaviour.</p>
+
+<h3>D. Hosted search SaaS <span class="verdict bad">overkill today</span></h3>
+<table>
+  <tr><th>Service</th><th>Typo model</th><th>Entry price (2026)</th><th>Fit</th></tr>
+  <tr><td>Algolia</td><td>1 typo ≥ 4 chars, 2 typos ≥ 8 chars, synonyms, analytics</td><td>Free: 10K records + 10K searches/month; then about USD 1 per 1K searches</td><td>Keystroke search burns the free tier fast across merchants.</td></tr>
+  <tr><td>Typesense Cloud</td><td>Damerau‑Levenshtein, <code>num_typos</code>, <code>min_len_1typo</code>…</td><td>≈ USD 14–22/month smallest cluster; open source self‑host is free</td><td>Good engine, but a server to run or pay for, plus a sync pipeline from Convex.</td></tr>
+  <tr><td>Meilisearch Cloud</td><td>1 typo ≥ 5 chars, 2 typos ≥ 9 chars (configurable)</td><td>≈ USD 20–30/month; open source self‑host is free</td><td>Same as above.</td></tr>
+  <tr><td>Orama Cloud</td><td>Same engine as the Orama library, hosted, with embeddings</td><td>Hosted plans; the library itself is free</td><td>If you ever want hybrid search hosted, this is the smallest step from option A/E.</td></tr>
+</table>
+<p>Architecture if you ever adopt one: product mutations schedule an action that upserts/deletes the record with a <code>userId</code> attribute; the browser queries the SaaS directly with a scoped search key; a “no results locally” fallback could hit it. Reasonable at 100K+ SKUs or for a public shop, not for a register.</p>
+
+<h3>E. Vector (semantic) search <span class="verdict bad">wrong tool for typing at the register</span></h3>
+<p>How it would work here: an action calls an embeddings API for each product name (Anthropic does not offer an embeddings endpoint and recommends Voyage AI; OpenAI’s <code>text-embedding-3-small</code> is around USD 0.02 per million tokens, so a whole catalog costs a fraction of a cent), stores the vector on the product, and Convex’s <code>vectorIndex</code> (2–4096 dimensions, up to 256 results, up to 16 filter fields) returns nearest neighbours.</p>
+<ul>
+  <li><strong>What it wins:</strong> synonyms and meaning. “refresco” could find “Gaseosa cola”, “bebida sin azúcar” could find “Coca‑Cola Zero”.</li>
+  <li><strong>What it loses:</strong> vector search in Convex runs <em>only in actions</em>, so it is not reactive and needs a network round trip plus an embedding call for the <em>query</em> on every keystroke (100–400 ms and a paid API call each). Embeddings are also poor at the thing cashiers actually do: partial words (<code>lech</code>) and typos (<code>galetitas</code>), which are handled far better by edit‑distance matching.</li>
+  <li><strong>Where it could fit later:</strong> as a “nothing found, try semantic” fallback after the user pauses, or for a customer‑facing catalog. Orama’s <code>mode: "hybrid"</code> can combine both locally if you precompute vectors.</li>
+</ul>
+
+<h3>F. LLM‑generated aliases (offline enrichment) <span class="verdict ok">cheap complement</span></h3>
+<p>The customer‑vocabulary problem (“una coca”, “yerba”, “papel”) is a data problem, not an algorithm problem. Add an optional <code>aliases: string[]</code> to <code>products</code>, editable in the catalog form, and index it alongside <code>name</code>. Optionally, a Convex action can ask Claude once per product to propose aliases (“Gaseosa cola 2.25L” → coca, gaseosa, cola, coca cola 2.25) that the merchant confirms; that is one small call at product creation, never on the search path. This gives most of the benefit people expect from “semantic search” with zero runtime cost.</p>
+
+<h2 id="bench">5. Hands‑on comparison of the libraries</h2>
+<p class="small">Node 24, a 40‑product Argentine catalog (Yerba Playadito 500g, Dulce de leche Sancor 400g, Ñoquis de papa 500g, Coca‑Cola 1.5L, …). All engines got accent‑folded input. Cells show the top results; “—” means nothing returned. The comparison was an ad‑hoc script against the library versions listed in section 4 and is not part of the repository; the implemented matcher’s behaviour on the same queries is pinned by <code>packages/core/test/search.test.ts</code>.</p>
+<table>
+  <tr><th>Query</th><th>Tests</th><th>uFuzzy</th><th>MiniSearch</th><th>Fuse.js</th><th>fuzzysort</th><th>Orama</th><th>Hand‑rolled</th></tr>
+  <tr><td class="q">azucar</td><td>missing accent</td><td class="ok">Azúcar 1kg</td><td class="ok">Azúcar 1kg</td><td class="ok">Azúcar 1kg</td><td class="ok">Azúcar 1kg</td><td class="ok">Azúcar 1kg</td><td class="ok">Azúcar 1kg</td></tr>
+  <tr><td class="q">asucar</td><td>substitution</td><td class="ok">Azúcar 1kg</td><td class="ok">Azúcar 1kg</td><td class="ok">Azúcar 1kg</td><td class="bad">—</td><td class="ok">Azúcar 1kg</td><td class="ok">Azúcar 1kg</td></tr>
+  <tr><td class="q">galetitas</td><td>missing letter</td><td class="ok">2 galletitas</td><td class="ok">2 galletitas</td><td class="ok">2 galletitas</td><td class="ok">2 galletitas</td><td class="ok">2 galletitas</td><td class="ok">2 galletitas</td></tr>
+  <tr><td class="q">fidoes</td><td>transposition</td><td class="ok">2 fideos</td><td class="bad">—</td><td class="ok">2 fideos</td><td class="bad">—</td><td class="bad">—</td><td class="ok">2 fideos</td></tr>
+  <tr><td class="q">1kg yerba</td><td>out‑of‑order words</td><td class="ok">2 yerbas 1kg</td><td class="ok">2 yerbas 1kg</td><td class="bad">—</td><td class="ok">2 yerbas 1kg</td><td class="warn">2 yerbas + 7 noise</td><td class="ok">2 yerbas 1kg</td></tr>
+  <tr><td class="q">lech</td><td>prefix while typing</td><td class="ok">Leche desc., Leche entera, Dulce de leche</td><td class="ok">Leche entera, Leche desc., Dulce de leche</td><td class="ok">same + 1 extra</td><td class="ok">ok</td><td class="ok">ok</td><td class="ok">ok</td></tr>
+  <tr><td class="q">noquis</td><td>ñ typed as n</td><td class="ok">Ñoquis</td><td class="ok">Ñoquis</td><td class="ok">Ñoquis</td><td class="ok">Ñoquis</td><td class="ok">Ñoquis</td><td class="ok">Ñoquis</td></tr>
+  <tr><td class="q">dulce leche</td><td>“de” skipped</td><td class="ok">Dulce de leche</td><td class="ok">Dulce de leche</td><td class="ok">Dulce de leche</td><td class="ok">Dulce de leche</td><td class="warn">+ 2 leches</td><td class="ok">Dulce de leche</td></tr>
+  <tr><td class="q">queso crem</td><td>prefix of 2nd word</td><td class="ok">Queso cremoso</td><td class="ok">Queso cremoso</td><td class="ok">Queso cremoso</td><td class="ok">Queso cremoso</td><td class="ok">Queso cremoso</td><td class="ok">Queso cremoso</td></tr>
+  <tr><td class="q">pañal</td><td>singular vs plural</td><td class="ok">Pañales</td><td class="ok">Pañales</td><td class="warn">Pañales, Pan lactal</td><td class="warn">Pañales, Pan lactal</td><td class="ok">Pañales</td><td class="ok">Pañales</td></tr>
+  <tr><td class="q">coca</td><td>brand fragment</td><td class="ok">2 Coca‑Cola</td><td class="warn">+ Gaseosa cola</td><td class="warn">+ Gaseosa cola, +1</td><td class="ok">2 Coca‑Cola</td><td class="warn">+ Gaseosa cola</td><td class="warn">+ Jamón cocido</td></tr>
+  <tr><td class="q">cocacola</td><td>spacing</td><td class="warn">— (fixed by indexing a compact form, see below)</td><td class="bad">—</td><td class="ok">2 Coca‑Cola</td><td class="ok">2 Coca‑Cola</td><td class="bad">—</td><td class="ok">2 Coca‑Cola</td></tr>
+</table>
+<p>The only miss for uFuzzy, <code>cocacola</code>, disappears if each haystack entry is the latinized name followed by the same name with spaces, hyphens and dots removed (“coca-cola 1.5l cocacola15l”). With that, <code>cocacola</code>, <code>coca cola</code>, <code>gaseoza</code> and <code>fidoes</code> all hit the right product and nothing else.</p>
+
+<table>
+  <tr><th>Timing, 5,000 synthetic products, query <code>galetitas arcor</code></th><th>Per query</th></tr>
+  <tr><td>uFuzzy (no index)</td><td>0.18 ms</td></tr>
+  <tr><td>MiniSearch (index build 28 ms once)</td><td>0.28 ms</td></tr>
+  <tr><td>Hand‑rolled, naive, no pruning</td><td>19 ms</td></tr>
+  <tr><td>Implemented matcher (<code>@arca-sdk/core/search</code>, bigram bound + alignment)</td><td>≈ 3 ms</td></tr>
+</table>
+<p class="small">The libraries are far below a 16 ms frame. The naive matcher is not, which is why the implemented one prunes candidates with a bigram bound before running the alignment; at the few hundred products of a real kiosco every variant is well under a millisecond.</p>
+
+<h2 id="design">6. Recommended design for this repo</h2>
+
+<h3>6.1 Shared matcher in <code>@arca-sdk/core</code> (implemented)</h3>
+<p>New entry <code>@arca-sdk/core/search</code> (pure, browser/server/Convex safe, no dependencies, unit‑tested with Vitest like <code>format.ts</code>). The full contract is in <code>docs/core-api-contract.md</code>; the shape:</p>
+<pre><code>// packages/core/src/search.ts
+export function normalizeSearchText(text: string): string   // "Azúcar Ñoquis 2,25L" → "azucar noquis 225l"
+export function createSearchIndex&lt;T&gt;(items: readonly T[], {
+  text: (item: T) =&gt; string | readonly string[],   // name, then aliases
+  code?: (item: T) =&gt; string | undefined,          // barcode / SKU
+  tuning?: Partial&lt;SearchTuning&gt;,                  // weights, typo budget, minimum lengths…
+}): { search(query, limit?): T[]; searchWithScores(query, limit?): SearchHit&lt;T&gt;[] }</code></pre>
+<ul>
+  <li>Per term, best kind wins: whole word &gt; word prefix &gt; inside a word (3+ letters) &gt; one edit for 5+ letters, two for 9+ (insert, delete, substitute, adjacent swap) &gt; the words run together (<code>cocacola</code>). Every term must match; order is free.</li>
+  <li>A query equal to a whole code hits it; an all‑digit query of at least <code>minCodePrefixLength</code> digits (3 by default) also narrows to codes starting with those digits. Code hits rank above name hits. Short terms (1–2 letters) only match word starts, which avoids noise while the cashier starts typing.</li>
+  <li>The POS builds it once per catalog version in <code>useCatalogIndex</code>; building is just folding strings (about 150 ms for 17k entries), so a catalog edit costs one background reload.</li>
+</ul>
+
+<h3>6.2 Cashier UI (<code>apps/pos/src/routes/_authed.index.tsx</code>)</h3>
+<p>Two workable shapes; the first was implemented because it matches Odoo and keeps one focus target for the scanner:</p>
+<ol>
+  <li><strong>Unified input.</strong> The existing “Código de barras” field becomes “Código o nombre”. Enter still adds an exact barcode instantly (scanner path unchanged, no debounce on Enter). When the text contains letters, or no exact code matches, a dropdown shows the top 8 matches with name, code and price; <span class="kbd">↑</span>/<span class="kbd">↓</span> to move, <span class="kbd">Enter</span> adds the highlighted product, <span class="kbd">Esc</span> clears. Scanners type fast and end with Enter, so an exact hit never shows the dropdown.</li>
+  <li><strong>Separate “Buscar producto” combobox</strong> opened with a hotkey (F3 or Ctrl+K via <code>@arca-sdk/ui/lib/hotkeys</code>), leaving the barcode field untouched. Safer if you worry about scanners that send text prefixes, at the cost of a second field.</li>
+</ol>
+<p>Either way the list component (input + keyboard‑navigable results) belongs in <code>@arca-sdk/ui</code> so the restaurant carta search can reuse it.</p>
+
+<h3>6.3 Data: optional aliases</h3>
+<p>Add <code>aliases: v.optional(v.array(v.string()))</code> to <code>products</code> (and to <code>upsertProduct</code> / the catalog form as a comma‑separated input). Indexed together with the name. This is what turns “coca” into a hit for “Gaseosa cola 2.25L”. LLM‑suggested aliases (option F) can come later as a button in the form.</p>
+
+<h3>6.4 Replace the three existing filters</h3>
+<p>Catalog, labels and the restaurant carta all switch to the same helper, which fixes the accent bug in all of them for free and keeps the behaviour identical across apps.</p>
+
+<h3>6.5 Effort</h3>
+<table>
+  <tr><th>Step</th><th>Files</th><th>Status</th></tr>
+  <tr><td>Core matcher + tests</td><td><code>packages/core/src/search.ts</code>, <code>test/search.test.ts</code>, package exports</td><td>done (~330 lines incl. docs)</td></tr>
+  <tr><td>Cashier integration with suggestions list</td><td><code>apps/pos/src/routes/_authed.index.tsx</code></td><td>done; the list lives in the route until a second app needs the same widget</td></tr>
+  <tr><td>Aliases field</td><td><code>convex/schema.ts</code>, <code>convex/products.ts</code>, catalog form</td><td>follow‑up (~40 lines)</td></tr>
+  <tr><td>Reuse in catalog / labels / restaurant</td><td>three routes</td><td>follow‑up (~10 lines each)</td></tr>
+</table>
+
+<h2 id="decisions">7. Decisions taken and open</h2>
+<ol>
+  <li><strong>Library or own code?</strong> Decided: own TypeScript implementation, no dependency, so the rules and weights can be tuned (uFuzzy remains the reference if a library is ever preferred; MiniSearch if several weighted fields with BM25 are wanted).</li>
+  <li><strong>Unified input vs separate search box.</strong> Decided: unified input (6.2).</li>
+  <li><strong>Add the <code>aliases</code> field now</strong> or ship name‑only search first. Open: shipped name‑only; the matcher already accepts aliases through <code>text</code>.</li>
+  <li><strong>Move the catalog/labels/restaurant filters to the same helper?</strong> Open; they still do accent‑sensitive <code>includes</code>. The tuning object can turn typo tolerance off for admin views if exactness is preferred there.</li>
+</ol>
+
+<h2 id="sources">8. Sources</h2>
+<ul class="small">
+  <li>Convex full‑text search docs (fuzzy deprecation, prefix on last term, tokenizer, limits): <a href="https://docs.convex.dev/search/text-search">docs.convex.dev/search/text-search</a></li>
+  <li>Convex vector search docs (actions only, dimensions, limits): <a href="https://docs.convex.dev/search/vector-search">docs.convex.dev/search/vector-search</a></li>
+  <li>Odoo POS search changes: <a href="https://github.com/odoo/odoo/pull/196990">odoo/odoo#196990</a>, <a href="https://github.com/odoo/odoo/pull/197480">odoo/odoo#197480</a></li>
+  <li>Shopify POS improved global search: <a href="https://changelog.shopify.com/posts/improved-global-search-in-pos">changelog.shopify.com</a></li>
+  <li>Square item search behaviour (community and support): <a href="https://community.squareup.com/t5/Archived-Discussions-Read-Only/Can-you-search-for-an-item-by-SKU-with-out-a-scanner/td-p/10278">community.squareup.com</a>, <a href="https://squareup.com/help/us/en/article/6110-manage-inventory-with-the-retail-pos-app">squareup.com/help</a></li>
+  <li>uFuzzy README (modes, latinize, ranking, Fuse.js comparison): <a href="https://github.com/leeoniya/uFuzzy">github.com/leeoniya/uFuzzy</a></li>
+  <li>MiniSearch docs: <a href="https://lucaong.github.io/minisearch/">lucaong.github.io/minisearch</a></li>
+  <li>Orama: <a href="https://github.com/oramasearch/orama">github.com/oramasearch/orama</a></li>
+  <li>Library comparison and sizes: <a href="https://www.pkgpulse.com/guides/fusejs-vs-flexsearch-vs-orama-client-side-search-2026">pkgpulse.com</a>, <a href="https://npm-compare.com/@leeoniya/ufuzzy,fuse.js,fuzzy,fuzzysearch,fuzzyset.js,string-similarity">npm-compare.com</a></li>
+  <li>Meilisearch typo tolerance defaults: <a href="https://www.meilisearch.com/docs/learn/relevancy/typo_tolerance_settings">meilisearch.com/docs</a>; Typesense fuzzy search: <a href="https://typesense.org/learn/fuzzy-search/">typesense.org/learn/fuzzy-search</a></li>
+  <li>SaaS pricing (2026): <a href="https://www.buildmvpfast.com/api-costs/search">buildmvpfast.com</a>, <a href="https://www.meilisearch.com/blog/algolia-pricing">meilisearch.com/blog/algolia-pricing</a>, <a href="https://www.meilisearch.com/blog/typesense-pricing">meilisearch.com/blog/typesense-pricing</a></li>
+  <li>Local measurements: ad‑hoc Node 24.20 scripts (not committed) against the library versions listed in section 4; the implemented matcher’s figures come from <code>packages/core/dist/search.js</code> on the same synthetic catalog.</li>
+</ul>
+
+</main>
+</body>
+</html>

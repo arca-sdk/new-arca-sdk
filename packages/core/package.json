@@ -32,6 +32,10 @@
       "types": "./dist/format.d.ts",
       "import": "./dist/format.js"
     },
+    "./search": {
+      "types": "./dist/search.d.ts",
+      "import": "./dist/search.js"
+    },
     "./package.json": "./package.json"
   },
   "main": "./dist/index.js",

@@ -167,3 +167,35 @@ yyyymmddInBuenosAires(timestamp: number): string;  // "20260815" (CbteFch)
 todayInBuenosAires(): string;
 formatTimestamp(timestamp: number): string;  // "15/8/26 10:20", viewer's timezone
 ```
+
+### `@arca-sdk/core/search`
+
+Typo-tolerant in-memory product search over a compact projection of the
+catalog (the POS loads id, barcode, name and price once and rebuilds the
+index when its `catalogVersion` changes; a from-scratch TypeScript take on
+uFuzzy's ideas, so every rule is tunable in `SearchTuning`):
+
+```ts
+createSearchIndex(items, { text, code?, tuning? }): SearchIndex<T>;
+//   text: (item) => string | string[]   name, then aliases
+//   code: (item) => string | undefined  barcode/SKU: a query equal to the whole
+//                                       code (folded like names, "AB-123" = "ab 123")
+//                                       hits it; an all-digit query of at least
+//                                       tuning.minCodePrefixLength digits (3) also
+//                                       matches codes starting with those digits
+index.search(query, limit?): T[];                 // every term must match; best first
+index.searchWithScores(query, limit?): SearchHit<T>[];
+normalizeSearchText(text): string;   // "Azúcar Ñoquis 2,25L" → "azucar noquis 225l"
+searchTerms(text): string[];
+approximateSubstringEdits(term, text, budget): number; // -1 when over budget
+fuzzyPrefilter(term, budget): FuzzyPrefilter;    // bigram bound tried before the alignment
+passesPrefilter(prefilter, text): boolean;
+DEFAULT_SEARCH_TUNING: SearchTuning;
+```
+
+Matching per term, best kind wins: whole word > word prefix > inside a word
+(3+ letters) > one edit for 5+ letters, two for 9+ (insert, delete,
+substitute, adjacent swap) > the words run together ("cocacola"). Accents
+and ñ are folded, words match in any order, and the result order breaks
+ties by typed order, position of the first term, the code itself for code
+hits (so leading-digit matches list in code order), then name length.

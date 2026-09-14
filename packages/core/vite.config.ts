@@ -22,6 +22,9 @@ export default defineConfig({
         // Browser/Convex-safe subpath (@arca-sdk/core/format): money, voucher
         // and Buenos Aires date formatting shared by every app.
         format: "src/format.ts",
+        // Browser/Convex-safe subpath (@arca-sdk/core/search): typo-tolerant
+        // in-memory product search shared by the POS and the restaurant.
+        search: "src/search.ts",
       },
       formats: ["es"],
       fileName: (_format, entryName) => `${entryName}.js`,
