@@ -812,22 +812,28 @@ function SaleResult({
             printOnMount={printOnMount}
           />
         </div>
-        <HistoryHint />
+        <HistoryHint reprintable />
       </CardContent>
     </Card>
   );
 }
 
-/** Where the ticket lives once this card is gone (a reload, the next sale). */
-function HistoryHint() {
+/**
+ * Where the ticket lives once this card is gone (a reload, the next sale).
+ * A rejected attempt is recorded too, but there is nothing to reprint.
+ */
+function HistoryHint({ reprintable }: { reprintable: boolean }) {
   return (
     <p className="text-xs text-muted-foreground">
-      Este resultado desaparece con la próxima venta; el comprobante queda
-      guardado en{" "}
+      Este resultado desaparece con la próxima venta;{" "}
+      {reprintable
+        ? "el comprobante queda guardado"
+        : "el intento queda registrado"}{" "}
+      en{" "}
       <Link to="/history" className="underline underline-offset-4">
         Comprobantes
       </Link>
-      , donde también se reimprime.
+      {reprintable ? ", donde también se reimprime." : "."}
     </p>
   );
 }
@@ -1117,7 +1123,7 @@ function InvoiceResult({
             />
           </div>
         )}
-        <HistoryHint />
+        <HistoryHint reprintable={printable !== undefined} />
       </CardContent>
     </Card>
   );

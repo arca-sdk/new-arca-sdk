@@ -3,6 +3,7 @@ import {
   centsToPriceInput,
   formatArs,
   formatCents,
+  formatCuit,
   formatGrams,
   formatVoucher,
   formatYyyymmdd,
@@ -104,5 +105,12 @@ describe("voucher and date strings", () => {
     const ts = Date.UTC(2020, 9, 14, 1, 0, 0);
     expect(isoDateInBuenosAires(ts)).toBe("2020-10-13");
     expect(yyyymmddInBuenosAires(ts)).toBe("20201013");
+  });
+});
+
+describe("formatCuit", () => {
+  it("prints the 2-8-1 groups, padding a short number", () => {
+    expect(formatCuit(20123456789)).toBe("20-12345678-9");
+    expect(formatCuit(123456789)).toBe("00-12345678-9");
   });
 });

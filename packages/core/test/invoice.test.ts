@@ -8,6 +8,7 @@ import {
   DOC_TIPO_CUIT,
   DOC_TIPO_DNI,
   DOC_TIPO_OTRO,
+  receptorDocLabel,
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
   isFacturaAFamily,
@@ -481,5 +482,20 @@ describe("classAAuthorizationHint", () => {
   it("stays quiet for other errors", () => {
     expect(classAAuthorizationHint("A", [{ code: 10016, msg: "x" }])).toBeUndefined();
     expect(classAAuthorizationHint("A", [])).toBeUndefined();
+  });
+});
+
+describe("receptorDocLabel", () => {
+  it("formats a CUIT with its dashes and a DNI as is", () => {
+    expect(receptorDocLabel(DOC_TIPO_CUIT, 30719339448)).toBe(
+      "CUIT 30-71933944-8",
+    );
+    expect(receptorDocLabel(DOC_TIPO_DNI, 12345678)).toBe("DNI 12345678");
+    expect(receptorDocLabel(1, 555)).toBe("Doc. 555");
+  });
+
+  it("is undefined for an unidentified consumidor final", () => {
+    expect(receptorDocLabel(DOC_TIPO_OTRO, 0)).toBeUndefined();
+    expect(receptorDocLabel(undefined, undefined)).toBeUndefined();
   });
 });

@@ -42,7 +42,10 @@ defecto; el día va en la URL, `/history?date=2026-09-13`), con el total
 facturado, el total sin factura y el detalle de ítems de cada ticket, y
 permite reimprimirlos. El resultado que muestra la caja después de facturar
 es solo de pantalla; todo lo emitido queda en Convex (`invoices` y `sales`)
-y se consulta desde acá.
+y se consulta desde acá. Al reimprimir, los datos fiscales (CUIT, punto de
+venta, CAE, importes, ítems) salen de la fila guardada; el encabezado del
+negocio (nombre, domicilio, ingresos brutos) se toma de la configuración
+actual, no de una copia tomada al emitir.
 
 ## Importar el catálogo de otro sistema
 

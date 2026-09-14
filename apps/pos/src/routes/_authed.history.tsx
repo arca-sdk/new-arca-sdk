@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -33,11 +33,10 @@ import {
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
 import {
-  DOC_TIPO_CUIT,
-  DOC_TIPO_DNI,
   DOC_TIPO_OTRO,
   invoiceClassLabel,
   listLineTotalCents,
+  receptorDocLabel,
 } from "@arca-sdk/core/invoice";
 import {
   formatCents,
@@ -63,6 +62,32 @@ export const Route = createFileRoute("/_authed/history")({
 /** Mirrors HISTORY_DAY_LIMIT in convex/invoices.ts (the browser can't import it). */
 const DAY_LIMIT = 1000;
 
+/**
+ * The register's current local day. Resolved on the client — the server's
+ * day may differ from the register's — and refreshed at local midnight and
+ * whenever the tab comes back into focus, so a POS left open overnight can
+ * still step onto the new day without a reload.
+ */
+function useToday(): string {
+  const [today, setToday] = useState(() => toIsoDate(Date.now()));
+  useEffect(() => {
+    const refresh = () => setToday(toIsoDate(Date.now()));
+    const { to: nextMidnight } = localDayRange(today);
+    const timer = setTimeout(
+      refresh,
+      Math.max(nextMidnight - Date.now(), 0) + 1000,
+    );
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [today]);
+  return today;
+}
+
 type InvoiceRow = Doc<"invoices">;
 type SaleRow = Doc<"sales">;
 type InvoiceItem = NonNullable<InvoiceRow["items"]>[number];
@@ -70,9 +95,7 @@ type InvoiceItem = NonNullable<InvoiceRow["items"]>[number];
 function HistoryPage() {
   const { date } = Route.useSearch();
   const navigate = Route.useNavigate();
-  // Today is resolved on the client: the server's day may differ from the
-  // register's, and the list is client-rendered behind <Authenticated> anyway.
-  const [today] = useState(() => toIsoDate(Date.now()));
+  const today = useToday();
   const day = date ?? today;
 
   function goTo(next: string) {
@@ -169,6 +192,9 @@ function DayReceipts({ day }: { day: string }) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
 
+  // Reprints carry the issuer header as configured now, not a snapshot taken
+  // when the ticket was emitted; the fiscal fields (CUIT, point of sale,
+  // CAE, amounts, items) do come from the stored row.
   const business: BusinessInfo = settings?.configured
     ? {
         name: settings.businessName,
@@ -192,24 +218,26 @@ function DayReceipts({ day }: { day: string }) {
   );
   const salesCents = sales.reduce((sum, row) => sum + row.totalCents, 0);
   const truncated = invoices.length >= DAY_LIMIT || sales.length >= DAY_LIMIT;
+  // The tiles add up what was loaded, so a cut list means cut totals too.
+  const partial = truncated ? " (parcial)" : "";
 
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-3">
         <Summary
-          label="Facturado"
+          label={`Facturado${partial}`}
           value={formatCents(invoicedCents)}
           detail={`${approved.length} factura(s)${
             rejectedCount > 0 ? ` · ${rejectedCount} rechazada(s)` : ""
           }`}
         />
         <Summary
-          label="Sin factura"
+          label={`Sin factura${partial}`}
           value={formatCents(salesCents)}
           detail={`${sales.length} venta(s)`}
         />
         <Summary
-          label="Total del día"
+          label={`Total del día${partial}`}
           value={formatCents(invoicedCents + salesCents)}
           detail={`${approved.length + sales.length} ticket(s)`}
         />
@@ -221,7 +249,8 @@ function DayReceipts({ day }: { day: string }) {
           {truncated && (
             <CardDescription>
               El día tiene más de {DAY_LIMIT} comprobantes; se muestran los
-              últimos {DAY_LIMIT} de cada tipo.
+              últimos {DAY_LIMIT} de cada tipo y los totales de arriba solo
+              suman esos.
             </CardDescription>
           )}
         </CardHeader>
@@ -516,15 +545,6 @@ function printableItems(items: InvoiceItem[]) {
   }));
 }
 
-function receptorLabel(row: InvoiceRow): string | undefined {
-  const docTipo = row.receptorDocTipo ?? DOC_TIPO_OTRO;
-  const docNro = row.receptorDocNro ?? 0;
-  if (docNro === 0) return undefined;
-  const kind =
-    docTipo === DOC_TIPO_CUIT ? "CUIT" : docTipo === DOC_TIPO_DNI ? "DNI" : "Doc.";
-  return `${kind} ${docNro}`;
-}
-
 function invoiceReceipt(row: InvoiceRow, business: BusinessInfo): Receipt {
   const items = row.items ?? [];
   const printable: PrintableInvoice | undefined =
@@ -558,7 +578,7 @@ function invoiceReceipt(row: InvoiceRow, business: BusinessInfo): Receipt {
     status: row.status,
     cae: row.cae,
     caeExpiration: row.caeExpiration,
-    receptor: receptorLabel(row),
+    receptor: receptorDocLabel(row.receptorDocTipo, row.receptorDocNro),
     globalDiscountPercent: row.globalDiscountPercent,
     items,
     errors: row.errors ?? [],

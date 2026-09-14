@@ -86,6 +86,12 @@ export function centsToPriceInput(cents: number): string {
   return (cents / 100).toFixed(2).replace(".", ",");
 }
 
+/** Formats a CUIT as "20-12345678-9", the way it is printed on tickets. */
+export function formatCuit(cuit: number): string {
+  const digits = String(cuit).padStart(11, "0");
+  return `${digits.slice(0, 2)}-${digits.slice(2, 10)}-${digits.slice(10)}`;
+}
+
 /** Formats a voucher as "0001-00000042". */
 export function formatVoucher(pointOfSale: number, voucherNumber: number): string {
   return `${String(pointOfSale).padStart(4, "0")}-${String(voucherNumber).padStart(8, "0")}`;

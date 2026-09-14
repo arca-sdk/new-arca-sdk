@@ -1,8 +1,10 @@
 import {
+  formatCuit,
   formatVoucher,
   formatYyyymmdd,
   isoDateInBuenosAires,
 } from "@arca-sdk/core/format";
+import { receptorDocLabel } from "@arca-sdk/core/invoice";
 import { EscPosBuilder } from "./escpos";
 
 // Re-exported for callers that reached these through the print package.
@@ -156,11 +158,6 @@ const RECEPTOR_CONDITION_LABELS: Record<number, string> = {
   16: "Monotributo Trab. Indep. Promovido",
 };
 
-function formatCuit(cuit: number): string {
-  const digits = String(cuit).padStart(11, "0");
-  return `${digits.slice(0, 2)}-${digits.slice(2, 10)}-${digits.slice(10)}`;
-}
-
 /** "15/08/2026 10:20" — explicit parts so no locale-specific "a. m." sneaks in. */
 function displayDateTime(timestamp: number): string {
   const parts = new Intl.DateTimeFormat("es-AR", {
@@ -291,17 +288,9 @@ export function buildFacturaTicket(
   }
   p.line(separator);
 
-  if (invoice.docNro > 0) {
-    const docName =
-      invoice.docTipo === 80 ? "CUIT" : invoice.docTipo === 96 ? "DNI" : "Doc.";
-    const docValue =
-      invoice.docTipo === 80
-        ? formatCuit(invoice.docNro)
-        : String(invoice.docNro);
-    p.line(`Cliente: ${docName} ${docValue}`);
-  } else {
-    p.line("Cliente: Consumidor Final");
-  }
+  p.line(
+    `Cliente: ${receptorDocLabel(invoice.docTipo, invoice.docNro) ?? "Consumidor Final"}`,
+  );
   const receptorCondition =
     RECEPTOR_CONDITION_LABELS[invoice.receptorCondicionIVAId ?? 5] ??
     "Consumidor Final";
