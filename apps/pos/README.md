@@ -35,9 +35,10 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    no cambia si después el producto se edita o se elimina.
 4. Eliminar un producto en **Catálogo** lo marca como eliminado
    (`deletedAt`) en vez de borrar la fila: deja de aparecer en la caja, en
-   el catálogo y en las etiquetas, su historial de stock sigue accesible y
-   su código puede volver a cargarse (la fila revive con los datos nuevos,
-   sin arrastrar descuento, peso ni stock anteriores).
+   el catálogo y en las etiquetas, su historial de stock se conserva (y
+   vuelve a verse si el producto se carga de nuevo) y su código puede volver
+   a cargarse: la fila revive con los datos nuevos, sin arrastrar descuento,
+   peso ni stock anteriores.
 
 ## Importar el catálogo de otro sistema
 
