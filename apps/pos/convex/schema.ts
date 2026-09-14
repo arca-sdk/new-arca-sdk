@@ -182,6 +182,17 @@ export default defineSchema({
       filterFields: ["userId"],
     }),
 
+  /**
+   * One row per user, bumped by every mutation that changes what the
+   * register searches by (names, barcodes, prices). The register subscribes
+   * to this one small document and reloads its in-memory search index when
+   * it changes, instead of holding the whole catalog in a live subscription.
+   */
+  catalogVersions: defineTable({
+    userId: v.string(),
+    version: v.number(),
+  }).index("by_user", ["userId"]),
+
   /** Per-user POS preferences that are not ARCA credentials. */
   posSettings: defineTable({
     userId: v.string(),

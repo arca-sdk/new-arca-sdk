@@ -38,6 +38,60 @@ export const listProducts = query({
   },
 });
 
+/**
+ * The compact projection the register's name search runs over: id, barcode,
+ * name and price of every product, one page at a time. The register loads
+ * the pages once (one-shot queries, not subscriptions), builds the
+ * typo-tolerant index in memory and reloads it when catalogVersion changes;
+ * picking a hit still prices the line through productsByBarcodes. About 75
+ * bytes per product, so a 17k catalog is roughly 1.3 MB once.
+ */
+export const searchEntries = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const page = await ctx.db
+      .query("products")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .paginate(args.paginationOpts);
+    return {
+      ...page,
+      page: page.page.map((product) => ({
+        _id: product._id,
+        barcode: product.barcode,
+        name: product.name,
+        unitPriceCents: product.unitPriceCents,
+      })),
+    };
+  },
+});
+
+/** Changes whenever searchEntries would (see catalogVersions in the schema). */
+export const catalogVersion = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const row = await ctx.db
+      .query("catalogVersions")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .unique();
+    return row?.version ?? 0;
+  },
+});
+
+/** Call after any change to a name, barcode or price (not stock). */
+async function bumpCatalogVersion(ctx: MutationCtx, userId: string) {
+  const row = await ctx.db
+    .query("catalogVersions")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .unique();
+  if (row) {
+    await ctx.db.patch(row._id, { version: row.version + 1 });
+  } else {
+    await ctx.db.insert("catalogVersions", { userId, version: 1 });
+  }
+}
+
 /** Whether the calling user has any product at all (for the empty states). */
 export const hasProducts = query({
   args: {},
@@ -188,6 +242,7 @@ export const upsertProduct = mutation({
     };
 
     const existing = await productForBarcode(ctx, userId, barcode);
+    await bumpCatalogVersion(ctx, userId);
     if (existing) {
       await ctx.db.patch(existing._id, fields);
       await correctStock(ctx, existing, args.stockQuantity);
@@ -319,6 +374,7 @@ export const importProducts = mutation({
       }
       created++;
     }
+    if (created + updated > 0) await bumpCatalogVersion(ctx, userId);
     return { created, updated };
   },
 });
@@ -332,6 +388,7 @@ export const removeProduct = mutation({
       throw new Error("Producto inexistente.");
     }
     await ctx.db.delete(args.id);
+    await bumpCatalogVersion(ctx, userId);
   },
 });
 
@@ -381,6 +438,7 @@ export const seedDemoProducts = mutation({
         });
       }
     }
+    await bumpCatalogVersion(ctx, userId);
     return DEMO_PRODUCTS.length;
   },
 });
