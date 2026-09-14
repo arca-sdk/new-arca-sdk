@@ -17,8 +17,12 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    ticket. Si el cliente pide un producto por nombre, escribir parte del
    nombre en el mismo campo: la búsqueda (`@arca-sdk/core/search`) tolera
    acentos faltantes, errores de tipeo, palabras en cualquier orden y
-   espacios de menos ("cocacola"); ↑/↓ eligen y Enter agrega. Un código
-   exacto siempre gana, así el lector nunca depende de la lista. Si el
+   espacios de menos ("cocacola"); ↑/↓ eligen y Enter agrega. El índice se
+   arma en el navegador con una proyección compacta de todo el catálogo
+   (id, código, nombre y precio; ~1,3 MB para 17k productos) cargada una
+   vez y renovada cuando el catálogo cambia; la línea se agrega siempre con
+   el precio que devuelve el servidor. Un código numérico siempre va
+   directo a la lectura, así el lector nunca depende de la lista. Si el
    código ya está en el ticket **no** se crea otra línea: se
    suma 1 a la cantidad y la línea se mueve al final, para que lo último
    escaneado quede siempre abajo, junto al total.

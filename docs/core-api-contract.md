@@ -170,9 +170,10 @@ formatTimestamp(timestamp: number): string;  // "15/8/26 10:20", viewer's timezo
 
 ### `@arca-sdk/core/search`
 
-Typo-tolerant in-memory product search for the catalogs the apps already
-hold client-side (a from-scratch TypeScript take on uFuzzy's ideas, so every
-rule is tunable in `SearchTuning`):
+Typo-tolerant in-memory product search over a compact projection of the
+catalog (the POS loads id, barcode, name and price once and rebuilds the
+index when its `catalogVersion` changes; a from-scratch TypeScript take on
+uFuzzy's ideas, so every rule is tunable in `SearchTuning`):
 
 ```ts
 createSearchIndex(items, { text, code?, tuning? }): SearchIndex<T>;
