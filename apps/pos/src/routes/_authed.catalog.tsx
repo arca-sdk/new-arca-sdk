@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
@@ -332,8 +332,6 @@ function ProductForm() {
   /** Barcode whose stored values were loaded into the form by a scan. */
   const [loadedBarcode, setLoadedBarcode] = useState<string | undefined>();
   const barcodeRef = useRef<HTMLInputElement>(null);
-  const nameRef = useRef<HTMLInputElement>(null);
-  const priceRef = useRef<HTMLInputElement>(null);
 
   function clearFields() {
     setName("");
@@ -369,36 +367,41 @@ function ProductForm() {
   );
 
   /**
-   * A scanner types the code and sends Enter. Instead of submitting a
-   * half-empty form, Enter loads the scanned product into the form (price,
-   * IVA, discount) and jumps to the price field ready to overwrite — or, for
-   * an unknown code, jumps to the name field to create it.
+   * Loading is driven by the lookup, not by Enter: a scanner sends Enter
+   * within milliseconds of the last digit, before the lookup has resolved,
+   * so a handler keyed on Enter would still see no product. As soon as the
+   * lookup finds the product behind the current barcode, its stored values
+   * fill the form so the operator can see the current price and decide
+   * whether to change it. `loadedBarcode` makes this a one-time load per
+   * scan, so later edits are never clobbered.
    */
-  function handleBarcodeEnter(event: React.KeyboardEvent) {
+  useEffect(() => {
+    if (!existing || existing.barcode !== barcode.trim()) return;
+    if (loadedBarcode === existing.barcode) return;
+    setName(existing.name);
+    setPrice(centsToPriceInput(existing.unitPriceCents));
+    setWeight(weightValueOf(existing.weightGrams));
+    // For an existing product the stock field is a receive delta, not the
+    // total, so it starts empty; the current count shows below the form.
+    setStock("");
+    setIvaRateId(String(existing.ivaRateId ?? DEFAULT_IVA_RATE_ID));
+    setDiscountKind(discountKindOf(existing.discount));
+    setDiscountValue(discountValueOf(existing.discount));
+    setGlobalApplies(existing.globalDiscountApplies === false ? "no" : "yes");
+    setLoadedBarcode(existing.barcode);
+  }, [existing, barcode, loadedBarcode]);
+
+  /**
+   * A scanner types the code and sends Enter. Enter must not submit the
+   * half-filled form, and the cursor must stay here: the operator scans one
+   * product after another just to check prices, so a jump to another field
+   * would send the next scan into the wrong input. Selecting the code makes
+   * the next scan replace it instead of appending to it.
+   */
+  function handleBarcodeEnter(event: React.KeyboardEvent<HTMLInputElement>) {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    if (barcode.trim() === "") return;
-    if (existing) {
-      setName(existing.name);
-      setPrice(centsToPriceInput(existing.unitPriceCents));
-      setWeight(weightValueOf(existing.weightGrams));
-      // For an existing product the stock field is a receive delta, not the
-      // total, so it starts empty; the current count shows below the form.
-      setStock("");
-      setIvaRateId(String(existing.ivaRateId ?? DEFAULT_IVA_RATE_ID));
-      setDiscountKind(discountKindOf(existing.discount));
-      setDiscountValue(discountValueOf(existing.discount));
-      setGlobalApplies(existing.globalDiscountApplies === false ? "no" : "yes");
-      setLoadedBarcode(existing.barcode);
-      // After the state lands in the DOM, put the cursor on the price with
-      // the current value selected, so typing replaces it directly.
-      requestAnimationFrame(() => {
-        priceRef.current?.focus();
-        priceRef.current?.select();
-      });
-    } else {
-      nameRef.current?.focus();
-    }
+    event.currentTarget.select();
   }
 
   const priceCents = parsePriceToCents(price);
@@ -444,9 +447,11 @@ function ProductForm() {
         <CardTitle>Producto</CardTitle>
         <CardDescription>
           Escaneá un código de barras en el primer campo: si el producto ya
-          existe, el formulario se carga con sus datos y el cursor salta al
-          precio, listo para cambiarlo; si no existe, pasa al nombre para
-          crearlo. Guardar un código existente lo actualiza en lugar de
+          existe, el formulario se carga con sus datos para que veas el
+          precio actual y decidas si cambiarlo; el cursor se queda en el
+          código, así podés seguir escaneando un producto tras otro. Si no
+          existe, completá el nombre y el precio para crearlo. Guardar un
+          código existente lo actualiza en lugar de
           duplicarlo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
           Facturas A y B. El peso es opcional: si lo cargás, las etiquetas
@@ -497,7 +502,6 @@ function ProductForm() {
                 <FieldLabel htmlFor="name">Nombre</FieldLabel>
                 <Input
                   id="name"
-                  ref={nameRef}
                   placeholder="Yerba mate 1kg"
                   value={name}
                   onChange={(event) => setName(event.target.value)}
@@ -507,7 +511,6 @@ function ProductForm() {
                 <FieldLabel htmlFor="price">Precio (ARS)</FieldLabel>
                 <Input
                   id="price"
-                  ref={priceRef}
                   inputMode="decimal"
                   autoComplete="off"
                   placeholder="8450,00"
