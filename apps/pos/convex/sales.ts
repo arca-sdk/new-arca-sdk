@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
 import { requireUserId } from "./auth";
-import { consumeStock } from "./invoices";
+import { consumeStock, HISTORY_DAY_LIMIT } from "./invoices";
 import { mutation, query } from "./_generated/server";
 import { invoiceItemValidator } from "./schema";
 
@@ -53,15 +53,20 @@ export const recordSale = mutation({
   },
 });
 
-/** The calling user's latest 20 non-invoiced sales, newest first. */
+/**
+ * The calling user's non-invoiced sales with `from <= createdAt < to`,
+ * newest first; the sales half of the history page (see `listInvoices`).
+ */
 export const listSales = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { from: v.number(), to: v.number() },
+  handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     return await ctx.db
       .query("sales")
-      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+      .withIndex("by_user_createdAt", (q) =>
+        q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
+      )
       .order("desc")
-      .take(20);
+      .take(HISTORY_DAY_LIMIT);
   },
 });

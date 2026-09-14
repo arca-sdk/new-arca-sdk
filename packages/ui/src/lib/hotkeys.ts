@@ -27,6 +27,16 @@ export const INVOICE_HOTKEYS = {
   sale: { key: "Enter", mod: true, alt: true, shift: true } satisfies Hotkey,
 };
 
+/** Chords for building the ticket itself, before any receipt is created. */
+export const CART_HOTKEYS = {
+  /**
+   * Open the form for an item that is not in the catalog (name + price typed
+   * by hand). A bare function key, as on classic registers: the scanner owns
+   * Enter and the browser leaves F2 alone.
+   */
+  customItem: { key: "F2" } satisfies Hotkey,
+};
+
 /** The editor chords, for screens whose working state can be walked back. */
 export const EDIT_HOTKEYS = {
   undo: { key: "z", mod: true } satisfies Hotkey,

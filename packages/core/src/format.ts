@@ -106,6 +106,13 @@ export function todayInBuenosAires(): string {
 }
 
 let timestampFormatter: Intl.DateTimeFormat | undefined;
+let timeFormatter: Intl.DateTimeFormat | undefined;
+
+/** "10:20" — the time of day (viewer's timezone), for lists of one day. */
+export function formatTime(timestamp: number): string {
+  timeFormatter ??= new Intl.DateTimeFormat("es-AR", { timeStyle: "short" });
+  return timeFormatter.format(new Date(timestamp));
+}
 
 /** "15/8/26 10:20" — short es-AR date and time (viewer's timezone) for list rows. */
 export function formatTimestamp(timestamp: number): string {

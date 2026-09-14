@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addCustomLine,
   addScan,
   removeLine,
   setQuantity,
@@ -77,3 +78,55 @@ describe("removeLine", () => {
   });
 });
 
+
+describe("addCustomLine", () => {
+  const bag = { name: "Bolsa", unitPriceCents: 5000, quantity: 1 };
+
+  it("appends a hand-typed item under a synthetic key that is not a barcode", () => {
+    const lines = addCustomLine(addScan([], milk), bag);
+    expect(lines).toEqual([
+      { barcode: "1234", name: "Leche", unitPriceCents: 1850, quantity: 1 },
+      {
+        barcode: "manual:1",
+        name: "Bolsa",
+        unitPriceCents: 5000,
+        quantity: 1,
+        custom: true,
+        ivaRateId: undefined,
+      },
+    ]);
+  });
+
+  it("merges an identical entry into the existing line and moves it to the end", () => {
+    let lines = addCustomLine([], bag);
+    lines = addScan(lines, milk);
+    lines = addCustomLine(lines, { ...bag, quantity: 2 });
+    expect(lines.map((l) => l.barcode)).toEqual(["1234", "manual:1"]);
+    expect(lines[1]).toMatchObject({ name: "Bolsa", quantity: 3 });
+  });
+
+  it("keeps entries apart when the price or the IVA rate differ", () => {
+    let lines = addCustomLine([], bag);
+    lines = addCustomLine(lines, { ...bag, unitPriceCents: 6000 });
+    lines = addCustomLine(lines, { ...bag, ivaRateId: 4 });
+    expect(lines.map((l) => l.barcode)).toEqual([
+      "manual:1",
+      "manual:2",
+      "manual:3",
+    ]);
+  });
+
+  it("never reuses the key of a removed custom line", () => {
+    let lines = addCustomLine([], bag);
+    lines = addCustomLine(lines, { ...bag, name: "Hielo" });
+    lines = removeLine(lines, "manual:1");
+    lines = addCustomLine(lines, { ...bag, name: "Carbón" });
+    expect(lines.map((l) => l.barcode)).toEqual(["manual:2", "manual:3"]);
+  });
+
+  it("is edited with the same helpers as a scanned line", () => {
+    const lines = setQuantity(addCustomLine([], bag), "manual:1", 4);
+    expect(lines[0]).toMatchObject({ custom: true, quantity: 4 });
+    expect(removeLine(lines, "manual:1")).toEqual([]);
+  });
+});
