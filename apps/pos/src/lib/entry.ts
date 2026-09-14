@@ -1,0 +1,47 @@
+import {
+  DEPARTMENTS,
+  parseDepartmentEntry,
+  type Department,
+} from "./departments.ts";
+
+/** The most units one entry can add; the manual form has the same ceiling. */
+export const MAX_ENTRY_QUANTITY = 9_999;
+
+/**
+ * `3*` in front of what the cashier typed: the register's "×" key. The
+ * quantity is a whole number from 1 to {@link MAX_ENTRY_QUANTITY}; `x` is
+ * accepted next to `*` for a keyboard without a numpad.
+ */
+const QUANTITY_PATTERN = /^([1-9]\d{0,3})\s*[*xX×]\s*(\S.*)$/;
+
+/** What Enter in the scan field means. */
+export type ScanEntry =
+  /** A department key with a price: an item without a code (`a1500`). */
+  | {
+      kind: "department";
+      department: Department;
+      unitPriceCents: number;
+      quantity: number;
+    }
+  /** A code for the catalog lookup (a barcode, a PLU, an internal code). */
+  | { kind: "code"; code: string; quantity: number };
+
+/**
+ * Splits an optional quantity prefix off the text, then reads the rest as a
+ * department entry or a code. `3*a1500` is three "Almacen" at $1500;
+ * `3*1234` is three of the product coded 1234; `a1500` and `1234` are one
+ * of each. Anything that is not a quantity prefix is left in the code, so
+ * an internal code never loses characters.
+ */
+export function parseScanEntry(
+  text: string,
+  departments: readonly Department[] = DEPARTMENTS,
+): ScanEntry {
+  const trimmed = text.trim();
+  const prefixed = QUANTITY_PATTERN.exec(trimmed);
+  const quantity = prefixed ? Number(prefixed[1]) : 1;
+  const rest = prefixed ? prefixed[2]!.trim() : trimmed;
+  const entry = parseDepartmentEntry(rest, departments);
+  if (entry) return { kind: "department", ...entry, quantity };
+  return { kind: "code", code: rest, quantity };
+}

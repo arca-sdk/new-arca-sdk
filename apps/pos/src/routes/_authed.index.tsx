@@ -94,7 +94,8 @@ import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
-import { DEPARTMENTS, parseDepartmentEntry } from "#/lib/departments.ts";
+import { DEPARTMENTS } from "#/lib/departments.ts";
+import { parseScanEntry } from "#/lib/entry.ts";
 import {
   formatCents,
   formatVoucher,
@@ -312,9 +313,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * scale label): the catalog is too large to hold in the browser, and one
    * indexed lookup returns well within the time a scanner takes to read the
    * next code. A name hit goes through here too, so the line is always
-   * priced from the catalog row and never from the search index.
+   * priced from the catalog row and never from the search index. `quantity`
+   * is the `3*` the cashier may type before a code; a scan is always one.
    */
-  function addByCode(code: string): Promise<void> {
+  function addByCode(code: string, quantity = 1): Promise<void> {
     // A cart being billed must not change under the request; a lookup in
     // flight likewise keeps billing disabled (see busy) until it lands.
     if (mutation.isPending || saleMutation.isPending) return Promise.resolve();
@@ -322,13 +324,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     // Lookups run one after another, so two quick scans reach the cart in
     // the order they were read and the feedback is always the latest one's.
     const next = scanQueue.current
-      .then(() => lookupAndAdd(code))
+      .then(() => lookupAndAdd(code, quantity))
       .finally(() => setPendingScans((count) => count - 1));
     scanQueue.current = next.catch(() => {});
     return next;
   }
 
-  async function lookupAndAdd(code: string) {
+  async function lookupAndAdd(code: string, quantity: number) {
     const templates = scaleTemplates ?? [];
     let line: ScannedProduct;
     try {
@@ -345,7 +347,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
       return;
     }
-    setLines((current) => addScan(current, line));
+    setLines((current) => addScan(current, line, quantity));
     setScanError(undefined);
     startNewTicketView();
   }
@@ -400,28 +402,30 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * Enter means "this is a code": a PLU or an internal code the cashier
    * typed (a scanner's Enter is taken by useScanner before it gets here).
    * The one exception is a department key, letter + price (`a1500`): an
-   * item without a code, added on the spot with the department's name. The
-   * field never guesses a name: an unknown code says so instead of adding
-   * the closest-sounding product. Names are looked up in the search (F3).
+   * item without a code, added on the spot with the department's name.
+   * Either may take a quantity in front (`3*1234`, `3*a1500`), the
+   * register's "×" key. The field never guesses a name: an unknown code
+   * says so instead of adding the closest-sounding product. Names are
+   * looked up in the search (F3).
    */
   async function handleScan(event: React.FormEvent) {
     event.preventDefault();
     const text = query.trim();
     if (!text) return;
     clearQuery();
-    const entry = parseDepartmentEntry(text);
-    if (entry) {
+    const entry = parseScanEntry(text);
+    if (entry.kind === "department") {
       handleCustomItem({
         name: entry.department.name,
         unitPriceCents: entry.unitPriceCents,
-        quantity: 1,
+        quantity: entry.quantity,
         ivaRateId: withIvaRate
           ? (entry.department.ivaRateId ?? DEFAULT_IVA_RATE_ID)
           : undefined,
       });
       return;
     }
-    await addByCode(text);
+    await addByCode(entry.code, entry.quantity);
   }
 
   function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -526,7 +530,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // A scan reaches the cart from anywhere on the page: the search, the
   // manual item form, the discount field. addByCode queues it behind any
   // lookup in flight and drops it while a ticket is being billed.
-  useScanner(addByCode);
+  useScanner((code) => addByCode(code));
 
   return (
     <div className="flex flex-col gap-6">
@@ -540,7 +544,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             Escaneá el código, o tipealo y <Kbd>Enter</Kbd>. Para buscar por
             nombre, <Kbd>{searchHotkeyLabel}</Kbd>; para un ítem fuera del
             catálogo, letra + precio y <Kbd>Enter</Kbd> (ej. <Kbd>a1500</Kbd>)
-            o <Kbd>{customHotkeyLabel}</Kbd> para el formulario completo.
+            o <Kbd>{customHotkeyLabel}</Kbd> para el formulario completo. Una
+            cantidad adelante multiplica: <Kbd>3*1234</Kbd>, <Kbd>3*a1500</Kbd>.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
