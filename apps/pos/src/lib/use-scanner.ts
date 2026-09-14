@@ -42,7 +42,11 @@ export function useScanner(onScan: (code: string) => void, enabled = true) {
   }, [enabled]);
 }
 
-/** Removes the scanned characters from the field they were typed into. */
+/**
+ * Removes the scanned characters from the field they were typed into. They
+ * sit right before the caret (the scanner typed them there), not
+ * necessarily at the end: the caret may have been in the middle of a query.
+ */
 function stripTyped(target: EventTarget | null, code: string) {
   if (
     !(target instanceof HTMLInputElement) &&
@@ -50,8 +54,13 @@ function stripTyped(target: EventTarget | null, code: string) {
   ) {
     return;
   }
-  if (!target.value.endsWith(code)) return;
-  const next = target.value.slice(0, -code.length);
+  // Null for input types without a caret (number, email…): those can only
+  // have taken the code at the end.
+  const caret = target.selectionEnd;
+  const end = caret ?? target.value.length;
+  const start = end - code.length;
+  if (start < 0 || target.value.slice(start, end) !== code) return;
+  const next = target.value.slice(0, start) + target.value.slice(end);
   // React compares against the value it last set, so a plain assignment
   // would be read as "unchanged": set it through the prototype's setter and
   // raise the event React listens to, so the controlled state follows.
@@ -60,5 +69,6 @@ function stripTyped(target: EventTarget | null, code: string) {
       ? HTMLInputElement.prototype
       : HTMLTextAreaElement.prototype;
   Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(target, next);
+  if (caret !== null) target.setSelectionRange(start, start);
   target.dispatchEvent(new Event("input", { bubbles: true }));
 }
