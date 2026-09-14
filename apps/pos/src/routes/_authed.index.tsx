@@ -94,6 +94,7 @@ import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
+import { DEPARTMENTS, parseDepartmentEntry } from "#/lib/departments.ts";
 import {
   formatCents,
   formatVoucher,
@@ -152,6 +153,9 @@ function Home() {
 
 function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const issuerCondition: IssuerIvaCondition = settings.issuerIvaCondition;
+  // The rate only reaches ARCA on A/B; a Monotributista's C has no IVA
+  // breakdown, so a manual line carries one only for a Responsable Inscripto.
+  const withIvaRate = issuerCondition === "responsable_inscripto";
   const classes = availableInvoiceClasses(
     issuerCondition,
     settings.facturaALeyenda,
@@ -181,6 +185,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [scanError, setScanError] = useState<string | undefined>();
   /** Whether the form for an item outside the catalog is open. */
   const [customOpen, setCustomOpen] = useState(false);
+  /** A price typed in the scan field when F2 was pressed; the form starts with it. */
+  const [customInitialPrice, setCustomInitialPrice] = useState("");
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
   /** Whether the approved invoice or recorded sale goes straight to print. */
@@ -361,6 +367,24 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     inputRef.current?.focus();
   }
 
+  /**
+   * Opens the manual item form. A price already typed in the scan field
+   * (the cashier started with the number, then reached for F2) is carried
+   * over, so nothing typed is lost.
+   */
+  function openCustomItem() {
+    const typed = query.trim();
+    const carried = parsePriceToCents(typed) !== undefined ? typed : "";
+    setCustomInitialPrice(carried);
+    if (carried) setQuery("");
+    setCustomOpen(true);
+  }
+
+  function toggleCustomItem() {
+    if (customOpen) closeCustomItem();
+    else openCustomItem();
+  }
+
   function closeCustomItem() {
     setCustomOpen(false);
     inputRef.current?.focus();
@@ -369,15 +393,28 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /**
    * Enter means "this is a code": a PLU or an internal code the cashier
    * typed (a scanner's Enter is taken by useScanner before it gets here).
-   * The field never guesses a name: an unknown code says so instead of
-   * adding the closest-sounding product. Names are looked up in the search
-   * (F3).
+   * The one exception is a department key, letter + price (`a1500`): an
+   * item without a code, added on the spot with the department's name. The
+   * field never guesses a name: an unknown code says so instead of adding
+   * the closest-sounding product. Names are looked up in the search (F3).
    */
   async function handleScan(event: React.FormEvent) {
     event.preventDefault();
     const text = query.trim();
     if (!text) return;
     clearQuery();
+    const entry = parseDepartmentEntry(text);
+    if (entry) {
+      handleCustomItem({
+        name: entry.department.name,
+        unitPriceCents: entry.unitPriceCents,
+        quantity: 1,
+        ivaRateId: withIvaRate
+          ? (entry.department.ivaRateId ?? DEFAULT_IVA_RATE_ID)
+          : undefined,
+      });
+      return;
+    }
     await addByCode(text);
   }
 
@@ -476,7 +513,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // The search is a modal, so the manual item form does not open behind it.
   useHotkey(
     CART_HOTKEYS.customItem,
-    () => setCustomOpen(true),
+    openCustomItem,
     !busy && !searchOpen,
   );
   useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy);
@@ -496,7 +533,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           <CardDescription>
             Escaneá el código, o tipealo y <Kbd>Enter</Kbd>. Para buscar por
             nombre, <Kbd>{searchHotkeyLabel}</Kbd>; para un ítem fuera del
-            catálogo, <Kbd>{customHotkeyLabel}</Kbd>.
+            catálogo, letra + precio y <Kbd>Enter</Kbd> (ej. <Kbd>a1500</Kbd>)
+            o <Kbd>{customHotkeyLabel}</Kbd> para el formulario completo.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
@@ -526,7 +564,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               type="button"
               variant="outline"
               disabled={busy}
-              onClick={() => setCustomOpen((open) => !open)}
+              onClick={toggleCustomItem}
               aria-expanded={customOpen}
               aria-controls="custom-item-form"
             >
@@ -535,13 +573,21 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               <Kbd>{customHotkeyLabel}</Kbd>
             </Button>
           </form>
+          <p className="text-sm text-muted-foreground">
+            Ítem rápido:{" "}
+            {DEPARTMENTS.map((department, index) => (
+              <span key={department.key}>
+                {index > 0 && " · "}
+                <Kbd>{department.key}</Kbd> {department.name}
+              </span>
+            ))}
+          </p>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
           {customOpen && (
             <CustomItemForm
               id="custom-item-form"
-              // The rate only reaches ARCA on A/B; a Monotributista's C
-              // has no IVA breakdown, so the field would only confuse.
-              withIvaRate={issuerCondition === "responsable_inscripto"}
+              initialPrice={customInitialPrice}
+              withIvaRate={withIvaRate}
               onAdd={handleCustomItem}
               onCancel={closeCustomItem}
             />
@@ -627,7 +673,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                         <Badge variant="outline">
                           Manual
                           {line.ivaRateId !== undefined &&
-                            issuerCondition === "responsable_inscripto" &&
+                            withIvaRate &&
                             ` · IVA ${ivaRateLabel(line.ivaRateId)}`}
                         </Badge>
                       ) : (
@@ -946,11 +992,12 @@ const ivaItems = IVA_RATES.map((rate) => ({
 }));
 
 /**
- * The description most custom lines get: a loose "grocery" item whose price
- * the cashier reads off the product. The field starts with it and the focus
- * lands on the price, so F2 → price → Enter is the whole gesture.
+ * The description most custom lines get: the first department, a loose
+ * "grocery" item whose price the cashier reads off the product. The field
+ * starts with it and the focus lands on the price, so F2 → price → Enter
+ * is the whole gesture.
  */
-const DEFAULT_CUSTOM_ITEM_NAME = "Almacen";
+const DEFAULT_CUSTOM_ITEM_NAME = DEPARTMENTS[0]!.name;
 
 /**
  * Price (+ quantity, and the IVA rate when it matters) and a description for
@@ -960,17 +1007,20 @@ const DEFAULT_CUSTOM_ITEM_NAME = "Almacen";
  */
 function CustomItemForm({
   id,
+  initialPrice = "",
   withIvaRate,
   onAdd,
   onCancel,
 }: {
   id: string;
+  /** What the price field starts with (a price typed before F2). */
+  initialPrice?: string;
   withIvaRate: boolean;
   onAdd: (item: CustomItem) => void;
   onCancel: () => void;
 }) {
   const [name, setName] = useState(DEFAULT_CUSTOM_ITEM_NAME);
-  const [price, setPrice] = useState("");
+  const [price, setPrice] = useState(initialPrice);
   const [quantity, setQuantity] = useState("1");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
 

@@ -48,10 +48,21 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
 
 ## Ítems fuera del catálogo
 
-**Caja → Ítem manual** (o `F2`) abre un formulario con descripción, precio
-unitario, cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
-descripción arranca en "Almacen" y el foco cae en el precio, así que
-`F2` → precio → `Enter` alcanza para la mayoría de los casos. El
+El camino corto es una **tecla de departamento** en el campo de código,
+como en una caja registradora clásica: una letra y el precio, y Enter. `a1500`
+agrega "Almacen" a $1500; `f1500,50` agrega "Frutos secos" a $1500,50. Las
+letras y sus descripciones viven en `src/lib/departments.ts` (cada una puede
+fijar su alícuota; si no, va la general) y se listan debajo del campo. Como
+un código de barras es todo dígitos y un código interno con letras tiene más
+de una, una letra sola seguida de un precio nunca se confunde con un código;
+una letra que no es departamento sigue yendo a la búsqueda de código.
+
+Para un ítem que necesita otra descripción, cantidad o alícuota, **Caja →
+Ítem manual** (o `F2`) abre un formulario con descripción, precio unitario,
+cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
+descripción arranca en "Almacen" y el foco cae en el precio (si ya había un
+precio tipeado en el campo de código al apretar `F2`, el formulario arranca
+con él), así que `F2` → precio → `Enter` también alcanza. El
 ítem entra al ticket como una línea más (se edita y se deshace igual que una
 escaneada) pero **no** se guarda en el catálogo: sirve para un servicio, una
 bolsa o un producto sin código; lo que se vende seguido va al catálogo. Es la
