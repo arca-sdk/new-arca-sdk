@@ -7,6 +7,7 @@ import {
 import {
   availableInvoiceClasses,
   computeInvoiceAmounts,
+  fecaeAmountFields,
   CONSUMIDOR_FINAL,
   CREDIT_NOTE_TYPE_BY_CLASS,
   DEFAULT_IVA_RATE_ID,
@@ -62,9 +63,9 @@ export interface CreateInvoiceResult {
   docNro: number;
   /** CondicionIVAReceptorId as sent to WSFE. */
   condicionIVAId: number;
-  /** ImpNeto in pesos; only set for A/B (C has no IVA breakdown). */
+  /** Net (IVA excluded) in pesos, discriminated on every class. */
   netAmount?: number;
-  /** ImpIVA in pesos; only set for A/B. */
+  /** IVA contained in the total, in pesos, discriminated on every class. */
   ivaAmount?: number;
   cae?: string;
   /** yyyymmdd */
@@ -363,12 +364,10 @@ export const createInvoice = createServerFn({ method: "POST" })
 
         const amountCents = data.amountCents;
         const amount = amountCents / 100;
-        // A single gross line at the standard rate; for C the helper returns the
-        // whole amount as net with no buckets, matching the class's rules.
-        const amounts = computeInvoiceAmounts(
-          [{ unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID }],
-          data.invoiceClass,
-        );
+        // A single gross line at the standard rate.
+        const amounts = computeInvoiceAmounts([
+          { unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID },
+        ]);
 
         const last = await client.wsfe.FECompUltimoAutorizado({
           PtoVta: config.pointOfSale,
@@ -400,25 +399,7 @@ export const createInvoice = createServerFn({ method: "POST" })
                   CbteDesde: voucherNumber,
                   CbteHasta: voucherNumber,
                   CbteFch: todayInBuenosAires(),
-                  ImpTotal: amount,
-                  ImpTotConc: 0,
-                  ImpNeto: amounts.netCents / 100,
-                  ImpOpEx: 0,
-                  ImpTrib: 0,
-                  // C: must be 0 and the Iva array must not be sent (1438/1443).
-                  // A/B: one AlicIva per rate, Importe = gross − net per bucket.
-                  ImpIVA: amounts.ivaCents / 100,
-                  ...(amounts.buckets.length > 0
-                    ? {
-                        Iva: {
-                          AlicIva: amounts.buckets.map((bucket) => ({
-                            Id: bucket.id,
-                            BaseImp: bucket.baseCents / 100,
-                            Importe: bucket.importeCents / 100,
-                          })),
-                        },
-                      }
-                    : {}),
+                  ...fecaeAmountFields(amounts, data.invoiceClass),
                   MonId: "PES",
                   MonCotiz: 1,
                   CondicionIVAReceptorId: receptor.condicionIVAId,
@@ -439,10 +420,8 @@ export const createInvoice = createServerFn({ method: "POST" })
         const cae = detail?.CAE ? detail.CAE : undefined;
         const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
 
-        const netAmount =
-          data.invoiceClass === "C" ? undefined : amounts.netCents / 100;
-        const ivaAmount =
-          data.invoiceClass === "C" ? undefined : amounts.ivaCents / 100;
+        const netAmount = amounts.netCents / 100;
+        const ivaAmount = amounts.ivaCents / 100;
 
         await callConvex(session.convex, (convex) =>
           convex.mutation(api.invoices.recordInvoice, {
@@ -594,12 +573,11 @@ export const createCreditNote = createServerFn({ method: "POST" })
       // con leyenda, 8 = B, 13 = C).
       const voucherType = CREDIT_NOTE_TYPE_BY_CLASS[invoiceClass];
       // Reconstruct exactly what createInvoice sent for the original: one
-      // gross line at 21% for the A family and B, the whole amount as net for C.
+      // gross line at 21%.
       const amountCents = Math.round(original.amount * 100);
-      const amounts = computeInvoiceAmounts(
-        [{ unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID }],
-        invoiceClass,
-      );
+      const amounts = computeInvoiceAmounts([
+        { unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID },
+      ]);
       // Same receiver as the original: the asoc must share it (rule 811).
       const docTipo = original.receptorDocTipo ?? DOC_TIPO_OTRO;
       const docNro = original.receptorDocNro ?? 0;
@@ -635,23 +613,7 @@ export const createCreditNote = createServerFn({ method: "POST" })
                 CbteDesde: voucherNumber,
                 CbteHasta: voucherNumber,
                 CbteFch: todayInBuenosAires(),
-                ImpTotal: original.amount,
-                ImpTotConc: 0,
-                ImpNeto: amounts.netCents / 100,
-                ImpOpEx: 0,
-                ImpTrib: 0,
-                ImpIVA: amounts.ivaCents / 100,
-                ...(amounts.buckets.length > 0
-                  ? {
-                      Iva: {
-                        AlicIva: amounts.buckets.map((bucket) => ({
-                          Id: bucket.id,
-                          BaseImp: bucket.baseCents / 100,
-                          Importe: bucket.importeCents / 100,
-                        })),
-                      },
-                    }
-                  : {}),
+                ...fecaeAmountFields(amounts, invoiceClass),
                 // Mandatory for ND/NC (rule 1491): the annulled invoice.
                 CbtesAsoc: {
                   CbteAsoc: [
@@ -682,10 +644,8 @@ export const createCreditNote = createServerFn({ method: "POST" })
       const cae = detail?.CAE ? detail.CAE : undefined;
       const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
 
-      const netAmount =
-        invoiceClass === "C" ? undefined : amounts.netCents / 100;
-      const ivaAmount =
-        invoiceClass === "C" ? undefined : amounts.ivaCents / 100;
+      const netAmount = amounts.netCents / 100;
+      const ivaAmount = amounts.ivaCents / 100;
 
       await callConvex(session.convex, (convex) =>
         convex.mutation(api.invoices.recordInvoice, {

@@ -95,17 +95,20 @@ entrega rellenados con ceros o con dígito de control.
 La **Condición frente al IVA** del emisor (en Configuración) decide qué
 comprobante emite la caja:
 
-- **Monotributo** → Factura C (única opción, sin discriminar IVA).
+- **Monotributo** → Factura C (única opción).
 - **Responsable Inscripto / Sociedad** → Factura **B** por defecto (consumidor
   final, con DNI/CUIT opcional) y Factura **A** solo a pedido del cajero, que
   exige el CUIT del receptor y su condición de IVA (RI o variantes de
   Monotributo, según el Anexo de RG 5616).
 
-Los precios del catálogo son finales (IVA incluido). Para A/B el servidor
-deriva el neto por alícuota (21%, 10,5%, etc., configurable por producto en el
-Catálogo) con redondeo half-even, arma el array `AlicIva` y envía
-`ImpNeto`/`ImpIVA`; para C envía el total como neto sin array de IVA, tal como
-exige el manual (docs/arca-wsfev1-reference.md §4.4).
+Los precios del catálogo son finales (IVA incluido). Para todas las clases el
+servidor deriva el neto por alícuota (21%, 10,5%, etc., configurable por
+producto en el Catálogo) con redondeo half-even y el IVA discriminado se
+imprime en el ticket y se guarda en el historial. Para A/B además arma el
+array `AlicIva` y envía `ImpNeto`/`ImpIVA`; para C envía el total como neto
+sin array de IVA, tal como exige el manual (docs/arca-wsfev1-reference.md
+§4.4): el servicio rechaza cualquier IVA en un comprobante C, así que la
+discriminación queda solo en el ticket.
 
 ## Setup
 

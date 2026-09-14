@@ -8,6 +8,7 @@ import {
   availableInvoiceClasses,
   cartTotals,
   computeInvoiceAmounts,
+  fecaeAmountFields,
   CONSUMIDOR_FINAL,
   DOC_TIPO_OTRO,
   finalLineTotalCents,
@@ -577,7 +578,6 @@ export const createInvoice = createServerFn({ method: "POST" })
         const lines = await resolveLines(session, data.items);
         const amounts = computeInvoiceAmounts(
           lines,
-          data.invoiceClass,
           data.globalDiscountPercent,
         );
         if (amounts.totalCents <= 0) {
@@ -619,25 +619,7 @@ export const createInvoice = createServerFn({ method: "POST" })
                   CbteDesde: voucherNumber,
                   CbteHasta: voucherNumber,
                   CbteFch: todayInBuenosAires(),
-                  ImpTotal: amount,
-                  ImpTotConc: 0,
-                  ImpNeto: amounts.netCents / 100,
-                  ImpOpEx: 0,
-                  ImpTrib: 0,
-                  // C: must be 0 and the Iva array must not be sent (1438/1443).
-                  // A/B: one AlicIva per rate, Importe = gross − net per bucket.
-                  ImpIVA: amounts.ivaCents / 100,
-                  ...(amounts.buckets.length > 0
-                    ? {
-                        Iva: {
-                          AlicIva: amounts.buckets.map((bucket) => ({
-                            Id: bucket.id,
-                            BaseImp: bucket.baseCents / 100,
-                            Importe: bucket.importeCents / 100,
-                          })),
-                        },
-                      }
-                    : {}),
+                  ...fecaeAmountFields(amounts, data.invoiceClass),
                   MonId: "PES",
                   MonCotiz: 1,
                   CondicionIVAReceptorId: receptor.condicionIVAId,
@@ -676,10 +658,8 @@ export const createInvoice = createServerFn({ method: "POST" })
             status,
             cae,
             caeExpiration,
-            netAmount:
-              data.invoiceClass === "C" ? undefined : amounts.netCents / 100,
-            ivaAmount:
-              data.invoiceClass === "C" ? undefined : amounts.ivaCents / 100,
+            netAmount: amounts.netCents / 100,
+            ivaAmount: amounts.ivaCents / 100,
             receptorDocTipo:
               receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
             receptorDocNro:

@@ -1146,11 +1146,8 @@ function toPrintable(
     docTipo: result.receptorDocTipo,
     docNro: result.receptorDocNro,
     receptorCondicionIVAId: result.receptorCondicionIVAId,
-    // Factura C authorizes the gross total only; no net/IVA split to print.
-    netAmount:
-      result.invoiceClass === "C" ? undefined : result.netCents / 100,
-    ivaAmount:
-      result.invoiceClass === "C" ? undefined : result.ivaCents / 100,
+    netAmount: result.netCents / 100,
+    ivaAmount: result.ivaCents / 100,
     items: result.items.map((item) => ({
       description: item.name,
       quantity: item.quantity,
@@ -1211,12 +1208,10 @@ function InvoiceResult({
               ` (incluye ${result.globalDiscountPercent}% global)`}
           </p>
         )}
-        {result.invoiceClass !== "C" && (
-          <p className="text-muted-foreground">
-            Neto {formatCents(result.netCents)} · IVA{" "}
-            {formatCents(result.ivaCents)}
-          </p>
-        )}
+        <p className="text-muted-foreground">
+          Neto {formatCents(result.netCents)} · IVA{" "}
+          {formatCents(result.ivaCents)}
+        </p>
         {result.cae && (
           <p>
             CAE <span className="font-mono">{result.cae}</span>
