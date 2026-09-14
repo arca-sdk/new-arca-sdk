@@ -638,6 +638,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-8 text-right">#</TableHead>
                   <TableHead>Producto</TableHead>
                   <TableHead>Código</TableHead>
                   <TableHead className="text-right">Precio unit.</TableHead>
@@ -647,8 +648,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {lines.map((line) => (
+                {lines.map((line, index) => (
                   <TableRow key={line.barcode}>
+                    {/* Position on the ticket, so the cashier can point at
+                        "line 3" while checking the bag against the screen. */}
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
+                      {index + 1}
+                    </TableCell>
                     <TableCell className="font-medium">
                       {line.name}
                       {line.discount && (
