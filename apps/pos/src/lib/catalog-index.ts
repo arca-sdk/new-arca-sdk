@@ -19,12 +19,21 @@ export interface CatalogEntry {
 const PAGE_SIZE = 2000;
 /** An import bumps the version once per batch; reload once it settles. */
 const RELOAD_DELAY_MS = 1000;
+/** A failed load is retried with backoff between these bounds. */
+const RETRY_MIN_MS = 2000;
+const RETRY_MAX_MS = 30_000;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export interface CatalogIndexState {
   /** Undefined until the first load finishes. */
   index: SearchIndex<CatalogEntry> | undefined;
   /** True while the first load or a reload after a catalog change runs. */
   loading: boolean;
+  /** The last load failure while a retry is pending; cleared on success. */
+  error: string | undefined;
   count: number;
 }
 
@@ -46,6 +55,7 @@ export function useCatalogIndex(): CatalogIndexState {
   const [state, setState] = useState<
     { version: number; index: SearchIndex<CatalogEntry>; count: number } | undefined
   >();
+  const [error, setError] = useState<string | undefined>();
   // The first load starts as soon as the version is known; later changes
   // wait for the catalog to settle (an import bumps it once per batch).
   const debouncedVersion = useDebounced(version, RELOAD_DELAY_MS);
@@ -53,8 +63,9 @@ export function useCatalogIndex(): CatalogIndexState {
 
   useEffect(() => {
     if (settledVersion === undefined) return;
-    let cancelled = false;
-    (async () => {
+    const signal = { cancelled: false };
+
+    async function load(): Promise<void> {
       const entries: CatalogEntry[] = [];
       let cursor: string | null = null;
       do {
@@ -67,27 +78,44 @@ export function useCatalogIndex(): CatalogIndexState {
         });
         entries.push(...page.page);
         cursor = page.isDone ? null : page.continueCursor;
-      } while (cursor !== null && !cancelled);
-      if (cancelled) return;
+      } while (cursor !== null && !signal.cancelled);
+      if (signal.cancelled) return;
       setState({
-        version: settledVersion,
+        version: settledVersion!,
         index: createSearchIndex(entries, {
           text: (entry) => entry.name,
           code: (entry) => entry.barcode,
         }),
         count: entries.length,
       });
-    })().catch((error: unknown) => {
-      console.error("[Índice del catálogo]", error);
-    });
+      setError(undefined);
+    }
+
+    // A failed load (network, session) is retried with backoff until it
+    // succeeds or a newer version supersedes it, so the register never
+    // stays without name search after a transient failure.
+    (async () => {
+      for (let attempt = 0; !signal.cancelled; attempt += 1) {
+        try {
+          await load();
+          return;
+        } catch (cause) {
+          console.error("[Índice del catálogo]", cause);
+          if (signal.cancelled) return;
+          setError(cause instanceof Error ? cause.message : String(cause));
+          await delay(Math.min(RETRY_MIN_MS * 2 ** attempt, RETRY_MAX_MS));
+        }
+      }
+    })();
     return () => {
-      cancelled = true;
+      signal.cancelled = true;
     };
   }, [convex, settledVersion]);
 
   return {
     index: state?.index,
     loading: version === undefined || state?.version !== version,
+    error,
     count: state?.count ?? 0,
   };
 }

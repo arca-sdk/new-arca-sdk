@@ -148,6 +148,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Index into `suggestions` of the row Enter would add. */
   const [highlighted, setHighlighted] = useState(0);
   const catalog = useCatalogIndex();
+  /** Barcode lookups in flight; scans may overlap, so a count, not a flag. */
+  const [pendingScans, setPendingScans] = useState(0);
   const [scanError, setScanError] = useState<string | undefined>();
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
@@ -289,29 +291,37 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * priced from the catalog row and never from the search index.
    */
   async function addByCode(code: string) {
-    const templates = scaleTemplates ?? [];
-    let line: ScannedProduct;
+    // A cart being billed must not change under the request; a lookup in
+    // flight likewise keeps billing disabled (see busy) until it lands.
+    if (mutation.isPending || saleMutation.isPending) return;
+    setPendingScans((count) => count + 1);
     try {
-      const found = await convex.query(api.products.productsByBarcodes, {
-        barcodes: scanLookup(code, templates).barcodes,
-      });
-      const resolved = resolveScan(code, templates, found);
-      if (!resolved) {
-        setScanError(`Código no encontrado en el catálogo: ${code}`);
+      const templates = scaleTemplates ?? [];
+      let line: ScannedProduct;
+      try {
+        const found = await convex.query(api.products.productsByBarcodes, {
+          barcodes: scanLookup(code, templates).barcodes,
+        });
+        const resolved = resolveScan(code, templates, found);
+        if (!resolved) {
+          setScanError(`Código no encontrado en el catálogo: ${code}`);
+          return;
+        }
+        line = scannedLine(code, resolved.product, resolved.scale);
+      } catch (error) {
+        setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
         return;
       }
-      line = scannedLine(code, resolved.product, resolved.scale);
-    } catch (error) {
-      setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
-      return;
+      setLines((current) => addScan(current, line));
+      setScanError(undefined);
+      // A new scan starts a new ticket view; drop the previous result.
+      setResult(undefined);
+      setSaleResult(undefined);
+      mutation.reset();
+      saleMutation.reset();
+    } finally {
+      setPendingScans((count) => count - 1);
     }
-    setLines((current) => addScan(current, line));
-    setScanError(undefined);
-    // A new scan starts a new ticket view; drop the previous result.
-    setResult(undefined);
-    setSaleResult(undefined);
-    mutation.reset();
-    saleMutation.reset();
   }
 
   /**
@@ -354,7 +364,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     }
   }
 
-  const busy = mutation.isPending || saleMutation.isPending;
+  const busy =
+    mutation.isPending || saleMutation.isPending || pendingScans > 0;
   const canInvoice =
     lines.length > 0 && receptorReady && !globalDiscountInvalid && !busy;
   // A sale without invoice needs no receiver, only a non-empty cart.
@@ -485,7 +496,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
           {catalog.loading && hasProducts && (
             <p className="text-sm text-muted-foreground">
-              Preparando la búsqueda por nombre…
+              {catalog.error
+                ? `No se pudo preparar la búsqueda por nombre (${catalog.error}); reintentando…`
+                : "Preparando la búsqueda por nombre…"}
             </p>
           )}
           {hasProducts === false && (
