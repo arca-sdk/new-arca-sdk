@@ -800,9 +800,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </div>
           )}
 
-          <div className="flex items-center justify-between">
-            <span className="text-sm text-muted-foreground">Total</span>
-            <span className="text-2xl font-semibold tabular-nums">
+          <div className="flex items-baseline justify-between gap-4">
+            <span className="text-lg text-muted-foreground">Total</span>
+            <span className="text-5xl font-bold tabular-nums tracking-tight">
               {formatCents(totals.totalCents)}
             </span>
           </div>
