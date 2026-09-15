@@ -106,12 +106,14 @@ export const listProducts = query({
 });
 
 /**
- * The compact projection the register's name search runs over: id, barcode,
- * name and price of every product, one page at a time. The register loads
- * the pages once (one-shot queries, not subscriptions), builds the
- * typo-tolerant index in memory and reloads it when catalogVersion changes;
- * picking a hit still prices the line through productsByBarcodes. About 75
- * bytes per product, so a 17k catalog is roughly 1.3 MB once.
+ * The compact projection the register keeps in memory: id, barcode, name,
+ * price and discount of every product, one page at a time. The register
+ * loads the pages once (one-shot queries, not subscriptions), builds the
+ * typo-tolerant name index plus a barcode map from them and reloads both
+ * when catalogVersion changes. Scans and name hits resolve against this copy
+ * (so the register keeps ringing up items while the network is down); the
+ * server prices every line again from the live catalog when the ticket is
+ * billed. About 75 bytes per product, so a 17k catalog is roughly 1.3 MB.
  */
 export const searchEntries = query({
   args: { paginationOpts: paginationOptsValidator },
@@ -129,6 +131,8 @@ export const searchEntries = query({
         barcode: product.barcode,
         name: product.name,
         unitPriceCents: product.unitPriceCents,
+        discount: product.discount,
+        globalDiscountApplies: product.globalDiscountApplies,
       })),
     };
   },

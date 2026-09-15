@@ -14,8 +14,10 @@ import {
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
 import type { ConvexReactClient } from "convex/react";
+import { WifiOff } from "lucide-react";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { settingsQueryOptions } from "#/lib/queries";
+import { useServerConnection } from "#/lib/connection.ts";
 
 import appCss from "../styles.css?url";
 
@@ -68,6 +70,33 @@ function RootLayout() {
   );
 }
 
+/**
+ * Shown on every page while the server is unreachable, so an outage is
+ * never mistaken for a frozen app. The register keeps ringing up items from
+ * its copy of the catalog; everything that writes (billing, catalog edits)
+ * waits for the link, and each billing call is safe to repeat.
+ */
+function ConnectionBanner() {
+  const { offline } = useServerConnection();
+  if (!offline) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300"
+    >
+      <WifiOff className="size-5 shrink-0" aria-hidden />
+      <div>
+        <p className="font-medium">Sin conexión con el servidor.</p>
+        <p>
+          En la caja se puede seguir escaneando con el catálogo ya cargado.
+          Facturar, registrar ventas y editar el catálogo esperan a que vuelva
+          la conexión.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 const navLinkClass =
   "rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground";
 
@@ -111,7 +140,10 @@ function AppShell() {
           </nav>
         </Show>
       </header>
-      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto py-8 print:overflow-visible print:py-0">
+      <main className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto py-8 print:overflow-visible print:py-0">
+        <Show when="signed-in">
+          <ConnectionBanner />
+        </Show>
         <Outlet />
       </main>
       <footer className="border-t py-4 text-xs text-muted-foreground print:hidden">
