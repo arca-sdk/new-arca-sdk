@@ -49,6 +49,7 @@ import {
   discountLabel,
   isValidDiscountPercent,
   isValidNForM,
+  isValidPack,
   IVA_RATES,
   ivaRateLabel,
   pricePerReferenceUnitCents,
@@ -205,6 +206,7 @@ const discountKindItems: { value: DiscountKind; label: string }[] = [
   { value: "percent", label: "Porcentaje" },
   { value: "price", label: "Precio oferta" },
   { value: "nForM", label: "Promo NxM (2x1, 3x2…)" },
+  { value: "pack", label: "Precio por cantidad (2 x $…)" },
 ];
 
 function DiscountKindSelect({
@@ -272,8 +274,8 @@ function GlobalDiscountSelect({
 
 /**
  * The discount editor's state → the mutation payload. "invalid" keeps the
- * save button disabled (bad percent, bad price, oferta ≥ precio de lista, or
- * a malformed NxM promo).
+ * save button disabled (bad percent, bad price, oferta ≥ precio de lista, a
+ * malformed NxM promo, or a pack that costs as much as its units at list).
  */
 function parseDiscount(
   kind: DiscountKind,
@@ -289,6 +291,25 @@ function parseDiscount(
       const buy = Number(match[1]);
       const pay = Number(match[2]);
       return isValidNForM(buy, pay) ? { kind: "nForM", buy, pay } : "invalid";
+    }
+    case "pack": {
+      // "2 x 16000" / "2x16.000,00": units, then the price of the whole pack.
+      const match = /^(\d+)\s*[xX]\s*(.+)$/.exec(value.trim());
+      if (!match) return "invalid";
+      const units = Number(match[1]);
+      const packPriceCents = parsePriceToCents(match[2]);
+      if (packPriceCents === undefined) return "invalid";
+      // Without a list price yet (new product) only the shape is checked.
+      if (
+        !isValidPack(
+          units,
+          packPriceCents,
+          unitPriceCents ?? Number.POSITIVE_INFINITY,
+        )
+      ) {
+        return "invalid";
+      }
+      return { kind: "pack", units, packPriceCents };
     }
     case "percent": {
       const percent = Number(value.trim());
@@ -317,6 +338,7 @@ const discountValueMeta: Record<
   percent: { label: "Porcentaje (1–99)", placeholder: "20" },
   price: { label: "Precio oferta (ARS)", placeholder: "990,00" },
   nForM: { label: "Promo (lleva x paga)", placeholder: "3x2" },
+  pack: { label: "Unidades x precio del pack", placeholder: "2x16000" },
 };
 
 function discountValueOf(discount: ProductDiscount | undefined): string {
@@ -325,6 +347,9 @@ function discountValueOf(discount: ProductDiscount | undefined): string {
     return centsToPriceInput(discount.salePriceCents);
   }
   if (discount?.kind === "nForM") return `${discount.buy}x${discount.pay}`;
+  if (discount?.kind === "pack") {
+    return `${discount.units}x${centsToPriceInput(discount.packPriceCents)}`;
+  }
   return "";
 }
 
@@ -1081,7 +1106,7 @@ function LegacyImportCard() {
     { done: number; total: number } | undefined
   >();
   const [result, setResult] = useState<
-    { created: number; updated: number } | undefined
+    { created: number; updated: number; discountsCleared: number } | undefined
   >();
   const [importError, setImportError] = useState<string | undefined>();
 
@@ -1105,16 +1130,19 @@ function LegacyImportCard() {
     const products = importStock
       ? parsed.catalog.products
       : parsed.catalog.products.map(({ stockQuantity: _, ...rest }) => rest);
-    const totals = { created: 0, updated: 0 };
+    const totals = { created: 0, updated: 0, discountsCleared: 0 };
     setImportError(undefined);
     setResult(undefined);
     setProgress({ done: 0, total: products.length });
     try {
       for (let i = 0; i < products.length; i += IMPORT_BATCH_SIZE) {
         const batch = products.slice(i, i + IMPORT_BATCH_SIZE);
-        const { created, updated } = await importBatch({ products: batch });
+        const { created, updated, discountsCleared } = await importBatch({
+          products: batch,
+        });
         totals.created += created;
         totals.updated += updated;
+        totals.discountsCleared += discountsCleared;
         setProgress({ done: i + batch.length, total: products.length });
       }
       setResult(totals);
@@ -1227,6 +1255,8 @@ function LegacyImportCard() {
           <p className="text-sm">
             Importación terminada: {result.created} productos creados y{" "}
             {result.updated} actualizados.
+            {result.discountsCleared > 0 &&
+              ` Se quitaron ${result.discountsCleared} descuentos que ya no quedaban por debajo del precio de lista nuevo.`}
           </p>
         )}
         {importError && (

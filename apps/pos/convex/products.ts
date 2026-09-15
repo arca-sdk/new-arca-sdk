@@ -2,6 +2,7 @@ import {
   assertValidProductDiscount,
   DEFAULT_IVA_RATE_ID,
   isValidIvaRateId,
+  isValidProductDiscount,
 } from "@arca-sdk/core/invoice";
 import { detectNetContent, isValidNetContent } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
@@ -381,6 +382,11 @@ const IMPORT_BATCH_LIMIT = 500;
  * count in the POS is the live one); a new barcode is created with the
  * imported count as its opening stock. Re-running an import is therefore
  * safe: it converges instead of duplicating.
+ *
+ * A kept discount is re-checked against the imported price: a sale price or
+ * a pack that is no longer below the new list price would charge *more* than
+ * list, so it is cleared instead (reported in `discountsCleared`) — the
+ * import must not fail on one stale promo among hundreds of rows.
  */
 export const importProducts = mutation({
   args: {
@@ -404,6 +410,7 @@ export const importProducts = mutation({
 
     let created = 0;
     let updated = 0;
+    let discountsCleared = 0;
     const seen = new Set<string>();
     for (const item of args.products) {
       const { barcode, name, ivaRateId } = validateProductFields(item);
@@ -425,11 +432,16 @@ export const importProducts = mutation({
       if (row && row.deletedAt === undefined) {
         const hasContent =
           row.netContent !== undefined || row.weightGrams !== undefined;
+        const staleDiscount =
+          row.discount !== undefined &&
+          !isValidProductDiscount(row.discount, item.unitPriceCents);
+        if (staleDiscount) discountsCleared++;
         await ctx.db.patch(row._id, {
           name,
           unitPriceCents: item.unitPriceCents,
           ivaRateId,
           ...(hasContent || !detected ? {} : { netContent: detected }),
+          ...(staleDiscount ? { discount: undefined } : {}),
         });
         updated++;
         continue;
@@ -450,7 +462,7 @@ export const importProducts = mutation({
       created++;
     }
     if (created + updated > 0) await bumpCatalogVersion(ctx, userId);
-    return { created, updated };
+    return { created, updated, discountsCleared };
   },
 });
 
@@ -489,7 +501,7 @@ const DEMO_PRODUCTS: {
   { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, netContent: { quantity: 460, unit: "g" }, stockQuantity: 12 },
   { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
   { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
-  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4, netContent: { quantity: 900, unit: "ml" } },
+  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4, netContent: { quantity: 900, unit: "ml" }, discount: { kind: "pack", units: 2, packPriceCents: 650_000 } },
   { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
   { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4, netContent: { quantity: 500, unit: "g" } },
   { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" }, discount: { kind: "percent", percent: 20 } },
