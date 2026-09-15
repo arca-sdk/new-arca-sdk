@@ -97,7 +97,7 @@ import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
-import { parseScanEntry, scannedQuantity } from "#/lib/entry.ts";
+import { parseScanEntry } from "#/lib/entry.ts";
 import {
   formatCents,
   formatVoucher,
@@ -476,20 +476,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   /**
-   * Enter means "this is a code": a PLU or an internal code the cashier
-   * typed (a scanner's Enter is taken by useScanner before it gets here).
-   * The one exception is a department key, letters + price (`a1500`): an
+   * Adds what the scan field reads as one entry: a PLU or an internal code
+   * the cashier typed, or a department key, letters + price (`a1500`): an
    * item without a code, added on the spot with the department's name.
    * Either may take a quantity in front (`3*1234`, `3*a1500`), the
-   * register's "×" key. The field never guesses a name: an unknown code
-   * says so instead of adding the closest-sounding product. Names are
-   * looked up in the search (F3).
+   * register's "×" key. A hardware scan comes through here as well, with
+   * whatever was typed before it in front of the code, so a typed entry
+   * and a scanned one are read by the one parser and cannot drift apart.
+   * The field never guesses a name: an unknown code says so instead of
+   * adding the closest-sounding product. Names are looked up in the
+   * search (F3).
    */
-  async function handleScan(event: React.FormEvent) {
-    event.preventDefault();
-    const text = query.trim();
-    if (!text) return;
-    clearQuery();
+  function submitEntry(text: string): Promise<void> {
     const entry = parseScanEntry(text, departments);
     if (entry.kind === "department") {
       handleCustomItem({
@@ -500,9 +498,21 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           ? (entry.department.ivaRateId ?? DEFAULT_IVA_RATE_ID)
           : undefined,
       });
-      return;
+      return Promise.resolve();
     }
-    await addByCode(entry.code, entry.quantity);
+    return addByCode(entry.code, entry.quantity);
+  }
+
+  /**
+   * Enter in the scan field: the text typed there is one entry (a
+   * scanner's Enter is taken by useScanner before it gets here).
+   */
+  function handleScan(event: React.FormEvent) {
+    event.preventDefault();
+    const text = query.trim();
+    if (!text) return;
+    clearQuery();
+    void submitEntry(text);
   }
 
   function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -609,18 +619,22 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy);
   // A scan reaches the cart from anywhere on the page: the search, the
   // manual item form, the discount field. addByCode queues it behind any
-  // lookup in flight and drops it while a ticket is being billed. A `3*`
-  // typed in the scan field before the scan is the register's × key: the
-  // hook has already taken the scanned characters out of the field, so
-  // the prefix is all that is left in it (see scannedQuantity).
+  // lookup in flight and drops it while a ticket is being billed. A scan
+  // that landed in the scan field is read as if the cashier had typed the
+  // code and pressed Enter: the hook has already taken the scanned
+  // characters out of the field, so what is left in it (a `3*`, the
+  // register's × key, or a typo) goes in front of the code and the whole
+  // is submitted through the same parser as a typed entry. Anywhere else,
+  // what is around the scan is a query, not part of the entry.
   useScanner((code, target) => {
-    const quantity = scannedQuantity(target, inputRef.current);
-    if (quantity === undefined) {
-      void addByCode(code);
+    const scanField = inputRef.current;
+    if (scanField === null || target !== scanField) {
+      void submitEntry(code);
       return;
     }
+    const text = scanField.value + code;
     clearQuery();
-    void addByCode(code, quantity);
+    void submitEntry(text);
   });
 
   return (
