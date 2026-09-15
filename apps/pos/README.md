@@ -117,13 +117,15 @@ las mutaciones de productos anotan la fecha en `products.labelChangedAt` y
 marcan el producto como pendiente (`labelPending`); un ajuste de stock, un
 descuento o una reimportación que no cambia nada no tocan ninguna de las
 dos, así que no piden etiqueta nueva. **Imprimir** abre el diálogo del
-navegador y después saca de pendientes los productos impresos
-(`products.markLabelsPrinted`), cada uno con la fecha de los datos que
-fueron al papel: un producto editado mientras el diálogo estaba abierto
-sigue pendiente, porque su etiqueta recién impresa ya quedó vieja. Los que
-no se imprimieron siguen en la cola. Si el diálogo se canceló, la selección
-sigue armada y se puede volver a imprimir; para reimprimir algo ya impreso
-se elige otro período. Las filas cargadas antes de que existieran estos
+navegador y, al cerrarse (el navegador no avisa si se imprimió o se
+canceló), la página pregunta si las etiquetas salieron bien; al confirmar,
+saca de pendientes los productos impresos (`products.markLabelsPrinted`),
+cada uno con la fecha de los datos que fueron al papel, así que un producto
+editado mientras el diálogo estaba abierto sigue pendiente, porque su
+etiqueta recién impresa ya quedó vieja. Los que no se imprimieron siguen en
+la cola. Si se responde que no, o el diálogo se canceló, la selección sigue
+armada y se puede volver a imprimir; para reimprimir algo ya impreso se
+elige otro período. Las filas cargadas antes de que existieran estos
 campos no tienen fecha: cierran la lista de "todo el catálogo", no entran en
 ningún período y no están pendientes.
 

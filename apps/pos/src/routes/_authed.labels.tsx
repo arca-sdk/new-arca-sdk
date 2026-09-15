@@ -118,6 +118,12 @@ const MARK_PRINTED_LIMIT = 500;
 /** A product picked for printing and how many labels of it to print. */
 type Selection = { product: Doc<"products">; count: number };
 
+/** What went to the printer: the picks as printed and the queue entries to clear. */
+type PrintRun = {
+  picks: Selection[];
+  printed: { id: Id<"products">; labelChangedAt?: number }[];
+};
+
 function LabelsPage() {
   return (
     /* The product query needs the Clerk identity on the Convex socket. */
@@ -246,23 +252,37 @@ function Labels() {
   }));
 
   /**
-   * Printing takes the printed products out of the queue, each with the
-   * timestamp of the data that went on paper (see products.markLabelsPrinted).
-   * The picks stay: a cancelled dialog or a jammed printer can just print
-   * again, and a product edited meanwhile stays pending.
+   * The run waiting for the cashier to say whether the labels came out.
+   * The browser's print dialog reports neither printing nor cancelling, so
+   * the queue is only cleared on that word; a cancelled dialog or a jammed
+   * printer just answers no, and the picks stay to print again.
    */
+  const [pendingRun, setPendingRun] = useState<PrintRun | null>(null);
+
+  /** Opens the print dialog and, once it closes, asks how it went. */
   function print() {
-    const printed = selected.map(({ product }) => ({
-      id: product._id,
-      labelChangedAt: product.labelChangedAt,
-    }));
+    const run: PrintRun = {
+      picks: selected,
+      // The timestamps of the data that goes on paper, captured before the
+      // dialog opens (see products.markLabelsPrinted).
+      printed: selected.map(({ product }) => ({
+        id: product._id,
+        labelChangedAt: product.labelChangedAt,
+      })),
+    };
     window.print();
-    for (const batch of chunkIntoPages(printed, MARK_PRINTED_LIMIT)) {
+    setPendingRun(run);
+  }
+
+  /** Takes the printed products out of the queue; a product edited meanwhile stays. */
+  function confirmPrinted(run: PrintRun) {
+    for (const batch of chunkIntoPages(run.printed, MARK_PRINTED_LIMIT)) {
       markPrinted.mutate({ printed: batch });
     }
     // The printed products leave the queue, and with it the live list, so
     // keep what was printed as the snapshot the preview falls back to.
-    setCopies(new Map(selected.map((pick) => [pick.product._id, pick])));
+    setCopies(new Map(run.picks.map((pick) => [pick.product._id, pick])));
+    setPendingRun(null);
   }
 
   /** The selection expanded to one entry per physical label, in pick order. */
@@ -291,7 +311,9 @@ function Labels() {
             antiguo (cuenta un cambio de nombre, precio, IVA o peso, no de
             stock ni descuento) y se pueden acotar a un período; por defecto,
             los pendientes: los que cambiaron desde la última vez que se
-            imprimió su etiqueta. Imprimir los saca de pendientes. Elegí cuántas
+            imprimió su etiqueta; al cerrarse el diálogo de impresión, la
+            página pregunta si salieron bien y recién entonces los saca de
+            pendientes. Elegí cuántas
             etiquetas imprimir de cada producto: cada una lleva el código de
             barras, el nombre, el precio final, el precio sin IVA y, si el
             producto tiene peso cargado, el peso y el precio por kilo. Se
@@ -396,6 +418,34 @@ function Labels() {
               </Button>
             </div>
           </div>
+          {pendingRun && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2 text-sm"
+            >
+              <span>
+                ¿Salieron bien las {pendingRun.printed.length === 1 ? "etiquetas del producto" : `etiquetas de los ${pendingRun.printed.length} productos`}?
+                Al confirmar dejan de estar pendientes.
+              </span>
+              <div className="ml-auto flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => confirmPrinted(pendingRun)}
+                >
+                  Sí, se imprimieron
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPendingRun(null)}
+                >
+                  No, dejarlas pendientes
+                </Button>
+              </div>
+            </div>
+          )}
           {labelFilter === null && (
             <p className="text-sm text-muted-foreground">
               Elegí una fecha para ver los productos modificados desde
