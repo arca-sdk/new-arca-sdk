@@ -65,7 +65,6 @@ import {
 import {
   addCustomLine,
   addScan,
-  customLineKey,
   removeLine,
   setQuantity,
   type CartLine,
@@ -111,11 +110,16 @@ import {
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
 
+/**
+ * The last add to the ticket. It has no line key on purpose: a scan and a
+ * manual item both leave the line they touched at the end of the ticket, and
+ * every other edit clears this, so "the last row" is always the right one,
+ * even when a queued scan lands after a manual item was typed.
+ */
 interface LastAdded {
-  /** The line key (barcode or `manual:N`). */
-  key: string;
   /** Units that add put on the line (1 per scan; as typed for a manual item). */
   added: number;
+  /** Grows per add, so a re-scan of the same product plays the flash again. */
   seq: number;
 }
 
@@ -186,11 +190,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** The lookup chain: each scan waits for the previous one (see addByCode). */
   const scanQueue = useRef<Promise<void>>(Promise.resolve());
   const [scanError, setScanError] = useState<string | undefined>();
-  /**
-   * The line the last scan (or manual item) landed on, so the register can
-   * flash it and say what was added. `seq` grows per add, so scanning the
-   * same product twice in a row flashes the row twice.
-   */
+  /** Drives the row flash and the status line under the scan field. */
   const [lastAdded, setLastAdded] = useState<LastAdded | undefined>();
   const addSeq = useRef(0);
   const addedRow = useRef<HTMLTableRowElement>(null);
@@ -368,17 +368,25 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       return;
     }
     setLines((current) => addScan(current, line));
-    noteAdded(line.barcode, 1);
+    noteAdded(1);
     startNewTicketView();
   }
 
-  /** Points the feedback (row flash, status line) at the line just touched. */
-  function noteAdded(key: string, added: number) {
+  /** Points the feedback (row flash, status line) at the last row. */
+  function noteAdded(added: number) {
     setScanError(undefined);
-    setLastAdded({ key, added, seq: (addSeq.current += 1) });
+    setLastAdded({ added, seq: (addSeq.current += 1) });
   }
 
-  /** Undo/redo move lines the cashier did not just scan: no flash for those. */
+  /**
+   * A correction by hand (±1, remove, undo, redo) is not an add: the row
+   * stops flashing and the status line no longer claims units were added.
+   */
+  function editLines(update: (current: CartLine[]) => CartLine[]) {
+    setLastAdded(undefined);
+    setLines(update);
+  }
+
   function undo() {
     setLastAdded(undefined);
     cart.undo();
@@ -400,7 +408,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** An item that is not in the catalog, typed by hand (name + price). */
   function handleCustomItem(item: CustomItem) {
     setLines((current) => addCustomLine(current, item));
-    noteAdded(customLineKey(lines, item), item.quantity);
+    noteAdded(item.quantity);
     startNewTicketView();
     setCustomOpen(false);
     inputRef.current?.focus();
@@ -519,9 +527,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useHotkey(EDIT_HOTKEYS.redo, redo, cart.canRedo && !busy, editing);
   useHotkey(EDIT_HOTKEYS.redoAlt, redo, cart.canRedo && !busy, editing);
 
-  // The line the feedback points at, as it is now (gone once removed).
-  const addedLine =
-    lastAdded && lines.find((line) => line.barcode === lastAdded.key);
+  /** The row the feedback points at (see LastAdded). */
+  const addedLine = lastAdded ? lines.at(-1) : undefined;
   // Bring the row into view once per add (a long ticket scrolls), not on
   // every re-render while the cashier types.
   useEffect(() => {
@@ -771,7 +778,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                             size="icon-xs"
                             aria-label={`Restar uno de ${line.name}`}
                             onClick={() =>
-                              setLines((current) =>
+                              editLines((current) =>
                                 setQuantity(
                                   current,
                                   line.barcode,
@@ -796,7 +803,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                             size="icon-xs"
                             aria-label={`Sumar uno de ${line.name}`}
                             onClick={() =>
-                              setLines((current) =>
+                              editLines((current) =>
                                 setQuantity(
                                   current,
                                   line.barcode,
@@ -830,7 +837,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                           size="icon-xs"
                           aria-label={`Quitar ${line.name}`}
                           onClick={() =>
-                            setLines((current) =>
+                            editLines((current) =>
                               removeLine(current, line.barcode),
                             )
                           }
