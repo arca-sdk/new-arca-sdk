@@ -125,7 +125,8 @@ export function assertValidUtcOffset(offset: number): void {
 
 /**
  * Most daily rows a report reads at once: about three years. A longer
- * range is cut at the end and the page says so.
+ * range is cut at the end and the page says so; the query returns one row
+ * more than this as the "there is more" signal.
  */
 export const DAILY_TOTALS_LIMIT = 1100;
 
@@ -142,7 +143,7 @@ export const listDailyTotals = query({
       .withIndex("by_user_day", (q) =>
         q.eq("userId", userId).gte("day", args.fromDay).lte("day", args.toDay),
       )
-      .take(DAILY_TOTALS_LIMIT);
+      .take(DAILY_TOTALS_LIMIT + 1);
   },
 });
 

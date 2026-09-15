@@ -214,10 +214,12 @@ function Report({ from, to }: { from: string; to: string }) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
 
+  const truncated = dailyRows.length > DAILY_LIMIT;
+  const rows = dailyRows.slice(0, DAILY_LIMIT) as DailyRow[];
   const days = isoDatesBetween(from, to);
   const salesChartTitle =
     days.length > MONTHLY_CHART_FROM_DAYS ? "Ventas por mes" : "Ventas por día";
-  const summary = summarizeDays(dailyRows as DailyRow[]);
+  const summary = summarizeDays(rows);
   const previousSummary = summarizeDays(previousRows as DailyRow[]);
   const business: BusinessInfo = settings.configured
     ? { name: settings.businessName, address: settings.businessAddress }
@@ -225,7 +227,7 @@ function Report({ from, to }: { from: string; to: string }) {
 
   return (
     <>
-      {dailyRows.length >= DAILY_LIMIT && (
+      {truncated && (
         <p className="text-sm text-destructive">
           El período supera los {DAILY_LIMIT} días que el informe puede
           leer; se muestran solo los primeros.
@@ -285,7 +287,7 @@ function Report({ from, to }: { from: string; to: string }) {
         <CardContent>
           <BarChart
             title={salesChartTitle}
-            data={salesOverTime(dailyRows as DailyRow[], days)}
+            data={salesOverTime(rows, days)}
             format={formatCents}
             height={180}
           />

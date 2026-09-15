@@ -53,12 +53,13 @@ export async function consumeStock(
       item.productBarcode ?? item.barcode,
     );
     if (!product) continue;
-    // A replayed or backdated ticket must not move the stamp backwards.
-    if (product.lastSoldAt === undefined || product.lastSoldAt < soldAt) {
-      await ctx.db.patch(product._id, { lastSoldAt: soldAt });
-    }
-    if (product.stockQuantity !== undefined) {
+    // A backdated ticket must not move the stamp backwards.
+    const lastSoldAt = Math.max(product.lastSoldAt ?? 0, soldAt);
+    if (product.stockQuantity === undefined) {
+      await ctx.db.patch(product._id, { lastSoldAt });
+    } else {
       await ctx.db.patch(product._id, {
+        lastSoldAt,
         stockQuantity: product.stockQuantity - item.quantity,
       });
       await ctx.db.insert("stockMovements", {
