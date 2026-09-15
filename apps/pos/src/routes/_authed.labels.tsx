@@ -274,14 +274,31 @@ function Labels() {
     setPendingRun(run);
   }
 
-  /** Takes the printed products out of the queue; a product edited meanwhile stays. */
-  function confirmPrinted(run: PrintRun) {
-    for (const batch of chunkIntoPages(run.printed, MARK_PRINTED_LIMIT)) {
-      markPrinted.mutate({ printed: batch });
+  /**
+   * Takes the printed products out of the queue; a product edited meanwhile
+   * stays. The prompt stays open until every batch went through, so a
+   * failed one shows its error and can be retried instead of leaving
+   * products pending behind a closed prompt.
+   */
+  async function confirmPrinted(run: PrintRun) {
+    try {
+      for (const batch of chunkIntoPages(run.printed, MARK_PRINTED_LIMIT)) {
+        await markPrinted.mutateAsync({ printed: batch });
+      }
+    } catch {
+      return; // Rendered from markPrinted.error below.
     }
     // The printed products leave the queue, and with it the live list, so
-    // keep what was printed as the snapshot the preview falls back to.
-    setCopies(new Map(run.picks.map((pick) => [pick.product._id, pick])));
+    // the picks still selected keep what was printed as the snapshot the
+    // preview falls back to; counts changed or picks added meanwhile stay.
+    setCopies((current) => {
+      const next = new Map(current);
+      for (const { product } of run.picks) {
+        const pick = next.get(product._id);
+        if (pick) next.set(product._id, { ...pick, product });
+      }
+      return next;
+    });
     setPendingRun(null);
   }
 
@@ -431,19 +448,27 @@ function Labels() {
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => confirmPrinted(pendingRun)}
+                  disabled={markPrinted.isPending}
+                  onClick={() => void confirmPrinted(pendingRun)}
                 >
-                  Sí, se imprimieron
+                  {markPrinted.isPending ? "Actualizando…" : "Sí, se imprimieron"}
                 </Button>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
+                  disabled={markPrinted.isPending}
                   onClick={() => setPendingRun(null)}
                 >
                   No, dejarlas pendientes
                 </Button>
               </div>
+              {markPrinted.isError && (
+                <p className="w-full text-destructive">
+                  No se pudieron sacar de pendientes:{" "}
+                  {(markPrinted.error as Error).message} Probá de nuevo.
+                </p>
+              )}
             </div>
           )}
           {labelFilter === null && (
