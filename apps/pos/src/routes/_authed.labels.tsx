@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
@@ -239,6 +239,17 @@ function Labels() {
     product: live.get(product._id) ?? product,
     count,
   })).filter(({ product }) => picked === undefined || live.has(product._id));
+
+  // A pick the subscription no longer returns (the product was removed) is
+  // dropped from the picks themselves, not only from `selected`, so it
+  // doesn't hold a place under the cap or come back as a stale snapshot.
+  useEffect(() => {
+    if (picked === undefined) return;
+    if (Array.from(copies.keys()).every((id) => live.has(id))) return;
+    setCopies(
+      (current) => new Map(Array.from(current).filter(([id]) => live.has(id))),
+    );
+  }, [picked, copies]);
 
   /**
    * The run waiting for the cashier to say whether the labels came out.
