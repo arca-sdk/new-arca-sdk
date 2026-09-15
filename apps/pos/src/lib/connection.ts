@@ -9,6 +9,7 @@ import { useDebounced } from "./use-debounced.ts";
  */
 const OFFLINE_GRACE_MS = 2000;
 
+/** Re-reads `navigator.onLine` whenever the browser reports a change. */
 function subscribeOnline(callback: () => void): () => void {
   window.addEventListener("online", callback);
   window.addEventListener("offline", callback);
@@ -24,9 +25,11 @@ function subscribeOnline(callback: () => void): () => void {
  * the router loses its uplink) and the Convex WebSocket, which notices any
  * dead link but only after its own pings fail. Neither alone is enough.
  *
- * Only reports offline once the socket has connected at least once, so a
- * page that is still booting is not called disconnected, and only after
- * {@link OFFLINE_GRACE_MS} so a reconnect does not flicker.
+ * A socket that has not connected yet is only called down once it has
+ * tried and failed (the client counts those attempts), so a page that is
+ * still booting is not called disconnected while a link that dropped right
+ * after the page loaded still is; and only after {@link OFFLINE_GRACE_MS}
+ * so a reconnect does not flicker.
  *
  * Reads the socket through `useSyncExternalStore` rather than Convex's own
  * `useConvexConnectionState`, because asking the client for its state
@@ -47,7 +50,10 @@ export function useServerConnection(): { offline: boolean } {
     ),
     () => {
       const state = convex.connectionState();
-      return state.hasEverConnected && !state.isWebSocketConnected;
+      return (
+        !state.isWebSocketConnected &&
+        (state.hasEverConnected || state.connectionRetries > 0)
+      );
     },
     () => false,
   );
