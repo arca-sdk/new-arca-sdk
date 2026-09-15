@@ -40,7 +40,7 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 
-export const Route = createFileRoute("/_authed/catalog")({
+export const Route = createFileRoute("/_authed/_admin/catalog")({
   component: CatalogPage,
 });
 

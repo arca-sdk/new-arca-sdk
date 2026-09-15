@@ -41,6 +41,12 @@ export const CART_HOTKEYS = {
    * the lookup; the browser's own F3 (find in page) is cancelled.
    */
   search: { key: "F3" } satisfies Hotkey,
+  /**
+   * Open the cheat sheet of keys and entry syntax. The register screen faces
+   * the customer too, so the instructions live behind this key instead of on
+   * the screen; F1 is the browser's own help key and is taken over here.
+   */
+  help: { key: "F1" } satisfies Hotkey,
 };
 
 /** The editor chords, for screens whose working state can be walked back. */

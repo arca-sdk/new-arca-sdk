@@ -55,7 +55,7 @@ import {
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 
-export const Route = createFileRoute("/_authed/labels")({
+export const Route = createFileRoute("/_authed/_admin/labels")({
   component: LabelsPage,
 });
 
