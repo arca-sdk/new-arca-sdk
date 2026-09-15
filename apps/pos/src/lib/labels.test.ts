@@ -5,7 +5,7 @@ import {
   chunkIntoPages,
   isLabelPeriodKey,
   labelDataChanged,
-  periodStart,
+  labelFilterFor,
   presetByKey,
   SHEET_PRESETS,
 } from "./labels.ts";
@@ -58,32 +58,34 @@ describe("labelDataChanged", () => {
   });
 });
 
-describe("periodStart", () => {
+describe("labelFilterFor", () => {
   const today = "2026-09-14";
   const midnight = (isoDate: string) => localDayRange(isoDate).from;
 
   it("starts day periods at local midnight, counting today as a day", () => {
-    expect(periodStart("today", { today })).toBe(midnight("2026-09-14"));
-    expect(periodStart("7d", { today })).toBe(midnight("2026-09-08"));
-    expect(periodStart("30d", { today })).toBe(midnight("2026-08-16"));
+    expect(labelFilterFor("today", { today })).toEqual({ since: midnight("2026-09-14") });
+    expect(labelFilterFor("7d", { today })).toEqual({ since: midnight("2026-09-08") });
+    expect(labelFilterFor("30d", { today })).toEqual({ since: midnight("2026-08-16") });
   });
 
-  it("uses the last print as the cutoff, and none while nothing was printed", () => {
-    expect(periodStart("since-print", { today, printedAt: 1234 })).toBe(1234);
-    expect(periodStart("since-print", { today })).toBeUndefined();
+  it("asks for the pending queue, or for everything", () => {
+    expect(labelFilterFor("pending", { today })).toEqual({ pendingOnly: true });
+    expect(labelFilterFor("all", { today })).toEqual({});
   });
 
-  it("starts at the chosen date and has no cutoff without a valid one", () => {
-    expect(periodStart("from", { today, from: "2026-09-01" })).toBe(midnight("2026-09-01"));
-    expect(periodStart("from", { today, from: "" })).toBeUndefined();
-    expect(periodStart("from", { today, from: "2026-02-30" })).toBeUndefined();
-    expect(periodStart("all", { today })).toBeUndefined();
+  it("starts at the chosen date and is not ready without a valid one", () => {
+    expect(labelFilterFor("from", { today, from: "2026-09-01" })).toEqual({
+      since: midnight("2026-09-01"),
+    });
+    expect(labelFilterFor("from", { today, from: "" })).toBeNull();
+    expect(labelFilterFor("from", { today })).toBeNull();
+    expect(labelFilterFor("from", { today, from: "2026-02-30" })).toBeNull();
   });
 });
 
 describe("isLabelPeriodKey", () => {
   it("accepts the listed keys only", () => {
-    expect(isLabelPeriodKey("since-print")).toBe(true);
+    expect(isLabelPeriodKey("pending")).toBe(true);
     expect(isLabelPeriodKey("yesterday")).toBe(false);
   });
 });

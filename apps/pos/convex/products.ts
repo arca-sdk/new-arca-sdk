@@ -50,8 +50,18 @@ export async function productForBarcode(ctx: QueryCtx, userId: string, barcode: 
 /** The catalog fields a product is created or revived with. */
 type ProductFields = Omit<
   WithoutSystemFields<Doc<"products">>,
-  "userId" | "barcode" | "stockQuantity" | "deletedAt" | "labelChangedAt"
+  | "userId"
+  | "barcode"
+  | "stockQuantity"
+  | "deletedAt"
+  | "labelChangedAt"
+  | "labelPending"
 >;
+
+/** The stamp every write that changes what a label prints applies. */
+function labelChangedNow() {
+  return { labelChangedAt: Date.now(), labelPending: true as const };
+}
 
 /**
  * Puts a product on sale under a barcode nobody sells right now. When the
@@ -68,13 +78,7 @@ async function createProduct(
   stockQuantity: number | undefined,
   removed: Doc<"products"> | null,
 ): Promise<Id<"products">> {
-  const row = {
-    userId,
-    barcode,
-    ...fields,
-    stockQuantity,
-    labelChangedAt: Date.now(),
-  };
+  const row = { userId, barcode, ...fields, stockQuantity, ...labelChangedNow() };
   let productId: Id<"products">;
   if (removed) {
     productId = removed._id;
@@ -112,51 +116,111 @@ export const listProducts = query({
 });
 
 /**
- * A `since` cutoff for the labels page: a timestamp, or absent for none.
- * Rejects NaN and the like so an index range is never built from them.
+ * Which products the labels page lists: the pending ones (the label queue),
+ * those whose label data changed at or after `since`, or all of them.
+ * `pendingOnly` wins over `since`.
  */
-const sinceValidator = v.optional(v.number());
+const labelFilterArgs = {
+  pendingOnly: v.optional(v.boolean()),
+  since: v.optional(v.number()),
+};
 
-function checkSince(since: number | undefined) {
-  if (since !== undefined && !Number.isFinite(since)) {
+type LabelFilter = { pendingOnly?: boolean; since?: number };
+
+/** Rejects NaN and the like so an index range is never built from them. */
+function checkLabelFilter(filter: LabelFilter) {
+  if (filter.since !== undefined && !Number.isFinite(filter.since)) {
     throw new Error("Fecha inválida.");
   }
 }
 
-/** Products whose label data changed at or after `since`. */
-function changedSince(
+/** The on-sale products `filter` keeps, as a filter expression. */
+function matchesLabelFilter(
   q: FilterBuilder<DataModel["products"]>,
-  since: number | undefined,
+  filter: LabelFilter,
 ) {
-  return since === undefined
-    ? isActive(q)
-    : q.and(isActive(q), q.gte(q.field("labelChangedAt"), since));
+  if (filter.pendingOnly) {
+    return q.and(isActive(q), q.eq(q.field("labelPending"), true));
+  }
+  if (filter.since !== undefined) {
+    return q.and(isActive(q), q.gte(q.field("labelChangedAt"), filter.since));
+  }
+  return isActive(q);
 }
 
 /**
- * The catalog for the labels page: the products on sale, the one whose
- * label data changed most recently first, one page at a time. With `since`,
- * only those changed at or after it, so a cashier can print what a price
- * update or a delivery touched. Rows from before labelChangedAt existed
- * have no timestamp: they close the unfiltered list and never match a
- * cutoff.
+ * The catalog for the labels page: the products `filter` keeps, the one
+ * whose label data changed most recently first, one page at a time, so a
+ * cashier can print what a price update or a delivery touched. Rows from
+ * before labelChangedAt existed have no timestamp: they close the
+ * unfiltered list, never match a cutoff and are never pending.
  */
-export const listChangedProducts = query({
-  args: { since: sinceValidator, paginationOpts: paginationOptsValidator },
+export const listProductsForLabels = query({
+  args: { ...labelFilterArgs, paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    const since = args.since;
-    checkSince(since);
-    return await ctx.db
-      .query("products")
-      .withIndex("by_user_label_changed", (q) =>
-        since === undefined
-          ? q.eq("userId", userId)
-          : q.eq("userId", userId).gte("labelChangedAt", since),
-      )
+    checkLabelFilter(args);
+    const { since } = args;
+    const products = args.pendingOnly
+      ? ctx.db
+          .query("products")
+          .withIndex("by_user_label_pending", (q) =>
+            q.eq("userId", userId).eq("labelPending", true),
+          )
+      : ctx.db
+          .query("products")
+          .withIndex("by_user_label_changed", (q) =>
+            since === undefined
+              ? q.eq("userId", userId)
+              : q.eq("userId", userId).gte("labelChangedAt", since),
+          );
+    return await products
       .order("desc")
       .filter(isActive)
       .paginate(args.paginationOpts);
+  },
+});
+
+/** Most products one markLabelsPrinted call takes; the page sends the rest in further calls. */
+const MARK_PRINTED_LIMIT = 500;
+
+/**
+ * Takes products out of the label queue after their labels were printed.
+ * Each entry carries the labelChangedAt of the data that went on paper: a
+ * product edited after that (while the print dialog was open, say) keeps
+ * its pending mark, because the label just printed is already stale.
+ * Unknown, removed or foreign ids are skipped.
+ */
+export const markLabelsPrinted = mutation({
+  args: {
+    printed: v.array(
+      v.object({
+        id: v.id("products"),
+        labelChangedAt: v.optional(v.number()),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    if (args.printed.length > MARK_PRINTED_LIMIT) {
+      throw new Error(`Cada llamada admite hasta ${MARK_PRINTED_LIMIT} productos.`);
+    }
+    let cleared = 0;
+    for (const { id, labelChangedAt } of args.printed) {
+      const product = await ctx.db.get(id);
+      if (
+        !product ||
+        product.userId !== userId ||
+        product.deletedAt !== undefined ||
+        product.labelPending !== true ||
+        product.labelChangedAt !== labelChangedAt
+      ) {
+        continue;
+      }
+      await ctx.db.patch(id, { labelPending: undefined });
+      cleared++;
+    }
+    return cleared;
   },
 });
 
@@ -273,14 +337,13 @@ const SEARCH_LIMIT = 50;
 export const searchProducts = query({
   args: {
     term: v.string(),
-    /** Keep only products whose label data changed at or after this (labels page). */
-    since: sinceValidator,
+    /** The labels page searches inside its period (see listProductsForLabels). */
+    ...labelFilterArgs,
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     const term = args.term.trim();
-    const since = args.since;
-    checkSince(since);
+    checkLabelFilter(args);
     if (term === "") return [];
     if (/^\d+$/.test(term)) {
       return await ctx.db
@@ -288,7 +351,7 @@ export const searchProducts = query({
         .withIndex("by_user_barcode", (q) =>
           q.eq("userId", userId).gte("barcode", term).lt("barcode", `${term}\uffff`),
         )
-        .filter((q) => changedSince(q, since))
+        .filter((q) => matchesLabelFilter(q, args))
         .take(SEARCH_LIMIT);
     }
     return await ctx.db
@@ -296,7 +359,7 @@ export const searchProducts = query({
       .withSearchIndex("search_name", (q) =>
         q.search("name", term).eq("userId", userId),
       )
-      .filter((q) => changedSince(q, since))
+      .filter((q) => matchesLabelFilter(q, args))
       .take(SEARCH_LIMIT);
   },
 });
@@ -385,7 +448,7 @@ export const upsertProduct = mutation({
       // a discount or a stock correction leaves the shelf as it is.
       await ctx.db.patch(row._id, {
         ...fields,
-        ...(labelDataChanged(row, fields) ? { labelChangedAt: Date.now() } : {}),
+        ...(labelDataChanged(row, fields) ? labelChangedNow() : {}),
       });
       await correctStock(ctx, row, args.stockQuantity);
       return row._id;
@@ -488,9 +551,7 @@ export const importProducts = mutation({
         // new label, so the timestamp only moves with the data.
         await ctx.db.patch(row._id, {
           ...fields,
-          ...(labelDataChanged(row, { ...row, ...fields })
-            ? { labelChangedAt: Date.now() }
-            : {}),
+          ...(labelDataChanged(row, { ...row, ...fields }) ? labelChangedNow() : {}),
         });
         updated++;
         continue;

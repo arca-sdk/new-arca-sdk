@@ -52,8 +52,8 @@ import {
   DEFAULT_PRESET_KEY,
   isLabelPeriodKey,
   LABEL_PERIODS,
+  labelFilterFor,
   type LabelPeriodKey,
-  periodStart,
   presetByKey,
   SHEET_PRESETS,
   type SheetPreset,
@@ -112,6 +112,8 @@ const PAGE_SIZE = 50;
 const SEARCH_LIMIT = 50;
 /** Most label copies of one product. */
 const MAX_COPIES = 999;
+/** Mirrors products.MARK_PRINTED_LIMIT. */
+const MARK_PRINTED_LIMIT = 500;
 
 /** A product picked for printing and how many labels of it to print. */
 type Selection = { product: Doc<"products">; count: number };
@@ -128,48 +130,39 @@ function LabelsPage() {
 /**
  * The catalog is listed by when each product's label data last changed
  * (newest first) and cut off at a period, so what a price update or a
- * delivery touched is at the top; by default the cutoff is the last print,
- * which makes the page a queue of labels still to print. It is browsed a
- * page at a time and searched on the server, like the catalog page: a
- * migrated catalog holds tens of thousands of products. The picked products
- * travel with their counts so the sheets can be built without the whole
- * catalog in memory, and they survive the list changing under them.
+ * delivery touched is at the top. The default period is the label queue:
+ * products marked pending since their data changed, until their labels
+ * are printed. The list is browsed a page at a time and searched on the
+ * server, like the catalog page: a migrated catalog holds tens of
+ * thousands of products. The picked products travel with their counts so
+ * the sheets can be built without the whole catalog in memory, and they
+ * survive the list changing under them.
  */
 function Labels() {
   const { data: hasProducts } = useQuery(
     convexQuery(api.products.hasProducts, {}),
   );
-  const { data: printedAt } = useQuery(
-    convexQuery(api.settings.getLabelsPrintedAt, {}),
-  );
   const markPrinted = useMutation({
-    mutationFn: useConvexMutation(api.settings.markLabelsPrinted),
+    mutationFn: useConvexMutation(api.products.markLabelsPrinted),
   });
   const today = useToday();
   const [periodKey, setPeriodKey] = useState(storedPeriodKey);
   const [fromDate, setFromDate] = useState(storedFromDate);
-  // Null while the print marker is loading: the "since last print" list
-  // would otherwise flash the whole catalog before narrowing down.
-  const since =
-    periodKey === "since-print" && printedAt === undefined
-      ? null
-      : periodStart(periodKey, {
-          today,
-          printedAt: printedAt ?? undefined,
-          from: fromDate,
-        });
+  // Null while "desde una fecha" has no date yet: nothing is queried, so
+  // the page never lists the whole catalog under a period that says a date.
+  const labelFilter = labelFilterFor(periodKey, { today, from: fromDate });
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
   const page = usePaginatedQuery(
-    api.products.listChangedProducts,
-    searching || since === null ? "skip" : { since },
+    api.products.listProductsForLabels,
+    searching || labelFilter === null ? "skip" : labelFilter,
     { initialNumItems: PAGE_SIZE },
   );
   const { data: hits } = useQuery(
     convexQuery(
       api.products.searchProducts,
-      searching && since !== null ? { term, since } : "skip",
+      searching && labelFilter !== null ? { term, ...labelFilter } : "skip",
     ),
   );
   /** Product → the product and the number of label copies, in pick order. */
@@ -222,7 +215,7 @@ function Labels() {
   // card (and the search input, with its focus) stays mounted meanwhile.
   const visible = searching
     ? hits
-    : since === null || page.status === "LoadingFirstPage"
+    : labelFilter === null || page.status === "LoadingFirstPage"
       ? undefined
       : page.results;
   const loading = hasProducts === undefined || visible === undefined;
@@ -240,17 +233,40 @@ function Labels() {
   const unpicked = visible?.filter((product) => !copies.has(product._id)) ?? [];
 
   /**
-   * Printing also stamps the print marker, so the next visit lists only what
-   * changes from now on. The picks stay: a cancelled dialog or a jammed
-   * printer can just print again.
+   * The picks with their current data: a product edited after it was picked
+   * prints (and previews) as it is now, not as it was. The list is a live
+   * subscription, so a product still listed is always current; one that
+   * left the list keeps its snapshot, and the server checks that snapshot
+   * before taking it out of the queue.
+   */
+  const live = new Map((visible ?? []).map((product) => [product._id, product]));
+  const selected = Array.from(copies.values(), ({ product, count }) => ({
+    product: live.get(product._id) ?? product,
+    count,
+  }));
+
+  /**
+   * Printing takes the printed products out of the queue, each with the
+   * timestamp of the data that went on paper (see products.markLabelsPrinted).
+   * The picks stay: a cancelled dialog or a jammed printer can just print
+   * again, and a product edited meanwhile stays pending.
    */
   function print() {
+    const printed = selected.map(({ product }) => ({
+      id: product._id,
+      labelChangedAt: product.labelChangedAt,
+    }));
     window.print();
-    markPrinted.mutate({});
+    for (const batch of chunkIntoPages(printed, MARK_PRINTED_LIMIT)) {
+      markPrinted.mutate({ printed: batch });
+    }
+    // The printed products leave the queue, and with it the live list, so
+    // keep what was printed as the snapshot the preview falls back to.
+    setCopies(new Map(selected.map((pick) => [pick.product._id, pick])));
   }
 
   /** The selection expanded to one entry per physical label, in pick order. */
-  const labels = Array.from(copies.values()).flatMap(({ product, count }) =>
+  const labels = selected.flatMap(({ product, count }) =>
     Array.from({ length: count }, () => product),
   );
   const pages = chunkIntoPages(labels, preset.cols * preset.rows);
@@ -260,12 +276,10 @@ function Labels() {
   const emptyMessage = searching
     ? periodKey === "all"
       ? `Ningún producto coincide con «${term}».`
-      : `Ningún producto modificado en el período elegido (${periodLabel?.toLowerCase()}) coincide con «${term}». Probá con «Todo el catálogo».`
-    : periodKey === "since-print" && printedAt
-      ? `Nada cambió desde la última impresión (${formatTimestamp(printedAt)}). Elegí otro período para reimprimir.`
-      : periodKey === "from" && !isIsoDate(fromDate)
-        ? "Elegí una fecha para ver los productos modificados desde entonces."
-        : `Ningún producto se modificó en el período elegido (${periodLabel?.toLowerCase()}).`;
+      : `Ningún producto del período elegido (${periodLabel?.toLowerCase()}) coincide con «${term}». Probá con «Todo el catálogo».`
+    : periodKey === "pending"
+      ? "No hay etiquetas pendientes: cada producto tiene impresa su última etiqueta. Elegí otro período para reimprimir."
+      : `Ningún producto se modificó en el período elegido (${periodLabel?.toLowerCase()}).`;
 
   return (
     <div className="flex flex-col gap-6">
@@ -276,7 +290,8 @@ function Labels() {
             Los productos se listan del modificado más recientemente al más
             antiguo (cuenta un cambio de nombre, precio, IVA o peso, no de
             stock ni descuento) y se pueden acotar a un período; por defecto,
-            los modificados desde la última vez que se imprimió. Elegí cuántas
+            los pendientes: los que cambiaron desde la última vez que se
+            imprimió su etiqueta. Imprimir los saca de pendientes. Elegí cuántas
             etiquetas imprimir de cada producto: cada una lleva el código de
             barras, el nombre, el precio final, el precio sin IVA y, si el
             producto tiene peso cargado, el peso y el precio por kilo. Se
@@ -381,11 +396,10 @@ function Labels() {
               </Button>
             </div>
           </div>
-          {periodKey === "since-print" && printedAt !== undefined && (
+          {labelFilter === null && (
             <p className="text-sm text-muted-foreground">
-              {printedAt === null
-                ? "Todavía no se imprimieron etiquetas: se lista todo el catálogo. Imprimir marca desde cuándo contar los cambios."
-                : `Última impresión: ${formatTimestamp(printedAt)}. Imprimir vuelve a marcarla.`}
+              Elegí una fecha para ver los productos modificados desde
+              entonces.
             </p>
           )}
           {searching && visible !== undefined && visible.length >= SEARCH_LIMIT && (
@@ -394,7 +408,7 @@ function Labels() {
               búsqueda para ver el resto.
             </p>
           )}
-          {loading ? (
+          {labelFilter === null ? null : loading ? (
             <p className="text-sm text-muted-foreground">Cargando…</p>
           ) : !hasProducts ? (
             <p className="text-sm text-muted-foreground">

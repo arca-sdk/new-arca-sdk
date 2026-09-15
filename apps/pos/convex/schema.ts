@@ -203,10 +203,19 @@ export default defineSchema({
      * they count as never changed and sort last.
      */
     labelChangedAt: v.optional(v.number()),
+    /**
+     * Set together with labelChangedAt and cleared by products.markLabelsPrinted
+     * once a label with that data was printed: the shelf label is out of
+     * date. Only ever stored as true, so the index below holds exactly the
+     * pending products. Absent on rows from before the field existed.
+     */
+    labelPending: v.optional(v.literal(true)),
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"])
     .index("by_user_label_changed", ["userId", "labelChangedAt"])
+    /** The label queue: pending products, most recently changed first. */
+    .index("by_user_label_pending", ["userId", "labelPending", "labelChangedAt"])
     /** Catalog search by name; a numeric term goes through by_user_barcode instead. */
     .searchIndex("search_name", {
       searchField: "name",
@@ -234,11 +243,6 @@ export default defineSchema({
      * src/lib/departments.ts (an empty list is a choice and is kept).
      */
     departments: v.optional(v.array(departmentValidator)),
-    /**
-     * When shelf labels were last sent to print (ms since epoch); absent →
-     * never. The labels page's "desde la última impresión" cutoff.
-     */
-    labelsPrintedAt: v.optional(v.number()),
   }).index("by_user", ["userId"]),
 
   /**

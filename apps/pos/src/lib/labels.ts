@@ -104,11 +104,11 @@ export function labelDataChanged(before: LabelData, after: LabelData): boolean {
 
 /**
  * Which products the labels page lists, by when their label data last
- * changed. "since-print" is the label queue: what changed after the last
- * time labels were printed, and everything while nothing was printed yet.
+ * changed. "pending" is the label queue: the products whose data changed
+ * since a label was last printed for them (`products.labelPending`).
  */
 export const LABEL_PERIODS = [
-  { key: "since-print", label: "Desde la última impresión" },
+  { key: "pending", label: "Pendientes de imprimir" },
   { key: "today", label: "Hoy" },
   { key: "7d", label: "Últimos 7 días" },
   { key: "30d", label: "Últimos 30 días" },
@@ -118,43 +118,49 @@ export const LABEL_PERIODS = [
 
 export type LabelPeriodKey = (typeof LABEL_PERIODS)[number]["key"];
 
-export const DEFAULT_PERIOD_KEY: LabelPeriodKey = "since-print";
+export const DEFAULT_PERIOD_KEY: LabelPeriodKey = "pending";
 
 export function isLabelPeriodKey(value: string): value is LabelPeriodKey {
   return LABEL_PERIODS.some((period) => period.key === value);
 }
 
+/** The arguments products.listProductsForLabels and searchProducts filter by. */
+export type LabelFilter = {
+  pendingOnly?: boolean;
+  /** Products whose label data changed at or after this (ms since epoch). */
+  since?: number;
+};
+
 /**
- * The timestamp a product must have changed at or after to be listed under
- * `period`, or undefined for no cutoff. Day periods start at local midnight
- * ("últimos 7 días" is today plus the six days before it), so the list
- * doesn't shift as the clock runs.
+ * The query filter for `period`, or null while the period can't be applied
+ * yet ("desde una fecha" without a valid date), so no query runs unfiltered
+ * in the meantime. Day periods start at local midnight ("últimos 7 días"
+ * is today plus the six days before it), so the list doesn't shift as the
+ * clock runs.
  */
-export function periodStart(
+export function labelFilterFor(
   period: LabelPeriodKey,
   context: {
     /** Today as `YYYY-MM-DD`, local. */
     today: string;
-    /** When labels were last printed; absent → never. */
-    printedAt?: number;
-    /** The "from" date as `YYYY-MM-DD`; an invalid one means no cutoff. */
+    /** The "from" date as `YYYY-MM-DD`. */
     from?: string;
   },
-): number | undefined {
+): LabelFilter | null {
   switch (period) {
-    case "since-print":
-      return context.printedAt;
+    case "pending":
+      return { pendingOnly: true };
     case "today":
-      return localDayRange(context.today).from;
+      return { since: localDayRange(context.today).from };
     case "7d":
-      return localDayRange(shiftIsoDate(context.today, -6)).from;
+      return { since: localDayRange(shiftIsoDate(context.today, -6)).from };
     case "30d":
-      return localDayRange(shiftIsoDate(context.today, -29)).from;
+      return { since: localDayRange(shiftIsoDate(context.today, -29)).from };
     case "from":
       return context.from !== undefined && isIsoDate(context.from)
-        ? localDayRange(context.from).from
-        : undefined;
+        ? { since: localDayRange(context.from).from }
+        : null;
     case "all":
-      return undefined;
+      return {};
   }
 }
