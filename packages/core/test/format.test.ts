@@ -3,13 +3,16 @@ import {
   centsToPriceInput,
   formatArs,
   formatCents,
+  detectNetContent,
   formatCuit,
-  formatGrams,
+  formatNetContent,
   formatVoucher,
   formatYyyymmdd,
   isoDateInBuenosAires,
   MAX_AMOUNT_CENTS,
+  parseNetContent,
   parsePriceToCents,
+  referenceUnitLabel,
   yyyymmddInBuenosAires,
 } from "../src/format";
 
@@ -24,13 +27,113 @@ describe("formatArs / formatCents", () => {
   });
 });
 
-describe("formatGrams", () => {
-  it("shows grams below a kilo and kilos from there on", () => {
-    expect(formatGrams(500)).toBe("500 g");
-    expect(formatGrams(999)).toBe("999 g");
-    expect(formatGrams(1000)).toBe("1 kg");
-    expect(formatGrams(1250)).toBe("1,25 kg");
-    expect(formatGrams(2_275)).toBe("2,275 kg");
+describe("formatNetContent", () => {
+  it("shows base units below a thousand and kilos or litres from there on", () => {
+    expect(formatNetContent({ quantity: 500, unit: "g" })).toBe("500 g");
+    expect(formatNetContent({ quantity: 999, unit: "g" })).toBe("999 g");
+    expect(formatNetContent({ quantity: 1000, unit: "g" })).toBe("1 kg");
+    expect(formatNetContent({ quantity: 1250, unit: "g" })).toBe("1,25 kg");
+    expect(formatNetContent({ quantity: 2_275, unit: "g" })).toBe("2,275 kg");
+    expect(formatNetContent({ quantity: 900, unit: "ml" })).toBe("900 ml");
+    expect(formatNetContent({ quantity: 2_250, unit: "ml" })).toBe("2,25 L");
+    expect(formatNetContent({ quantity: 12, unit: "u" })).toBe("12 u");
+  });
+
+  it("names the unit a label compares prices by", () => {
+    expect(referenceUnitLabel("g")).toBe("kg");
+    expect(referenceUnitLabel("ml")).toBe("L");
+    expect(referenceUnitLabel("u")).toBe("u");
+  });
+});
+
+describe("parseNetContent", () => {
+  it("reads weights, volumes and counts with or without a space", () => {
+    expect(parseNetContent("500g")).toEqual({ quantity: 500, unit: "g" });
+    expect(parseNetContent("500 g")).toEqual({ quantity: 500, unit: "g" });
+    expect(parseNetContent(" 500 gr ")).toEqual({ quantity: 500, unit: "g" });
+    expect(parseNetContent("1kg")).toEqual({ quantity: 1000, unit: "g" });
+    expect(parseNetContent("1,5 kg")).toEqual({ quantity: 1500, unit: "g" });
+    expect(parseNetContent("2.275 Kg")).toEqual({ quantity: 2275, unit: "g" });
+    expect(parseNetContent("900ml")).toEqual({ quantity: 900, unit: "ml" });
+    expect(parseNetContent("900 mL")).toEqual({ quantity: 900, unit: "ml" });
+    expect(parseNetContent("473 cc")).toEqual({ quantity: 473, unit: "ml" });
+    expect(parseNetContent("473cm3")).toEqual({ quantity: 473, unit: "ml" });
+    expect(parseNetContent("1L")).toEqual({ quantity: 1000, unit: "ml" });
+    expect(parseNetContent("2,25 l")).toEqual({ quantity: 2250, unit: "ml" });
+    expect(parseNetContent("1 lt")).toEqual({ quantity: 1000, unit: "ml" });
+    expect(parseNetContent("12u")).toEqual({ quantity: 12, unit: "u" });
+    expect(parseNetContent("12 unidades")).toEqual({ quantity: 12, unit: "u" });
+  });
+
+  it("reads back everything formatNetContent writes", () => {
+    for (const content of [
+      { quantity: 500, unit: "g" as const },
+      { quantity: 1250, unit: "g" as const },
+      { quantity: 2275, unit: "g" as const },
+      { quantity: 900, unit: "ml" as const },
+      { quantity: 2250, unit: "ml" as const },
+      { quantity: 12, unit: "u" as const },
+    ]) {
+      expect(parseNetContent(formatNetContent(content))).toEqual(content);
+    }
+  });
+
+  it("rejects an empty field, a missing or unknown unit and a fraction of a base unit", () => {
+    expect(parseNetContent("")).toBeUndefined();
+    expect(parseNetContent("500")).toBeUndefined();
+    expect(parseNetContent("g")).toBeUndefined();
+    expect(parseNetContent("500 oz")).toBeUndefined();
+    expect(parseNetContent("0 g")).toBeUndefined();
+    expect(parseNetContent("0,5 g")).toBeUndefined();
+    expect(parseNetContent("0,0005 kg")).toBeUndefined();
+    expect(parseNetContent("1,5 u")).toBeUndefined();
+    expect(parseNetContent("500 g extra")).toBeUndefined();
+  });
+});
+
+describe("detectNetContent", () => {
+  it("finds the pack size in a product name, spaced or not", () => {
+    expect(detectNetContent("Yerba mate 1kg")).toEqual({ quantity: 1000, unit: "g" });
+    expect(detectNetContent("Pan lactal 460g")).toEqual({ quantity: 460, unit: "g" });
+    expect(detectNetContent("Azúcar 1 Kg.")).toEqual({ quantity: 1000, unit: "g" });
+    expect(detectNetContent("Harina 000 x 1 kilo")).toEqual({ quantity: 1000, unit: "g" });
+    expect(detectNetContent("Café 250 grs")).toEqual({ quantity: 250, unit: "g" });
+    expect(detectNetContent("Aceite de girasol 900ml")).toEqual({ quantity: 900, unit: "ml" });
+    expect(detectNetContent("Gaseosa cola 2.25L")).toEqual({ quantity: 2250, unit: "ml" });
+    expect(detectNetContent("Vino tinto 750 cc")).toEqual({ quantity: 750, unit: "ml" });
+    expect(detectNetContent("Leche entera 1 lt")).toEqual({ quantity: 1000, unit: "ml" });
+    expect(detectNetContent("Agua 1,5 Litros")).toEqual({ quantity: 1500, unit: "ml" });
+    expect(detectNetContent("Servilletas 100 u")).toEqual({ quantity: 100, unit: "u" });
+    expect(detectNetContent("Pañales M 36 unidades")).toEqual({ quantity: 36, unit: "u" });
+  });
+
+  it("adds up a multipack written with an x", () => {
+    expect(detectNetContent("Cerveza 6x473ml")).toEqual({ quantity: 2838, unit: "ml" });
+    expect(detectNetContent("Agua 6 x 1,5 L")).toEqual({ quantity: 9000, unit: "ml" });
+    expect(detectNetContent("Yogur 125g x 4")).toEqual({ quantity: 500, unit: "g" });
+  });
+
+  it("reads a product sold by the kilo or litre, and a bare count", () => {
+    expect(detectNetContent("Queso cremoso x kg")).toEqual({ quantity: 1000, unit: "g" });
+    expect(detectNetContent("Carne picada por kilo")).toEqual({ quantity: 1000, unit: "g" });
+    expect(detectNetContent("Vino suelto x litro")).toEqual({ quantity: 1000, unit: "ml" });
+    expect(detectNetContent("Huevos x12")).toEqual({ quantity: 12, unit: "u" });
+    expect(detectNetContent("Huevos x 30")).toEqual({ quantity: 30, unit: "u" });
+  });
+
+  it("prefers a weight or volume over a count, and the first one otherwise", () => {
+    expect(detectNetContent("Alfajores 6 u 300 g")).toEqual({ quantity: 300, unit: "g" });
+    expect(detectNetContent("Mermelada 454g frasco 500ml")).toEqual({ quantity: 454, unit: "g" });
+  });
+
+  it("ignores numbers that are part of a word, a code or another quantity", () => {
+    expect(detectNetContent("Leche entera")).toBeUndefined();
+    expect(detectNetContent("Pañales talle G")).toBeUndefined();
+    expect(detectNetContent("Artículo A1500g")).toBeUndefined();
+    expect(detectNetContent("Toalla 500 grande")).toBeUndefined();
+    expect(detectNetContent("Lote 12.500 g")).toBeUndefined();
+    expect(detectNetContent("Gaseosa 0,5 g")).toBeUndefined();
+    expect(detectNetContent("Estante x 2m")).toBeUndefined();
   });
 });
 

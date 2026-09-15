@@ -46,7 +46,7 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    el catálogo y en las etiquetas, su historial de stock se conserva (y
    vuelve a verse si el producto se carga de nuevo) y su código puede volver
    a cargarse: la fila revive con los datos nuevos, sin arrastrar descuento,
-   peso ni stock anteriores.
+   contenido ni stock anteriores.
 
 ## Ítems fuera del catálogo
 
@@ -102,7 +102,26 @@ barras, nombre largo, precio de venta, alícuota de IVA y, opcionalmente, el
 stock; las filas borradas se omiten y un código repetido conserva su fila
 modificada más recientemente. Un código ya existente actualiza nombre, precio
 e IVA y conserva descuento y stock, así que repetir la importación no
-duplica.
+duplica. El contenido neto se lee del nombre largo (ver abajo) en los
+productos nuevos y en los que todavía no lo tienen.
+
+## Contenido neto y precio por unidad
+
+Un producto puede llevar su **contenido**: un peso, un volumen o una cantidad
+de unidades ("500 g", "1,5 kg", "900 ml", "2,25 L", "12 u"; también `gr`,
+`cc`, `cm3`, `lt`, `unidades`…, con o sin espacio). Se guarda en Convex
+normalizado a gramos, mililitros o unidades (`netContent`) y solo es
+informativo: el catálogo y las etiquetas de góndola muestran el contenido y
+el precio por kilo, por litro o por unidad, para comparar envases. En el
+formulario el campo se completa solo con lo que dice el nombre ("Yerba mate
+1kg", "Aceite 900 ml", "Cerveza 6x473ml" suma el pack, "Queso cremoso x kg"
+es un kilo, "Huevos x12" son doce unidades) mientras no se escriba a mano;
+un contenido cargado a mano nunca se pisa. El parser, el detector y el
+formato viven en `@arca-sdk/core/format` (`parseNetContent`,
+`detectNetContent`, `formatNetContent`) y el precio por unidad de referencia
+en `@arca-sdk/core/invoice` (`pricePerReferenceUnitCents`). Las filas
+guardadas antes con `weightGrams` se leen como gramos hasta que se vuelven a
+guardar.
 
 ## Etiquetas de balanza y códigos propios
 

@@ -43,6 +43,16 @@ export const productDiscountValidator = v.union(
 );
 
 /**
+ * What a pack holds, in whole base units: grams, millilitres or units
+ * (1,5 kg → 1500 g). Only informative: the catalog and the shelf labels show
+ * it with the derived price per kilo, litre or unit.
+ */
+export const netContentValidator = v.object({
+  quantity: v.number(),
+  unit: v.union(v.literal("g"), v.literal("ml"), v.literal("u")),
+});
+
+/**
  * Why a stock movement happened: the opening count ("initial", also when a
  * removed product comes back to the catalog), units received
  * or removed by hand ("received"), an approved invoice ("sale"), or an
@@ -168,9 +178,12 @@ export default defineSchema({
     unitPriceCents: v.number(),
     /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
     ivaRateId: v.optional(v.number()),
+    /** Net content; absent → the pack size is not known. */
+    netContent: v.optional(netContentValidator),
     /**
-     * Net weight in whole grams; absent → not by weight. Only informative:
-     * labels print it with the derived price per kilo.
+     * Net weight in whole grams, the field netContent replaced. Rows written
+     * before it still carry it and are read as grams (see
+     * src/lib/net-content.ts); every save moves the row to netContent.
      */
     weightGrams: v.optional(v.number()),
     /** Product-level discount; absent → sells at list price. */

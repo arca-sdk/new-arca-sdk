@@ -30,19 +30,196 @@ export function formatCents(cents: number): string {
   return ars().format(cents / 100);
 }
 
-let gramsFormatter: Intl.NumberFormat | undefined;
+/* -------------------------------------------------------------------------
+ * Net content: the weight, volume or count a pack holds ("500 g", "1,5 kg",
+ * "900 ml", "2,25 L", "12 u"), stored normalized to a base unit so shelf
+ * labels can print a price per kilo, litre or unit.
+ * ------------------------------------------------------------------------- */
+
+/** Base units a net content is stored in: grams, millilitres or units. */
+export type NetContentUnit = "g" | "ml" | "u";
+
+/** A pack's net content in whole base units: 1,5 kg → { 1500, "g" }. */
+export interface NetContent {
+  quantity: number;
+  unit: NetContentUnit;
+}
+
+export const NET_CONTENT_UNITS: readonly NetContentUnit[] = ["g", "ml", "u"];
+
+/** Whether `content` is a whole positive quantity of a known base unit. */
+export function isValidNetContent(content: NetContent): boolean {
+  return (
+    NET_CONTENT_UNITS.includes(content.unit) &&
+    Number.isInteger(content.quantity) &&
+    content.quantity > 0
+  );
+}
 
 /**
- * Formats a net weight for labels and lists: whole grams below 1 kg, kilos
- * with up to three decimals from there on — 500 → "500 g", 1000 → "1 kg",
- * 1250 → "1,25 kg".
+ * How a unit is written on packs and in the previous system's names, and
+ * what it scales to. Longer spellings go first inside each group so the
+ * regex prefers "kgs" over "kg" and "grs" over "g".
  */
-export function formatGrams(grams: number): string {
-  if (grams < 1000) return `${grams} g`;
-  gramsFormatter ??= new Intl.NumberFormat("es-AR", {
+const UNIT_ALIASES: { spellings: string; unit: NetContentUnit; factor: number }[] = [
+  { spellings: "kilogramos|kilogramo|kilos|kilo|kgs|kg", unit: "g", factor: 1000 },
+  { spellings: "gramos|gramo|grs|gr|g", unit: "g", factor: 1 },
+  { spellings: "litros|litro|lts|lt|l", unit: "ml", factor: 1000 },
+  {
+    spellings: "mililitros|mililitro|mls|ml|cm3|cm³|cc",
+    unit: "ml",
+    factor: 1,
+  },
+  { spellings: "unidades|unidad|unid|uni|un|u", unit: "u", factor: 1 },
+];
+
+const UNIT_PATTERN = UNIT_ALIASES.map((alias) => `(?:${alias.spellings})`).join("|");
+
+/** Digits with an optional decimal part, comma or dot: "500", "1,5", "2.25". */
+const QUANTITY_PATTERN = String.raw`\d+(?:[.,]\d+)?`;
+
+/**
+ * Packs in a multipack: a whole number from 1 up, so a grade like the "000"
+ * in "Harina 000 x 1 kilo" is not read as zero packs.
+ */
+const PACKS_PATTERN = String.raw`[1-9]\d*`;
+
+/**
+ * A whole field of net content: the quantity, optional space, the unit and
+ * nothing else ("500g", "1,5 kg", "900 mL", "12 u").
+ */
+const NET_CONTENT_INPUT = new RegExp(
+  String.raw`^(${QUANTITY_PATTERN})\s*(${UNIT_PATTERN})$`,
+  "iu",
+);
+
+/**
+ * A quantity and unit inside a product name. The number must not continue a
+ * word, a code or another number (so "x12" or "A1500g" do not read as
+ * 12 u / 1500 g), the unit must end there ("500 gramos" but not "500 grande"
+ * or "1 litros-de-más"), and a "6x" or "x6" multiplier around it makes a
+ * multipack ("6x473ml" → 2838 ml, "125g x 4" → 500 g).
+ */
+const NET_CONTENT_IN_NAME = new RegExp(
+  String.raw`(?<![\p{L}\p{N}.,])(?:(${PACKS_PATTERN})\s*[x×]\s*)?(${QUANTITY_PATTERN})\s*(${UNIT_PATTERN})(?![\p{L}\p{N}])(?:\s*[x×]\s*(${PACKS_PATTERN})(?![\p{N}.,]))?`,
+  "giu",
+);
+
+/**
+ * "x kg", "por kilo", "x litro": sold by the reference unit with no number
+ * in front, which is one kilo or one litre.
+ */
+const PER_UNIT_IN_NAME = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:x|×|por)\s*(kilogramo|kilo|kg|litro|lt|l)(?![\p{L}\p{N}])`,
+  "iu",
+);
+
+/** "x12", "x 30" with nothing unit-like behind: a count of units. */
+const COUNT_IN_NAME = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])[x×]\s*(\d+)(?![\p{L}\p{N}.,])`,
+  "iu",
+);
+
+function unitOf(spelling: string): { unit: NetContentUnit; factor: number } {
+  const lower = spelling.toLowerCase();
+  for (const alias of UNIT_ALIASES) {
+    if (alias.spellings.split("|").includes(lower)) return alias;
+  }
+  throw new Error(`Unidad desconocida: ${spelling}`);
+}
+
+/**
+ * Scales a typed quantity to whole base units, or `undefined` when the
+ * result is not a whole positive number: "1,5" kg → 1500 g, "0,5" g → none.
+ */
+function toBaseUnits(quantity: string, spelling: string): NetContent | undefined {
+  const { unit, factor } = unitOf(spelling);
+  const value = Number(quantity.replace(",", "."));
+  const scaled = Math.round(value * factor);
+  // "2,275" kg is 2275 g up to float noise; "0,5" g or "1,5" u is no whole
+  // amount of the base unit.
+  if (Math.abs(scaled - value * factor) > 1e-6) return undefined;
+  return scaled > 0 ? { quantity: scaled, unit } : undefined;
+}
+
+/**
+ * Parses a net-content field ("500g", "1,5 kg", "900 mL", "2.25 L", "12 u",
+ * "cc" or "cm3" for millilitres) into whole base units, or `undefined` when
+ * it is empty, misspelt or not whole ("0,5 g").
+ */
+export function parseNetContent(input: string): NetContent | undefined {
+  const match = NET_CONTENT_INPUT.exec(input.trim());
+  if (!match) return undefined;
+  // Both groups are mandatory in the pattern, so a match always has them.
+  return toBaseUnits(match[1]!, match[2]!);
+}
+
+/**
+ * Finds the net content written in a product name, the way packs and the
+ * previous system spell it: "Yerba mate 1kg", "Aceite 900 ml", "Gaseosa
+ * 2.25L", "Cerveza 6x473ml" (a multipack adds up), "Queso cremoso x kg"
+ * (one kilo) or "Huevos x12" (twelve units). A weight or volume wins over a
+ * count when the name has both ("Alfajores 6 u 300 g" → 300 g); the first
+ * one in the name wins otherwise. `undefined` when the name says nothing
+ * usable.
+ */
+export function detectNetContent(name: string): NetContent | undefined {
+  let count: NetContent | undefined;
+  for (const match of name.matchAll(NET_CONTENT_IN_NAME)) {
+    const content = toBaseUnits(match[2]!, match[3]!);
+    if (!content) continue;
+    const packs = Number(match[1] ?? match[4] ?? 1);
+    const total = { ...content, quantity: content.quantity * packs };
+    if (content.unit !== "u") return total;
+    count ??= total;
+  }
+  if (count) return count;
+  const perUnit = PER_UNIT_IN_NAME.exec(name);
+  if (perUnit) return toBaseUnits("1", perUnit[1]!);
+  const bare = COUNT_IN_NAME.exec(name);
+  if (bare) return toBaseUnits(bare[1]!, "u");
+  return undefined;
+}
+
+let netContentFormatter: Intl.NumberFormat | undefined;
+
+function bigUnit(value: number, symbol: string): string {
+  netContentFormatter ??= new Intl.NumberFormat("es-AR", {
     maximumFractionDigits: 3,
   });
-  return `${gramsFormatter.format(grams / 1000)} kg`;
+  return `${netContentFormatter.format(value)} ${symbol}`;
+}
+
+/**
+ * Formats a net content for labels, lists and the edit field: base units
+ * below a thousand, kilos or litres with up to three decimals from there on
+ * — 500 g → "500 g", 1250 g → "1,25 kg", 900 ml → "900 ml", 2250 ml →
+ * "2,25 L", 12 u → "12 u". parseNetContent reads every output back.
+ */
+export function formatNetContent({ quantity, unit }: NetContent): string {
+  switch (unit) {
+    case "g":
+      return quantity < 1000 ? `${quantity} g` : bigUnit(quantity / 1000, "kg");
+    case "ml":
+      return quantity < 1000 ? `${quantity} ml` : bigUnit(quantity / 1000, "L");
+    case "u":
+      return `${quantity} u`;
+  }
+}
+
+/**
+ * The unit a shelf label compares prices by: "kg" for a weight, "L" for a
+ * volume, "u" for a count — the "/kg" in "$ 100,00/kg".
+ */
+export function referenceUnitLabel(unit: NetContentUnit): string {
+  switch (unit) {
+    case "g":
+      return "kg";
+    case "ml":
+      return "L";
+    case "u":
+      return "u";
+  }
 }
 
 /**

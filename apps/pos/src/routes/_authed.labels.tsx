@@ -33,9 +33,13 @@ import {
 import {
   ivaRateLabel,
   netFromGrossCents,
-  pricePerKiloCents,
+  pricePerReferenceUnitCents,
 } from "@arca-sdk/core/invoice";
-import { formatCents, formatGrams } from "@arca-sdk/core/format";
+import {
+  formatCents,
+  formatNetContent,
+  referenceUnitLabel,
+} from "@arca-sdk/core/format";
 import {
   barcodeFormat,
   barcodeModules,
@@ -48,6 +52,7 @@ import {
   SHEET_PRESETS,
   type SheetPreset,
 } from "#/lib/labels.ts";
+import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 
 export const Route = createFileRoute("/_authed/labels")({
@@ -80,6 +85,17 @@ const presetItems = SHEET_PRESETS.map((preset) => ({
 const PAGE_SIZE = 50;
 /** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
 const SEARCH_LIMIT = 50;
+
+/**
+ * "500 g · $ 100,00/kg" — the pack size and the price per kilo, litre or
+ * unit; undefined for a product without a content.
+ */
+function contentSummary(product: Doc<"products">): string | undefined {
+  const content = netContentOf(product);
+  if (content === undefined) return undefined;
+  const perReference = pricePerReferenceUnitCents(product.unitPriceCents, content);
+  return `${formatNetContent(content)} · ${formatCents(perReference)}/${referenceUnitLabel(content.unit)}`;
+}
 
 /** A product picked for printing and how many labels of it to print. */
 type Selection = { product: Doc<"products">; count: number };
@@ -163,9 +179,10 @@ function Labels() {
           <CardDescription>
             Elegí cuántas etiquetas imprimir de cada producto: cada una lleva
             el código de barras, el nombre, el precio final, el precio sin
-            IVA y, si el producto tiene peso cargado, el peso y el precio por
-            kilo. Se imprimen en hojas A4 comunes o autoadhesivas desde el
-            diálogo de impresión del navegador; imprimí al 100% de escala
+            IVA y, si el producto tiene contenido cargado, el contenido y el
+            precio por kilo, por litro o por unidad. Se imprimen en hojas A4
+            comunes o autoadhesivas desde el diálogo de impresión del
+            navegador; imprimí al 100% de escala
             (&ldquo;sin ajustar a página&rdquo;) para que la grilla coincida
             con las etiquetas de la hoja. En papel común, los bordes marcan
             por dónde cortar.
@@ -245,7 +262,7 @@ function Labels() {
                   <TableHead>Nombre</TableHead>
                   <TableHead className="text-right">Precio</TableHead>
                   <TableHead className="text-right">Sin IVA</TableHead>
-                  <TableHead className="text-right">Peso</TableHead>
+                  <TableHead className="text-right">Contenido</TableHead>
                   <TableHead className="text-right">IVA</TableHead>
                   <TableHead className="w-28 text-right">Etiquetas</TableHead>
                 </TableRow>
@@ -271,9 +288,7 @@ function Labels() {
                       )}
                     </TableCell>
                     <TableCell className="text-right tabular-nums text-muted-foreground">
-                      {product.weightGrams === undefined
-                        ? "—"
-                        : `${formatGrams(product.weightGrams)} · ${formatCents(pricePerKiloCents(product.unitPriceCents, product.weightGrams))}/kg`}
+                      {contentSummary(product) ?? "—"}
                     </TableCell>
                     <TableCell className="text-right text-muted-foreground">
                       {ivaRateLabel(product.ivaRateId)}
@@ -385,6 +400,7 @@ function ProductLabel({
   /* The 65-per-sheet cells (21,2 mm tall) need tighter type than the rest. */
   const small = preset.labelHeightMm < 26;
   const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
+  const content = contentSummary(product);
   return (
     <div
       /* border-box: the guide sits inside the mm-exact cell, so the grid
@@ -416,15 +432,11 @@ function ProductLabel({
           sin IVA {formatCents(net)}
         </span>
       </div>
-      {product.weightGrams !== undefined && (
+      {content !== undefined && (
         <div
           className={`w-full truncate leading-tight ${small ? "text-[5pt]" : "text-[6.5pt]"}`}
         >
-          {formatGrams(product.weightGrams)} ·{" "}
-          {formatCents(
-            pricePerKiloCents(product.unitPriceCents, product.weightGrams),
-          )}
-          /kg
+          {content}
         </div>
       )}
     </div>
