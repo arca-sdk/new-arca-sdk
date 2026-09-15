@@ -3,10 +3,11 @@ import {
   DEFAULT_IVA_RATE_ID,
   isValidIvaRateId,
 } from "@arca-sdk/core/invoice";
+import { detectNetContent, isValidNetContent } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
-import { productDiscountValidator } from "./schema";
+import { netContentValidator, productDiscountValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
@@ -272,8 +273,8 @@ export const upsertProduct = mutation({
     name: v.string(),
     unitPriceCents: v.number(),
     ivaRateId: v.optional(v.number()),
-    /** Net weight in whole grams; absent (or omitted on update) clears it. */
-    weightGrams: v.optional(v.number()),
+    /** Net content in base units; absent (or omitted on update) clears it. */
+    netContent: v.optional(netContentValidator),
     discount: v.optional(productDiscountValidator),
     globalDiscountApplies: v.optional(v.boolean()),
     /**
@@ -290,11 +291,8 @@ export const upsertProduct = mutation({
 
     const { barcode, name, ivaRateId } = validateProductFields(args);
     assertValidProductDiscount(args.discount, args.unitPriceCents);
-    if (
-      args.weightGrams !== undefined &&
-      (!Number.isInteger(args.weightGrams) || args.weightGrams <= 0)
-    ) {
-      throw new Error("El peso debe ser un número entero de gramos mayor a cero.");
+    if (args.netContent !== undefined && !isValidNetContent(args.netContent)) {
+      throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
     }
     if (
       typeof args.stockQuantity === "number" &&
@@ -307,10 +305,12 @@ export const upsertProduct = mutation({
       name,
       unitPriceCents: args.unitPriceCents,
       ivaRateId,
-      // Undefined deletes on patch, so saving without a weight or a discount
-      // clears it; the opt-out flag is only stored when false (absent means
-      // "applies").
-      weightGrams: args.weightGrams,
+      // Undefined deletes on patch, so saving without a content or a
+      // discount clears it; the opt-out flag is only stored when false
+      // (absent means "applies"). The legacy weight field is dropped as
+      // well: the form loaded it as grams, so it is already in netContent.
+      netContent: args.netContent,
+      weightGrams: undefined,
       discount: args.discount,
       globalDiscountApplies:
         args.globalDiscountApplies === false ? false : undefined,
@@ -414,12 +414,18 @@ export const importProducts = mutation({
         throw new Error(`El stock de ${barcode} debe ser un número entero.`);
       }
 
+      // The legacy names carry the pack size ("Yerba mate 1kg"); a row that
+      // already has a content keeps it, since it may have been set by hand.
+      const detected = detectNetContent(name);
       const row = await productRowForBarcode(ctx, userId, barcode);
       if (row && row.deletedAt === undefined) {
+        const hasContent =
+          row.netContent !== undefined || row.weightGrams !== undefined;
         await ctx.db.patch(row._id, {
           name,
           unitPriceCents: item.unitPriceCents,
           ivaRateId,
+          ...(hasContent || !detected ? {} : { netContent: detected }),
         });
         updated++;
         continue;
@@ -428,7 +434,12 @@ export const importProducts = mutation({
         ctx,
         userId,
         barcode,
-        { name, unitPriceCents: item.unitPriceCents, ivaRateId },
+        {
+          name,
+          unitPriceCents: item.unitPriceCents,
+          ivaRateId,
+          netContent: detected,
+        },
         item.stockQuantity,
         row,
       );
@@ -465,21 +476,21 @@ const DEMO_PRODUCTS: {
   name: string;
   unitPriceCents: number;
   ivaRateId: number;
-  weightGrams?: number;
+  netContent?: Infer<typeof netContentValidator>;
   discount?: Infer<typeof productDiscountValidator>;
   globalDiscountApplies?: boolean;
   stockQuantity?: number;
 }[] = [
-  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3, stockQuantity: 36 },
-  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, weightGrams: 460, stockQuantity: 12 },
-  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4, weightGrams: 1000 },
-  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4, weightGrams: 1000 },
-  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4 },
-  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4, weightGrams: 1000 },
-  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4, weightGrams: 500 },
-  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, weightGrams: 300, discount: { kind: "percent", percent: 20 } },
-  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
-  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5, weightGrams: 1000 },
+  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3, netContent: { quantity: 1000, unit: "ml" }, stockQuantity: 36 },
+  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, netContent: { quantity: 460, unit: "g" }, stockQuantity: 12 },
+  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
+  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
+  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4, netContent: { quantity: 900, unit: "ml" } },
+  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
+  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4, netContent: { quantity: 500, unit: "g" } },
+  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" }, discount: { kind: "percent", percent: 20 } },
+  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, netContent: { quantity: 2250, unit: "ml" }, discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
+  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5, netContent: { quantity: 1000, unit: "g" } },
 ];
 
 /** Fills an empty catalog with demo products so the POS can be tried immediately. */
