@@ -239,17 +239,24 @@ function Labels() {
   const unpicked = visible?.filter((product) => !copies.has(product._id)) ?? [];
 
   /**
-   * The picks with their current data: a product edited after it was picked
-   * prints (and previews) as it is now, not as it was. The list is a live
-   * subscription, so a product still listed is always current; one that
-   * left the list keeps its snapshot, and the server checks that snapshot
-   * before taking it out of the queue.
+   * The picks with their current data, from a subscription on their ids:
+   * a product edited after it was picked prints (and previews) as it is
+   * now, not as it was, whether or not it is still on the list, and one
+   * removed from the catalog drops out of the picks. The snapshot taken at
+   * pick time only fills in while the subscription loads.
    */
-  const live = new Map((visible ?? []).map((product) => [product._id, product]));
+  const pickedIds = Array.from(copies.keys());
+  const { data: picked } = useQuery(
+    convexQuery(
+      api.products.productsByIds,
+      pickedIds.length > 0 ? { ids: pickedIds } : "skip",
+    ),
+  );
+  const live = new Map((picked ?? []).map((product) => [product._id, product]));
   const selected = Array.from(copies.values(), ({ product, count }) => ({
     product: live.get(product._id) ?? product,
     count,
-  }));
+  })).filter(({ product }) => picked === undefined || live.has(product._id));
 
   /**
    * The run waiting for the cashier to say whether the labels came out.
@@ -288,9 +295,8 @@ function Labels() {
     } catch {
       return; // Rendered from markPrinted.error below.
     }
-    // The printed products leave the queue, and with it the live list, so
-    // the picks still selected keep what was printed as the snapshot the
-    // preview falls back to; counts changed or picks added meanwhile stay.
+    // Refresh the pick-time snapshots of the picks still selected to what
+    // was printed; counts changed or picks added meanwhile stay.
     setCopies((current) => {
       const next = new Map(current);
       for (const { product } of run.picks) {

@@ -325,6 +325,28 @@ export const productsByBarcodes = query({
   },
 });
 
+/**
+ * The products on sale behind these ids, for the labels page's picks: a
+ * pick stays live (current name and price, and the timestamp that goes to
+ * markLabelsPrinted) even after it left the list on screen. Ids that are
+ * unknown, removed or someone else's are simply absent from the result.
+ */
+export const productsByIds = query({
+  args: { ids: v.array(v.id("products")) },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const found = await Promise.all(
+      [...new Set(args.ids)].map((id) => ctx.db.get(id)),
+    );
+    return found.filter(
+      (product): product is Doc<"products"> =>
+        product !== null &&
+        product.userId === userId &&
+        product.deletedAt === undefined,
+    );
+  },
+});
+
 /** Most results a catalog search returns; refine the term to see the rest. */
 const SEARCH_LIMIT = 50;
 
