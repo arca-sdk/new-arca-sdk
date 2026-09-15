@@ -113,14 +113,20 @@ function ReportsPage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const today = useToday();
-  const defaultRange = presets(today)[4]!;
-  const from = search.from ?? defaultRange.from;
-  const to = search.to ?? defaultRange.to;
-  const rangeValid = from <= to;
 
   function goTo(next: { from: string; to: string }) {
     navigate({ search: next });
   }
+
+  // The presets and the default range depend on the browser's day, which
+  // the server render does not have.
+  if (today === undefined) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+  const defaultRange = presets(today)[4]!;
+  const from = search.from ?? defaultRange.from;
+  const to = search.to ?? defaultRange.to;
+  const rangeValid = from <= to;
 
   return (
     <div className="flex flex-col gap-6">
@@ -260,11 +266,7 @@ function Report({ from, to }: { from: string; to: string }) {
                     salesCents: summary.salesCents,
                     discountCents: summary.discountCents,
                     units: summary.units,
-                    payments: summary.payments.map((slot) => ({
-                      label: paymentMethodLabel(slot.method),
-                      tickets: slot.tickets,
-                      cents: slot.cents,
-                    })),
+                    payments: paymentRows(summary),
                   },
                   business,
                   width,
@@ -454,27 +456,40 @@ function Tile({
   );
 }
 
-function Payments({ summary }: { summary: PeriodSummary }) {
-  const recorded = summary.payments.reduce((sum, slot) => sum + slot.cents, 0);
-  const unrecorded = summary.revenueCents - recorded;
-  const rows = [
+/**
+ * One labelled row per payment method, plus a "Sin registrar" row for the
+ * tickets recorded before the register asked, so the rows always add up to
+ * the period's revenue. Shared by the on-screen table and the printed close.
+ */
+function paymentRows(
+  summary: PeriodSummary,
+): { label: string; tickets: number; cents: number }[] {
+  const recordedCents = summary.payments.reduce((sum, slot) => sum + slot.cents, 0);
+  const recordedTickets = summary.payments.reduce(
+    (sum, slot) => sum + slot.tickets,
+    0,
+  );
+  const unrecordedCents = summary.revenueCents - recordedCents;
+  return [
     ...summary.payments.map((slot) => ({
       label: paymentMethodLabel(slot.method),
       tickets: slot.tickets,
       cents: slot.cents,
     })),
-    ...(unrecorded !== 0
+    ...(unrecordedCents !== 0
       ? [
           {
             label: paymentMethodLabel(undefined),
-            tickets:
-              summary.tickets -
-              summary.payments.reduce((sum, slot) => sum + slot.tickets, 0),
-            cents: unrecorded,
+            tickets: summary.tickets - recordedTickets,
+            cents: unrecordedCents,
           },
         ]
       : []),
   ];
+}
+
+function Payments({ summary }: { summary: PeriodSummary }) {
+  const rows = paymentRows(summary);
   return (
     <Card>
       <CardHeader>

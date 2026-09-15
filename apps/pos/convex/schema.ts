@@ -1,3 +1,4 @@
+import { PAYMENT_METHODS } from "@arca-sdk/core/invoice";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
@@ -89,15 +90,12 @@ export const departmentValidator = v.object({
 });
 
 /**
- * How a ticket was paid (see PAYMENT_METHODS in @arca-sdk/core/invoice).
- * ARCA never sees it; the reports split the day by it.
+ * How a ticket was paid, one of PAYMENT_METHODS (@arca-sdk/core/invoice),
+ * derived from that list so the two can never drift. ARCA never sees it;
+ * the reports split the day by it.
  */
 export const paymentMethodValidator = v.union(
-  v.literal("cash"),
-  v.literal("debit"),
-  v.literal("credit"),
-  v.literal("transfer"),
-  v.literal("other"),
+  ...PAYMENT_METHODS.map((method) => v.literal(method)),
 );
 
 /** Tickets and money in one slot of a rollup (an hour, a payment method). */

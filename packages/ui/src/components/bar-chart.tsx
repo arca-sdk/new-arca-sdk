@@ -13,9 +13,10 @@ export interface BarDatum {
 /**
  * A single-series column chart (one measure over an ordered axis): revenue
  * by day, tickets by hour. One hue, thin bars with a gap, the axis and grid
- * recessive; the value shows on hover (or focus, the bars are keyboard
- * reachable) and a screen reader gets the same numbers as a table. Not for
- * comparing series: there is deliberately no second color.
+ * recessive; the value shows on hover, and assistive technology gets the
+ * same numbers as a visually hidden table (the SVG is a single image, so
+ * nothing inside it is focusable). Not for comparing series: there is
+ * deliberately no second color.
  */
 export function BarChart({
   data,
@@ -91,12 +92,7 @@ export function BarChart({
                 width={slot}
                 height={height}
                 fill="transparent"
-                tabIndex={0}
-                aria-label={`${datum.detail ?? datum.label}: ${format(datum.value)}`}
                 onMouseEnter={() => setActive(index)}
-                onFocus={() => setActive(index)}
-                onBlur={() => setActive(undefined)}
-                className="outline-none"
               />
               <rect
                 x={x}

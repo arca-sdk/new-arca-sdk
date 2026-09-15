@@ -7,6 +7,7 @@ import {
 } from "@arca-sdk/core/analytics";
 import { isIsoDate, isValidUtcOffset } from "@arca-sdk/core/format";
 import { requireUserId } from "./auth";
+import { productForBarcode } from "./products";
 import { internalMutation, query, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
@@ -201,11 +202,15 @@ export const listStaleStock = query({
  *
  *   npx convex run analytics:backfill '{"before": <ms>, "utcOffsetMinutes": -180}'
  *
- * `before` is the deploy time in ms: only tickets older than it are
- * counted, because everything from the deploy on is already in the
- * rollups. Running it twice double-counts — it is a one-off migration, not
- * a repair tool. `utcOffsetMinutes` is the register's timezone (-180 for
- * Argentina). Both tables are walked in pages that reschedule themselves.
+ * `before` is the deploy time in ms: only rows written to Convex before it
+ * (their `_creationTime`, not the ticket's own `createdAt`, which a ticket
+ * recorded right after the deploy could carry from before it) are counted,
+ * because everything from the deploy on is already in the rollups. Running
+ * it twice double-counts — it is a one-off migration, not a repair tool.
+ * `utcOffsetMinutes` is the register's timezone (-180 for Argentina). Both
+ * tables are walked in pages that reschedule themselves. Besides the
+ * rollups, every product sold gets its `lastSoldAt` stamp, so the stale
+ * stock list starts from the real history rather than from the deploy.
  * ------------------------------------------------------------------------- */
 
 const BACKFILL_PAGE = 100;
@@ -244,6 +249,31 @@ function ticketOfSale(row: Doc<"sales">, utcOffsetMinutes: number): RollupTicket
   };
 }
 
+/**
+ * Moves `lastSoldAt` forward on every catalog product of a historical
+ * ticket (the live path does this inside consumeStock, which the backfill
+ * must not call: the stock was already consumed when the ticket was
+ * recorded). Rows are visited in creation order, so a later ticket of the
+ * same product never has to move the stamp backwards.
+ */
+async function stampLastSold(
+  ctx: MutationCtx,
+  userId: string,
+  ticket: RollupTicket,
+): Promise<void> {
+  for (const item of ticket.items) {
+    if (item.custom) continue;
+    const product = await productForBarcode(
+      ctx,
+      userId,
+      item.productBarcode ?? item.barcode,
+    );
+    if (product && (product.lastSoldAt ?? 0) < ticket.createdAt) {
+      await ctx.db.patch(product._id, { lastSoldAt: ticket.createdAt });
+    }
+  }
+}
+
 export const backfill = internalMutation({
   args: backfillArgs,
   handler: async (ctx, args) => {
@@ -251,7 +281,7 @@ export const backfill = internalMutation({
     const table = args.table ?? "invoices";
     const page = await ctx.db
       .query(table)
-      .filter((q) => q.lt(q.field("createdAt"), args.before))
+      .filter((q) => q.lt(q.field("_creationTime"), args.before))
       .paginate({ numItems: BACKFILL_PAGE, cursor: args.cursor ?? null });
 
     for (const row of page.page) {
@@ -259,7 +289,9 @@ export const backfill = internalMutation({
         table === "invoices"
           ? ticketOfInvoice(row as Doc<"invoices">, args.utcOffsetMinutes)
           : ticketOfSale(row as Doc<"sales">, args.utcOffsetMinutes);
-      if (ticket) await applyRollups(ctx, row.userId, ticket);
+      if (!ticket) continue;
+      await applyRollups(ctx, row.userId, ticket);
+      await stampLastSold(ctx, row.userId, ticket);
     }
 
     if (!page.isDone) {

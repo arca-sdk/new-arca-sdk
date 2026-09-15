@@ -76,11 +76,17 @@ function HistoryPage() {
   const { date } = Route.useSearch();
   const navigate = Route.useNavigate();
   const today = useToday();
-  const day = date ?? today;
 
   function goTo(next: string) {
     navigate({ search: next === today ? {} : { date: next } });
   }
+
+  // The day comes from the browser's clock, which the server render does
+  // not have; nothing date-dependent renders until it is known.
+  if (today === undefined) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+  const day = date ?? today;
 
   return (
     <div className="flex flex-col gap-6">

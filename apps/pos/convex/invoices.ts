@@ -108,14 +108,16 @@ export const recordInvoice = mutation({
     const invoiceId = await ctx.db.insert("invoices", { userId, ...row });
 
     // An approved invoice consumes stock from every tracked product it sold
-    // and counts toward the sales rollups; rejected attempts leave both
-    // untouched.
-    if (args.status === "approved" && args.items) {
-      await consumeStock(ctx, userId, args.items, { invoiceId }, args.createdAt);
+    // and counts toward the sales rollups (its total counts even when the
+    // caller sent no lines); rejected attempts leave both untouched.
+    if (args.status === "approved") {
+      if (args.items) {
+        await consumeStock(ctx, userId, args.items, { invoiceId }, args.createdAt);
+      }
       await applyRollups(ctx, userId, {
         createdAt: args.createdAt,
         utcOffsetMinutes,
-        items: args.items,
+        items: args.items ?? [],
         totalCents: Math.round(args.amount * 100),
         invoiced: true,
         paymentMethod: args.paymentMethod,
