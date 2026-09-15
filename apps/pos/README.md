@@ -25,9 +25,17 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    nombre, precio y descuento; ~1,3 MB para 17k productos), cargada una vez
    y renovada cuando el catálogo cambia, y tanto la búsqueda por nombre
    como cada lectura del lector se resuelven contra esa copia, sin ir al
-   servidor. Si el código ya está en el ticket **no** se crea otra línea:
-   se suma 1 a la cantidad y la línea se mueve al final, para que lo último
-   escaneado quede siempre abajo, junto al total.
+   servidor. El lector se reconoce por el ritmo
+   de las teclas (todo el código en milisegundos y Enter al final), así
+   que una lectura entra al ticket aunque el foco esté en la búsqueda, el
+   ítem manual o el descuento: lo que el lector tipeó en ese campo se
+   retira y su Enter no dispara nada más. Si el
+   código ya está en el ticket **no** se crea otra línea: se
+   suma 1 a la cantidad y la línea se mueve al final, para que lo último
+   escaneado quede siempre abajo, junto al total. Una cantidad adelante
+   del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
+   como la tecla × de una registradora; también vale tipear `3*` en el
+   campo y escanear.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
@@ -40,7 +48,7 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    el catálogo y en las etiquetas, su historial de stock se conserva (y
    vuelve a verse si el producto se carga de nuevo) y su código puede volver
    a cargarse: la fila revive con los datos nuevos, sin arrastrar descuento,
-   peso ni stock anteriores.
+   contenido ni stock anteriores.
 
 ## Cortes de conexión
 
@@ -70,10 +78,29 @@ Argentina puede durar varios minutos:
 
 ## Ítems fuera del catálogo
 
-**Caja → Ítem manual** (o `F2`) abre un formulario con descripción, precio
-unitario, cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
-descripción arranca en "Almacen" y el foco cae en el precio, así que
-`F2` → precio → `Enter` alcanza para la mayoría de los casos. El
+El camino corto es una **tecla de departamento** en el campo de código,
+como en una caja registradora clásica: la tecla y el precio, y Enter. `a1500`
+agrega "Almacen" a $1500; `f1500,50` agrega "Frutos secos" a $1500,50 y
+`3*a1500` agrega tres "Almacen" a $1500 (la cantidad adelante funciona igual
+que con un código). Las teclas se cargan en **Configuración → Teclas de
+departamento** (de 1 a 3 letras, una descripción y, para un Responsable
+Inscripto, la alícuota; si no se fija, va la general), se guardan en Convex
+(`posSettings.departments`) y se listan debajo del campo; hasta que se
+guardan las propias rigen las de `src/lib/departments.ts` (`a` Almacen y `f`
+Frutos secos), y una lista vacía las apaga. Como un código de barras es todo
+dígitos, letras seguidas de un precio nunca se confunden con uno; unas letras
+que no son tecla siguen yendo a la búsqueda de código. Una tecla de más de
+una letra (`fs1500`) sí puede pisar un código interno que empiece con esas
+letras y siga con números, así que conviene elegirlas mirando los códigos
+propios.
+
+Para un ítem que necesita otra descripción, cantidad o alícuota, **Caja →
+Ítem manual** (o `F2`) abre un formulario con descripción, precio unitario,
+cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
+descripción arranca en la primera tecla de departamento ("Almacen" con las
+teclas por defecto; "Varios" sin teclas) y el foco cae en el precio (si ya había un
+precio tipeado en el campo de código al apretar `F2`, el formulario arranca
+con él), así que `F2` → precio → `Enter` también alcanza. El
 ítem entra al ticket como una línea más (se edita y se deshace igual que una
 escaneada) pero **no** se guarda en el catálogo: sirve para un servicio, una
 bolsa o un producto sin código; lo que se vende seguido va al catálogo. Es la
@@ -103,7 +130,26 @@ barras, nombre largo, precio de venta, alícuota de IVA y, opcionalmente, el
 stock; las filas borradas se omiten y un código repetido conserva su fila
 modificada más recientemente. Un código ya existente actualiza nombre, precio
 e IVA y conserva descuento y stock, así que repetir la importación no
-duplica.
+duplica. El contenido neto se lee del nombre largo (ver abajo) en los
+productos nuevos y en los que todavía no lo tienen.
+
+## Contenido neto y precio por unidad
+
+Un producto puede llevar su **contenido**: un peso, un volumen o una cantidad
+de unidades ("500 g", "1,5 kg", "900 ml", "2,25 L", "12 u"; también `gr`,
+`cc`, `cm3`, `lt`, `unidades`…, con o sin espacio). Se guarda en Convex
+normalizado a gramos, mililitros o unidades (`netContent`) y solo es
+informativo: el catálogo y las etiquetas de góndola muestran el contenido y
+el precio por kilo, por litro o por unidad, para comparar envases. En el
+formulario el campo se completa solo con lo que dice el nombre ("Yerba mate
+1kg", "Aceite 900 ml", "Cerveza 6x473ml" suma el pack, "Queso cremoso x kg"
+es un kilo, "Huevos x12" son doce unidades) mientras no se escriba a mano;
+un contenido cargado a mano nunca se pisa. El parser, el detector y el
+formato viven en `@arca-sdk/core/format` (`parseNetContent`,
+`detectNetContent`, `formatNetContent`) y el precio por unidad de referencia
+en `@arca-sdk/core/invoice` (`pricePerReferenceUnitCents`). Las filas
+guardadas antes con `weightGrams` se leen como gramos hasta que se vuelven a
+guardar.
 
 ## Etiquetas de balanza y códigos propios
 

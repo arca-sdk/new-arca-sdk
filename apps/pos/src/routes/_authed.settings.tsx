@@ -6,6 +6,15 @@ import { Authenticated } from "convex/react";
 import { Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { validateScaleTemplate, type ScaleTemplate } from "#/lib/barcodes";
+import {
+  MAX_DEPARTMENT_KEY_LENGTH,
+  MAX_DEPARTMENT_NAME_LENGTH,
+  normalizeDepartmentKey,
+  validateDepartment,
+  validateDepartments,
+  type Department,
+} from "#/lib/departments";
+import { DEFAULT_IVA_RATE_ID, IVA_RATES } from "@arca-sdk/core/invoice";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
@@ -64,8 +73,14 @@ function SettingsPage() {
         initial={settings}
       />
       {settings.configured ? <ServiceCheck /> : null}
-      {/* The templates live in Convex, read with the Clerk identity. */}
+      {/* Templates and department keys live in Convex, read with the Clerk identity. */}
       <Authenticated>
+        <DepartmentsCard
+          withIvaRate={
+            settings.configured &&
+            settings.issuerIvaCondition === "responsable_inscripto"
+          }
+        />
         <ScaleTemplatesCard />
       </Authenticated>
     </div>
@@ -556,7 +571,7 @@ const quantityDecimalsItems = ["0", "1", "2", "3"].map((value) => ({
   label: value,
 }));
 
-function DecimalsSelect({
+function OptionSelect({
   items,
   value,
   onChange,
@@ -671,7 +686,7 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                   </Field>
                   <Field>
                     <FieldLabel>Decimales importe</FieldLabel>
-                    <DecimalsSelect
+                    <OptionSelect
                       items={amountDecimalsItems}
                       value={row.amountDecimals}
                       onChange={(value) =>
@@ -682,7 +697,7 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                   </Field>
                   <Field>
                     <FieldLabel>Decimales cantidad</FieldLabel>
-                    <DecimalsSelect
+                    <OptionSelect
                       items={quantityDecimalsItems}
                       value={row.quantityDecimals}
                       onChange={(value) =>
@@ -740,3 +755,222 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
   );
 }
 
+
+function DepartmentsCard({ withIvaRate }: { withIvaRate: boolean }) {
+  const { data: saved } = useQuery(
+    convexQuery(api.settings.getDepartments, {}),
+  );
+  if (!saved) return null;
+  // Keyed on the stored value so the form resets to what was last saved.
+  return (
+    <DepartmentsForm
+      key={JSON.stringify(saved)}
+      initial={saved}
+      withIvaRate={withIvaRate}
+    />
+  );
+}
+
+interface DepartmentRow {
+  key: string;
+  name: string;
+  /** AlicIva Id as a string; the default rate when the row never set one. */
+  ivaRateId: string;
+}
+
+const ivaRateItems = IVA_RATES.map((rate) => ({
+  value: String(rate.id),
+  label: rate.label,
+}));
+
+/**
+ * Editor for the department keys (see src/lib/departments.ts): the letters
+ * the cashier types before a price to add an item without a code.
+ */
+function DepartmentsForm({
+  initial,
+  withIvaRate,
+}: {
+  initial: Department[];
+  /** Whether the IVA rate matters (a Responsable Inscripto's B/A tickets). */
+  withIvaRate: boolean;
+}) {
+  const [rows, setRows] = useState<DepartmentRow[]>(
+    initial.map((d) => ({
+      key: d.key,
+      name: d.name,
+      ivaRateId: String(d.ivaRateId ?? DEFAULT_IVA_RATE_ID),
+    })),
+  );
+  const save = useMutation({
+    mutationFn: useConvexMutation(api.settings.saveDepartments),
+  });
+
+  const parsed: Department[] = rows.map((row) => {
+    const ivaRateId = Number(row.ivaRateId);
+    return {
+      key: normalizeDepartmentKey(row.key),
+      name: row.name.trim(),
+      // Only stored when it differs from the default, as the register reads it.
+      ...(ivaRateId === DEFAULT_IVA_RATE_ID ? {} : { ivaRateId }),
+    };
+  });
+  const problems = parsed.map(validateDepartment);
+  const rowsValid = problems.every((p) => p === undefined);
+  // A repeated key is a problem of the list, not of one row.
+  const listProblem = rowsValid ? validateDepartments(parsed) : undefined;
+  const canSave = rowsValid && listProblem === undefined && !save.isPending;
+
+  function update(index: number, patch: Partial<DepartmentRow>) {
+    setRows((current) =>
+      current.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Teclas de departamento</CardTitle>
+        <CardDescription>
+          Para cobrar un ítem que no está en el catálogo, como en una caja
+          registradora clásica: en el campo de código se tipea la tecla, el
+          precio y Enter (con la tecla <code>a</code> para
+          &ldquo;Almacen&rdquo;, <code>a1500</code> agrega Almacen a $1500). La
+          tecla tiene de 1 a {MAX_DEPARTMENT_KEY_LENGTH} letras; una tecla de
+          más de una letra puede pisar un código interno que empiece igual y
+          siga con números. La primera de la lista es la descripción con la
+          que arranca el ítem manual (F2).
+          {withIvaRate
+            ? " La alícuota es la que lleva la línea en una Factura A o B."
+            : ""}
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canSave) save.mutate({ departments: parsed });
+          }}
+        >
+          <FieldGroup>
+            {rows.length === 0 && (
+              <p className="text-sm text-muted-foreground">
+                Sin teclas: un ítem fuera del catálogo se carga solo con el
+                ítem manual (F2).
+              </p>
+            )}
+            {rows.map((row, index) => {
+              const touched = row.key !== "" || row.name !== "";
+              return (
+                <div key={index} className="flex flex-col gap-1">
+                  <div
+                    className={
+                      withIvaRate
+                        ? "grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_8rem_auto] sm:items-end"
+                        : "grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_auto] sm:items-end"
+                    }
+                  >
+                    <Field>
+                      <FieldLabel htmlFor={`department-key-${index}`}>
+                        Tecla
+                      </FieldLabel>
+                      <Input
+                        id={`department-key-${index}`}
+                        className="font-mono"
+                        maxLength={MAX_DEPARTMENT_KEY_LENGTH}
+                        autoComplete="off"
+                        autoCapitalize="off"
+                        placeholder="a"
+                        value={row.key}
+                        onChange={(event) =>
+                          update(index, { key: event.target.value })
+                        }
+                        aria-invalid={touched && problems[index] !== undefined}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor={`department-name-${index}`}>
+                        Descripción
+                      </FieldLabel>
+                      <Input
+                        id={`department-name-${index}`}
+                        maxLength={MAX_DEPARTMENT_NAME_LENGTH}
+                        autoComplete="off"
+                        placeholder="Almacen"
+                        value={row.name}
+                        onChange={(event) =>
+                          update(index, { name: event.target.value })
+                        }
+                      />
+                    </Field>
+                    {withIvaRate && (
+                      <Field>
+                        <FieldLabel>Alícuota IVA</FieldLabel>
+                        <OptionSelect
+                          items={ivaRateItems}
+                          value={row.ivaRateId}
+                          onChange={(value) =>
+                            update(index, { ivaRateId: value })
+                          }
+                          ariaLabel={`Alícuota de IVA de la tecla ${index + 1}`}
+                        />
+                      </Field>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Quitar tecla ${index + 1}`}
+                      onClick={() =>
+                        setRows((current) =>
+                          current.filter((_, i) => i !== index),
+                        )
+                      }
+                    >
+                      <Trash2 />
+                    </Button>
+                  </div>
+                  {touched && problems[index] && (
+                    <p className="text-sm text-destructive">{problems[index]}</p>
+                  )}
+                </div>
+              );
+            })}
+            {listProblem && (
+              <p className="text-sm text-destructive">{listProblem}</p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  setRows((current) => [
+                    ...current,
+                    {
+                      key: "",
+                      name: "",
+                      ivaRateId: String(DEFAULT_IVA_RATE_ID),
+                    },
+                  ])
+                }
+              >
+                Agregar tecla
+              </Button>
+              <Button type="submit" disabled={!canSave}>
+                {save.isPending ? "Guardando…" : "Guardar teclas"}
+              </Button>
+            </div>
+            {save.isSuccess && (
+              <p className="text-sm text-muted-foreground">Teclas guardadas.</p>
+            )}
+            {save.isError && (
+              <p className="text-sm text-destructive">
+                {(save.error as Error).message}
+              </p>
+            )}
+          </FieldGroup>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}

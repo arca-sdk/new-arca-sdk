@@ -9,7 +9,12 @@
  */
 
 import { normalizeCuit } from "./cuit";
-import { formatCents, formatCuit } from "./format";
+import {
+  formatCents,
+  formatCuit,
+  isValidNetContent,
+  type NetContent,
+} from "./format";
 import type { FEDetRequest } from "./wsfe/types.generated";
 
 /* -------------------------------------------------------------------------
@@ -328,18 +333,20 @@ export function ivaRateLabel(id: number | undefined): string {
 }
 
 /**
- * Unit price scaled to one kilogram from the product's net weight in grams,
- * half-even to the cent: $50 for 500 g → $100/kg. Shelf labels show it so
- * shoppers can compare pack sizes; it never enters an invoice.
+ * Unit price scaled to the reference unit of the pack's net content, half-
+ * even to the cent: $50 for 500 g → $100/kg, $450 for 2250 ml → $200/L,
+ * $1200 for 12 u → $100/u. Shelf labels show it so shoppers can compare pack
+ * sizes; it never enters an invoice.
  */
-export function pricePerKiloCents(
+export function pricePerReferenceUnitCents(
   unitPriceCents: number,
-  weightGrams: number,
+  content: NetContent,
 ): number {
-  if (!Number.isInteger(weightGrams) || weightGrams <= 0) {
-    throw new Error("El peso debe ser un número entero de gramos mayor a cero.");
+  if (!isValidNetContent(content)) {
+    throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
   }
-  return divideHalfEven(unitPriceCents * 1000, weightGrams);
+  const perReference = content.unit === "u" ? 1 : 1000;
+  return divideHalfEven(unitPriceCents * perReference, content.quantity);
 }
 
 /**

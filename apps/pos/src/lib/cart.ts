@@ -86,12 +86,14 @@ export function addCustomLine(
 /**
  * Adds a scanned product to the ticket. Scanning a barcode that is already on
  * the ticket must not create a second line: the existing line's quantity goes
- * up by one AND the line moves to the end of the list, so the cashier always
+ * up by `quantity` (one per scan; more when the cashier typed `3*` before
+ * the code) AND the line moves to the end of the list, so the cashier always
  * sees the item they just scanned at the bottom, next to the running total.
  */
 export function addScan(
   lines: readonly CartLine[],
   product: ScannedProduct,
+  quantity = 1,
 ): CartLine[] {
   const existing = lines.find((line) => line.barcode === product.barcode);
   const rest = existing
@@ -100,12 +102,12 @@ export function addScan(
   return [
     ...rest,
     existing
-      ? { ...existing, quantity: existing.quantity + 1 }
+      ? { ...existing, quantity: existing.quantity + quantity }
       : {
           barcode: product.barcode,
           name: product.name,
           unitPriceCents: product.unitPriceCents,
-          quantity: 1,
+          quantity,
           discount: product.discount,
           globalDiscountApplies: product.globalDiscountApplies,
         },
