@@ -1,4 +1,4 @@
-import type { ProductDiscount } from "@arca-sdk/core/invoice";
+import type { AppliedDiscount, ProductDiscount } from "@arca-sdk/core/invoice";
 
 /**
  * What a scan needs to know about a product. Structurally satisfied by the
@@ -132,6 +132,53 @@ export function setQuantity(
   return lines.map((line) =>
     line.barcode === barcode ? { ...line, quantity } : line,
   );
+}
+
+/**
+ * Re-applies the current promotions to the catalog lines of a ticket, for
+ * when the promotion list loads or changes after a scan: the line keeps the
+ * discount it was scanned with otherwise, and the server would price the
+ * ticket differently from what the screen shows. `resolve` answers with the
+ * discount the catalog product behind a barcode sells with now, or
+ * undefined for a code it does not know (a scale label, a removed product),
+ * which leaves the line alone. Lines whose pricing did not change are kept
+ * by reference, and so is the array when nothing changed.
+ */
+export function repriceLines(
+  lines: CartLine[],
+  resolve: (barcode: string) => AppliedDiscount | undefined,
+): CartLine[] {
+  let changed = false;
+  const next = lines.map((line) => {
+    if (line.custom) return line;
+    const applied = resolve(line.barcode);
+    if (!applied) return line;
+    if (
+      sameDiscount(line.discount, applied.discount) &&
+      line.promotionId === applied.promotionId &&
+      line.globalDiscountApplies === applied.globalDiscountApplies
+    ) {
+      return line;
+    }
+    changed = true;
+    const {
+      discount: _discount,
+      promotionId: _promotionId,
+      globalDiscountApplies: _global,
+      ...rest
+    } = line;
+    return { ...rest, ...applied };
+  });
+  return changed ? next : lines;
+}
+
+function sameDiscount(
+  a: ProductDiscount | undefined,
+  b: ProductDiscount | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 export function removeLine(lines: readonly CartLine[], barcode: string): CartLine[] {

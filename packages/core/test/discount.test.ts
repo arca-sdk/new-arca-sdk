@@ -206,27 +206,56 @@ describe("discountedLineTotalsCents", () => {
     );
   });
 
-  it("2x1: two flavours of one unit each make a pair; at equal prices the first is free", () => {
+  it("2x1: two flavours of one unit each make a pair; at equal prices the second is free", () => {
     expect(
       discountedLineTotalsCents([flavour(cookies2x1, 1), flavour(cookies2x1, 1)]),
-    ).toEqual([0, 1_000_000]);
+    ).toEqual([1_000_000, 0]);
   });
 
-  it("2x1: the free units are the cheapest of the pool", () => {
-    // 3 units → one pair → one free unit, the $8.000 one.
+  it("2x1: units pair up from dearest to cheapest; the cheaper of each pair is free", () => {
+    // [10, 10, 8]: the pair is (10, 10) and one $10.000 is free; the $8.000
+    // unit is the leftover and pays list.
     expect(
       discountedLineTotalsCents([
         flavour(cookies2x1, 2, 1_000_000),
         flavour(cookies2x1, 1, 800_000),
       ]),
-    ).toEqual([2_000_000, 0]);
-    // 4 units → two free: the $8.000 one and one of the $10.000 ones.
+    ).toEqual([1_000_000, 800_000]);
+    // [10, 10, 10, 8]: pairs (10, 10) and (10, 8) → one $10.000 and the
+    // $8.000 are free.
     expect(
       discountedLineTotalsCents([
         flavour(cookies2x1, 3, 1_000_000),
         flavour(cookies2x1, 1, 800_000),
       ]),
     ).toEqual([2_000_000, 0]);
+  });
+
+  it("never charges more than pricing each line on its own", () => {
+    const onItsOwn = (lines: DiscountableLine[]) =>
+      lines.reduce((sum, line) => sum + discountedLineTotalCents(line), 0);
+    const pooledSum = (lines: DiscountableLine[]) =>
+      discountedLineTotalsCents(lines).reduce((sum, cents) => sum + cents, 0);
+    // A pair on one line plus a cheaper single: the single must not steal
+    // the free slot from the pair.
+    const pair = [
+      flavour(cookies2x1, 2, 1_000_000),
+      flavour(cookies2x1, 1, 800_000),
+    ];
+    expect(pooledSum(pair)).toBe(1_800_000);
+    expect(pooledSum(pair)).toBeLessThanOrEqual(onItsOwn(pair));
+    // A pack on one line plus a cheaper single: the pack stays whole and
+    // the single is the leftover.
+    const pack = [
+      flavour(cookiesPack, 2, 1_000_000),
+      flavour(cookiesPack, 1, 800_000),
+    ];
+    expect(pooledSum(pack)).toBe(2_400_000);
+    expect(pooledSum(pack)).toBeLessThanOrEqual(onItsOwn(pack));
+    // And where pooling helps, it does: four singles make two packs.
+    const singles = [1, 2, 3, 4].map(() => flavour(cookiesPack, 1));
+    expect(pooledSum(singles)).toBe(3_200_000);
+    expect(onItsOwn(singles)).toBe(4_000_000);
   });
 
   it("pack: four flavours of one unit make two packs, three make one", () => {
@@ -249,15 +278,16 @@ describe("discountedLineTotalsCents", () => {
     ).toEqual([800_000, 800_000, 1_000_000]);
   });
 
-  it("pack: the pack is formed from the cheapest units; the dearest are leftover", () => {
-    // $10.000 + $8.000 + $8.000 at 2 x $16.000 → the two $8.000 units pack,
-    // the $10.000 pays list.
-    expect(
-      discountedLineTotalsCents([
-        flavour(cookiesPack, 1, 1_000_000),
-        flavour(cookiesPack, 2, 800_000),
-      ]),
-    ).toEqual([1_000_000, 1_600_000]);
+  it("pack: the pack is formed from the dearest units; the cheapest are leftover", () => {
+    // $10.000 + $8.000 + $8.000 at 2 x $16.000 → the $10.000 and one $8.000
+    // pack (the price split 10:8, in whole cents), the other $8.000 pays
+    // list.
+    const totals = discountedLineTotalsCents([
+      flavour(cookiesPack, 1, 1_000_000),
+      flavour(cookiesPack, 2, 800_000),
+    ]);
+    expect(totals).toEqual([888_888, 1_511_112]);
+    expect(totals[0]! + totals[1]!).toBe(2_400_000);
     // Mixed prices inside one pack: split in proportion to list value.
     expect(
       discountedLineTotalsCents([
@@ -308,11 +338,11 @@ describe("discountedLineTotalsCents", () => {
   });
 
   it("feeds cartTotals, finalLineTotalsCents and the IVA buckets", () => {
-    // The first flavour is the free one; the second pays and carries the
+    // The second flavour is the free one; the first pays and carries the
     // 10,5% rate, so only its bucket survives.
     const lines = [
-      { ...flavour(cookies2x1, 1), ivaRateId: 5 },
       { ...flavour(cookies2x1, 1), ivaRateId: 4 },
+      { ...flavour(cookies2x1, 1), ivaRateId: 5 },
     ];
     expect(cartTotals(lines)).toEqual({
       listCents: 2_000_000,
@@ -321,14 +351,14 @@ describe("discountedLineTotalsCents", () => {
       totalCents: 1_000_000,
     });
     // The 10% global discount comes off the pooled line total.
-    expect(finalLineTotalsCents(lines, 10)).toEqual([0, 900_000]);
+    expect(finalLineTotalsCents(lines, 10)).toEqual([900_000, 0]);
     expect(cartTotals(lines, 10).totalCents).toBe(900_000);
     const amounts = computeInvoiceAmounts(lines, 10);
     expect(amounts.totalCents).toBe(900_000);
     expect(amounts.buckets.map((b) => b.id)).toEqual([4]);
     // A line that opted out of the global discount keeps its pooled total.
-    const optedOut = [lines[0]!, { ...lines[1]!, globalDiscountApplies: false }];
-    expect(finalLineTotalsCents(optedOut, 10)).toEqual([0, 1_000_000]);
+    const optedOut = [{ ...lines[0]!, globalDiscountApplies: false }, lines[1]!];
+    expect(finalLineTotalsCents(optedOut, 10)).toEqual([1_000_000, 0]);
   });
 });
 

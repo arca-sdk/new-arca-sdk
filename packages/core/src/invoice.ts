@@ -415,37 +415,50 @@ function splitProportionally(
 }
 
 /**
+ * Number of free units among the first `n` units of a sequence grouped in
+ * runs of `buy`, where the last `buy − pay` units of every run are free.
+ */
+function freeUnitsBefore(n: number, buy: number, pay: number): number {
+  return Math.floor(n / buy) * (buy - pay) + Math.max(0, (n % buy) - pay);
+}
+
+/**
  * Totals of lines that share one promotion, pooled: the rule counts the
- * units of all of them together. The discount lands on the cheapest units of
- * the pool, the usual retail rule ("se bonifica la unidad de menor valor"):
- * in an NxM the free units are the cheapest ones; in a pack the packs are
- * formed from the cheapest units and the dearest ones are the leftover that
- * pays list price. Ties keep ticket order. A pack's price is split among the
- * lines that fed it in proportion to the list value they put in, so equal
- * prices split evenly and the pieces always add up to the pack price.
+ * units of all of them together. The units are ordered from dearest to
+ * cheapest (ties keep ticket order) and grouped in that order, so the
+ * cheapest units are the leftover that pays list price. Inside an NxM run
+ * the cheapest units of the run are the free ones ("se bonifica la unidad
+ * de menor valor"); a pack is made of the dearest units, and its price is
+ * split among the lines that fed it in proportion to the list value they
+ * put in, so equal prices split evenly and the pieces add up exactly. This
+ * is the grouping that charges the customer least, so pooling never costs
+ * more than pricing each line on its own.
  */
 function pooledLineTotalsCents(
   members: readonly DiscountableLine[],
   discount: PoolableDiscount,
 ): number[] {
   const quantity = members.reduce((sum, line) => sum + line.quantity, 0);
-  const cheapestFirst = members
+  const dearestFirst = members
     .map((_, index) => index)
     .sort(
       (a, b) =>
-        members[a]!.unitPriceCents - members[b]!.unitPriceCents || a - b,
+        members[b]!.unitPriceCents - members[a]!.unitPriceCents || a - b,
     );
   const totals = members.map((line) => listLineTotalCents(line));
 
   if (discount.kind === "nForM") {
-    let free =
-      Math.floor(quantity / discount.buy) * (discount.buy - discount.pay);
-    for (const index of cheapestFirst) {
-      if (free === 0) break;
+    // Only complete runs discount; the tail of the sequence pays list.
+    const grouped = Math.floor(quantity / discount.buy) * discount.buy;
+    let start = 0;
+    for (const index of dearestFirst) {
       const line = members[index]!;
-      const freeHere = Math.min(free, line.quantity);
-      totals[index] = (line.quantity - freeHere) * line.unitPriceCents;
-      free -= freeHere;
+      const end = start + line.quantity;
+      const free =
+        freeUnitsBefore(Math.min(end, grouped), discount.buy, discount.pay) -
+        freeUnitsBefore(Math.min(start, grouped), discount.buy, discount.pay);
+      totals[index] = (line.quantity - free) * line.unitPriceCents;
+      start = end;
     }
     return totals;
   }
@@ -454,7 +467,7 @@ function pooledLineTotalsCents(
   if (packs === 0) return totals;
   let packedUnits = packs * discount.units;
   const packedByLine = members.map(() => 0);
-  for (const index of cheapestFirst) {
+  for (const index of dearestFirst) {
     if (packedUnits === 0) break;
     const take = Math.min(packedUnits, members[index]!.quantity);
     packedByLine[index] = take;
@@ -462,11 +475,11 @@ function pooledLineTotalsCents(
   }
   const shares = splitProportionally(
     packs * discount.packPriceCents,
-    cheapestFirst.map(
+    dearestFirst.map(
       (index) => packedByLine[index]! * members[index]!.unitPriceCents,
     ),
   );
-  cheapestFirst.forEach((index, position) => {
+  dearestFirst.forEach((index, position) => {
     const line = members[index]!;
     const leftover = line.quantity - packedByLine[index]!;
     totals[index] = leftover * line.unitPriceCents + shares[position]!;

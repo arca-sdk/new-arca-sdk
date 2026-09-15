@@ -3,6 +3,7 @@ import {
   addCustomLine,
   addScan,
   removeLine,
+  repriceLines,
   setQuantity,
   type CartLine,
   type ScannedProduct,
@@ -137,5 +138,51 @@ describe("addCustomLine", () => {
     const lines = setQuantity(addCustomLine([], bag), "manual:1", 4);
     expect(lines[0]).toMatchObject({ custom: true, quantity: 4 });
     expect(removeLine(lines, "manual:1")).toEqual([]);
+  });
+});
+
+describe("repriceLines", () => {
+  const twoForOne = { kind: "nForM", buy: 2, pay: 1 } as const;
+  const cookies = addScan([], { barcode: "111", name: "Chocolate", unitPriceCents: 2650 });
+  const withPromo = addScan([], {
+    barcode: "111",
+    name: "Chocolate",
+    unitPriceCents: 2650,
+    discount: twoForOne,
+    promotionId: "promo-cookies",
+  });
+
+  it("applies a promotion that arrived after the scan", () => {
+    const repriced = repriceLines(cookies, () => ({
+      discount: twoForOne,
+      promotionId: "promo-cookies",
+    }));
+    expect(repriced).toEqual(withPromo);
+  });
+
+  it("drops a promotion that no longer applies", () => {
+    expect(repriceLines(withPromo, () => ({}))).toEqual(cookies);
+    expect(
+      repriceLines(withPromo, () => ({ globalDiscountApplies: false })),
+    ).toEqual([{ ...cookies[0], globalDiscountApplies: false }]);
+  });
+
+  it("keeps lines and the array by reference when nothing changes", () => {
+    const same = repriceLines(withPromo, () => ({
+      discount: { kind: "nForM", buy: 2, pay: 1 },
+      promotionId: "promo-cookies",
+    }));
+    expect(same).toBe(withPromo);
+  });
+
+  it("leaves custom lines and codes the catalog does not know alone", () => {
+    const lines = addCustomLine(cookies, { name: "Bolsa", unitPriceCents: 100, quantity: 1 });
+    const seen: string[] = [];
+    const repriced = repriceLines(lines, (barcode) => {
+      seen.push(barcode);
+      return undefined;
+    });
+    expect(repriced).toBe(lines);
+    expect(seen).toEqual(["111"]);
   });
 });

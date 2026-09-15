@@ -41,13 +41,17 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    (ver "Etiquetas y promociones"). Las líneas cobradas por la misma promoción
    suman sus unidades entre sí, así el cliente arma el 2x1 o el pack
    mezclando sabores (cuatro sabores de una galletita con la etiqueta de la
-   promo hacen dos packs). El descuento cae sobre las unidades más baratas,
-   como es usual ("se bonifica la unidad de menor valor"): en un NxM las
-   gratis son las más baratas y en un pack lo forman las más baratas, con
-   las más caras como sobrante a precio de lista; el precio del pack se
-   reparte entre las líneas en proporción a lo que pusieron. La caja
-   resuelve la promoción con su copia del catálogo y el servidor la vuelve a
-   resolver contra el catálogo vivo al facturar.
+   promo hacen dos packs). Las unidades se ordenan de la más cara a la más
+   barata y se agrupan en ese orden, así que el sobrante que paga lista son
+   las más baratas: en un NxM, en cada grupo las gratis son las más baratas
+   del grupo ("se bonifica la unidad de menor valor"); en un pack, el pack
+   lo forman las más caras y su precio se reparte entre las líneas en
+   proporción a lo que pusieron. Es el agrupamiento que menos cobra, así que
+   combinar nunca sale más caro que cobrar cada línea por separado. La caja
+   resuelve la promoción con su copia del catálogo al escanear y vuelve a
+   aplicarla a las líneas del ticket si la lista de promociones llega o
+   cambia después (sin sumar un paso de deshacer); el servidor la resuelve
+   otra vez contra el catálogo vivo al facturar.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se

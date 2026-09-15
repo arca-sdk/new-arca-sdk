@@ -66,6 +66,7 @@ import {
 import {
   addCustomLine,
   addScan,
+  repriceLines,
   removeLine,
   setQuantity,
   type CartLine,
@@ -73,6 +74,7 @@ import {
   type ScannedProduct,
 } from "#/lib/cart.ts";
 import {
+  applyPromotions,
   availableInvoiceClasses,
   cartTotals,
   classAAuthorizationHint,
@@ -219,6 +221,22 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [searchOpen, setSearchOpen] = useState(false);
   /** Loaded on mount so the search answers at once when F3 is pressed. */
   const catalog = useCatalogIndex();
+  // A line is scanned with the promotions known at that moment. When the
+  // list arrives later (a scan before it loaded) or changes while the ticket
+  // is open, the lines are priced again from the catalog copy so the screen
+  // matches what the server will charge. A correction, not an edit: it does
+  // not add an undo step and reaches the undo/redo states too.
+  const catalogProducts = catalog.products;
+  const amendCart = cart.amend;
+  useEffect(() => {
+    if (!catalogProducts) return;
+    amendCart((current) =>
+      repriceLines(current, (barcode) => {
+        const entry = catalogProducts.get(barcode);
+        return entry ? applyPromotions(entry, promotions) : undefined;
+      }),
+    );
+  }, [amendCart, catalogProducts, promotions]);
   /** Barcode lookups in flight; scans may overlap, so a count, not a flag. */
   const [pendingScans, setPendingScans] = useState(0);
   /** The lookup chain: each scan waits for the previous one (see addByCode). */
