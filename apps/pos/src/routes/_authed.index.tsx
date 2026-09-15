@@ -77,7 +77,7 @@ import {
   cartTotals,
   classAAuthorizationHint,
   DEFAULT_IVA_RATE_ID,
-  discountedLineTotalCents,
+  discountedLineTotalsCents,
   discountLabel,
   invoiceClassLabel,
   isFacturaAFamily,
@@ -88,11 +88,13 @@ import {
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
+  type Promotion,
   type IssuerIvaCondition,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
+import { withPromotion } from "#/lib/promotions.ts";
 import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
@@ -191,6 +193,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: scaleTemplates } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
+  // Tag promotions (Catálogo → Promociones): a handful of rows, so a live
+  // subscription. None while loading — the server prices the ticket again
+  // from the live list anyway.
+  const { data: promotions = EMPTY_PROMOTIONS } = useQuery(
+    convexQuery(api.promotions.listPromotions, {}),
+  );
+  const promotionNames = new Map(
+    promotions.map((promotion) => [promotion.id, promotion.name]),
+  );
   // Department keys (Configuración → Teclas de departamento); none while
   // loading, so a key typed before they arrive goes to the lookup and says
   // "not found" instead of adding a line with the wrong description.
@@ -264,6 +275,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const globalDiscountInvalid =
     globalDiscount.trim() !== "" && globalDiscountPercent === undefined;
   const totals = cartTotals(lines, globalDiscountPercent);
+  /* Per row, with grouped promos pooled across the flavours on the ticket. */
+  const lineTotals = discountedLineTotalsCents(lines);
 
   // Idempotency keys, one per pending request. The factura's covers the
   // fiscal fields too — class and receiver — so a retry can never replay a
@@ -394,7 +407,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         setScanError(`Código no encontrado en el catálogo: ${code}`);
         return;
       }
-      line = scannedLine(code, resolved.product, resolved.scale);
+      line = scannedLine(
+        code,
+        withPromotion(resolved.product, promotions),
+        resolved.scale,
+      );
     } catch (error) {
       setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
       return;
@@ -850,6 +867,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                         {line.discount && (
                           <Badge variant="secondary" className="ml-2">
                             {discountLabel(line.discount)}
+                            {line.promotionId !== undefined &&
+                              promotionNames.has(line.promotionId) &&
+                              ` · ${promotionNames.get(line.promotionId)}`}
                           </Badge>
                         )}
                       </TableCell>
@@ -914,13 +934,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                         </div>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">
-                        {discountedLineTotalCents(line) !==
-                          listLineTotalCents(line) && (
+                        {lineTotals[index] !== listLineTotalCents(line) && (
                           <span className="mr-1.5 text-muted-foreground line-through">
                             {formatCents(listLineTotalCents(line))}
                           </span>
                         )}
-                        {formatCents(discountedLineTotalCents(line))}
+                        {formatCents(lineTotals[index]!)}
                         {globalDiscountPercent !== undefined &&
                           line.globalDiscountApplies === false && (
                             <span className="block text-xs text-muted-foreground">
@@ -1185,6 +1204,8 @@ const ivaItems = IVA_RATES.map((rate) => ({
 
 /** A stable empty list, so a loading query does not re-create it per render. */
 const EMPTY_DEPARTMENTS: readonly Department[] = [];
+/** Stable empty list so the register does not rebuild on every render. */
+const EMPTY_PROMOTIONS: Promotion[] = [];
 
 /**
  * The description the manual item form starts with when the shop has no

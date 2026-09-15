@@ -9,6 +9,8 @@ export interface ScannedProduct {
   name: string;
   unitPriceCents: number;
   discount?: ProductDiscount;
+  /** The promotion `discount` came from, if any (see lib/promotions.ts). */
+  promotionId?: string;
   /** Whether a whole-ticket discount also applies to this product; absent → yes. */
   globalDiscountApplies?: boolean;
 }
@@ -23,6 +25,8 @@ export interface CartLine {
   unitPriceCents: number;
   quantity: number;
   discount?: ProductDiscount;
+  /** Lines of one promotion pool their units for an NxM or pack rule. */
+  promotionId?: string;
   globalDiscountApplies?: boolean;
   /** True for a line typed at the register; it is not in the catalog. */
   custom?: true;
@@ -109,6 +113,7 @@ export function addScan(
           unitPriceCents: product.unitPriceCents,
           quantity,
           discount: product.discount,
+          promotionId: product.promotionId,
           globalDiscountApplies: product.globalDiscountApplies,
         },
   ];

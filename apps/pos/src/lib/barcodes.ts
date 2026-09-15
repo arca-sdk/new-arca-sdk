@@ -177,6 +177,8 @@ export interface CatalogProduct {
   name: string;
   unitPriceCents: number;
   discount?: ProductDiscount;
+  /** The promotion `discount` came from, if any (see promotions.ts). */
+  promotionId?: string;
   globalDiscountApplies?: boolean;
 }
 
@@ -219,7 +221,8 @@ export function resolveScan<P extends CatalogProduct>(
  * identical labels merge, two different weights stay apart) whose price is
  * the label's amount, or the catalog price per kg × the label's quantity.
  * Only a percentage discount survives: a fixed sale price or an NxM promo
- * has no meaning for a price the scale already computed.
+ * has no meaning for a price the scale already computed (and with it goes
+ * the promotion it came from).
  */
 export function scannedLine<P extends CatalogProduct>(
   code: string,
@@ -247,6 +250,8 @@ export function scannedLine<P extends CatalogProduct>(
     name,
     unitPriceCents,
     discount: product.discount?.kind === "percent" ? product.discount : undefined,
+    promotionId:
+      product.discount?.kind === "percent" ? product.promotionId : undefined,
   };
 }
 

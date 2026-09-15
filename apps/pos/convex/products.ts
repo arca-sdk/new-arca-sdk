@@ -1,14 +1,16 @@
 import {
-  assertValidProductDiscount,
+  assertValidTags,
   DEFAULT_IVA_RATE_ID,
   isValidIvaRateId,
   isValidProductDiscount,
+  normalizeTags,
 } from "@arca-sdk/core/invoice";
 import { detectNetContent, isValidNetContent } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
-import { netContentValidator, productDiscountValidator } from "./schema";
+import { promotionForTarget } from "./promotions";
+import { netContentValidator, promotionTargetValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
@@ -108,7 +110,8 @@ export const listProducts = query({
 
 /**
  * The compact projection the register keeps in memory: id, barcode, name,
- * price and discount of every product, one page at a time. The register
+ * price, tags (and a legacy own discount) of every product, one page at a
+ * time. The register
  * loads the pages once (one-shot queries, not subscriptions), builds the
  * typo-tolerant name index plus a barcode map from them and reloads both
  * when catalogVersion changes. Scans and name hits resolve against this copy
@@ -134,6 +137,7 @@ export const searchEntries = query({
         unitPriceCents: product.unitPriceCents,
         discount: product.discount,
         globalDiscountApplies: product.globalDiscountApplies,
+        tags: product.tags,
       })),
     };
   },
@@ -280,8 +284,8 @@ export const upsertProduct = mutation({
     ivaRateId: v.optional(v.number()),
     /** Net content in base units; absent (or omitted on update) clears it. */
     netContent: v.optional(netContentValidator),
-    discount: v.optional(productDiscountValidator),
-    globalDiscountApplies: v.optional(v.boolean()),
+    /** Tags (see the schema); absent or empty clears them. */
+    tags: v.optional(v.array(v.string())),
     /**
      * On create: the opening count (absent → stock not tracked). On update:
      * an explicit correction to the counted total, `null` to stop tracking,
@@ -295,7 +299,8 @@ export const upsertProduct = mutation({
     const userId = await requireUserId(ctx);
 
     const { barcode, name, ivaRateId } = validateProductFields(args);
-    assertValidProductDiscount(args.discount, args.unitPriceCents);
+    const tags = normalizeTags(args.tags ?? []);
+    assertValidTags(tags);
     if (args.netContent !== undefined && !isValidNetContent(args.netContent)) {
       throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
     }
@@ -310,15 +315,13 @@ export const upsertProduct = mutation({
       name,
       unitPriceCents: args.unitPriceCents,
       ivaRateId,
-      // Undefined deletes on patch, so saving without a content or a
-      // discount clears it; the opt-out flag is only stored when false
-      // (absent means "applies"). The legacy weight field is dropped as
-      // well: the form loaded it as grams, so it is already in netContent.
+      // Undefined deletes on patch, so saving without a content clears it.
+      // The legacy weight field is dropped as well: the form loaded it as
+      // grams, so it is already in netContent. A legacy own discount is not
+      // touched here: promotions.migrateProductDiscounts converts it.
       netContent: args.netContent,
       weightGrams: undefined,
-      discount: args.discount,
-      globalDiscountApplies:
-        args.globalDiscountApplies === false ? false : undefined,
+      tags: tags.length > 0 ? tags : undefined,
     };
 
     const row = await productRowForBarcode(ctx, userId, barcode);
@@ -378,15 +381,17 @@ const IMPORT_BATCH_LIMIT = 500;
 /**
  * Bulk upsert used to migrate a catalog from another system (see
  * src/lib/legacy-catalog.ts). A barcode already in the catalog gets its name,
- * price and IVA rate overwritten but keeps its discount and its stock (the
+ * price and IVA rate overwritten but keeps its tags and stock (the
  * count in the POS is the live one); a new barcode is created with the
  * imported count as its opening stock. Re-running an import is therefore
  * safe: it converges instead of duplicating.
  *
- * A kept discount is re-checked against the imported price: a sale price or
- * a pack that is no longer below the new list price would charge *more* than
- * list, so it is cleared instead (reported in `discountsCleared`) — the
- * import must not fail on one stale promo among hundreds of rows.
+ * A legacy own discount still on the row is re-checked against the imported
+ * price: a sale price or a pack that is no longer below the new list price
+ * would charge *more* than list, so it is cleared instead (reported in
+ * `discountsCleared`) — the import must not fail on one stale promo among
+ * hundreds of rows. (A product-targeted promotion is not touched: the
+ * register skips it on its own while it is not a discount.)
  */
 export const importProducts = mutation({
   args: {
@@ -493,23 +498,40 @@ const DEMO_PRODUCTS: {
   unitPriceCents: number;
   ivaRateId: number;
   netContent?: Infer<typeof netContentValidator>;
-  discount?: Infer<typeof productDiscountValidator>;
-  globalDiscountApplies?: boolean;
+  tags?: string[];
   stockQuantity?: number;
 }[] = [
   { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3, netContent: { quantity: 1000, unit: "ml" }, stockQuantity: 36 },
   { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, netContent: { quantity: 460, unit: "g" }, stockQuantity: 12 },
   { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
   { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
-  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4, netContent: { quantity: 900, unit: "ml" }, discount: { kind: "pack", units: 2, packPriceCents: 650_000 } },
+  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4, netContent: { quantity: 900, unit: "ml" } },
   { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
   { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4, netContent: { quantity: 500, unit: "g" } },
-  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" }, discount: { kind: "percent", percent: 20 } },
-  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, netContent: { quantity: 2250, unit: "ml" }, discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
+  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" } },
+  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, netContent: { quantity: 2250, unit: "ml" } },
+  { barcode: "7790001000109", name: "Galletitas de chocolate 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" }, tags: ["Galletitas"] },
+  { barcode: "7790001000110", name: "Galletitas de vainilla 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" }, tags: ["Galletitas"] },
   { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5, netContent: { quantity: 1000, unit: "g" } },
 ];
 
-/** Fills an empty catalog with demo products so the POS can be tried immediately. */
+/** One promotion per kind: a tag the cookies share (mix any two flavours) and three single products. */
+const DEMO_PROMOTIONS: {
+  name: string;
+  target: Infer<typeof promotionTargetValidator>;
+  discount: Doc<"promotions">["discount"];
+  globalDiscountApplies?: boolean;
+}[] = [
+  { name: "Galletitas 2 x $4.500", target: { kind: "tag", tag: "Galletitas" }, discount: { kind: "pack", units: 2, packPriceCents: 450_000 } },
+  { name: "Aceite 2 x $6.500", target: { kind: "product", barcode: "7790001000103" }, discount: { kind: "pack", units: 2, packPriceCents: 650_000 } },
+  { name: "Surtidas -20%", target: { kind: "product", barcode: "7790001000106" }, discount: { kind: "percent", percent: 20 } },
+  { name: "Gaseosa 2x1", target: { kind: "product", barcode: "7790001000107" }, discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
+];
+
+/**
+ * Fills an empty catalog with demo products and their promotions so the POS
+ * can be tried immediately.
+ */
 export const seedDemoProducts = mutation({
   args: {},
   handler: async (ctx) => {
@@ -521,6 +543,17 @@ export const seedDemoProducts = mutation({
       // A demo code removed earlier is revived rather than duplicated.
       const removed = await productRowForBarcode(ctx, userId, barcode);
       await createProduct(ctx, userId, barcode, fields, stockQuantity, removed);
+    }
+    for (const promotion of DEMO_PROMOTIONS) {
+      // A demo promotion left from an earlier seed is kept, not duplicated.
+      if (!(await promotionForTarget(ctx, userId, promotion.target))) {
+        await ctx.db.insert("promotions", {
+          userId,
+          ...promotion,
+          globalDiscountApplies:
+            promotion.globalDiscountApplies === false ? false : undefined,
+        });
+      }
     }
     await bumpCatalogVersion(ctx, userId);
     return DEMO_PRODUCTS.length;

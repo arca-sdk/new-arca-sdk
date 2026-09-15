@@ -32,12 +32,13 @@ export const issuerIvaConditionValidator = v.union(
 );
 
 /**
- * A product-level discount: a percentage off (integer 1–99), a lower sale
- * price per unit, an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1,
- * 3x2 is buy 3 / pay 2; leftover units pay full price) or a pack price
- * ("2 x $16.000": every full group of `units` is charged `packPriceCents`;
- * leftover units pay full price). Mirrors `ProductDiscount` in
- * @arca-sdk/core/invoice.
+ * A discount rule: a percentage off (integer 1–99), a lower sale price per
+ * unit, an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1, 3x2 is buy 3
+ * / pay 2; leftover units pay full price) or a pack price ("2 x $16.000":
+ * every full group of `units` is charged `packPriceCents`; leftover units
+ * pay full price). The rule of a promotion; also found on products written
+ * before promotions existed (see `products.discount`). Mirrors
+ * `ProductDiscount` in @arca-sdk/core/invoice.
  */
 export const productDiscountValidator = v.union(
   v.object({ kind: v.literal("percent"), percent: v.number() }),
@@ -48,6 +49,16 @@ export const productDiscountValidator = v.union(
     units: v.number(),
     packPriceCents: v.number(),
   }),
+);
+
+/**
+ * What a promotion applies to: every product on sale with the tag, or the
+ * one product with the barcode. Mirrors `PromotionTarget` in
+ * @arca-sdk/core/invoice.
+ */
+export const promotionTargetValidator = v.union(
+  v.object({ kind: v.literal("tag"), tag: v.string() }),
+  v.object({ kind: v.literal("product"), barcode: v.string() }),
 );
 
 /**
@@ -117,8 +128,10 @@ export const invoiceItemValidator = v.object({
   quantity: v.number(),
   /** AlicIva Id (5 = 21%, …); absent on rows recorded before A/B support. */
   ivaRateId: v.optional(v.number()),
-  /** The product discount in force when invoiced; absent → none. */
+  /** The discount in force when invoiced (own or from a promotion); absent → none. */
   discount: v.optional(productDiscountValidator),
+  /** The promotion `discount` came from, when it did; informational. */
+  promotionId: v.optional(v.string()),
   /** Whether the ticket's global discount reached this line; absent → yes. */
   globalDiscountApplies: v.optional(v.boolean()),
   /**
@@ -194,13 +207,21 @@ export default defineSchema({
      * src/lib/net-content.ts); every save moves the row to netContent.
      */
     weightGrams: v.optional(v.number()),
-    /** Product-level discount; absent → sells at list price. */
-    discount: v.optional(productDiscountValidator),
     /**
-     * Whether a whole-ticket discount (e.g. cash payment) stacks on top of
-     * this product's own discount. Only stored when opted out (false).
+     * Legacy: a discount stored on the product from before promotions
+     * existed. Still honoured by the register, never written any more;
+     * promotions.migrateProductDiscounts turns it into a promotion that
+     * targets the product and clears it.
      */
+    discount: v.optional(productDiscountValidator),
+    /** Legacy: the whole-ticket opt-out that went with `discount`. */
     globalDiscountApplies: v.optional(v.boolean()),
+    /**
+     * Free-text tags ("Galletitas", "Marca X"), trimmed and unique, in the
+     * order given. A promotion may target a tag; when several of a
+     * product's tags have one, the first tag wins. Absent → no tags.
+     */
+    tags: v.optional(v.array(v.string())),
     /**
      * Units on hand; absent → stock is not tracked for this product. Approved
      * invoices and non-invoiced sales subtract the sold quantity, so an
@@ -235,6 +256,30 @@ export default defineSchema({
     userId: v.string(),
     version: v.number(),
   }).index("by_user", ["userId"]),
+
+  /**
+   * The only place a discount lives: a rule stored once and applied to its
+   * target — every product on sale with a tag, or one product. One
+   * promotion per tag and one per product; a product-targeted promotion
+   * beats a tag one. The register pools the units of every line the same
+   * promotion priced, so a brand's flavours combine for an NxM or a pack;
+   * see `applyPromotions` and `discountedLineTotalsCents` in
+   * @arca-sdk/core/invoice.
+   */
+  promotions: defineTable({
+    userId: v.string(),
+    name: v.string(),
+    target: promotionTargetValidator,
+    discount: productDiscountValidator,
+    /**
+     * Whether a whole-ticket discount stacks on top of this promotion.
+     * Only stored when opted out (false).
+     */
+    globalDiscountApplies: v.optional(v.boolean()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_tag", ["userId", "target.tag"])
+    .index("by_user_barcode", ["userId", "target.barcode"]),
 
   /** Per-user POS preferences that are not ARCA credentials. */
   posSettings: defineTable({

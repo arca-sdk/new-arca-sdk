@@ -36,6 +36,18 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
    como la tecla × de una registradora; también vale tipear `3*` en el
    campo y escanear.
+   Cada línea se cobra con la **promoción** que le toca: la que apunta al
+   producto o, si no tiene, la de la primera de sus etiquetas que tenga una
+   (ver "Etiquetas y promociones"). Las líneas cobradas por la misma promoción
+   suman sus unidades entre sí, así el cliente arma el 2x1 o el pack
+   mezclando sabores (cuatro sabores de una galletita con la etiqueta de la
+   promo hacen dos packs). El descuento cae sobre las unidades más baratas,
+   como es usual ("se bonifica la unidad de menor valor"): en un NxM las
+   gratis son las más baratas y en un pack lo forman las más baratas, con
+   las más caras como sobrante a precio de lista; el precio del pack se
+   reparte entre las líneas en proporción a lo que pusieron. La caja
+   resuelve la promoción con su copia del catálogo y el servidor la vuelve a
+   resolver contra el catálogo vivo al facturar.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
@@ -134,6 +146,33 @@ duplica; un precio de oferta o un pack que ya no queda por debajo del precio
 de lista nuevo (el pack se compara con sus unidades a ese precio) se quita, y
 la importación lo informa. El contenido neto se lee del nombre largo (ver
 abajo) en los productos nuevos y en los que todavía no lo tienen.
+
+## Etiquetas y promociones
+
+Todos los descuentos se cargan en **Promociones** (Catálogo → Promociones);
+el producto no lleva descuento propio. Una promoción es un descuento
+—porcentaje, precio de oferta, NxM o precio por cantidad— que apunta a **un
+producto** (por su código) o a **una etiqueta**. Un producto puede llevar
+etiquetas ("Galletitas", "Marca X"), texto libre separado por coma en el
+formulario y en el editor de la fila; la promoción de una etiqueta vale para
+todos los productos en venta que la llevan, sin repetir la regla en cada uno:
+cambiar el pack de $16.000 a $17.000 es editar una sola promoción. Cada
+producto y cada etiqueta admiten una sola promoción; la del producto le gana
+a la de sus etiquetas y, entre etiquetas, vale la primera en el orden en que
+están cargadas. Un precio de oferta o un pack de una etiqueta que no quede
+por debajo del precio de lista de un producto no se le aplica; en una
+promoción de un producto ese caso se rechaza al guardarla, y la importación
+de un catálogo no la toca (la caja la saltea sola mientras no sea un
+descuento). La importación conserva las etiquetas, igual que el stock. Las
+líneas grabadas en cada factura o venta copian el descuento tal como se cobró
+y el id de la promoción, así el historial no cambia si la promoción se edita
+o se elimina.
+
+La versión anterior guardaba el descuento en el producto (`discount` y
+`globalDiscountApplies` en `products`). Esas filas siguen cobrándose así en
+la caja hasta que el botón "Convertir descuentos de productos en
+promociones" las convierta en promociones de un producto y limpie los
+campos; la conversión recorre el catálogo de a 500 y se puede repetir.
 
 ## Contenido neto y precio por unidad
 
