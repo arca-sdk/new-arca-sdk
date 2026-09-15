@@ -358,8 +358,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     saleMutation.reset();
   }
 
-  /** An item that is not in the catalog, typed by hand (name + price). */
+  /**
+   * An item that is not in the catalog, typed by hand (name + price) or as
+   * a department key. Like addByCode, it leaves a cart being billed alone:
+   * a line added under the request would be missing from the receipt and
+   * wiped with the cart when the request lands.
+   */
   function handleCustomItem(item: CustomItem) {
+    if (mutation.isPending || saleMutation.isPending) return;
     setLines((current) => addCustomLine(current, item));
     setScanError(undefined);
     startNewTicketView();
