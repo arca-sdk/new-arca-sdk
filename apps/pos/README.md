@@ -33,7 +33,8 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    suma 1 a la cantidad y la línea se mueve al final, para que lo último
    escaneado quede siempre abajo, junto al total. Una cantidad adelante
    del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
-   como la tecla × de una registradora.
+   como la tecla × de una registradora; también vale tipear `3*` en el
+   campo y escanear.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se

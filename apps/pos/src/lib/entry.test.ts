@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_DEPARTMENTS } from "./departments.ts";
-import { parseScanEntry } from "./entry.ts";
+import { parseQuantityPrefix, parseScanEntry } from "./entry.ts";
 
 const almacen = DEFAULT_DEPARTMENTS[0]!;
 
@@ -61,5 +61,28 @@ describe("parseScanEntry", () => {
 
   it("does not take a letter inside an internal code for a multiply sign", () => {
     expect(parseScanEntry("AX12", DEFAULT_DEPARTMENTS)).toEqual({ kind: "code", code: "AX12", quantity: 1 });
+  });
+});
+
+describe("parseQuantityPrefix", () => {
+  it("reads a prefix standing alone, with or without spaces", () => {
+    expect(parseQuantityPrefix("3*")).toBe(3);
+    expect(parseQuantityPrefix(" 12 x ")).toBe(12);
+    expect(parseQuantityPrefix("9999×")).toBe(9_999);
+  });
+
+  it("is undefined for an empty field", () => {
+    expect(parseQuantityPrefix("")).toBeUndefined();
+    expect(parseQuantityPrefix("   ")).toBeUndefined();
+  });
+
+  it("is undefined for anything that is not a bare prefix", () => {
+    // A prefix with something after it is a whole entry, not a count.
+    expect(parseQuantityPrefix("3*1234")).toBeUndefined();
+    expect(parseQuantityPrefix("0*")).toBeUndefined();
+    expect(parseQuantityPrefix("10000*")).toBeUndefined();
+    expect(parseQuantityPrefix("3")).toBeUndefined();
+    expect(parseQuantityPrefix("*")).toBeUndefined();
+    expect(parseQuantityPrefix("a1500")).toBeUndefined();
   });
 });

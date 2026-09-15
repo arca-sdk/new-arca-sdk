@@ -20,8 +20,15 @@ import { createScanDetector, DEFAULT_SCAN_DETECTOR } from "./scan-detector.ts";
  *
  * Typing at a person's pace is never altered, and neither is a scan
  * field's own Enter handling for a code typed by hand.
+ *
+ * `onScan` also gets the element the scan landed in, with the scanned
+ * characters already taken out: whatever the cashier had typed there before
+ * the scan (a `3*` in the scan field) is what is left in it.
  */
-export function useScanner(onScan: (code: string) => void, enabled = true) {
+export function useScanner(
+  onScan: (code: string, target: EventTarget | null) => void,
+  enabled = true,
+) {
   const handler = useRef(onScan);
   useEffect(() => {
     handler.current = onScan;
@@ -61,7 +68,7 @@ export function useScanner(onScan: (code: string) => void, enabled = true) {
         clearTimeout(flushTimer);
         held = [];
         stripTyped(event.target, code);
-        handler.current(code);
+        handler.current(code, event.target);
         return;
       }
       if (isHoldable(event)) {
