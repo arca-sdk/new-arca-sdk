@@ -51,20 +51,26 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
 ## Ítems fuera del catálogo
 
 El camino corto es una **tecla de departamento** en el campo de código,
-como en una caja registradora clásica: una letra y el precio, y Enter. `a1500`
+como en una caja registradora clásica: la tecla y el precio, y Enter. `a1500`
 agrega "Almacen" a $1500; `f1500,50` agrega "Frutos secos" a $1500,50 y
 `3*a1500` agrega tres "Almacen" a $1500 (la cantidad adelante funciona igual
-que con un código). Las
-letras y sus descripciones viven en `src/lib/departments.ts` (cada una puede
-fijar su alícuota; si no, va la general) y se listan debajo del campo. Como
-un código de barras es todo dígitos y un código interno con letras tiene más
-de una, una letra sola seguida de un precio nunca se confunde con un código;
-una letra que no es departamento sigue yendo a la búsqueda de código.
+que con un código). Las teclas se cargan en **Configuración → Teclas de
+departamento** (de 1 a 3 letras, una descripción y, para un Responsable
+Inscripto, la alícuota; si no se fija, va la general), se guardan en Convex
+(`posSettings.departments`) y se listan debajo del campo; hasta que se
+guardan las propias rigen las de `src/lib/departments.ts` (`a` Almacen y `f`
+Frutos secos), y una lista vacía las apaga. Como un código de barras es todo
+dígitos, letras seguidas de un precio nunca se confunden con uno; unas letras
+que no son tecla siguen yendo a la búsqueda de código. Una tecla de más de
+una letra (`fs1500`) sí puede pisar un código interno que empiece con esas
+letras y siga con números, así que conviene elegirlas mirando los códigos
+propios.
 
 Para un ítem que necesita otra descripción, cantidad o alícuota, **Caja →
 Ítem manual** (o `F2`) abre un formulario con descripción, precio unitario,
 cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
-descripción arranca en "Almacen" y el foco cae en el precio (si ya había un
+descripción arranca en la primera tecla de departamento ("Almacen" con las
+teclas por defecto; "Varios" sin teclas) y el foco cae en el precio (si ya había un
 precio tipeado en el campo de código al apretar `F2`, el formulario arranca
 con él), así que `F2` → precio → `Enter` también alcanza. El
 ítem entra al ticket como una línea más (se edita y se deshace igual que una

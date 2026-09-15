@@ -1,8 +1,4 @@
-import {
-  DEPARTMENTS,
-  parseDepartmentEntry,
-  type Department,
-} from "./departments.ts";
+import { parseDepartmentEntry, type Department } from "./departments.ts";
 
 /** The most units one entry can add; the manual form has the same ceiling. */
 export const MAX_ENTRY_QUANTITY = 9_999;
@@ -35,7 +31,7 @@ export type ScanEntry =
  */
 export function parseScanEntry(
   text: string,
-  departments: readonly Department[] = DEPARTMENTS,
+  departments: readonly Department[],
 ): ScanEntry {
   const trimmed = text.trim();
   const prefixed = QUANTITY_PATTERN.exec(trimmed);
