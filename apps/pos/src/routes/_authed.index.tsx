@@ -95,7 +95,7 @@ import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
-import { parseScanEntry } from "#/lib/entry.ts";
+import { parseScanEntry, scannedQuantity } from "#/lib/entry.ts";
 import {
   formatCents,
   formatVoucher,
@@ -333,7 +333,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * indexed lookup returns well within the time a scanner takes to read the
    * next code. A name hit goes through here too, so the line is always
    * priced from the catalog row and never from the search index. `quantity`
-   * is the `3*` the cashier may type before a code; a scan is always one.
+   * is the `3*` the cashier may type before a code, or before a scan.
    */
   function addByCode(code: string, quantity = 1): Promise<void> {
     // A cart being billed must not change under the request; a lookup in
@@ -548,8 +548,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy);
   // A scan reaches the cart from anywhere on the page: the search, the
   // manual item form, the discount field. addByCode queues it behind any
-  // lookup in flight and drops it while a ticket is being billed.
-  useScanner((code) => addByCode(code));
+  // lookup in flight and drops it while a ticket is being billed. A `3*`
+  // typed in the scan field before the scan is the register's × key: the
+  // hook has already taken the scanned characters out of the field, so
+  // the prefix is all that is left in it (see scannedQuantity).
+  useScanner((code, target) => {
+    const quantity = scannedQuantity(target, inputRef.current);
+    if (quantity === undefined) {
+      void addByCode(code);
+      return;
+    }
+    clearQuery();
+    void addByCode(code, quantity);
+  });
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6">
