@@ -93,6 +93,7 @@ import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
+import { useScanner } from "#/lib/use-scanner.ts";
 import {
   formatCents,
   formatVoucher,
@@ -366,10 +367,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   /**
-   * Enter means "this is a code", whether the scanner sent it or the cashier
-   * typed a PLU or an internal code. The field never guesses a name: an
-   * unknown code says so instead of adding the closest-sounding product.
-   * Names are looked up in the search (F3).
+   * Enter means "this is a code": a PLU or an internal code the cashier
+   * typed (a scanner's Enter is taken by useScanner before it gets here).
+   * The field never guesses a name: an unknown code says so instead of
+   * adding the closest-sounding product. Names are looked up in the search
+   * (F3).
    */
   async function handleScan(event: React.FormEvent) {
     event.preventDefault();
@@ -478,6 +480,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     !busy && !searchOpen,
   );
   useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy);
+  // A scan reaches the cart from anywhere on the page: the search, the
+  // manual item form, the discount field. addByCode queues it behind any
+  // lookup in flight and drops it while a ticket is being billed.
+  useScanner(addByCode);
 
   return (
     <div className="flex flex-col gap-6">

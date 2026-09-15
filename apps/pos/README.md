@@ -24,7 +24,11 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    se arma en el navegador con una proyección compacta de todo el catálogo
    (id, código, nombre y precio; ~1,3 MB para 17k productos) cargada una
    vez y renovada cuando el catálogo cambia; la línea se agrega siempre con
-   el precio que devuelve el servidor. Si el
+   el precio que devuelve el servidor. El lector se reconoce por el ritmo
+   de las teclas (todo el código en milisegundos y Enter al final), así
+   que una lectura entra al ticket aunque el foco esté en la búsqueda, el
+   ítem manual o el descuento: lo que el lector tipeó en ese campo se
+   retira y su Enter no dispara nada más. Si el
    código ya está en el ticket **no** se crea otra línea: se
    suma 1 a la cantidad y la línea se mueve al final, para que lo último
    escaneado quede siempre abajo, junto al total.
