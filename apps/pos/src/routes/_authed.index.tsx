@@ -713,6 +713,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Table containerClassName="h-40 flex-auto overflow-y-auto">
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
+                  <TableHead className="w-8 text-right">#</TableHead>
                   <TableHead>Producto</TableHead>
                   <TableHead>Código</TableHead>
                   <TableHead className="text-right">Precio unit.</TableHead>
@@ -727,6 +728,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                     key={line.barcode}
                     ref={index === lines.length - 1 ? lastRowRef : undefined}
                   >
+                    {/* Position on the ticket, so the cashier can point at
+                        "line 3" while checking the bag against the screen. */}
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
+                      {index + 1}
+                    </TableCell>
                     <TableCell className="font-medium">
                       {line.name}
                       {line.discount && (
