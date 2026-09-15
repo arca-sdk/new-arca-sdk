@@ -1106,7 +1106,7 @@ function LegacyImportCard() {
     { done: number; total: number } | undefined
   >();
   const [result, setResult] = useState<
-    { created: number; updated: number } | undefined
+    { created: number; updated: number; discountsCleared: number } | undefined
   >();
   const [importError, setImportError] = useState<string | undefined>();
 
@@ -1130,16 +1130,19 @@ function LegacyImportCard() {
     const products = importStock
       ? parsed.catalog.products
       : parsed.catalog.products.map(({ stockQuantity: _, ...rest }) => rest);
-    const totals = { created: 0, updated: 0 };
+    const totals = { created: 0, updated: 0, discountsCleared: 0 };
     setImportError(undefined);
     setResult(undefined);
     setProgress({ done: 0, total: products.length });
     try {
       for (let i = 0; i < products.length; i += IMPORT_BATCH_SIZE) {
         const batch = products.slice(i, i + IMPORT_BATCH_SIZE);
-        const { created, updated } = await importBatch({ products: batch });
+        const { created, updated, discountsCleared } = await importBatch({
+          products: batch,
+        });
         totals.created += created;
         totals.updated += updated;
+        totals.discountsCleared += discountsCleared;
         setProgress({ done: i + batch.length, total: products.length });
       }
       setResult(totals);
@@ -1252,6 +1255,8 @@ function LegacyImportCard() {
           <p className="text-sm">
             Importación terminada: {result.created} productos creados y{" "}
             {result.updated} actualizados.
+            {result.discountsCleared > 0 &&
+              ` Se quitaron ${result.discountsCleared} descuentos que quedaron por encima del precio nuevo.`}
           </p>
         )}
         {importError && (

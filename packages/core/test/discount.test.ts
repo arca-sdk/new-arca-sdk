@@ -8,6 +8,7 @@ import {
   isValidDiscountPercent,
   isValidNForM,
   isValidPack,
+  isValidProductDiscount,
   type DiscountableLine,
 } from "../src/invoice";
 
@@ -299,5 +300,27 @@ describe("assertValidProductDiscount", () => {
         1000,
       ),
     ).toThrow(/menor a las unidades al precio de lista/);
+  });
+});
+
+describe("isValidProductDiscount", () => {
+  it("mirrors assertValidProductDiscount as a boolean", () => {
+    expect(isValidProductDiscount(undefined, 1000)).toBe(true);
+    expect(
+      isValidProductDiscount({ kind: "pack", units: 2, packPriceCents: 1600 }, 1000),
+    ).toBe(true);
+    expect(
+      isValidProductDiscount({ kind: "price", salePriceCents: 900 }, 1000),
+    ).toBe(true);
+  });
+
+  it("is false once the list price falls under the promo", () => {
+    // A 2 x $16 pack stops being a discount when the unit price drops to $7.
+    expect(
+      isValidProductDiscount({ kind: "pack", units: 2, packPriceCents: 1600 }, 700),
+    ).toBe(false);
+    expect(
+      isValidProductDiscount({ kind: "price", salePriceCents: 900 }, 900),
+    ).toBe(false);
   });
 });

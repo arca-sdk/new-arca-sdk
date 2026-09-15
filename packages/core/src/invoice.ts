@@ -146,6 +146,25 @@ export function assertValidProductDiscount(
 }
 
 /**
+ * Whether a stored discount still makes sense against `unitPriceCents`: the
+ * same rules as {@link assertValidProductDiscount}, as a boolean. Used where
+ * the list price changes underneath an existing discount (a catalog import)
+ * to drop a promo that is no longer one, e.g. a 2 x $16.000 pack after the
+ * unit price fell to $7.000.
+ */
+export function isValidProductDiscount(
+  discount: ProductDiscount | undefined,
+  unitPriceCents: number,
+): boolean {
+  try {
+    assertValidProductDiscount(discount, unitPriceCents);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Rounds n/d to the nearest integer, ties to even — the service's own
  * criterion (§6, "Round Half Even"). Exact integer arithmetic, no floats.
  */
