@@ -347,6 +347,11 @@ function Catalog() {
   );
 }
 
+/**
+ * The scan-to-edit form at the top of the page: a barcode loads the product
+ * it belongs to (or starts a new one), and saving upserts it and returns the
+ * focus to the barcode for the next scan.
+ */
 function ProductForm() {
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
@@ -793,6 +798,7 @@ function ProductList() {
   );
 }
 
+/** One catalog line, with an inline editor behind the pencil button. */
 function ProductRow({
   product,
   onDelete,

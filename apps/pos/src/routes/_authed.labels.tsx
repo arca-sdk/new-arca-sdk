@@ -387,6 +387,10 @@ function LabelSheet({
   );
 }
 
+/**
+ * One shelf label: barcode, code, final price, price without IVA and, when
+ * the product has a content, the content and the price per reference unit.
+ */
 function ProductLabel({
   product,
   preset,
