@@ -120,6 +120,7 @@ const COUNT_IN_NAME = new RegExp(
   "iu",
 );
 
+/** The base unit and scale behind a spelling the patterns matched ("kg" → g × 1000). */
 function unitOf(spelling: string): { unit: NetContentUnit; factor: number } {
   const lower = spelling.toLowerCase();
   for (const alias of UNIT_ALIASES) {
@@ -183,6 +184,7 @@ export function detectNetContent(name: string): NetContent | undefined {
 
 let netContentFormatter: Intl.NumberFormat | undefined;
 
+/** "1,25 kg", "2,25 L": a kilo or litre amount with es-AR decimals. */
 function bigUnit(value: number, symbol: string): string {
   netContentFormatter ??= new Intl.NumberFormat("es-AR", {
     maximumFractionDigits: 3,

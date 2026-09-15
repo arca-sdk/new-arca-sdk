@@ -123,6 +123,7 @@ function parseContent(raw: string): NetContent | undefined | "invalid" {
   return parseNetContent(raw) ?? "invalid";
 }
 
+/** The content field text for a stored content: 1500 g → "1,5 kg", none → "". */
 function contentValueOf(content: NetContent | undefined): string {
   return content === undefined ? "" : formatNetContent(content);
 }
