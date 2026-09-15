@@ -95,7 +95,7 @@ import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
-import { parseQuantityPrefix, parseScanEntry } from "#/lib/entry.ts";
+import { parseScanEntry, scannedQuantity } from "#/lib/entry.ts";
 import {
   formatCents,
   formatVoucher,
@@ -551,12 +551,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // lookup in flight and drops it while a ticket is being billed. A `3*`
   // typed in the scan field before the scan is the register's × key: the
   // hook has already taken the scanned characters out of the field, so
-  // the prefix is all that is left in it. Only the scan field is read this
-  // way; text left in the search or the discount is a query, not a count.
+  // the prefix is all that is left in it (see scannedQuantity).
   useScanner((code, target) => {
-    const input = inputRef.current;
-    const quantity =
-      input && target === input ? parseQuantityPrefix(input.value) : undefined;
+    const quantity = scannedQuantity(target, inputRef.current);
     if (quantity === undefined) {
       void addByCode(code);
       return;

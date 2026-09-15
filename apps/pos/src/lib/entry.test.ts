@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_DEPARTMENTS } from "./departments.ts";
-import { parseQuantityPrefix, parseScanEntry } from "./entry.ts";
+import { parseQuantityPrefix, parseScanEntry, scannedQuantity } from "./entry.ts";
 
 const almacen = DEFAULT_DEPARTMENTS[0]!;
 
@@ -84,5 +84,40 @@ describe("parseQuantityPrefix", () => {
     expect(parseQuantityPrefix("3")).toBeUndefined();
     expect(parseQuantityPrefix("*")).toBeUndefined();
     expect(parseQuantityPrefix("a1500")).toBeUndefined();
+  });
+});
+
+describe("scannedQuantity", () => {
+  // The scan field after useScanner took the scanned characters back out:
+  // only what the cashier typed before the scan is left.
+  it("takes a bare prefix left in the scan field as the scan's count", () => {
+    const scanField = { value: "3*" };
+    expect(scannedQuantity(scanField, scanField)).toBe(3);
+    const withX = { value: "2x" };
+    expect(scannedQuantity(withX, withX)).toBe(2);
+  });
+
+  it("is one (undefined) for an empty scan field", () => {
+    const scanField = { value: "" };
+    expect(scannedQuantity(scanField, scanField)).toBeUndefined();
+  });
+
+  it("leaves a prefix that was typed somewhere else alone", () => {
+    // The same text in the search or the discount is a query, not a count.
+    const search = { value: "3*" };
+    expect(scannedQuantity(search, { value: "" })).toBeUndefined();
+    // Even the same text in the scan field: the count is only read from
+    // the field the scan landed in.
+    expect(scannedQuantity(search, { value: "3*" })).toBeUndefined();
+    expect(scannedQuantity(null, { value: "3*" })).toBeUndefined();
+  });
+
+  it("is undefined before the scan field is mounted", () => {
+    expect(scannedQuantity({ value: "3*" }, null)).toBeUndefined();
+  });
+
+  it("does not take text that is not a bare prefix for a count", () => {
+    const scanField = { value: "3*1234" };
+    expect(scannedQuantity(scanField, scanField)).toBeUndefined();
   });
 });

@@ -57,3 +57,19 @@ export function parseQuantityPrefix(text: string): number | undefined {
   const bare = BARE_QUANTITY_PATTERN.exec(text.trim());
   return bare ? Number(bare[1]) : undefined;
 }
+
+/**
+ * The quantity a hardware scan carries, given the element it landed in
+ * (with the scanned characters already taken out) and the scan field. A
+ * bare prefix left in the scan field is the register's × key, so the scan
+ * counts for that many and the caller clears the field. A scan that landed
+ * anywhere else (the search, the discount) is undefined: what is left there
+ * is a query, not a count, even when it happens to read `3*`.
+ */
+export function scannedQuantity(
+  target: unknown,
+  scanField: { value: string } | null,
+): number | undefined {
+  if (scanField === null || target !== scanField) return undefined;
+  return parseQuantityPrefix(scanField.value);
+}
