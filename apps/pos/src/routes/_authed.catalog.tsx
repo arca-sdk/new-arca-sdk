@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, usePaginatedQuery } from "convex/react";
+import type { FunctionArgs } from "convex/server";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
@@ -345,9 +346,18 @@ function ProductForm() {
     setLoadedBarcode(undefined);
   }
 
+  const upsertProduct = useConvexMutation(api.products.upsertProduct);
   const upsert = useMutation({
-    mutationFn: useConvexMutation(api.products.upsertProduct),
-    onSuccess: () => {
+    // Typed by hand so onSuccess can read the submitted barcode.
+    mutationFn: (args: FunctionArgs<typeof api.products.upsertProduct>) =>
+      upsertProduct(args),
+    onSuccess: (_id, saved) => {
+      // The input stays editable while the save is in flight, so the
+      // operator may already be on another product: a stale success must
+      // not reset that form or steal its focus. The DOM value is read
+      // directly because this callback's closure may predate the change.
+      const input = barcodeRef.current;
+      if (!input || input.value.trim() !== saved.barcode) return;
       // Saving behaves like scanning the same code again: the barcode stays,
       // and dropping the loaded marker makes the lookup refill the form with
       // the values just stored, so the operator sees what was saved. Convex
@@ -358,8 +368,8 @@ function ProductForm() {
       setLoadedBarcode(undefined);
       // Back to the scanner with the code selected, so the next scan
       // replaces it instead of appending to it.
-      barcodeRef.current?.focus();
-      barcodeRef.current?.select();
+      input.focus();
+      input.select();
     },
   });
   const receive = useMutation({
