@@ -145,7 +145,7 @@ Invoice-class rules and money math shared by the apps: `InvoiceClass`,
 `CONSUMIDOR_FINAL`, `DOC_TIPO_*`, `resolveReceptor`; `IVA_RATES`,
 `DEFAULT_IVA_RATE_ID`, `ivaRateLabel`, `isValidIvaRateId`,
 `computeInvoiceAmounts`; discounts (`ProductDiscount`, `isValidNForM`,
-`isValidDiscountPercent`, `assertValidProductDiscount`, `divideHalfEven`,
+`isValidPack`, `isValidDiscountPercent`, `assertValidProductDiscount`, `divideHalfEven`,
 `listLineTotalCents`, `discountedLineTotalCents`, `globalDiscountLineCents`,
 `finalLineTotalCents`, `cartTotals`, `discountLabel`); and
 `classAAuthorizationHint(invoiceClass, errors)`, which explains the WSFE

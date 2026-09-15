@@ -7,6 +7,7 @@ import {
   globalDiscountLineCents,
   isValidDiscountPercent,
   isValidNForM,
+  isValidPack,
   type DiscountableLine,
 } from "../src/invoice";
 
@@ -37,6 +38,22 @@ describe("isValidNForM", () => {
     expect(isValidNForM(1, 0)).toBe(false);
     expect(isValidNForM(2, 0)).toBe(false);
     expect(isValidNForM(2.5, 1)).toBe(false);
+  });
+});
+
+describe("isValidPack", () => {
+  it("accepts a pack of 2+ units cheaper than the list price", () => {
+    expect(isValidPack(2, 1_600_000, 1_000_000)).toBe(true);
+    expect(isValidPack(3, 2_500_000, 1_000_000)).toBe(true);
+  });
+
+  it("rejects single-unit packs, non-integers and prices at or above list", () => {
+    expect(isValidPack(1, 800_000, 1_000_000)).toBe(false);
+    expect(isValidPack(2.5, 1_600_000, 1_000_000)).toBe(false);
+    expect(isValidPack(2, 1_600_000.5, 1_000_000)).toBe(false);
+    expect(isValidPack(2, 0, 1_000_000)).toBe(false);
+    expect(isValidPack(2, 2_000_000, 1_000_000)).toBe(false);
+    expect(isValidPack(2, 2_100_000, 1_000_000)).toBe(false);
   });
 });
 
@@ -113,6 +130,32 @@ describe("discountedLineTotalCents", () => {
     expect(at(3)).toBe(1000);
     expect(at(4)).toBe(2000);
     expect(at(6)).toBe(2000);
+  });
+
+  it("pack: $10.000 at 2 x $16.000 charges the pair $16.000; leftovers pay list", () => {
+    const at = (quantity: number) =>
+      discountedLineTotalCents({
+        unitPriceCents: 1_000_000,
+        quantity,
+        discount: { kind: "pack", units: 2, packPriceCents: 1_600_000 },
+      });
+    expect(at(1)).toBe(1_000_000);
+    expect(at(2)).toBe(1_600_000);
+    expect(at(3)).toBe(2_600_000);
+    expect(at(4)).toBe(3_200_000);
+    expect(at(5)).toBe(4_200_000);
+  });
+
+  it("pack: a pack price that is not a multiple of its units stays exact", () => {
+    const at = (quantity: number) =>
+      discountedLineTotalCents({
+        unitPriceCents: 40_000,
+        quantity,
+        discount: { kind: "pack", units: 3, packPriceCents: 100_000 },
+      });
+    expect(at(3)).toBe(100_000);
+    expect(at(6)).toBe(200_000);
+    expect(at(7)).toBe(240_000);
   });
 });
 
@@ -208,6 +251,12 @@ describe("assertValidProductDiscount", () => {
     expect(() =>
       assertValidProductDiscount({ kind: "nForM", buy: 3, pay: 2 }, 1000),
     ).not.toThrow();
+    expect(() =>
+      assertValidProductDiscount(
+        { kind: "pack", units: 2, packPriceCents: 1600 },
+        1000,
+      ),
+    ).not.toThrow();
   });
 
   it("rejects percentages outside 1–99", () => {
@@ -229,5 +278,26 @@ describe("assertValidProductDiscount", () => {
     expect(() =>
       assertValidProductDiscount({ kind: "nForM", buy: 2, pay: 2 }, 1000),
     ).toThrow(/NxM/);
+  });
+
+  it("rejects a pack of one unit, a zero pack price or a pack at list price", () => {
+    expect(() =>
+      assertValidProductDiscount(
+        { kind: "pack", units: 1, packPriceCents: 800 },
+        1000,
+      ),
+    ).toThrow(/al menos 2 unidades/);
+    expect(() =>
+      assertValidProductDiscount(
+        { kind: "pack", units: 2, packPriceCents: 0 },
+        1000,
+      ),
+    ).toThrow(/mayor a cero/);
+    expect(() =>
+      assertValidProductDiscount(
+        { kind: "pack", units: 2, packPriceCents: 2000 },
+        1000,
+      ),
+    ).toThrow(/menor a las unidades al precio de lista/);
   });
 });
