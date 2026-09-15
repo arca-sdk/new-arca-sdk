@@ -1,3 +1,6 @@
+import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
+import { isIsoDate, localDayRange, shiftIsoDate } from "./day";
+
 /**
  * A4 adhesive label sheet layout. Label cells are absolute millimetres so the
  * printed grid lands on the stickers — the print dialog must be at 100% scale
@@ -72,4 +75,86 @@ export function chunkIntoPages<T>(items: T[], perPage: number): T[][] {
     pages.push(items.slice(i, i + perPage));
   }
   return pages;
+}
+
+/**
+ * The product fields a shelf label prints. A change to any of them makes
+ * the label on the shelf stale, so these are the changes the labels page
+ * orders and filters by (`products.labelChangedAt`); stock, discounts and
+ * the rest of the row don't count.
+ */
+export type LabelData = {
+  name: string;
+  unitPriceCents: number;
+  /** Absent → the default rate, like everywhere else. */
+  ivaRateId?: number;
+  weightGrams?: number;
+};
+
+/** Whether a label printed from `before` no longer matches `after`. */
+export function labelDataChanged(before: LabelData, after: LabelData): boolean {
+  return (
+    before.name !== after.name ||
+    before.unitPriceCents !== after.unitPriceCents ||
+    (before.ivaRateId ?? DEFAULT_IVA_RATE_ID) !==
+      (after.ivaRateId ?? DEFAULT_IVA_RATE_ID) ||
+    before.weightGrams !== after.weightGrams
+  );
+}
+
+/**
+ * Which products the labels page lists, by when their label data last
+ * changed. "since-print" is the label queue: what changed after the last
+ * time labels were printed, and everything while nothing was printed yet.
+ */
+export const LABEL_PERIODS = [
+  { key: "since-print", label: "Desde la última impresión" },
+  { key: "today", label: "Hoy" },
+  { key: "7d", label: "Últimos 7 días" },
+  { key: "30d", label: "Últimos 30 días" },
+  { key: "from", label: "Desde una fecha" },
+  { key: "all", label: "Todo el catálogo" },
+] as const;
+
+export type LabelPeriodKey = (typeof LABEL_PERIODS)[number]["key"];
+
+export const DEFAULT_PERIOD_KEY: LabelPeriodKey = "since-print";
+
+export function isLabelPeriodKey(value: string): value is LabelPeriodKey {
+  return LABEL_PERIODS.some((period) => period.key === value);
+}
+
+/**
+ * The timestamp a product must have changed at or after to be listed under
+ * `period`, or undefined for no cutoff. Day periods start at local midnight
+ * ("últimos 7 días" is today plus the six days before it), so the list
+ * doesn't shift as the clock runs.
+ */
+export function periodStart(
+  period: LabelPeriodKey,
+  context: {
+    /** Today as `YYYY-MM-DD`, local. */
+    today: string;
+    /** When labels were last printed; absent → never. */
+    printedAt?: number;
+    /** The "from" date as `YYYY-MM-DD`; an invalid one means no cutoff. */
+    from?: string;
+  },
+): number | undefined {
+  switch (period) {
+    case "since-print":
+      return context.printedAt;
+    case "today":
+      return localDayRange(context.today).from;
+    case "7d":
+      return localDayRange(shiftIsoDate(context.today, -6)).from;
+    case "30d":
+      return localDayRange(shiftIsoDate(context.today, -29)).from;
+    case "from":
+      return context.from !== undefined && isIsoDate(context.from)
+        ? localDayRange(context.from).from
+        : undefined;
+    case "all":
+      return undefined;
+  }
 }

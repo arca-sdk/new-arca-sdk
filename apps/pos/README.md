@@ -104,6 +104,26 @@ modificada más recientemente. Un código ya existente actualiza nombre, precio
 e IVA y conserva descuento y stock, así que repetir la importación no
 duplica.
 
+## Etiquetas de góndola
+
+**Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24) con el
+código de barras, el nombre, el precio final y sin IVA y, si hay peso
+cargado, el precio por kilo. La lista sale ordenada del producto **modificado
+más recientemente** al más antiguo y se acota a un período: desde la última
+impresión (por defecto), hoy, últimos 7 o 30 días, desde una fecha o todo el
+catálogo; la búsqueda respeta el período elegido. Cuenta como modificación
+un cambio en lo que la etiqueta imprime (nombre, precio, alícuota o peso),
+que las mutaciones de productos anotan en `products.labelChangedAt`; un
+ajuste de stock, un descuento o una reimportación que no cambia nada no
+mueven la fecha, así que no piden etiqueta nueva. **Imprimir** abre el
+diálogo del navegador y guarda la hora en `posSettings.labelsPrintedAt`, de
+modo que la próxima visita lista solo lo que cambió después: la página
+funciona como una cola de etiquetas pendientes. Si el diálogo se canceló, la
+selección sigue armada y se puede volver a imprimir; para reimprimir algo
+anterior se elige otro período. Las filas cargadas antes de que existiera
+`labelChangedAt` no tienen fecha: cierran la lista de "todo el catálogo" y
+no entran en ningún período.
+
 ## Etiquetas de balanza y códigos propios
 
 **Configuración → Balanza con etiquetas** guarda las plantillas EAN-13 de la

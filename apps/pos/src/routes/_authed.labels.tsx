@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { convexQuery } from "@convex-dev/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, usePaginatedQuery } from "convex/react";
 import { Printer } from "lucide-react";
 import { api } from "../../convex/_generated/api";
@@ -35,20 +35,31 @@ import {
   netFromGrossCents,
   pricePerKiloCents,
 } from "@arca-sdk/core/invoice";
-import { formatCents, formatGrams } from "@arca-sdk/core/format";
+import {
+  formatCents,
+  formatGrams,
+  formatTimestamp,
+} from "@arca-sdk/core/format";
 import {
   barcodeFormat,
   barcodeModules,
   quietZoneModules,
 } from "#/lib/barcode.ts";
+import { isIsoDate } from "#/lib/day.ts";
 import {
   chunkIntoPages,
+  DEFAULT_PERIOD_KEY,
   DEFAULT_PRESET_KEY,
+  isLabelPeriodKey,
+  LABEL_PERIODS,
+  type LabelPeriodKey,
+  periodStart,
   presetByKey,
   SHEET_PRESETS,
   type SheetPreset,
 } from "#/lib/labels.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
+import { useToday } from "#/lib/use-today.ts";
 
 export const Route = createFileRoute("/_authed/labels")({
   component: LabelsPage,
@@ -56,6 +67,8 @@ export const Route = createFileRoute("/_authed/labels")({
 
 const PRESET_STORAGE_KEY = "label-sheet-preset";
 const BORDERS_STORAGE_KEY = "label-borders";
+const PERIOD_STORAGE_KEY = "label-period";
+const FROM_STORAGE_KEY = "label-period-from";
 
 function storedPresetKey(): string {
   if (typeof window === "undefined") return DEFAULT_PRESET_KEY;
@@ -71,15 +84,34 @@ function storedBorders(): boolean {
   return window.localStorage.getItem(BORDERS_STORAGE_KEY) !== "off";
 }
 
+function storedPeriodKey(): LabelPeriodKey {
+  if (typeof window === "undefined") return DEFAULT_PERIOD_KEY;
+  const stored = window.localStorage.getItem(PERIOD_STORAGE_KEY);
+  return stored !== null && isLabelPeriodKey(stored) ? stored : DEFAULT_PERIOD_KEY;
+}
+
+function storedFromDate(): string {
+  if (typeof window === "undefined") return "";
+  const stored = window.localStorage.getItem(FROM_STORAGE_KEY);
+  return stored !== null && isIsoDate(stored) ? stored : "";
+}
+
 const presetItems = SHEET_PRESETS.map((preset) => ({
   label: preset.name,
   value: preset.key,
+}));
+
+const periodItems = LABEL_PERIODS.map((period) => ({
+  label: period.label,
+  value: period.key,
 }));
 
 /** Products per page of the picker. */
 const PAGE_SIZE = 50;
 /** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
 const SEARCH_LIMIT = 50;
+/** Most label copies of one product. */
+const MAX_COPIES = 999;
 
 /** A product picked for printing and how many labels of it to print. */
 type Selection = { product: Doc<"products">; count: number };
@@ -94,25 +126,51 @@ function LabelsPage() {
 }
 
 /**
- * The catalog is browsed a page at a time and searched on the server, like
- * the catalog page: a migrated catalog holds tens of thousands of products.
- * The picked products travel with their counts so the sheets can be built
- * without the whole catalog in memory.
+ * The catalog is listed by when each product's label data last changed
+ * (newest first) and cut off at a period, so what a price update or a
+ * delivery touched is at the top; by default the cutoff is the last print,
+ * which makes the page a queue of labels still to print. It is browsed a
+ * page at a time and searched on the server, like the catalog page: a
+ * migrated catalog holds tens of thousands of products. The picked products
+ * travel with their counts so the sheets can be built without the whole
+ * catalog in memory, and they survive the list changing under them.
  */
 function Labels() {
   const { data: hasProducts } = useQuery(
     convexQuery(api.products.hasProducts, {}),
   );
+  const { data: printedAt } = useQuery(
+    convexQuery(api.settings.getLabelsPrintedAt, {}),
+  );
+  const markPrinted = useMutation({
+    mutationFn: useConvexMutation(api.settings.markLabelsPrinted),
+  });
+  const today = useToday();
+  const [periodKey, setPeriodKey] = useState(storedPeriodKey);
+  const [fromDate, setFromDate] = useState(storedFromDate);
+  // Null while the print marker is loading: the "since last print" list
+  // would otherwise flash the whole catalog before narrowing down.
+  const since =
+    periodKey === "since-print" && printedAt === undefined
+      ? null
+      : periodStart(periodKey, {
+          today,
+          printedAt: printedAt ?? undefined,
+          from: fromDate,
+        });
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
   const page = usePaginatedQuery(
-    api.products.listProducts,
-    searching ? "skip" : {},
+    api.products.listChangedProducts,
+    searching || since === null ? "skip" : { since },
     { initialNumItems: PAGE_SIZE },
   );
   const { data: hits } = useQuery(
-    convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
+    convexQuery(
+      api.products.searchProducts,
+      searching && since !== null ? { term, since } : "skip",
+    ),
   );
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
@@ -133,21 +191,63 @@ function Labels() {
     window.localStorage.setItem(BORDERS_STORAGE_KEY, next ? "on" : "off");
   }
 
+  function onPeriodChange(value: string | null) {
+    if (!value || !isLabelPeriodKey(value)) return;
+    setPeriodKey(value);
+    window.localStorage.setItem(PERIOD_STORAGE_KEY, value);
+  }
+
+  function onFromDateChange(value: string) {
+    setFromDate(value);
+    if (isIsoDate(value)) {
+      window.localStorage.setItem(FROM_STORAGE_KEY, value);
+    } else {
+      window.localStorage.removeItem(FROM_STORAGE_KEY);
+    }
+  }
+
   function setCopyCount(product: Doc<"products">, raw: string) {
     const next = new Map(copies);
     const value = Number(raw);
     if (raw.trim() === "" || !Number.isInteger(value) || value <= 0) {
       next.delete(product._id);
     } else {
-      next.set(product._id, { product, count: Math.min(value, 999) });
+      next.set(product._id, { product, count: Math.min(value, MAX_COPIES) });
     }
     setCopies(next);
   }
 
-  // Undefined while the first page or a new search term is in flight. The
+  // Undefined while the first page (of a new period too) or a new search
+  // term is in flight, so a pending list never reads as an empty one. The
   // card (and the search input, with its focus) stays mounted meanwhile.
-  const visible = searching ? hits : page.results;
+  const visible = searching
+    ? hits
+    : since === null || page.status === "LoadingFirstPage"
+      ? undefined
+      : page.results;
   const loading = hasProducts === undefined || visible === undefined;
+
+  /** One label of every listed product that has none yet. */
+  function pickOneOfEach() {
+    if (!visible) return;
+    const next = new Map(copies);
+    for (const product of visible) {
+      if (!next.has(product._id)) next.set(product._id, { product, count: 1 });
+    }
+    setCopies(next);
+  }
+
+  const unpicked = visible?.filter((product) => !copies.has(product._id)) ?? [];
+
+  /**
+   * Printing also stamps the print marker, so the next visit lists only what
+   * changes from now on. The picks stay: a cancelled dialog or a jammed
+   * printer can just print again.
+   */
+  function print() {
+    window.print();
+    markPrinted.mutate({});
+  }
 
   /** The selection expanded to one entry per physical label, in pick order. */
   const labels = Array.from(copies.values()).flatMap(({ product, count }) =>
@@ -155,20 +255,36 @@ function Labels() {
   );
   const pages = chunkIntoPages(labels, preset.cols * preset.rows);
 
+  const periodLabel = LABEL_PERIODS.find((p) => p.key === periodKey)?.label;
+  /** What the empty list means, in the words of the period picked. */
+  const emptyMessage = searching
+    ? periodKey === "all"
+      ? `Ningún producto coincide con «${term}».`
+      : `Ningún producto modificado en el período elegido (${periodLabel?.toLowerCase()}) coincide con «${term}». Probá con «Todo el catálogo».`
+    : periodKey === "since-print" && printedAt
+      ? `Nada cambió desde la última impresión (${formatTimestamp(printedAt)}). Elegí otro período para reimprimir.`
+      : periodKey === "from" && !isIsoDate(fromDate)
+        ? "Elegí una fecha para ver los productos modificados desde entonces."
+        : `Ningún producto se modificó en el período elegido (${periodLabel?.toLowerCase()}).`;
+
   return (
     <div className="flex flex-col gap-6">
       <Card className="print:hidden">
         <CardHeader>
           <CardTitle>Etiquetas de góndola</CardTitle>
           <CardDescription>
-            Elegí cuántas etiquetas imprimir de cada producto: cada una lleva
-            el código de barras, el nombre, el precio final, el precio sin
-            IVA y, si el producto tiene peso cargado, el peso y el precio por
-            kilo. Se imprimen en hojas A4 comunes o autoadhesivas desde el
-            diálogo de impresión del navegador; imprimí al 100% de escala
-            (&ldquo;sin ajustar a página&rdquo;) para que la grilla coincida
-            con las etiquetas de la hoja. En papel común, los bordes marcan
-            por dónde cortar.
+            Los productos se listan del modificado más recientemente al más
+            antiguo (cuenta un cambio de nombre, precio, IVA o peso, no de
+            stock ni descuento) y se pueden acotar a un período; por defecto,
+            los modificados desde la última vez que se imprimió. Elegí cuántas
+            etiquetas imprimir de cada producto: cada una lleva el código de
+            barras, el nombre, el precio final, el precio sin IVA y, si el
+            producto tiene peso cargado, el peso y el precio por kilo. Se
+            imprimen en hojas A4 comunes o autoadhesivas desde el diálogo de
+            impresión del navegador; imprimí al 100% de escala (&ldquo;sin
+            ajustar a página&rdquo;) para que la grilla coincida con las
+            etiquetas de la hoja. En papel común, los bordes marcan por dónde
+            cortar.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -180,6 +296,32 @@ function Labels() {
                 className="sm:max-w-xs"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
+              />
+            )}
+            <Select
+              items={periodItems}
+              value={periodKey}
+              onValueChange={(next) => onPeriodChange(next as string)}
+            >
+              <SelectTrigger className="w-56" aria-label="Modificados">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {periodItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {periodKey === "from" && (
+              <Input
+                type="date"
+                aria-label="Modificados desde"
+                className="w-40"
+                value={fromDate}
+                max={today}
+                onChange={(event) => onFromDateChange(event.target.value)}
               />
             )}
             <Select
@@ -214,13 +356,38 @@ function Labels() {
               </span>
               <Button
                 type="button"
+                variant="outline"
+                disabled={unpicked.length === 0}
+                title="Una etiqueta de cada producto listado que todavía no tiene"
+                onClick={pickOneOfEach}
+              >
+                Una a cada uno
+              </Button>
+              {copies.size > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCopies(new Map())}
+                >
+                  Limpiar
+                </Button>
+              )}
+              <Button
+                type="button"
                 disabled={labels.length === 0}
-                onClick={() => window.print()}
+                onClick={print}
               >
                 <Printer /> Imprimir
               </Button>
             </div>
           </div>
+          {periodKey === "since-print" && printedAt !== undefined && (
+            <p className="text-sm text-muted-foreground">
+              {printedAt === null
+                ? "Todavía no se imprimieron etiquetas: se lista todo el catálogo. Imprimir marca desde cuándo contar los cambios."
+                : `Última impresión: ${formatTimestamp(printedAt)}. Imprimir vuelve a marcarla.`}
+            </p>
+          )}
           {searching && visible !== undefined && visible.length >= SEARCH_LIMIT && (
             <p className="text-sm text-muted-foreground">
               Se muestran los primeros {SEARCH_LIMIT} resultados; afiná la
@@ -234,9 +401,7 @@ function Labels() {
               Todavía no hay productos. Cargalos desde el catálogo.
             </p>
           ) : visible.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Ningún producto coincide con «{term}».
-            </p>
+            <p className="text-sm text-muted-foreground">{emptyMessage}</p>
           ) : (
             <Table>
               <TableHeader>
@@ -247,6 +412,7 @@ function Labels() {
                   <TableHead className="text-right">Sin IVA</TableHead>
                   <TableHead className="text-right">Peso</TableHead>
                   <TableHead className="text-right">IVA</TableHead>
+                  <TableHead className="text-right">Modificado</TableHead>
                   <TableHead className="w-28 text-right">Etiquetas</TableHead>
                 </TableRow>
               </TableHeader>
@@ -277,6 +443,11 @@ function Labels() {
                     </TableCell>
                     <TableCell className="text-right text-muted-foreground">
                       {ivaRateLabel(product.ivaRateId)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
+                      {product.labelChangedAt === undefined
+                        ? "—"
+                        : formatTimestamp(product.labelChangedAt)}
                     </TableCell>
                     <TableCell className="text-right">
                       <Input

@@ -7,6 +7,7 @@ import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
 import { productDiscountValidator } from "./schema";
+import { labelDataChanged } from "../src/lib/labels";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
@@ -49,7 +50,7 @@ export async function productForBarcode(ctx: QueryCtx, userId: string, barcode: 
 /** The catalog fields a product is created or revived with. */
 type ProductFields = Omit<
   WithoutSystemFields<Doc<"products">>,
-  "userId" | "barcode" | "stockQuantity" | "deletedAt"
+  "userId" | "barcode" | "stockQuantity" | "deletedAt" | "labelChangedAt"
 >;
 
 /**
@@ -67,7 +68,13 @@ async function createProduct(
   stockQuantity: number | undefined,
   removed: Doc<"products"> | null,
 ): Promise<Id<"products">> {
-  const row = { userId, barcode, ...fields, stockQuantity };
+  const row = {
+    userId,
+    barcode,
+    ...fields,
+    stockQuantity,
+    labelChangedAt: Date.now(),
+  };
   let productId: Id<"products">;
   if (removed) {
     productId = removed._id;
@@ -99,6 +106,55 @@ export const listProducts = query({
     return await ctx.db
       .query("products")
       .withIndex("by_user", (q) => q.eq("userId", userId))
+      .filter(isActive)
+      .paginate(args.paginationOpts);
+  },
+});
+
+/**
+ * A `since` cutoff for the labels page: a timestamp, or absent for none.
+ * Rejects NaN and the like so an index range is never built from them.
+ */
+const sinceValidator = v.optional(v.number());
+
+function checkSince(since: number | undefined) {
+  if (since !== undefined && !Number.isFinite(since)) {
+    throw new Error("Fecha inválida.");
+  }
+}
+
+/** Products whose label data changed at or after `since`. */
+function changedSince(
+  q: FilterBuilder<DataModel["products"]>,
+  since: number | undefined,
+) {
+  return since === undefined
+    ? isActive(q)
+    : q.and(isActive(q), q.gte(q.field("labelChangedAt"), since));
+}
+
+/**
+ * The catalog for the labels page: the products on sale, the one whose
+ * label data changed most recently first, one page at a time. With `since`,
+ * only those changed at or after it, so a cashier can print what a price
+ * update or a delivery touched. Rows from before labelChangedAt existed
+ * have no timestamp: they close the unfiltered list and never match a
+ * cutoff.
+ */
+export const listChangedProducts = query({
+  args: { since: sinceValidator, paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const since = args.since;
+    checkSince(since);
+    return await ctx.db
+      .query("products")
+      .withIndex("by_user_label_changed", (q) =>
+        since === undefined
+          ? q.eq("userId", userId)
+          : q.eq("userId", userId).gte("labelChangedAt", since),
+      )
+      .order("desc")
       .filter(isActive)
       .paginate(args.paginationOpts);
   },
@@ -215,10 +271,16 @@ const SEARCH_LIMIT = 50;
  * a prefix ("garrap" finds GARRAPINADAS).
  */
 export const searchProducts = query({
-  args: { term: v.string() },
+  args: {
+    term: v.string(),
+    /** Keep only products whose label data changed at or after this (labels page). */
+    since: sinceValidator,
+  },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     const term = args.term.trim();
+    const since = args.since;
+    checkSince(since);
     if (term === "") return [];
     if (/^\d+$/.test(term)) {
       return await ctx.db
@@ -226,7 +288,7 @@ export const searchProducts = query({
         .withIndex("by_user_barcode", (q) =>
           q.eq("userId", userId).gte("barcode", term).lt("barcode", `${term}\uffff`),
         )
-        .filter(isActive)
+        .filter((q) => changedSince(q, since))
         .take(SEARCH_LIMIT);
     }
     return await ctx.db
@@ -234,7 +296,7 @@ export const searchProducts = query({
       .withSearchIndex("search_name", (q) =>
         q.search("name", term).eq("userId", userId),
       )
-      .filter(isActive)
+      .filter((q) => changedSince(q, since))
       .take(SEARCH_LIMIT);
   },
 });
@@ -319,7 +381,12 @@ export const upsertProduct = mutation({
     const row = await productRowForBarcode(ctx, userId, barcode);
     await bumpCatalogVersion(ctx, userId);
     if (row && row.deletedAt === undefined) {
-      await ctx.db.patch(row._id, fields);
+      // Only a change to what the label prints asks for a new label: saving
+      // a discount or a stock correction leaves the shelf as it is.
+      await ctx.db.patch(row._id, {
+        ...fields,
+        ...(labelDataChanged(row, fields) ? { labelChangedAt: Date.now() } : {}),
+      });
       await correctStock(ctx, row, args.stockQuantity);
       return row._id;
     }
@@ -416,10 +483,14 @@ export const importProducts = mutation({
 
       const row = await productRowForBarcode(ctx, userId, barcode);
       if (row && row.deletedAt === undefined) {
+        const fields = { name, unitPriceCents: item.unitPriceCents, ivaRateId };
+        // A re-run that changes nothing must not queue every product for a
+        // new label, so the timestamp only moves with the data.
         await ctx.db.patch(row._id, {
-          name,
-          unitPriceCents: item.unitPriceCents,
-          ivaRateId,
+          ...fields,
+          ...(labelDataChanged(row, { ...row, ...fields })
+            ? { labelChangedAt: Date.now() }
+            : {}),
         });
         updated++;
         continue;

@@ -89,3 +89,36 @@ export const saveDepartments = mutation({
     });
   },
 });
+
+/** When shelf labels were last sent to print, or null for never. */
+export const getLabelsPrintedAt = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const settings = await settingsForUser(ctx, userId);
+    return settings?.labelsPrintedAt ?? null;
+  },
+});
+
+/**
+ * Records that shelf labels were just printed, so the labels page can list
+ * only what changed afterwards (see labelChangedAt in the schema).
+ */
+export const markLabelsPrinted = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const labelsPrintedAt = Date.now();
+    const existing = await settingsForUser(ctx, userId);
+    if (existing) {
+      await ctx.db.patch(existing._id, { labelsPrintedAt });
+      return labelsPrintedAt;
+    }
+    await ctx.db.insert("posSettings", {
+      userId,
+      scaleTemplates: [],
+      labelsPrintedAt,
+    });
+    return labelsPrintedAt;
+  },
+});
