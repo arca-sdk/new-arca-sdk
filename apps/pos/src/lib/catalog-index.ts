@@ -3,16 +3,23 @@ import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { useConvex } from "convex/react";
 import { createSearchIndex, type SearchIndex } from "@arca-sdk/core/search";
+import type { ProductDiscount } from "@arca-sdk/core/invoice";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { useDebounced } from "./use-debounced.ts";
 
-/** What the register's name search knows about a product. */
+/**
+ * What the register holds about a product: enough to search it by name, to
+ * ring it up from a scan (price and discount, see `ScannedProduct` in
+ * cart.ts) and nothing more.
+ */
 export interface CatalogEntry {
   _id: Id<"products">;
   barcode: string;
   name: string;
   unitPriceCents: number;
+  discount?: ProductDiscount;
+  globalDiscountApplies?: boolean;
 }
 
 /** Products per one-shot page while the index loads. */
@@ -30,6 +37,11 @@ function delay(ms: number): Promise<void> {
 export interface CatalogIndexState {
   /** Undefined until the first load finishes. */
   index: SearchIndex<CatalogEntry> | undefined;
+  /**
+   * Every product on sale by its exact barcode; undefined until the first
+   * load finishes, like `index`. This is what a scan resolves against.
+   */
+  products: ReadonlyMap<string, CatalogEntry> | undefined;
   /** True while the first load or a reload after a catalog change runs. */
   loading: boolean;
   /** The last load failure while a retry is pending; cleared on success. */
@@ -38,14 +50,20 @@ export interface CatalogIndexState {
 }
 
 /**
- * The typo-tolerant name search over the whole catalog, built in the
- * browser from a compact projection (id, barcode, name, price) loaded once
- * with one-shot queries: 17k products are about 1.3 MB and build in well
- * under a second. Nothing here is a live subscription except the
- * catalogVersion counter, which triggers a background reload after a
- * catalog edit or import, so the register never holds 17k live documents.
- * A hit is priced by the server when it is added, so a stale entry can
- * never misprice a line.
+ * The register's copy of the catalog: a typo-tolerant name search plus a
+ * barcode map, built in the browser from a compact projection (id, barcode,
+ * name, price, discount) loaded once with one-shot queries: 17k products
+ * are about 1.3 MB and build in well under a second. Nothing here is a live
+ * subscription except the catalogVersion counter, which triggers a
+ * background reload after a catalog edit or import, so the register never
+ * holds 17k live documents.
+ *
+ * Scans resolve against this copy, with no round trip, which is what keeps
+ * the register ringing up items through a network outage (Argentine links
+ * drop for minutes at a time). The copy can lag a catalog edit by a second
+ * or so while online and for the whole outage while offline; that only
+ * affects what the screen shows, because the server prices every line
+ * again from the live catalog when the ticket is billed.
  */
 export function useCatalogIndex(): CatalogIndexState {
   const convex = useConvex();
@@ -53,7 +71,12 @@ export function useCatalogIndex(): CatalogIndexState {
     convexQuery(api.products.catalogVersion, {}),
   );
   const [state, setState] = useState<
-    { version: number; index: SearchIndex<CatalogEntry>; count: number } | undefined
+    | {
+        version: number;
+        index: SearchIndex<CatalogEntry>;
+        products: ReadonlyMap<string, CatalogEntry>;
+      }
+    | undefined
   >();
   const [error, setError] = useState<string | undefined>();
   // The first load starts as soon as the version is known; later changes
@@ -86,7 +109,7 @@ export function useCatalogIndex(): CatalogIndexState {
           text: (entry) => entry.name,
           code: (entry) => entry.barcode,
         }),
-        count: entries.length,
+        products: new Map(entries.map((entry) => [entry.barcode, entry])),
       });
       setError(undefined);
     }
@@ -114,8 +137,9 @@ export function useCatalogIndex(): CatalogIndexState {
 
   return {
     index: state?.index,
+    products: state?.products,
     loading: version === undefined || state?.version !== version,
     error,
-    count: state?.count ?? 0,
+    count: state?.products.size ?? 0,
   };
 }

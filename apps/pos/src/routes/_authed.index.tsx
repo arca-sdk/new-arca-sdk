@@ -92,6 +92,7 @@ import {
 import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
+import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import {
   formatCents,
@@ -109,6 +110,14 @@ import {
 } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
+
+/**
+ * How long a scan may wait on the server while the register's catalog copy
+ * is still loading (the only time a scan needs the network). Long enough
+ * for a slow link, short enough that the cashier is told the code did not
+ * go in before they assume the register froze and scan it again.
+ */
+const SCAN_LOOKUP_TIMEOUT_MS = 5000;
 
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
 
@@ -300,12 +309,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   /**
-   * Each scan asks Convex for the handful of barcodes the code could be
-   * stored under (as scanned, padded, unpadded, or the header + PLU of a
-   * scale label): the catalog is too large to hold in the browser, and one
-   * indexed lookup returns well within the time a scanner takes to read the
-   * next code. A name hit goes through here too, so the line is always
-   * priced from the catalog row and never from the search index.
+   * Each scan tries the handful of barcodes the code could be stored under
+   * (as scanned, padded, unpadded, or the header + PLU of a scale label)
+   * against the register's copy of the catalog, so a line lands at once and
+   * without the network. Only while that copy is still loading does the
+   * lookup go to Convex, and then with a deadline: a query behind a dead
+   * socket would otherwise wait in silence and land the line minutes later,
+   * after the cashier has re-scanned it. A name hit goes through here too.
    */
   function addByCode(code: string): Promise<void> {
     // A cart being billed must not change under the request; a lookup in
@@ -325,9 +335,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     const templates = scaleTemplates ?? [];
     let line: ScannedProduct;
     try {
-      const found = await convex.query(api.products.productsByBarcodes, {
-        barcodes: scanLookup(code, templates).barcodes,
-      });
+      const { barcodes } = scanLookup(code, templates);
+      const products = catalog.products;
+      const found = products
+        ? barcodes.flatMap((barcode) => products.get(barcode) ?? [])
+        : await withTimeout(
+            convex.query(api.products.productsByBarcodes, { barcodes }),
+            SCAN_LOOKUP_TIMEOUT_MS,
+            "sin conexión con el servidor. Cuando vuelva, escanealo de nuevo.",
+          );
       const resolved = resolveScan(code, templates, found);
       if (!resolved) {
         setScanError(`Código no encontrado en el catálogo: ${code}`);
@@ -530,6 +546,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </Button>
           </form>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
+          {pendingScans > 0 && (
+            <p className="text-sm text-muted-foreground" role="status">
+              Buscando en el catálogo…
+            </p>
+          )}
           {customOpen && (
             <CustomItemForm
               id="custom-item-form"
@@ -539,6 +560,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               onAdd={handleCustomItem}
               onCancel={closeCustomItem}
             />
+          )}
+          {catalog.loading && !catalog.products && hasProducts && (
+            <p className="text-sm text-muted-foreground">
+              {catalog.error
+                ? `No se pudo cargar el catálogo en esta caja (${catalog.error}); reintentando…`
+                : "Cargando el catálogo en esta caja… mientras tanto cada lectura consulta al servidor."}
+            </p>
           )}
           {hasProducts === false && (
             <p className="text-sm text-muted-foreground">
@@ -830,12 +858,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
           {mutation.isError && (
             <p className="text-sm break-words text-destructive">
-              {(mutation.error as Error).message}
+              {requestErrorMessage(mutation.error)}
             </p>
           )}
           {saleMutation.isError && (
             <p className="text-sm break-words text-destructive">
-              {(saleMutation.error as Error).message}
+              {requestErrorMessage(saleMutation.error)}
             </p>
           )}
         </CardContent>
