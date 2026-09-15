@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -201,6 +201,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  /**
+   * The item list scrolls on its own so the total never leaves the screen.
+   * Every scan moves its line to the end of the cart, so following the last
+   * row keeps the item just scanned in view.
+   */
+  const lastRowRef = useRef<HTMLTableRowElement>(null);
+  const lastLine = lines.at(-1);
+  const lastLineKey = lastLine && `${lastLine.barcode}:${lastLine.quantity}`;
+  useEffect(() => {
+    if (lastLineKey !== undefined) {
+      lastRowRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [lastLineKey]);
   const createHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.create);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.sale);
@@ -529,8 +542,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useScanner(addByCode);
 
   return (
-    <div className="flex flex-col gap-6">
-      <Card>
+    <div className="flex min-h-0 flex-1 flex-col gap-6">
+      <Card className="shrink-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <ScanBarcode className="size-4" />
@@ -618,7 +631,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         returnFocusTo={inputRef}
       />
 
-      <Card>
+      {/* The card fills the rest of the viewport: the table scrolls inside
+          it and the totals and actions stay pinned below. The shared Card
+          clips its overflow, which would let a short viewport shrink the
+          card and cut the buttons off; overflow-visible keeps the card at
+          least as tall as its content so <main> scrolls instead. The table
+          gets a fixed basis (h-40) because that is what the card's minimum
+          height counts: the list grows into spare room on tall screens and
+          keeps this floor on short ones instead of collapsing. */}
+      <Card className="flex-1 overflow-visible">
         <CardHeader>
           <CardTitle>Ticket</CardTitle>
           <CardAction className="flex gap-1">
@@ -646,14 +667,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </Button>
           </CardAction>
         </CardHeader>
-        <CardContent className="flex flex-col gap-4">
+        <CardContent className="flex flex-1 flex-col gap-4">
           {lines.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
+            <p className="flex-1 text-sm text-muted-foreground">
               Todavía no hay productos. Escaneá un código para empezar.
             </p>
           ) : (
-            <Table>
-              <TableHeader>
+            <Table containerClassName="h-40 flex-auto overflow-y-auto">
+              <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead>Producto</TableHead>
                   <TableHead>Código</TableHead>
@@ -664,8 +685,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {lines.map((line) => (
-                  <TableRow key={line.barcode}>
+                {lines.map((line, index) => (
+                  <TableRow
+                    key={line.barcode}
+                    ref={index === lines.length - 1 ? lastRowRef : undefined}
+                  >
                     <TableCell className="font-medium">
                       {line.name}
                       {line.discount && (
