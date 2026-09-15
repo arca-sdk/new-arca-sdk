@@ -103,9 +103,10 @@ barras, nombre largo, precio de venta, alícuota de IVA y, opcionalmente, el
 stock; las filas borradas se omiten y un código repetido conserva su fila
 modificada más recientemente. Un código ya existente actualiza nombre, precio
 e IVA y conserva descuento y stock, así que repetir la importación no
-duplica; un precio de oferta o un pack que quedó por encima del precio nuevo
-se quita, y la importación lo informa. El contenido neto se lee del nombre largo (ver abajo) en los
-productos nuevos y en los que todavía no lo tienen.
+duplica; un precio de oferta o un pack que ya no queda por debajo del precio
+de lista nuevo (el pack se compara con sus unidades a ese precio) se quita, y
+la importación lo informa. El contenido neto se lee del nombre largo (ver
+abajo) en los productos nuevos y en los que todavía no lo tienen.
 
 ## Contenido neto y precio por unidad
 

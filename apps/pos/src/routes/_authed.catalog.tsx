@@ -1256,7 +1256,7 @@ function LegacyImportCard() {
             Importación terminada: {result.created} productos creados y{" "}
             {result.updated} actualizados.
             {result.discountsCleared > 0 &&
-              ` Se quitaron ${result.discountsCleared} descuentos que quedaron por encima del precio nuevo.`}
+              ` Se quitaron ${result.discountsCleared} descuentos que ya no quedaban por debajo del precio de lista nuevo.`}
           </p>
         )}
         {importError && (
