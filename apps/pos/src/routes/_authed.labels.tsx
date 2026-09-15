@@ -54,6 +54,10 @@ import {
   LABEL_PERIODS,
   labelFilterFor,
   type LabelPeriodKey,
+  MAX_PICKED_PRODUCTS,
+  type LabelPick,
+  pickOneOfEach,
+  setPickCount,
   presetByKey,
   SHEET_PRESETS,
   type SheetPreset,
@@ -110,13 +114,7 @@ const periodItems = LABEL_PERIODS.map((period) => ({
 const PAGE_SIZE = 50;
 /** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
 const SEARCH_LIMIT = 50;
-/** Most label copies of one product. */
-const MAX_COPIES = 999;
-/** Mirrors products.MARK_PRINTED_LIMIT. */
-const MARK_PRINTED_LIMIT = 500;
-
-/** A product picked for printing and how many labels of it to print. */
-type Selection = { product: Doc<"products">; count: number };
+type Selection = LabelPick<Doc<"products">>;
 
 /** What went to the printer: the picks as printed and the queue entries to clear. */
 type PrintRun = {
@@ -206,14 +204,7 @@ function Labels() {
   }
 
   function setCopyCount(product: Doc<"products">, raw: string) {
-    const next = new Map(copies);
-    const value = Number(raw);
-    if (raw.trim() === "" || !Number.isInteger(value) || value <= 0) {
-      next.delete(product._id);
-    } else {
-      next.set(product._id, { product, count: Math.min(value, MAX_COPIES) });
-    }
-    setCopies(next);
+    setCopies(setPickCount(copies, product, raw));
   }
 
   // Undefined while the first page (of a new period too) or a new search
@@ -226,17 +217,8 @@ function Labels() {
       : page.results;
   const loading = hasProducts === undefined || visible === undefined;
 
-  /** One label of every listed product that has none yet. */
-  function pickOneOfEach() {
-    if (!visible) return;
-    const next = new Map(copies);
-    for (const product of visible) {
-      if (!next.has(product._id)) next.set(product._id, { product, count: 1 });
-    }
-    setCopies(next);
-  }
-
   const unpicked = visible?.filter((product) => !copies.has(product._id)) ?? [];
+  const pickedAll = copies.size >= MAX_PICKED_PRODUCTS;
 
   /**
    * The picks with their current data, from a subscription on their ids:
@@ -289,9 +271,7 @@ function Labels() {
    */
   async function confirmPrinted(run: PrintRun) {
     try {
-      for (const batch of chunkIntoPages(run.printed, MARK_PRINTED_LIMIT)) {
-        await markPrinted.mutateAsync({ printed: batch });
-      }
+      await markPrinted.mutateAsync({ printed: run.printed });
     } catch {
       return; // Rendered from markPrinted.error below.
     }
@@ -417,9 +397,9 @@ function Labels() {
               <Button
                 type="button"
                 variant="outline"
-                disabled={unpicked.length === 0}
+                disabled={unpicked.length === 0 || pickedAll}
                 title="Una etiqueta de cada producto listado que todavía no tiene"
-                onClick={pickOneOfEach}
+                onClick={() => setCopies(pickOneOfEach(copies, visible ?? []))}
               >
                 Una a cada uno
               </Button>
@@ -434,7 +414,7 @@ function Labels() {
               )}
               <Button
                 type="button"
-                disabled={labels.length === 0}
+                disabled={labels.length === 0 || pendingRun !== null}
                 onClick={print}
               >
                 <Printer /> Imprimir
@@ -476,6 +456,12 @@ function Labels() {
                 </p>
               )}
             </div>
+          )}
+          {pickedAll && (
+            <p className="text-sm text-muted-foreground">
+              Se llegó a los {MAX_PICKED_PRODUCTS} productos que entran en
+              una tanda: imprimí estos y seguí con el resto.
+            </p>
           )}
           {labelFilter === null && (
             <p className="text-sm text-muted-foreground">
@@ -550,6 +536,7 @@ function Labels() {
                         inputMode="numeric"
                         placeholder="0"
                         aria-label={`Etiquetas de ${product.name}`}
+                        disabled={pickedAll && !copies.has(product._id)}
                         value={String(copies.get(product._id)?.count ?? "")}
                         onChange={(event) =>
                           setCopyCount(product, event.target.value)

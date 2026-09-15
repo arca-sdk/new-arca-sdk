@@ -6,6 +6,10 @@ import {
   isLabelPeriodKey,
   labelDataChanged,
   labelFilterFor,
+  MAX_COPIES,
+  MAX_PICKED_PRODUCTS,
+  pickOneOfEach,
+  setPickCount,
   presetByKey,
   SHEET_PRESETS,
 } from "./labels.ts";
@@ -87,5 +91,38 @@ describe("isLabelPeriodKey", () => {
   it("accepts the listed keys only", () => {
     expect(isLabelPeriodKey("pending")).toBe(true);
     expect(isLabelPeriodKey("yesterday")).toBe(false);
+  });
+});
+
+describe("picks", () => {
+  const product = (n: number) => ({ _id: `p${n}`, name: `Producto ${n}` });
+  const full = pickOneOfEach(
+    new Map(),
+    Array.from({ length: MAX_PICKED_PRODUCTS }, (_, n) => product(n)),
+  );
+
+  it("sets, clamps and removes a product's copies", () => {
+    let picks = setPickCount(new Map(), product(1), "3");
+    expect(picks.get("p1")?.count).toBe(3);
+    picks = setPickCount(picks, product(1), "5000");
+    expect(picks.get("p1")?.count).toBe(MAX_COPIES);
+    expect(setPickCount(picks, product(1), "").size).toBe(0);
+    expect(setPickCount(picks, product(1), "0").size).toBe(0);
+    expect(setPickCount(picks, product(1), "1.5").size).toBe(0);
+  });
+
+  it("picks one label of each product that has none yet", () => {
+    const picks = setPickCount(new Map(), product(1), "4");
+    const next = pickOneOfEach(picks, [product(1), product(2), product(3)]);
+    expect([...next.values()].map((pick) => pick.count)).toEqual([4, 1, 1]);
+  });
+
+  it("stops at the most products one round can take", () => {
+    expect(full.size).toBe(MAX_PICKED_PRODUCTS);
+    expect(pickOneOfEach(full, [product(9999)]).size).toBe(MAX_PICKED_PRODUCTS);
+    expect(setPickCount(full, product(9999), "1")).toBe(full);
+    // A product already picked can still change or drop its count.
+    expect(setPickCount(full, product(0), "2").get("p0")?.count).toBe(2);
+    expect(setPickCount(full, product(0), "").size).toBe(MAX_PICKED_PRODUCTS - 1);
   });
 });

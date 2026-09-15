@@ -7,7 +7,7 @@ import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
 import { productDiscountValidator } from "./schema";
-import { labelDataChanged } from "../src/lib/labels";
+import { labelDataChanged, MAX_PICKED_PRODUCTS } from "../src/lib/labels";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
@@ -181,8 +181,12 @@ export const listProductsForLabels = query({
   },
 });
 
-/** Most products one markLabelsPrinted call takes; the page sends the rest in further calls. */
-const MARK_PRINTED_LIMIT = 500;
+/** Guards the by-id reads against a list longer than the page can pick. */
+function checkPickedCount(count: number) {
+  if (count > MAX_PICKED_PRODUCTS) {
+    throw new Error(`Se admiten hasta ${MAX_PICKED_PRODUCTS} productos por tanda.`);
+  }
+}
 
 /**
  * Takes products out of the label queue after their labels were printed.
@@ -202,9 +206,7 @@ export const markLabelsPrinted = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    if (args.printed.length > MARK_PRINTED_LIMIT) {
-      throw new Error(`Cada llamada admite hasta ${MARK_PRINTED_LIMIT} productos.`);
-    }
+    checkPickedCount(args.printed.length);
     let cleared = 0;
     for (const { id, labelChangedAt } of args.printed) {
       const product = await ctx.db.get(id);
@@ -335,6 +337,7 @@ export const productsByIds = query({
   args: { ids: v.array(v.id("products")) },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
+    checkPickedCount(args.ids.length);
     const found = await Promise.all(
       [...new Set(args.ids)].map((id) => ctx.db.get(id)),
     );

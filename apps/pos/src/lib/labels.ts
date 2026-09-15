@@ -164,3 +164,50 @@ export function labelFilterFor(
       return {};
   }
 }
+
+/** Most label copies of one product. */
+export const MAX_COPIES = 999;
+
+/**
+ * Most products picked at once. Bounds what the page subscribes to by id
+ * and what one products.markLabelsPrinted call clears; 500 products is
+ * eight sheets of 65 labels, plenty for one round of printing.
+ */
+export const MAX_PICKED_PRODUCTS = 500;
+
+/** A product picked for printing and how many labels of it to print. */
+export type LabelPick<T> = { product: T; count: number };
+
+/**
+ * The picks with `product` at `raw` copies: an empty or non-positive value
+ * removes it, anything else is clamped to MAX_COPIES. A product not picked
+ * yet is refused once MAX_PICKED_PRODUCTS are.
+ */
+export function setPickCount<K, T extends { _id: K }>(
+  picks: Map<K, LabelPick<T>>,
+  product: T,
+  raw: string,
+): Map<K, LabelPick<T>> {
+  const value = Number(raw);
+  const next = new Map(picks);
+  if (raw.trim() === "" || !Number.isInteger(value) || value <= 0) {
+    next.delete(product._id);
+    return next;
+  }
+  if (!next.has(product._id) && next.size >= MAX_PICKED_PRODUCTS) return picks;
+  next.set(product._id, { product, count: Math.min(value, MAX_COPIES) });
+  return next;
+}
+
+/** The picks plus one label of each of `products` not picked yet, up to MAX_PICKED_PRODUCTS. */
+export function pickOneOfEach<K, T extends { _id: K }>(
+  picks: Map<K, LabelPick<T>>,
+  products: T[],
+): Map<K, LabelPick<T>> {
+  const next = new Map(picks);
+  for (const product of products) {
+    if (next.size >= MAX_PICKED_PRODUCTS) break;
+    if (!next.has(product._id)) next.set(product._id, { product, count: 1 });
+  }
+  return next;
+}
