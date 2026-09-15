@@ -4,6 +4,7 @@ import {
   classAAuthorizationHint,
   computeInvoiceAmounts,
   CONSUMIDOR_FINAL,
+  fecaeAmountFields,
   CREDIT_NOTE_TYPE_BY_CLASS,
   DOC_TIPO_CUIT,
   DOC_TIPO_DNI,
@@ -97,23 +98,23 @@ describe("invoiceClassLabel", () => {
 });
 
 describe("computeInvoiceAmounts", () => {
-  it("Factura C: net equals total, no IVA breakdown", () => {
-    const amounts = computeInvoiceAmounts(
-      [{ unitPriceCents: 121_000, quantity: 2, ivaRateId: 5 }],
-      "C",
-    );
+  it("discriminates the IVA regardless of class: 2 × 1210.00 splits into net 2000.00 + IVA 420.00", () => {
+    // The class is not an input: a Factura C (Monotributo) prints the same
+    // breakdown a Factura B does; only fecaeAmountFields tells them apart.
+    const amounts = computeInvoiceAmounts([
+      { unitPriceCents: 121_000, quantity: 2, ivaRateId: 5 },
+    ]);
     expect(amounts).toEqual({
       totalCents: 242_000,
-      netCents: 242_000,
-      ivaCents: 0,
-      buckets: [],
+      netCents: 200_000,
+      ivaCents: 42_000,
+      buckets: [{ id: 5, baseCents: 200_000, importeCents: 42_000 }],
     });
   });
 
   it("Factura B at 21%: gross 1210.00 splits into net 1000.00 + IVA 210.00", () => {
     const amounts = computeInvoiceAmounts(
       [{ unitPriceCents: 121_000, quantity: 1, ivaRateId: 5 }],
-      "B",
     );
     expect(amounts).toEqual({
       totalCents: 121_000,
@@ -130,7 +131,6 @@ describe("computeInvoiceAmounts", () => {
         { unitPriceCents: 60_500, quantity: 1, ivaRateId: 5 },
         { unitPriceCents: 110_500, quantity: 1, ivaRateId: 4 },
       ],
-      "A",
     );
     expect(amounts.buckets).toHaveLength(2);
     const at21 = amounts.buckets.find((b) => b.id === 5)!;
@@ -147,7 +147,6 @@ describe("computeInvoiceAmounts", () => {
       for (const rate of [3, 4, 5, 6, 8, 9]) {
         const amounts = computeInvoiceAmounts(
           [{ unitPriceCents: cents, quantity: 3, ivaRateId: rate }],
-          "B",
         );
         expect(amounts.netCents + amounts.ivaCents).toBe(amounts.totalCents);
       }
@@ -161,7 +160,6 @@ describe("computeInvoiceAmounts", () => {
     for (const cents of [7, 101, 9_999, 1_234_567]) {
       const amounts = computeInvoiceAmounts(
         [{ unitPriceCents: cents, quantity: 1, ivaRateId: 5 }],
-        "B",
       );
       const bucket = amounts.buckets[0]!;
       expect(
@@ -173,7 +171,6 @@ describe("computeInvoiceAmounts", () => {
   it("a 0% product yields an Id 3 bucket with zero IVA (allowed when ImpIVA is 0)", () => {
     const amounts = computeInvoiceAmounts(
       [{ unitPriceCents: 50_000, quantity: 1, ivaRateId: 3 }],
-      "B",
     );
     expect(amounts.buckets).toEqual([
       { id: 3, baseCents: 50_000, importeCents: 0 },
@@ -184,7 +181,6 @@ describe("computeInvoiceAmounts", () => {
   it("defaults a line without a rate to 21%", () => {
     const amounts = computeInvoiceAmounts(
       [{ unitPriceCents: 121_000, quantity: 1 }],
-      "B",
     );
     expect(amounts.buckets[0]?.id).toBe(5);
   });
@@ -200,7 +196,6 @@ describe("computeInvoiceAmounts", () => {
           discount: { kind: "nForM", buy: 2, pay: 1 },
         },
       ],
-      "B",
     );
     expect(amounts).toEqual({
       totalCents: 121_000,
@@ -223,7 +218,6 @@ describe("computeInvoiceAmounts", () => {
         // 10% global: pays 900.
         { unitPriceCents: 100_000, quantity: 1, ivaRateId: 4 },
       ],
-      "B",
       10,
     );
     expect(amounts.totalCents).toBe(190_000);
@@ -257,7 +251,6 @@ describe("computeInvoiceAmounts", () => {
             globalDiscountApplies: false,
           },
         ],
-        "B",
         percent,
       );
       expect(amounts.netCents + amounts.ivaCents).toBe(amounts.totalCents);
@@ -276,11 +269,57 @@ describe("computeInvoiceAmounts", () => {
         },
         { unitPriceCents: 100_000, quantity: 1, ivaRateId: 4 },
       ],
-      "B",
       99,
     );
     expect(amounts.buckets.map((b) => b.id)).toEqual([4]);
     expect(amounts.netCents + amounts.ivaCents).toBe(amounts.totalCents);
+  });
+});
+
+describe("fecaeAmountFields", () => {
+  const amounts = computeInvoiceAmounts([
+    { unitPriceCents: 121_000, quantity: 1, ivaRateId: 5 },
+    { unitPriceCents: 22_100, quantity: 1, ivaRateId: 4 },
+  ]);
+
+  it("A/B send ImpNeto/ImpIVA and one AlicIva per rate", () => {
+    for (const invoiceClass of ["A", "ALEY", "B"] as const) {
+      expect(fecaeAmountFields(amounts, invoiceClass)).toEqual({
+        ImpTotal: 1431,
+        ImpTotConc: 0,
+        ImpNeto: 1200,
+        ImpOpEx: 0,
+        ImpTrib: 0,
+        ImpIVA: 231,
+        Iva: {
+          AlicIva: [
+            { Id: 5, BaseImp: 1000, Importe: 210 },
+            { Id: 4, BaseImp: 200, Importe: 21 },
+          ],
+        },
+      });
+    }
+  });
+
+  it("C sends the total as ImpNeto, ImpIVA 0 and no Iva array (§4.4, 1438/1443)", () => {
+    const fields = fecaeAmountFields(amounts, "C");
+    expect(fields).toEqual({
+      ImpTotal: 1431,
+      ImpTotConc: 0,
+      ImpNeto: 1431,
+      ImpOpEx: 0,
+      ImpTrib: 0,
+      ImpIVA: 0,
+    });
+    expect("Iva" in fields).toBe(false);
+    // The breakdown itself is untouched: it still prints on the C ticket.
+    expect(amounts.ivaCents).toBe(23_100);
+  });
+
+  it("sends no Iva array when nothing is left to tax", () => {
+    const fields = fecaeAmountFields(computeInvoiceAmounts([]), "B");
+    expect(fields.ImpIVA).toBe(0);
+    expect("Iva" in fields).toBe(false);
   });
 });
 
@@ -413,7 +452,6 @@ describe("netFromGrossCents", () => {
   it("matches the BaseImp computeInvoiceAmounts sends for the same gross", () => {
     const amounts = computeInvoiceAmounts(
       [{ unitPriceCents: 99_999, quantity: 1, ivaRateId: 6 }],
-      "A",
     );
     expect(netFromGrossCents(99_999, 6)).toBe(amounts.buckets[0]?.baseCents);
   });

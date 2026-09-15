@@ -1,8 +1,13 @@
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
-import { scaleTemplateValidator } from "./schema";
+import { departmentValidator, scaleTemplateValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
 import { validateScaleTemplate } from "../src/lib/barcodes";
+import {
+  DEFAULT_DEPARTMENTS,
+  normalizeDepartmentKey,
+  validateDepartments,
+} from "../src/lib/departments";
 import type { QueryCtx } from "./_generated/server";
 
 async function settingsForUser(ctx: QueryCtx, userId: string) {
@@ -44,5 +49,43 @@ export const saveScaleTemplates = mutation({
       return existing._id;
     }
     return await ctx.db.insert("posSettings", { userId, scaleTemplates: templates });
+  },
+});
+
+/**
+ * The department keys the register answers to (see src/lib/departments.ts):
+ * the defaults until the caller saves a list of their own.
+ */
+export const getDepartments = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    const settings = await settingsForUser(ctx, userId);
+    return settings?.departments ?? [...DEFAULT_DEPARTMENTS];
+  },
+});
+
+/** Replaces the caller's department keys; an empty list turns them off. */
+export const saveDepartments = mutation({
+  args: { departments: v.array(departmentValidator) },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const departments = args.departments.map((d) => ({
+      key: normalizeDepartmentKey(d.key),
+      name: d.name.trim(),
+      ...(d.ivaRateId === undefined ? {} : { ivaRateId: d.ivaRateId }),
+    }));
+    const problem = validateDepartments(departments);
+    if (problem) throw new Error(problem);
+    const existing = await settingsForUser(ctx, userId);
+    if (existing) {
+      await ctx.db.patch(existing._id, { departments });
+      return existing._id;
+    }
+    return await ctx.db.insert("posSettings", {
+      userId,
+      scaleTemplates: [],
+      departments,
+    });
   },
 });

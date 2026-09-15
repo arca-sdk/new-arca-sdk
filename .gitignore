@@ -13,3 +13,5 @@ certs/
 *.crt
 *.pem
 .DS_Store
+.vercel
+.env*

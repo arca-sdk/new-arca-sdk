@@ -14,18 +14,27 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    y productos en **Catálogo** (hay un botón para sembrar productos de
    ejemplo; los códigos cortos `1234` y `5678` permiten probar sin lector).
 2. En **Caja**, escanear (o tipear) un código de barras y Enter lo agrega al
-   ticket. Si el cliente pide un producto por nombre, escribir parte del
-   nombre en el mismo campo: la búsqueda (`@arca-sdk/core/search`) tolera
-   acentos faltantes, errores de tipeo, palabras en cualquier orden y
-   espacios de menos ("cocacola"); ↑/↓ eligen y Enter agrega. El índice se
-   arma en el navegador con una proyección compacta de todo el catálogo
+   ticket. El campo solo entiende códigos, como en una caja registradora
+   clásica: el lector nunca depende de una lista y un código desconocido
+   avisa en vez de agregar el producto que más se le parece. Si el cliente
+   pide un producto por nombre, **Buscar** (o `F3`) abre la búsqueda
+   (`@arca-sdk/core/search`), que tolera acentos faltantes, errores de
+   tipeo, palabras en cualquier orden y espacios de menos ("cocacola");
+   ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. El índice
+   se arma en el navegador con una proyección compacta de todo el catálogo
    (id, código, nombre y precio; ~1,3 MB para 17k productos) cargada una
    vez y renovada cuando el catálogo cambia; la línea se agrega siempre con
-   el precio que devuelve el servidor. Un código numérico siempre va
-   directo a la lectura, así el lector nunca depende de la lista. Si el
+   el precio que devuelve el servidor. El lector se reconoce por el ritmo
+   de las teclas (todo el código en milisegundos y Enter al final), así
+   que una lectura entra al ticket aunque el foco esté en la búsqueda, el
+   ítem manual o el descuento: lo que el lector tipeó en ese campo se
+   retira y su Enter no dispara nada más. Si el
    código ya está en el ticket **no** se crea otra línea: se
    suma 1 a la cantidad y la línea se mueve al final, para que lo último
-   escaneado quede siempre abajo, junto al total.
+   escaneado quede siempre abajo, junto al total. Una cantidad adelante
+   del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
+   como la tecla × de una registradora; también vale tipear `3*` en el
+   campo y escanear.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
@@ -42,10 +51,29 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
 
 ## Ítems fuera del catálogo
 
-**Caja → Ítem manual** (o `F2`) abre un formulario con descripción, precio
-unitario, cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
-descripción arranca en "Almacen" y el foco cae en el precio, así que
-`F2` → precio → `Enter` alcanza para la mayoría de los casos. El
+El camino corto es una **tecla de departamento** en el campo de código,
+como en una caja registradora clásica: la tecla y el precio, y Enter. `a1500`
+agrega "Almacen" a $1500; `f1500,50` agrega "Frutos secos" a $1500,50 y
+`3*a1500` agrega tres "Almacen" a $1500 (la cantidad adelante funciona igual
+que con un código). Las teclas se cargan en **Configuración → Teclas de
+departamento** (de 1 a 3 letras, una descripción y, para un Responsable
+Inscripto, la alícuota; si no se fija, va la general), se guardan en Convex
+(`posSettings.departments`) y se listan debajo del campo; hasta que se
+guardan las propias rigen las de `src/lib/departments.ts` (`a` Almacen y `f`
+Frutos secos), y una lista vacía las apaga. Como un código de barras es todo
+dígitos, letras seguidas de un precio nunca se confunden con uno; unas letras
+que no son tecla siguen yendo a la búsqueda de código. Una tecla de más de
+una letra (`fs1500`) sí puede pisar un código interno que empiece con esas
+letras y siga con números, así que conviene elegirlas mirando los códigos
+propios.
+
+Para un ítem que necesita otra descripción, cantidad o alícuota, **Caja →
+Ítem manual** (o `F2`) abre un formulario con descripción, precio unitario,
+cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
+descripción arranca en la primera tecla de departamento ("Almacen" con las
+teclas por defecto; "Varios" sin teclas) y el foco cae en el precio (si ya había un
+precio tipeado en el campo de código al apretar `F2`, el formulario arranca
+con él), así que `F2` → precio → `Enter` también alcanza. El
 ítem entra al ticket como una línea más (se edita y se deshace igual que una
 escaneada) pero **no** se guarda en el catálogo: sirve para un servicio, una
 bolsa o un producto sin código; lo que se vende seguido va al catálogo. Es la
@@ -95,17 +123,20 @@ entrega rellenados con ceros o con dígito de control.
 La **Condición frente al IVA** del emisor (en Configuración) decide qué
 comprobante emite la caja:
 
-- **Monotributo** → Factura C (única opción, sin discriminar IVA).
+- **Monotributo** → Factura C (única opción).
 - **Responsable Inscripto / Sociedad** → Factura **B** por defecto (consumidor
   final, con DNI/CUIT opcional) y Factura **A** solo a pedido del cajero, que
   exige el CUIT del receptor y su condición de IVA (RI o variantes de
   Monotributo, según el Anexo de RG 5616).
 
-Los precios del catálogo son finales (IVA incluido). Para A/B el servidor
-deriva el neto por alícuota (21%, 10,5%, etc., configurable por producto en el
-Catálogo) con redondeo half-even, arma el array `AlicIva` y envía
-`ImpNeto`/`ImpIVA`; para C envía el total como neto sin array de IVA, tal como
-exige el manual (docs/arca-wsfev1-reference.md §4.4).
+Los precios del catálogo son finales (IVA incluido). Para todas las clases el
+servidor deriva el neto por alícuota (21%, 10,5%, etc., configurable por
+producto en el Catálogo) con redondeo half-even y el IVA discriminado se
+imprime en el ticket y se guarda en el historial. Para A/B además arma el
+array `AlicIva` y envía `ImpNeto`/`ImpIVA`; para C envía el total como neto
+sin array de IVA, tal como exige el manual (docs/arca-wsfev1-reference.md
+§4.4): el servicio rechaza cualquier IVA en un comprobante C, así que la
+discriminación queda solo en el ticket.
 
 ## Setup
 
