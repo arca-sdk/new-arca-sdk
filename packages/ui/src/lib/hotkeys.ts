@@ -35,6 +35,12 @@ export const CART_HOTKEYS = {
    * Enter and the browser leaves F2 alone.
    */
   customItem: { key: "F2" } satisfies Hotkey,
+  /**
+   * Open the product search (by name or code). The next function key over,
+   * as on registers where the code field only takes codes and a key opens
+   * the lookup; the browser's own F3 (find in page) is cancelled.
+   */
+  search: { key: "F3" } satisfies Hotkey,
 };
 
 /** The editor chords, for screens whose working state can be walked back. */

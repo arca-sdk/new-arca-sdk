@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -9,6 +9,7 @@ import {
   Plus,
   Redo2,
   ScanBarcode,
+  Search,
   Trash2,
   Undo2,
 } from "lucide-react";
@@ -45,7 +46,6 @@ import {
 } from "@arca-sdk/ui/lib/hotkeys";
 import { useHistoryState } from "@arca-sdk/ui/lib/history";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
-import { cn } from "@arca-sdk/ui/lib/utils";
 import {
   Table,
   TableBody,
@@ -92,7 +92,7 @@ import {
 import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
-import { useDebounced } from "#/lib/use-debounced.ts";
+import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import {
   formatCents,
   formatVoucher,
@@ -167,10 +167,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const cart = useHistoryState<CartLine[]>([]);
   const lines = cart.value;
   const setLines = cart.set;
-  /** What the scanner or the cashier typed: a barcode or part of a name. */
+  /** What the scanner or the cashier typed: a barcode (or a PLU). */
   const [query, setQuery] = useState("");
-  /** Index into `suggestions` of the row Enter would add. */
-  const [highlighted, setHighlighted] = useState(0);
+  /** Whether the product search (F3) is open. */
+  const [searchOpen, setSearchOpen] = useState(false);
+  /** Loaded on mount so the search answers at once when F3 is pressed. */
   const catalog = useCatalogIndex();
   /** Barcode lookups in flight; scans may overlap, so a count, not a flag. */
   const [pendingScans, setPendingScans] = useState(0);
@@ -200,19 +201,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const undoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.undo);
   const redoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.redo);
   const customHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.customItem);
-
-  // Suggestions follow the typed text after a short pause, so a scanner's
-  // burst of digits plus Enter never runs a search; Enter searches on the
-  // spot when the pause has not elapsed yet (see handleScan).
-  const debouncedQuery = useDebounced(query.trim(), 150);
-  const suggestions = useMemo<CatalogEntry[]>(
-    () =>
-      debouncedQuery === "" || !catalog.index
-        ? []
-        : catalog.index.search(debouncedQuery, 8),
-    [catalog.index, debouncedQuery],
-  );
-  const active = Math.min(highlighted, Math.max(suggestions.length - 1, 0));
+  const searchHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.search);
 
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
@@ -307,7 +296,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   function clearQuery() {
     setQuery("");
-    setHighlighted(0);
     inputRef.current?.focus();
   }
 
@@ -378,43 +366,27 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   /**
-   * Enter: digits are a scan (or a PLU) and go straight to the lookup, so
-   * the scanner never depends on the list; anything else adds the
-   * highlighted name hit, or is tried as a code (internal codes may have
-   * letters) when nothing matched.
+   * Enter means "this is a code", whether the scanner sent it or the cashier
+   * typed a PLU or an internal code. The field never guesses a name: an
+   * unknown code says so instead of adding the closest-sounding product.
+   * Names are looked up in the search (F3).
    */
   async function handleScan(event: React.FormEvent) {
     event.preventDefault();
     const text = query.trim();
     if (!text) return;
     clearQuery();
-    if (/^\d+$/.test(text) || !catalog.index) {
-      await addByCode(text);
-      return;
-    }
-    const hits =
-      debouncedQuery === text ? suggestions : catalog.index.search(text, 8);
-    const pick = hits[Math.min(active, Math.max(hits.length - 1, 0))];
-    if (pick) {
-      await addByCode(pick.barcode);
-      return;
-    }
     await addByCode(text);
   }
 
   function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "Escape") {
-      clearQuery();
-      return;
-    }
-    if (suggestions.length === 0) return;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      setHighlighted(Math.min(active + 1, suggestions.length - 1));
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setHighlighted(Math.max(active - 1, 0));
-    }
+    if (event.key === "Escape") clearQuery();
+  }
+
+  /** A row chosen in the search: priced by the same lookup as a scan. */
+  function handleSearchPick(entry: CatalogEntry) {
+    setSearchOpen(false);
+    void addByCode(entry.barcode);
   }
 
   const busy =
@@ -469,14 +441,29 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   // Enter belongs to the scanner, so every billing action lives on a chord.
-  useHotkey(INVOICE_HOTKEYS.create, () => handleInvoice(false), canInvoice);
+  // None of them answers from inside the product search: a chord meant for
+  // the modal must not bill the ticket behind it.
+  const billingHotkeys = !searchOpen;
+  useHotkey(
+    INVOICE_HOTKEYS.create,
+    () => handleInvoice(false),
+    canInvoice && billingHotkeys,
+  );
   useHotkey(
     INVOICE_HOTKEYS.createAndPrint,
     () => handleInvoice(true),
-    canInvoice,
+    canInvoice && billingHotkeys,
   );
-  useHotkey(INVOICE_HOTKEYS.sale, () => handleSale(false), canSell);
-  useHotkey(INVOICE_HOTKEYS.saleAndPrint, () => handleSale(true), canSell);
+  useHotkey(
+    INVOICE_HOTKEYS.sale,
+    () => handleSale(false),
+    canSell && billingHotkeys,
+  );
+  useHotkey(
+    INVOICE_HOTKEYS.saleAndPrint,
+    () => handleSale(true),
+    canSell && billingHotkeys,
+  );
   // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) walk the cart back and forward, unless
   // the cashier is editing text in a field, where they keep their native
   // meaning.
@@ -484,7 +471,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useHotkey(EDIT_HOTKEYS.undo, cart.undo, cart.canUndo && !busy, editing);
   useHotkey(EDIT_HOTKEYS.redo, cart.redo, cart.canRedo && !busy, editing);
   useHotkey(EDIT_HOTKEYS.redoAlt, cart.redo, cart.canRedo && !busy, editing);
-  useHotkey(CART_HOTKEYS.customItem, () => setCustomOpen(true), !busy);
+  // The search is a modal, so the manual item form does not open behind it.
+  useHotkey(
+    CART_HOTKEYS.customItem,
+    () => setCustomOpen(true),
+    !busy && !searchOpen,
+  );
+  useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy);
 
   return (
     <div className="flex flex-col gap-6">
@@ -492,39 +485,37 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <ScanBarcode className="size-4" />
-            Escanear o buscar producto
+            Escanear producto
           </CardTitle>
           <CardDescription>
-            Escaneá el código o escribí parte del nombre (sirve con errores de
-            tipeo). <Kbd>↑</Kbd> <Kbd>↓</Kbd> para elegir, <Kbd>Enter</Kbd>{" "}
-            para agregar.
+            Escaneá el código, o tipealo y <Kbd>Enter</Kbd>. Para buscar por
+            nombre, <Kbd>{searchHotkeyLabel}</Kbd>; para un ítem fuera del
+            catálogo, <Kbd>{customHotkeyLabel}</Kbd>.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
-          <form onSubmit={handleScan} className="relative flex gap-2">
+          <form onSubmit={handleScan} className="flex gap-2">
             <Input
               ref={inputRef}
               autoFocus
               value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setHighlighted(0);
-              }}
+              onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleQueryKeyDown}
-              placeholder="Código de barras o nombre (Enter para agregar)"
+              placeholder="Código de barras (Enter para agregar)"
               autoComplete="off"
-              aria-label="Código de barras o nombre"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={suggestions.length > 0}
-              aria-controls="product-suggestions"
-              aria-activedescendant={
-                suggestions.length > 0
-                  ? `product-suggestion-${active}`
-                  : undefined
-              }
+              aria-label="Código de barras"
             />
             <Button type="submit">Agregar</Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setSearchOpen(true)}
+            >
+              <Search />
+              Buscar
+              <Kbd>{searchHotkeyLabel}</Kbd>
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -537,39 +528,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               Ítem manual
               <Kbd>{customHotkeyLabel}</Kbd>
             </Button>
-            {suggestions.length > 0 && (
-              <ul
-                id="product-suggestions"
-                role="listbox"
-                aria-label="Productos que coinciden"
-                className="absolute inset-x-0 top-full z-10 mt-1 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md"
-              >
-                {suggestions.map((entry, index) => (
-                  <li
-                    key={entry._id}
-                    id={`product-suggestion-${index}`}
-                    role="option"
-                    aria-selected={index === active}
-                    className={cn(
-                      "flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-sm",
-                      index === active && "bg-accent text-accent-foreground",
-                    )}
-                    // Keep the focus (and the list) in the input on click.
-                    onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => setHighlighted(index)}
-                    onClick={() => {
-                      clearQuery();
-                      void addByCode(entry.barcode);
-                    }}
-                  >
-                    <span className="truncate font-medium">{entry.name}</span>
-                    <span className="shrink-0 text-muted-foreground tabular-nums">
-                      {entry.barcode} · {formatCents(entry.unitPriceCents)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
           </form>
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
           {customOpen && (
@@ -582,13 +540,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               onCancel={closeCustomItem}
             />
           )}
-          {catalog.loading && hasProducts && (
-            <p className="text-sm text-muted-foreground">
-              {catalog.error
-                ? `No se pudo preparar la búsqueda por nombre (${catalog.error}); reintentando…`
-                : "Preparando la búsqueda por nombre…"}
-            </p>
-          )}
           {hasProducts === false && (
             <p className="text-sm text-muted-foreground">
               El catálogo está vacío.{" "}
@@ -600,6 +551,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           )}
         </CardContent>
       </Card>
+
+      <ProductSearchPalette
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        catalog={catalog}
+        onPick={handleSearchPick}
+        returnFocusTo={inputRef}
+      />
 
       <Card>
         <CardHeader>
