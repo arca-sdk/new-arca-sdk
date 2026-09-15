@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -94,7 +94,8 @@ import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
-import { parseDepartmentEntry, type Department } from "#/lib/departments.ts";
+import type { Department } from "#/lib/departments.ts";
+import { parseScanEntry } from "#/lib/entry.ts";
 import {
   formatCents,
   formatVoucher,
@@ -207,6 +208,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  /**
+   * The item list scrolls on its own so the total never leaves the screen.
+   * Every scan moves its line to the end of the cart, so following the last
+   * row keeps the item just scanned in view.
+   */
+  const lastRowRef = useRef<HTMLTableRowElement>(null);
+  const lastLine = lines.at(-1);
+  const lastLineKey = lastLine && `${lastLine.barcode}:${lastLine.quantity}`;
+  useEffect(() => {
+    if (lastLineKey !== undefined) {
+      lastRowRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [lastLineKey]);
   const createHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.create);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.sale);
@@ -318,9 +332,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * scale label): the catalog is too large to hold in the browser, and one
    * indexed lookup returns well within the time a scanner takes to read the
    * next code. A name hit goes through here too, so the line is always
-   * priced from the catalog row and never from the search index.
+   * priced from the catalog row and never from the search index. `quantity`
+   * is the `3*` the cashier may type before a code; a scan is always one.
    */
-  function addByCode(code: string): Promise<void> {
+  function addByCode(code: string, quantity = 1): Promise<void> {
     // A cart being billed must not change under the request; a lookup in
     // flight likewise keeps billing disabled (see busy) until it lands.
     if (mutation.isPending || saleMutation.isPending) return Promise.resolve();
@@ -328,13 +343,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     // Lookups run one after another, so two quick scans reach the cart in
     // the order they were read and the feedback is always the latest one's.
     const next = scanQueue.current
-      .then(() => lookupAndAdd(code))
+      .then(() => lookupAndAdd(code, quantity))
       .finally(() => setPendingScans((count) => count - 1));
     scanQueue.current = next.catch(() => {});
     return next;
   }
 
-  async function lookupAndAdd(code: string) {
+  async function lookupAndAdd(code: string, quantity: number) {
     const templates = scaleTemplates ?? [];
     let line: ScannedProduct;
     try {
@@ -351,7 +366,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
       return;
     }
-    setLines((current) => addScan(current, line));
+    setLines((current) => addScan(current, line, quantity));
     setScanError(undefined);
     startNewTicketView();
   }
@@ -406,28 +421,30 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * Enter means "this is a code": a PLU or an internal code the cashier
    * typed (a scanner's Enter is taken by useScanner before it gets here).
    * The one exception is a department key, letters + price (`a1500`): an
-   * item without a code, added on the spot with the department's name. The
-   * field never guesses a name: an unknown code says so instead of adding
-   * the closest-sounding product. Names are looked up in the search (F3).
+   * item without a code, added on the spot with the department's name.
+   * Either may take a quantity in front (`3*1234`, `3*a1500`), the
+   * register's "×" key. The field never guesses a name: an unknown code
+   * says so instead of adding the closest-sounding product. Names are
+   * looked up in the search (F3).
    */
   async function handleScan(event: React.FormEvent) {
     event.preventDefault();
     const text = query.trim();
     if (!text) return;
     clearQuery();
-    const entry = parseDepartmentEntry(text, departments);
-    if (entry) {
+    const entry = parseScanEntry(text, departments);
+    if (entry.kind === "department") {
       handleCustomItem({
         name: entry.department.name,
         unitPriceCents: entry.unitPriceCents,
-        quantity: 1,
+        quantity: entry.quantity,
         ivaRateId: withIvaRate
           ? (entry.department.ivaRateId ?? DEFAULT_IVA_RATE_ID)
           : undefined,
       });
       return;
     }
-    await addByCode(text);
+    await addByCode(entry.code, entry.quantity);
   }
 
   function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -532,11 +549,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // A scan reaches the cart from anywhere on the page: the search, the
   // manual item form, the discount field. addByCode queues it behind any
   // lookup in flight and drops it while a ticket is being billed.
-  useScanner(addByCode);
+  useScanner((code) => addByCode(code));
 
   return (
-    <div className="flex flex-col gap-6">
-      <Card>
+    <div className="flex min-h-0 flex-1 flex-col gap-6">
+      <Card className="shrink-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <ScanBarcode className="size-4" />
@@ -550,11 +567,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               <>
                 tecla de departamento + precio y <Kbd>Enter</Kbd> (ej.{" "}
                 <Kbd>{`${departments[0].key}1500`}</Kbd>) o{" "}
-                <Kbd>{customHotkeyLabel}</Kbd> para el formulario completo.
+                <Kbd>{customHotkeyLabel}</Kbd> para el formulario completo. Una
+                cantidad adelante multiplica: <Kbd>3*1234</Kbd>,{" "}
+                <Kbd>{`3*${departments[0].key}1500`}</Kbd>.
               </>
             ) : (
               <>
-                <Kbd>{customHotkeyLabel}</Kbd>.
+                <Kbd>{customHotkeyLabel}</Kbd>. Una cantidad adelante
+                multiplica: <Kbd>3*1234</Kbd>.
               </>
             )}
           </CardDescription>
@@ -637,7 +657,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         returnFocusTo={inputRef}
       />
 
-      <Card>
+      {/* The card fills the rest of the viewport: the table scrolls inside
+          it and the totals and actions stay pinned below. The shared Card
+          clips its overflow, which would let a short viewport shrink the
+          card and cut the buttons off; overflow-visible keeps the card at
+          least as tall as its content so <main> scrolls instead. The table
+          gets a fixed basis (h-40) because that is what the card's minimum
+          height counts: the list grows into spare room on tall screens and
+          keeps this floor on short ones instead of collapsing. */}
+      <Card className="flex-1 overflow-visible">
         <CardHeader>
           <CardTitle>Ticket</CardTitle>
           <CardAction className="flex gap-1">
@@ -665,14 +693,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </Button>
           </CardAction>
         </CardHeader>
-        <CardContent className="flex flex-col gap-4">
+        <CardContent className="flex flex-1 flex-col gap-4">
           {lines.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
+            <p className="flex-1 text-sm text-muted-foreground">
               Todavía no hay productos. Escaneá un código para empezar.
             </p>
           ) : (
-            <Table>
-              <TableHeader>
+            <Table containerClassName="h-40 flex-auto overflow-y-auto">
+              <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead>Producto</TableHead>
                   <TableHead>Código</TableHead>
@@ -683,8 +711,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {lines.map((line) => (
-                  <TableRow key={line.barcode}>
+                {lines.map((line, index) => (
+                  <TableRow
+                    key={line.barcode}
+                    ref={index === lines.length - 1 ? lastRowRef : undefined}
+                  >
                     <TableCell className="font-medium">
                       {line.name}
                       {line.discount && (

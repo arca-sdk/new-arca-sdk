@@ -31,7 +31,9 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    retira y su Enter no dispara nada más. Si el
    código ya está en el ticket **no** se crea otra línea: se
    suma 1 a la cantidad y la línea se mueve al final, para que lo último
-   escaneado quede siempre abajo, junto al total.
+   escaneado quede siempre abajo, junto al total. Una cantidad adelante
+   del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
+   como la tecla × de una registradora.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
@@ -50,17 +52,19 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
 
 El camino corto es una **tecla de departamento** en el campo de código,
 como en una caja registradora clásica: la tecla y el precio, y Enter. `a1500`
-agrega "Almacen" a $1500; `f1500,50` agrega "Frutos secos" a $1500,50. Las
-teclas se cargan en **Configuración → Teclas de departamento** (de 1 a 3
-letras, una descripción y, para un Responsable Inscripto, la alícuota; si no
-se fija, va la general), se guardan en Convex (`posSettings.departments`) y
-se listan debajo del campo; hasta que se guardan las propias rigen las de
-`src/lib/departments.ts` (`a` Almacen y `f` Frutos secos), y una lista vacía
-las apaga. Como un código de barras es todo dígitos, letras seguidas de un
-precio nunca se confunden con uno; unas letras que no son tecla siguen yendo
-a la búsqueda de código. Una tecla de más de una letra (`fs1500`) sí puede
-pisar un código interno que empiece con esas letras y siga con números, así
-que conviene elegirlas mirando los códigos propios.
+agrega "Almacen" a $1500; `f1500,50` agrega "Frutos secos" a $1500,50 y
+`3*a1500` agrega tres "Almacen" a $1500 (la cantidad adelante funciona igual
+que con un código). Las teclas se cargan en **Configuración → Teclas de
+departamento** (de 1 a 3 letras, una descripción y, para un Responsable
+Inscripto, la alícuota; si no se fija, va la general), se guardan en Convex
+(`posSettings.departments`) y se listan debajo del campo; hasta que se
+guardan las propias rigen las de `src/lib/departments.ts` (`a` Almacen y `f`
+Frutos secos), y una lista vacía las apaga. Como un código de barras es todo
+dígitos, letras seguidas de un precio nunca se confunden con uno; unas letras
+que no son tecla siguen yendo a la búsqueda de código. Una tecla de más de
+una letra (`fs1500`) sí puede pisar un código interno que empiece con esas
+letras y siga con números, así que conviene elegirlas mirando los códigos
+propios.
 
 Para un ítem que necesita otra descripción, cantidad o alícuota, **Caja →
 Ítem manual** (o `F2`) abre un formulario con descripción, precio unitario,
