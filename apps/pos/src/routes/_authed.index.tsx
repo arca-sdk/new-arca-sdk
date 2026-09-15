@@ -94,7 +94,7 @@ import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
-import { DEPARTMENTS, parseDepartmentEntry } from "#/lib/departments.ts";
+import { parseDepartmentEntry, type Department } from "#/lib/departments.ts";
 import {
   formatCents,
   formatVoucher,
@@ -166,6 +166,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   );
   const { data: scaleTemplates } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
+  );
+  // Department keys (Configuración → Teclas de departamento); none while
+  // loading, so a key typed before they arrive goes to the lookup and says
+  // "not found" instead of adding a line with the wrong description.
+  const { data: departments = EMPTY_DEPARTMENTS } = useQuery(
+    convexQuery(api.settings.getDepartments, {}),
   );
   // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
   // resets the history so nothing can be walked back past a recorded sale.
@@ -399,7 +405,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /**
    * Enter means "this is a code": a PLU or an internal code the cashier
    * typed (a scanner's Enter is taken by useScanner before it gets here).
-   * The one exception is a department key, letter + price (`a1500`): an
+   * The one exception is a department key, letters + price (`a1500`): an
    * item without a code, added on the spot with the department's name. The
    * field never guesses a name: an unknown code says so instead of adding
    * the closest-sounding product. Names are looked up in the search (F3).
@@ -409,7 +415,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     const text = query.trim();
     if (!text) return;
     clearQuery();
-    const entry = parseDepartmentEntry(text);
+    const entry = parseDepartmentEntry(text, departments);
     if (entry) {
       handleCustomItem({
         name: entry.department.name,
@@ -539,8 +545,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           <CardDescription>
             Escaneá el código, o tipealo y <Kbd>Enter</Kbd>. Para buscar por
             nombre, <Kbd>{searchHotkeyLabel}</Kbd>; para un ítem fuera del
-            catálogo, letra + precio y <Kbd>Enter</Kbd> (ej. <Kbd>a1500</Kbd>)
-            o <Kbd>{customHotkeyLabel}</Kbd> para el formulario completo.
+            catálogo,{" "}
+            {departments[0] ? (
+              <>
+                tecla de departamento + precio y <Kbd>Enter</Kbd> (ej.{" "}
+                <Kbd>{`${departments[0].key}1500`}</Kbd>) o{" "}
+                <Kbd>{customHotkeyLabel}</Kbd> para el formulario completo.
+              </>
+            ) : (
+              <>
+                <Kbd>{customHotkeyLabel}</Kbd>.
+              </>
+            )}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
@@ -579,20 +595,23 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               <Kbd>{customHotkeyLabel}</Kbd>
             </Button>
           </form>
-          <p className="text-sm text-muted-foreground">
-            Ítem rápido:{" "}
-            {DEPARTMENTS.map((department, index) => (
-              <span key={department.key}>
-                {index > 0 && " · "}
-                <Kbd>{department.key}</Kbd> {department.name}
-              </span>
-            ))}
-          </p>
+          {departments.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              Ítem rápido:{" "}
+              {departments.map((department, index) => (
+                <span key={department.key}>
+                  {index > 0 && " · "}
+                  <Kbd>{department.key}</Kbd> {department.name}
+                </span>
+              ))}
+            </p>
+          )}
           {scanError && <p className="text-sm text-destructive">{scanError}</p>}
           {customOpen && (
             <CustomItemForm
               id="custom-item-form"
               initialPrice={customInitialPrice}
+              defaultName={departments[0]?.name ?? DEFAULT_CUSTOM_ITEM_NAME}
               withIvaRate={withIvaRate}
               onAdd={handleCustomItem}
               onCancel={closeCustomItem}
@@ -997,13 +1016,16 @@ const ivaItems = IVA_RATES.map((rate) => ({
   value: String(rate.id),
 }));
 
+/** A stable empty list, so a loading query does not re-create it per render. */
+const EMPTY_DEPARTMENTS: readonly Department[] = [];
+
 /**
- * The description most custom lines get: the first department, a loose
- * "grocery" item whose price the cashier reads off the product. The field
- * starts with it and the focus lands on the price, so F2 → price → Enter
- * is the whole gesture.
+ * The description the manual item form starts with when the shop has no
+ * department keys (with keys, it is the first department: a loose "grocery"
+ * item whose price the cashier reads off the product). The focus lands on
+ * the price, so F2 → price → Enter is the whole gesture.
  */
-const DEFAULT_CUSTOM_ITEM_NAME = DEPARTMENTS[0]!.name;
+const DEFAULT_CUSTOM_ITEM_NAME = "Varios";
 
 /**
  * Price (+ quantity, and the IVA rate when it matters) and a description for
@@ -1014,6 +1036,7 @@ const DEFAULT_CUSTOM_ITEM_NAME = DEPARTMENTS[0]!.name;
 function CustomItemForm({
   id,
   initialPrice = "",
+  defaultName,
   withIvaRate,
   onAdd,
   onCancel,
@@ -1021,11 +1044,13 @@ function CustomItemForm({
   id: string;
   /** What the price field starts with (a price typed before F2). */
   initialPrice?: string;
+  /** What the description field starts with. */
+  defaultName: string;
   withIvaRate: boolean;
   onAdd: (item: CustomItem) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState(DEFAULT_CUSTOM_ITEM_NAME);
+  const [name, setName] = useState(defaultName);
   const [price, setPrice] = useState(initialPrice);
   const [quantity, setQuantity] = useState("1");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
