@@ -88,6 +88,21 @@ export const departmentValidator = v.object({
   ivaRateId: v.optional(v.number()),
 });
 
+/**
+ * How a ticket was paid (see PAYMENT_METHODS in @arca-sdk/core/invoice).
+ * ARCA never sees it; the reports split the day by it.
+ */
+export const paymentMethodValidator = v.union(
+  v.literal("cash"),
+  v.literal("debit"),
+  v.literal("credit"),
+  v.literal("transfer"),
+  v.literal("other"),
+);
+
+/** Tickets and money in one slot of a rollup (an hour, a payment method). */
+const slotValidator = v.object({ tickets: v.number(), cents: v.number() });
+
 /** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
 export const invoiceItemValidator = v.object({
   /** The scanned code; empty for a custom line (see `custom`). */
@@ -208,9 +223,17 @@ export default defineSchema({
      * catalog page or the labels skips removed rows.
      */
     deletedAt: v.optional(v.number()),
+    /**
+     * When the product last went through the register (ms since epoch);
+     * absent → never sold since this field exists. Set by every approved
+     * invoice and non-invoiced sale; the reports use it to list stock that
+     * has stopped selling.
+     */
+    lastSoldAt: v.optional(v.number()),
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"])
+    .index("by_user_lastSoldAt", ["userId", "lastSoldAt"])
     /** Catalog search by name; a numeric term goes through by_user_barcode instead. */
     .searchIndex("search_name", {
       searchField: "name",
@@ -281,6 +304,8 @@ export default defineSchema({
     receptorCondicionIVAId: v.optional(v.number()),
     /** Whole-ticket percentage discount (integer 1–99); absent → none. */
     globalDiscountPercent: v.optional(v.number()),
+    /** How the customer paid; absent on rows recorded before it was asked. */
+    paymentMethod: v.optional(paymentMethodValidator),
     /** The ticket lines behind the total (WSFE itself only sees the sum). */
     items: v.optional(v.array(invoiceItemValidator)),
     observations: v.optional(
@@ -330,6 +355,8 @@ export default defineSchema({
     totalCents: v.number(),
     /** Whole-ticket percentage discount (integer 1–99); absent → none. */
     globalDiscountPercent: v.optional(v.number()),
+    /** How the customer paid; absent on rows recorded before it was asked. */
+    paymentMethod: v.optional(paymentMethodValidator),
     items: v.array(invoiceItemValidator),
     /**
      * Client-generated idempotency key (one per cart). A retry after a lost
@@ -340,4 +367,63 @@ export default defineSchema({
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_operation", ["userId", "operationId"]),
+
+  /**
+   * Sales rollup, one row per user and register day, kept in the same
+   * transaction that records each ticket (see convex/analytics.ts). The
+   * reports page reads a date range of these instead of the tickets
+   * themselves, which a Convex query could not scan past a few busy days.
+   * Every field is a signed running total, so undoing a ticket is the same
+   * write with the opposite sign.
+   */
+  dailyTotals: defineTable({
+    userId: v.string(),
+    /** `YYYY-MM-DD` in the register's timezone, not the server's. */
+    day: v.string(),
+    tickets: v.number(),
+    /** What customers paid, in integer cents: invoiced + non-invoiced. */
+    revenueCents: v.number(),
+    /** The part of revenueCents behind approved ARCA invoices. */
+    invoicedCents: v.number(),
+    /** The part of revenueCents behind sales without an invoice. */
+    salesCents: v.number(),
+    /** List price minus what was charged, across every discount. */
+    discountCents: v.number(),
+    units: v.number(),
+    /** 24 slots, one per hour of the register's day. */
+    hours: v.array(slotValidator),
+    /** One slot per payment method seen that day. */
+    payments: v.array(
+      v.object({
+        method: paymentMethodValidator,
+        tickets: v.number(),
+        cents: v.number(),
+      }),
+    ),
+  }).index("by_user_day", ["userId", "day"]),
+
+  /**
+   * Per-product sales rollup, one row per user, period and product, where
+   * the period is a register day (`YYYY-MM-DD`) or a whole month
+   * (`YYYY-MM`); every ticket updates both. A report covers its date range
+   * with month rows for the whole months and day rows for the rest, so a
+   * year's ranking reads ~12 periods rather than 365 (see
+   * periodKeysForRange in @arca-sdk/core/analytics). Periods are always
+   * looked up by exact key: the two formats interleave under a range scan.
+   */
+  productSales: defineTable({
+    userId: v.string(),
+    period: v.string(),
+    /** The catalog barcode, or `custom:<description>` for a hand-typed line. */
+    key: v.string(),
+    /** Catalog barcode; absent for a hand-typed line. */
+    barcode: v.optional(v.string()),
+    /** The product name as last sold, for display without a catalog lookup. */
+    name: v.string(),
+    units: v.number(),
+    revenueCents: v.number(),
+    tickets: v.number(),
+  })
+    .index("by_user_period_key", ["userId", "period", "key"])
+    .index("by_user_period", ["userId", "period"]),
 });

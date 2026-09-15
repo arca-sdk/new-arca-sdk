@@ -1,0 +1,279 @@
+import { v } from "convex/values";
+import { paginationOptsValidator } from "convex/server";
+import {
+  emptyHours,
+  rollupDelta,
+  type RollupTicket,
+} from "@arca-sdk/core/analytics";
+import { isIsoDate, isValidUtcOffset } from "@arca-sdk/core/format";
+import { requireUserId } from "./auth";
+import { internalMutation, query, type MutationCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
+
+/**
+ * Folds a recorded ticket into the sales rollups (see dailyTotals and
+ * productSales in the schema). Must run in the same Convex transaction as
+ * the insert of the invoice or sale, so the rollups can never drift from
+ * the tickets they summarize. `sign` = -1 takes a ticket back out.
+ *
+ * Every row is read and patched with running totals; Convex serializes
+ * conflicting mutations and retries the loser, so two registers selling at
+ * once are safe, merely not parallel on the shared day row.
+ */
+export async function applyRollups(
+  ctx: MutationCtx,
+  userId: string,
+  ticket: RollupTicket,
+  sign: 1 | -1 = 1,
+): Promise<void> {
+  const delta = rollupDelta(ticket, sign);
+
+  const existing = await ctx.db
+    .query("dailyTotals")
+    .withIndex("by_user_day", (q) => q.eq("userId", userId).eq("day", delta.day))
+    .unique();
+  const totals = existing ?? {
+    tickets: 0,
+    revenueCents: 0,
+    invoicedCents: 0,
+    salesCents: 0,
+    discountCents: 0,
+    units: 0,
+    hours: emptyHours(),
+    payments: [],
+  };
+  const hours = totals.hours.map((slot, hour) =>
+    hour === delta.hour
+      ? {
+          tickets: slot.tickets + delta.tickets,
+          cents: slot.cents + delta.revenueCents,
+        }
+      : slot,
+  );
+  let payments = totals.payments;
+  if (delta.paymentMethod !== undefined) {
+    const method = delta.paymentMethod;
+    payments = payments.some((slot) => slot.method === method)
+      ? payments.map((slot) =>
+          slot.method === method
+            ? {
+                ...slot,
+                tickets: slot.tickets + delta.tickets,
+                cents: slot.cents + delta.revenueCents,
+              }
+            : slot,
+        )
+      : [
+          ...payments,
+          { method, tickets: delta.tickets, cents: delta.revenueCents },
+        ];
+  }
+  const next = {
+    tickets: totals.tickets + delta.tickets,
+    revenueCents: totals.revenueCents + delta.revenueCents,
+    invoicedCents: totals.invoicedCents + delta.invoicedCents,
+    salesCents: totals.salesCents + delta.salesCents,
+    discountCents: totals.discountCents + delta.discountCents,
+    units: totals.units + delta.units,
+    hours,
+    payments,
+  };
+  if (existing) {
+    await ctx.db.patch(existing._id, next);
+  } else {
+    await ctx.db.insert("dailyTotals", { userId, day: delta.day, ...next });
+  }
+
+  for (const period of [delta.day, delta.month]) {
+    for (const bucket of delta.products) {
+      const row = await ctx.db
+        .query("productSales")
+        .withIndex("by_user_period_key", (q) =>
+          q.eq("userId", userId).eq("period", period).eq("key", bucket.key),
+        )
+        .unique();
+      if (row) {
+        await ctx.db.patch(row._id, {
+          name: bucket.name,
+          units: row.units + bucket.units,
+          revenueCents: row.revenueCents + bucket.revenueCents,
+          tickets: row.tickets + delta.tickets,
+        });
+      } else {
+        await ctx.db.insert("productSales", {
+          userId,
+          period,
+          key: bucket.key,
+          barcode: bucket.barcode,
+          name: bucket.name,
+          units: bucket.units,
+          revenueCents: bucket.revenueCents,
+          tickets: delta.tickets,
+        });
+      }
+    }
+  }
+}
+
+/** Throws unless the register sent a plausible timezone offset. */
+export function assertValidUtcOffset(offset: number): void {
+  if (!isValidUtcOffset(offset)) {
+    throw new Error("El huso horario de la caja no es válido.");
+  }
+}
+
+/**
+ * Most daily rows a report reads at once: about three years. A longer
+ * range is cut at the end and the page says so.
+ */
+export const DAILY_TOTALS_LIMIT = 1100;
+
+/** The calling user's daily rollups with `fromDay <= day <= toDay`, oldest first. */
+export const listDailyTotals = query({
+  args: { fromDay: v.string(), toDay: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    if (!isIsoDate(args.fromDay) || !isIsoDate(args.toDay)) {
+      throw new Error("El rango de fechas no es válido.");
+    }
+    return await ctx.db
+      .query("dailyTotals")
+      .withIndex("by_user_day", (q) =>
+        q.eq("userId", userId).gte("day", args.fromDay).lte("day", args.toDay),
+      )
+      .take(DAILY_TOTALS_LIMIT);
+  },
+});
+
+/**
+ * Most product rows one period returns. A month's row count is the number
+ * of distinct products sold in it, well under this for any one register;
+ * the page reports a cut list rather than a silent one.
+ */
+export const PRODUCT_SALES_LIMIT = 8000;
+
+/** Every product sold in one period (`YYYY-MM-DD` or `YYYY-MM`), unordered. */
+export const listProductSales = query({
+  args: { period: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    return await ctx.db
+      .query("productSales")
+      .withIndex("by_user_period", (q) =>
+        q.eq("userId", userId).eq("period", args.period),
+      )
+      .take(PRODUCT_SALES_LIMIT + 1);
+  },
+});
+
+/**
+ * Products with stock on hand that sold at some point but not since
+ * `before`, oldest sale first: money sitting on the shelf. Products that
+ * never sold since `lastSoldAt` exists are not listed — on a freshly
+ * imported catalog that would be every product, and a filter across all of
+ * them is exactly the scan Convex queries cannot afford.
+ */
+export const listStaleStock = query({
+  args: { before: v.number(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    return await ctx.db
+      .query("products")
+      .withIndex("by_user_lastSoldAt", (q) =>
+        q.eq("userId", userId).gte("lastSoldAt", 0).lt("lastSoldAt", args.before),
+      )
+      .filter((q) =>
+        q.and(
+          q.eq(q.field("deletedAt"), undefined),
+          q.gt(q.field("stockQuantity"), 0),
+        ),
+      )
+      .paginate(args.paginationOpts);
+  },
+});
+
+/* -------------------------------------------------------------------------
+ * Backfill. The rollups exist from the deploy that introduced them; the
+ * tickets recorded before that are folded in once by these internal
+ * mutations, run from the CLI:
+ *
+ *   npx convex run analytics:backfill '{"before": <ms>, "utcOffsetMinutes": -180}'
+ *
+ * `before` is the deploy time in ms: only tickets older than it are
+ * counted, because everything from the deploy on is already in the
+ * rollups. Running it twice double-counts — it is a one-off migration, not
+ * a repair tool. `utcOffsetMinutes` is the register's timezone (-180 for
+ * Argentina). Both tables are walked in pages that reschedule themselves.
+ * ------------------------------------------------------------------------- */
+
+const BACKFILL_PAGE = 100;
+
+const backfillArgs = {
+  before: v.number(),
+  utcOffsetMinutes: v.number(),
+  /** Internal: where the previous page stopped. */
+  cursor: v.optional(v.union(v.string(), v.null())),
+  table: v.optional(v.union(v.literal("invoices"), v.literal("sales"))),
+};
+
+function ticketOfInvoice(
+  row: Doc<"invoices">,
+  utcOffsetMinutes: number,
+): RollupTicket | undefined {
+  if (row.status !== "approved" || !row.items) return undefined;
+  return {
+    createdAt: row.createdAt,
+    utcOffsetMinutes,
+    items: row.items,
+    totalCents: Math.round(row.amount * 100),
+    invoiced: true,
+    paymentMethod: row.paymentMethod,
+  };
+}
+
+function ticketOfSale(row: Doc<"sales">, utcOffsetMinutes: number): RollupTicket {
+  return {
+    createdAt: row.createdAt,
+    utcOffsetMinutes,
+    items: row.items,
+    totalCents: row.totalCents,
+    invoiced: false,
+    paymentMethod: row.paymentMethod,
+  };
+}
+
+export const backfill = internalMutation({
+  args: backfillArgs,
+  handler: async (ctx, args) => {
+    assertValidUtcOffset(args.utcOffsetMinutes);
+    const table = args.table ?? "invoices";
+    const page = await ctx.db
+      .query(table)
+      .filter((q) => q.lt(q.field("createdAt"), args.before))
+      .paginate({ numItems: BACKFILL_PAGE, cursor: args.cursor ?? null });
+
+    for (const row of page.page) {
+      const ticket =
+        table === "invoices"
+          ? ticketOfInvoice(row as Doc<"invoices">, args.utcOffsetMinutes)
+          : ticketOfSale(row as Doc<"sales">, args.utcOffsetMinutes);
+      if (ticket) await applyRollups(ctx, row.userId, ticket);
+    }
+
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.analytics.backfill, {
+        ...args,
+        table,
+        cursor: page.continueCursor,
+      });
+    } else if (table === "invoices") {
+      await ctx.scheduler.runAfter(0, internal.analytics.backfill, {
+        before: args.before,
+        utcOffsetMinutes: args.utcOffsetMinutes,
+        table: "sales",
+      });
+    }
+    return { table, processed: page.page.length, done: page.isDone };
+  },
+});

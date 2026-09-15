@@ -120,6 +120,47 @@ venta, CAE, importes, ítems) salen de la fila guardada; el encabezado del
 negocio (nombre, domicilio, ingresos brutos) se toma de la configuración
 actual, no de una copia tomada al emitir.
 
+## Informes
+
+**Informes** muestra, para un período (hoy, ayer, 7 o 30 días, este mes, el
+anterior, el año, o dos fechas a mano; el rango va en la URL,
+`/reports?from=2026-09-01&to=2026-09-30`): ventas cobradas (facturado y sin
+factura), tickets, ticket promedio, unidades y descuentos, cada uno con la
+variación contra el período anterior de igual duración; las ventas por día
+(por mes si el rango pasa los tres meses), por hora y por día de la semana;
+el reparto por medio de pago; el ranking de productos por importe o por
+unidades, con el stock y los días de stock al ritmo del período; y los
+productos con stock que no se vendieron en 30 días. Para un solo día hay
+además un **cierre de caja** para la impresora térmica, con los totales por
+medio de pago para contar la caja.
+
+Para eso la caja pregunta el **medio de pago** de cada ticket (efectivo por
+defecto; débito, crédito, transferencia/QR u otro) y lo guarda junto a la
+factura o la venta. ARCA no lo ve.
+
+Los informes no leen los comprobantes uno por uno: una consulta a Convex no
+puede recorrer más que unos miles de documentos, y un mes de supermercado
+los supera. Cada factura aprobada y cada venta sin factura, en la misma
+transacción que la registra, suma sus números a dos tablas de acumulados
+(`dailyTotals`, una fila por día de la caja, y `productSales`, una fila por
+producto y por día y por mes), y los informes leen esas filas. El día se
+calcula con el huso horario de la caja, que el navegador manda con cada
+ticket (`utcOffsetMinutes`), no con el del servidor. La lógica pura está en
+`@arca-sdk/core/analytics` y la escritura en `convex/analytics.ts`; los
+comprobantes siguen siendo la fuente de verdad.
+
+Los comprobantes anteriores a que existieran los acumulados se cargan una
+sola vez desde la CLI, con la hora del deploy en milisegundos como corte
+(solo se suman los tickets anteriores; los posteriores ya están) y el huso
+de la caja (-180 para Argentina):
+
+```sh
+npx convex run analytics:backfill '{"before": 1789500000000, "utcOffsetMinutes": -180}'
+```
+
+Recorre facturas y ventas de a páginas que se reprograman solas. Correrlo dos
+veces duplica los totales: es una migración, no una herramienta de reparación.
+
 ## Importar el catálogo de otro sistema
 
 **Catálogo → Importar del sistema anterior** acepta el `ARTICULOS.DBF` de un
@@ -200,5 +241,5 @@ discriminación queda solo en el ticket.
 pnpm dev    # http://localhost:4001
 pnpm build
 pnpm check
-pnpm test   # unit tests del carrito, códigos de barras, catálogo legado y fechas (src/lib/*.test.ts)
+pnpm test   # unit tests del carrito, códigos de barras y catálogo legado (src/lib/*.test.ts)
 ```

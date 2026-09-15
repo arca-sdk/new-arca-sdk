@@ -14,6 +14,7 @@ import { Route as AuthedIndexRouteImport } from './routes/_authed.index'
 import { Route as AuthedCatalogRouteImport } from './routes/_authed.catalog'
 import { Route as AuthedHistoryRouteImport } from './routes/_authed.history'
 import { Route as AuthedLabelsRouteImport } from './routes/_authed.labels'
+import { Route as AuthedReportsRouteImport } from './routes/_authed.reports'
 import { Route as AuthedSettingsRouteImport } from './routes/_authed.settings'
 import { Route as SignInSplatRouteImport } from './routes/sign-in.$'
 import { Route as SignUpSplatRouteImport } from './routes/sign-up.$'
@@ -42,6 +43,11 @@ const AuthedLabelsRoute = AuthedLabelsRouteImport.update({
   path: '/labels',
   getParentRoute: () => AuthedRoute,
 } as any)
+const AuthedReportsRoute = AuthedReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
+  getParentRoute: () => AuthedRoute,
+} as any)
 const AuthedSettingsRoute = AuthedSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -63,6 +69,7 @@ export interface FileRoutesByFullPath {
   '/catalog': typeof AuthedCatalogRoute
   '/history': typeof AuthedHistoryRoute
   '/labels': typeof AuthedLabelsRoute
+  '/reports': typeof AuthedReportsRoute
   '/settings': typeof AuthedSettingsRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
@@ -71,6 +78,7 @@ export interface FileRoutesByTo {
   '/catalog': typeof AuthedCatalogRoute
   '/history': typeof AuthedHistoryRoute
   '/labels': typeof AuthedLabelsRoute
+  '/reports': typeof AuthedReportsRoute
   '/settings': typeof AuthedSettingsRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
@@ -82,6 +90,7 @@ export interface FileRoutesById {
   '/_authed/catalog': typeof AuthedCatalogRoute
   '/_authed/history': typeof AuthedHistoryRoute
   '/_authed/labels': typeof AuthedLabelsRoute
+  '/_authed/reports': typeof AuthedReportsRoute
   '/_authed/settings': typeof AuthedSettingsRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
@@ -94,6 +103,7 @@ export interface FileRouteTypes {
     | '/catalog'
     | '/history'
     | '/labels'
+    | '/reports'
     | '/settings'
     | '/sign-in/$'
     | '/sign-up/$'
@@ -102,6 +112,7 @@ export interface FileRouteTypes {
     | '/catalog'
     | '/history'
     | '/labels'
+    | '/reports'
     | '/settings'
     | '/sign-in/$'
     | '/sign-up/$'
@@ -112,6 +123,7 @@ export interface FileRouteTypes {
     | '/_authed/catalog'
     | '/_authed/history'
     | '/_authed/labels'
+    | '/_authed/reports'
     | '/_authed/settings'
     | '/sign-in/$'
     | '/sign-up/$'
@@ -161,6 +173,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedLabelsRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/_authed/reports': {
+      id: '/_authed/reports'
+      path: '/reports'
+      fullPath: '/reports'
+      preLoaderRoute: typeof AuthedReportsRouteImport
+      parentRoute: typeof AuthedRoute
+    }
     '/_authed/settings': {
       id: '/_authed/settings'
       path: '/settings'
@@ -189,6 +208,7 @@ interface AuthedRouteChildren {
   AuthedCatalogRoute: typeof AuthedCatalogRoute
   AuthedHistoryRoute: typeof AuthedHistoryRoute
   AuthedLabelsRoute: typeof AuthedLabelsRoute
+  AuthedReportsRoute: typeof AuthedReportsRoute
   AuthedSettingsRoute: typeof AuthedSettingsRoute
   AuthedIndexRoute: typeof AuthedIndexRoute
 }
@@ -197,6 +217,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedCatalogRoute: AuthedCatalogRoute,
   AuthedHistoryRoute: AuthedHistoryRoute,
   AuthedLabelsRoute: AuthedLabelsRoute,
+  AuthedReportsRoute: AuthedReportsRoute,
   AuthedSettingsRoute: AuthedSettingsRoute,
   AuthedIndexRoute: AuthedIndexRoute,
 }
