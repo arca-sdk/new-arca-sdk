@@ -27,9 +27,13 @@ export interface PrintableInvoice {
   docNro: number;
   /** CondicionIVAReceptorId as sent to WSFE; defaults to 5 (Consumidor Final). */
   receptorCondicionIVAId?: number;
-  /** ImpNeto in pesos; printed (with ivaAmount) before the TOTAL on A/B. */
+  /**
+   * Net (IVA excluded) in pesos; printed with ivaAmount before the TOTAL on
+   * every class, Factura C included. Absent on rows recorded before the
+   * breakdown was stored, which print the total alone.
+   */
   netAmount?: number;
-  /** ImpIVA in pesos; printed (with netAmount) before the TOTAL on A/B. */
+  /** IVA contained in the total, in pesos; printed with netAmount. */
   ivaAmount?: number;
   /** Ticket lines (amounts in pesos); when present they print above the totals. */
   items?: Array<{ description: string; quantity: number; totalAmount: number }>;

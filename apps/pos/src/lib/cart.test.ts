@@ -31,6 +31,15 @@ describe("addScan", () => {
     expect(lines).toHaveLength(2);
   });
 
+  it("adds several units at once and merges them into an existing line", () => {
+    let lines = addScan([], milk, 3);
+    expect(lines[0]).toMatchObject({ barcode: "1234", quantity: 3 });
+    lines = addScan(lines, bread);
+    lines = addScan(lines, milk, 2);
+    expect(lines.map((l) => l.barcode)).toEqual(["5678", "1234"]);
+    expect(lines[1]).toMatchObject({ barcode: "1234", quantity: 5 });
+  });
+
   it("carries the product's discount configuration onto the line", () => {
     const offer: ScannedProduct = {
       barcode: "9999",

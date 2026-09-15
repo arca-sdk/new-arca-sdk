@@ -10,6 +10,7 @@
 
 import { normalizeCuit } from "./cuit";
 import { formatCents, formatCuit } from "./format";
+import type { FEDetRequest } from "./wsfe/types.generated";
 
 /* -------------------------------------------------------------------------
  * Discounts. All money is integer ARS cents and every percentage is an
@@ -369,42 +370,47 @@ export interface IvaBucket {
   importeCents: number;
 }
 
+/**
+ * The IVA breakdown of a ticket, the same for every class: A/B send it to
+ * WSFE as ImpNeto/ImpIVA/AlicIva, and every class prints it as the IVA
+ * discriminated on the voucher. See {@link fecaeAmountFields} for what
+ * actually travels to the service per class.
+ */
 export interface InvoiceAmounts {
   totalCents: number;
-  /** ImpNeto. For C this is the whole subtotal; for A/B the derived net. */
+  /** The IVA-excluded net, derived from the gross total. */
   netCents: number;
-  /** ImpIVA. Always 0 for C (§4.4). */
+  /** The IVA contained in the total (total − net). */
   ivaCents: number;
-  /** AlicIva array for A/B; empty for C (the Iva array must not be sent, 1443). */
+  /** One entry per rate (§2.1: totalize per alícuota, ids must not repeat). */
   buckets: IvaBucket[];
 }
 
 /**
- * Computes the FECAESolicitar amount fields for a ticket.
+ * Computes the amounts of a ticket: its total and its IVA breakdown.
  *
  * Prices are gross (IVA included). Discounts — the product's own and the
  * whole-ticket percentage — reduce each line's gross *before* the net is
  * derived, because WSFE only accepts non-negative amounts (§4.1): a discount
- * can never travel as a negative line. For A/B the discounted gross is grouped
- * per rate and each bucket's net is gross / (1 + rate) with half-even
- * rounding; the IVA is the exact remainder, so ImpTotal = ImpNeto + ImpIVA
- * holds to the cent and each Importe differs from BaseImp × rate by at most
- * half a cent — inside the service's 0.01 tolerance (§6). For C there is no
- * IVA breakdown (§4.4).
+ * can never travel as a negative line. The discounted gross is grouped per
+ * rate and each bucket's net is gross / (1 + rate) with half-even rounding;
+ * the IVA is the exact remainder, so total = net + IVA holds to the cent and
+ * each Importe differs from BaseImp × rate by at most half a cent — inside
+ * the service's 0.01 tolerance (§6).
+ *
+ * The breakdown is computed for every class, Factura C included: a
+ * Monotributista's voucher discriminates the IVA contained in its prices just
+ * like A/B do. The class only decides what is sent to WSFE
+ * ({@link fecaeAmountFields}).
  */
 export function computeInvoiceAmounts(
   lines: readonly InvoiceLineAmounts[],
-  invoiceClass: InvoiceClass,
   globalDiscountPercent?: number,
 ): InvoiceAmounts {
   const totalCents = lines.reduce(
     (sum, line) => sum + finalLineTotalCents(line, globalDiscountPercent),
     0,
   );
-
-  if (invoiceClass === "C") {
-    return { totalCents, netCents: totalCents, ivaCents: 0, buckets: [] };
-  }
 
   const grossByRate = new Map<number, number>();
   for (const line of lines) {
@@ -427,6 +433,48 @@ export function computeInvoiceAmounts(
   const netCents = buckets.reduce((sum, b) => sum + b.baseCents, 0);
   const ivaCents = buckets.reduce((sum, b) => sum + b.importeCents, 0);
   return { totalCents, netCents, ivaCents, buckets };
+}
+
+/** The amount fields of a FECAEDetRequest (ImpTotal … ImpIVA plus the Iva array). */
+export type FecaeAmountFields = Pick<
+  FEDetRequest,
+  "ImpTotal" | "ImpTotConc" | "ImpNeto" | "ImpOpEx" | "ImpTrib" | "ImpIVA" | "Iva"
+>;
+
+/**
+ * Maps a ticket's amounts to the FECAESolicitar fields the class allows.
+ *
+ * A/B send the breakdown: ImpNeto/ImpIVA plus one AlicIva per rate. C must
+ * send the whole total as ImpNeto with ImpIVA = 0 and no Iva array (§4.4,
+ * rules 1438/1443) — the service rejects any IVA on a class-C voucher — so
+ * its breakdown only lives on the printed ticket and in the history.
+ * ImpTotConc, ImpOpEx and ImpTrib are always 0: the apps sell taxed goods only.
+ */
+export function fecaeAmountFields(
+  amounts: InvoiceAmounts,
+  invoiceClass: InvoiceClass,
+): FecaeAmountFields {
+  const fields: FecaeAmountFields = {
+    ImpTotal: amounts.totalCents / 100,
+    ImpTotConc: 0,
+    ImpNeto: amounts.netCents / 100,
+    ImpOpEx: 0,
+    ImpTrib: 0,
+    ImpIVA: amounts.ivaCents / 100,
+  };
+  if (invoiceClass === "C") {
+    return { ...fields, ImpNeto: amounts.totalCents / 100, ImpIVA: 0 };
+  }
+  if (amounts.buckets.length > 0) {
+    fields.Iva = {
+      AlicIva: amounts.buckets.map((bucket) => ({
+        Id: bucket.id,
+        BaseImp: bucket.baseCents / 100,
+        Importe: bucket.importeCents / 100,
+      })),
+    };
+  }
+  return fields;
 }
 
 /**

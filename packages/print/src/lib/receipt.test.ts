@@ -244,6 +244,19 @@ describe("buildFacturaTicket", () => {
     expect(JSON.parse(atob(match![1]!)).tipoCmp).toBe(13);
   });
 
+  it("prints Neto Gravado and IVA on a Factura C too (Monotributo discriminates the IVA contained)", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      voucherType: 11,
+      netAmount: 1240.08,
+      ivaAmount: 260.42,
+    });
+    expect(text).toContain("FACTURA C");
+    expect(text).toContain("Neto Gravado:");
+    expect(text).toContain("\nIVA:");
+    expect(text).toContain("$ 260.42");
+  });
+
   it("prints Neto Gravado and IVA before the TOTAL when both are present", () => {
     const text = ticketText({
       ...baseInvoice,

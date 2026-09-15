@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -9,6 +9,7 @@ import {
   Plus,
   Redo2,
   ScanBarcode,
+  Search,
   Trash2,
   Undo2,
 } from "lucide-react";
@@ -92,7 +93,10 @@ import {
 import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
-import { useDebounced } from "#/lib/use-debounced.ts";
+import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
+import { useScanner } from "#/lib/use-scanner.ts";
+import type { Department } from "#/lib/departments.ts";
+import { parseScanEntry, scannedQuantity } from "#/lib/entry.ts";
 import {
   formatCents,
   formatVoucher,
@@ -164,6 +168,9 @@ function Home() {
 
 function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const issuerCondition: IssuerIvaCondition = settings.issuerIvaCondition;
+  // The rate only reaches ARCA on A/B; a Monotributista's C has no IVA
+  // breakdown, so a manual line carries one only for a Responsable Inscripto.
+  const withIvaRate = issuerCondition === "responsable_inscripto";
   const classes = availableInvoiceClasses(
     issuerCondition,
     settings.facturaALeyenda,
@@ -175,15 +182,22 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: scaleTemplates } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
+  // Department keys (Configuración → Teclas de departamento); none while
+  // loading, so a key typed before they arrive goes to the lookup and says
+  // "not found" instead of adding a line with the wrong description.
+  const { data: departments = EMPTY_DEPARTMENTS } = useQuery(
+    convexQuery(api.settings.getDepartments, {}),
+  );
   // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
   // resets the history so nothing can be walked back past a recorded sale.
   const cart = useHistoryState<CartLine[]>([]);
   const lines = cart.value;
   const setLines = cart.set;
-  /** What the scanner or the cashier typed: a barcode or part of a name. */
+  /** What the scanner or the cashier typed: a barcode (or a PLU). */
   const [query, setQuery] = useState("");
-  /** Index into `suggestions` of the row Enter would add. */
-  const [highlighted, setHighlighted] = useState(0);
+  /** Whether the product search (F3) is open. */
+  const [searchOpen, setSearchOpen] = useState(false);
+  /** Loaded on mount so the search answers at once when F3 is pressed. */
   const catalog = useCatalogIndex();
   /** Barcode lookups in flight; scans may overlap, so a count, not a flag. */
   const [pendingScans, setPendingScans] = useState(0);
@@ -193,9 +207,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Drives the row flash and the status line under the scan field. */
   const [lastAdded, setLastAdded] = useState<LastAdded | undefined>();
   const addSeq = useRef(0);
-  const addedRow = useRef<HTMLTableRowElement>(null);
   /** Whether the form for an item outside the catalog is open. */
   const [customOpen, setCustomOpen] = useState(false);
+  /** A price typed in the scan field when F2 was pressed; the form starts with it. */
+  const [customInitialPrice, setCustomInitialPrice] = useState("");
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
   /** Whether the approved invoice or recorded sale goes straight to print. */
@@ -210,6 +225,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
+  /**
+   * The item list scrolls on its own so the total never leaves the screen.
+   * Every scan moves its line to the end of the cart, so following the last
+   * row keeps the item just scanned in view.
+   */
+  const lastRowRef = useRef<HTMLTableRowElement>(null);
+  const lastLine = lines.at(-1);
+  const lastLineKey = lastLine && `${lastLine.barcode}:${lastLine.quantity}`;
+  useEffect(() => {
+    if (lastLineKey !== undefined) {
+      lastRowRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [lastLineKey]);
   const createHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.create);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.sale);
@@ -217,19 +245,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const undoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.undo);
   const redoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.redo);
   const customHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.customItem);
-
-  // Suggestions follow the typed text after a short pause, so a scanner's
-  // burst of digits plus Enter never runs a search; Enter searches on the
-  // spot when the pause has not elapsed yet (see handleScan).
-  const debouncedQuery = useDebounced(query.trim(), 150);
-  const suggestions = useMemo<CatalogEntry[]>(
-    () =>
-      debouncedQuery === "" || !catalog.index
-        ? []
-        : catalog.index.search(debouncedQuery, 8),
-    [catalog.index, debouncedQuery],
-  );
-  const active = Math.min(highlighted, Math.max(suggestions.length - 1, 0));
+  const searchHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.search);
 
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
@@ -324,7 +340,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   function clearQuery() {
     setQuery("");
-    setHighlighted(0);
     inputRef.current?.focus();
   }
 
@@ -334,9 +349,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * scale label): the catalog is too large to hold in the browser, and one
    * indexed lookup returns well within the time a scanner takes to read the
    * next code. A name hit goes through here too, so the line is always
-   * priced from the catalog row and never from the search index.
+   * priced from the catalog row and never from the search index. `quantity`
+   * is the `3*` the cashier may type before a code, or before a scan.
    */
-  function addByCode(code: string): Promise<void> {
+  function addByCode(code: string, quantity = 1): Promise<void> {
     // A cart being billed must not change under the request; a lookup in
     // flight likewise keeps billing disabled (see busy) until it lands.
     if (mutation.isPending || saleMutation.isPending) return Promise.resolve();
@@ -344,13 +360,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     // Lookups run one after another, so two quick scans reach the cart in
     // the order they were read and the feedback is always the latest one's.
     const next = scanQueue.current
-      .then(() => lookupAndAdd(code))
+      .then(() => lookupAndAdd(code, quantity))
       .finally(() => setPendingScans((count) => count - 1));
     scanQueue.current = next.catch(() => {});
     return next;
   }
 
-  async function lookupAndAdd(code: string) {
+  async function lookupAndAdd(code: string, quantity: number) {
     const templates = scaleTemplates ?? [];
     let line: ScannedProduct;
     try {
@@ -367,8 +383,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
       return;
     }
-    setLines((current) => addScan(current, line));
-    noteAdded(1);
+    setLines((current) => addScan(current, line, quantity));
+    noteAdded(quantity);
     startNewTicketView();
   }
 
@@ -405,13 +421,37 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     saleMutation.reset();
   }
 
-  /** An item that is not in the catalog, typed by hand (name + price). */
+  /**
+   * An item that is not in the catalog, typed by hand (name + price) or as
+   * a department key. Like addByCode, it leaves a cart being billed alone:
+   * a line added under the request would be missing from the receipt and
+   * wiped with the cart when the request lands.
+   */
   function handleCustomItem(item: CustomItem) {
+    if (mutation.isPending || saleMutation.isPending) return;
     setLines((current) => addCustomLine(current, item));
     noteAdded(item.quantity);
     startNewTicketView();
     setCustomOpen(false);
     inputRef.current?.focus();
+  }
+
+  /**
+   * Opens the manual item form. A price already typed in the scan field
+   * (the cashier started with the number, then reached for F2) is carried
+   * over, so nothing typed is lost.
+   */
+  function openCustomItem() {
+    const typed = query.trim();
+    const carried = parsePriceToCents(typed) !== undefined ? typed : "";
+    setCustomInitialPrice(carried);
+    if (carried) setQuery("");
+    setCustomOpen(true);
+  }
+
+  function toggleCustomItem() {
+    if (customOpen) closeCustomItem();
+    else openCustomItem();
   }
 
   function closeCustomItem() {
@@ -420,43 +460,43 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   /**
-   * Enter: digits are a scan (or a PLU) and go straight to the lookup, so
-   * the scanner never depends on the list; anything else adds the
-   * highlighted name hit, or is tried as a code (internal codes may have
-   * letters) when nothing matched.
+   * Enter means "this is a code": a PLU or an internal code the cashier
+   * typed (a scanner's Enter is taken by useScanner before it gets here).
+   * The one exception is a department key, letters + price (`a1500`): an
+   * item without a code, added on the spot with the department's name.
+   * Either may take a quantity in front (`3*1234`, `3*a1500`), the
+   * register's "×" key. The field never guesses a name: an unknown code
+   * says so instead of adding the closest-sounding product. Names are
+   * looked up in the search (F3).
    */
   async function handleScan(event: React.FormEvent) {
     event.preventDefault();
     const text = query.trim();
     if (!text) return;
     clearQuery();
-    if (/^\d+$/.test(text) || !catalog.index) {
-      await addByCode(text);
+    const entry = parseScanEntry(text, departments);
+    if (entry.kind === "department") {
+      handleCustomItem({
+        name: entry.department.name,
+        unitPriceCents: entry.unitPriceCents,
+        quantity: entry.quantity,
+        ivaRateId: withIvaRate
+          ? (entry.department.ivaRateId ?? DEFAULT_IVA_RATE_ID)
+          : undefined,
+      });
       return;
     }
-    const hits =
-      debouncedQuery === text ? suggestions : catalog.index.search(text, 8);
-    const pick = hits[Math.min(active, Math.max(hits.length - 1, 0))];
-    if (pick) {
-      await addByCode(pick.barcode);
-      return;
-    }
-    await addByCode(text);
+    await addByCode(entry.code, entry.quantity);
   }
 
   function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "Escape") {
-      clearQuery();
-      return;
-    }
-    if (suggestions.length === 0) return;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      setHighlighted(Math.min(active + 1, suggestions.length - 1));
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setHighlighted(Math.max(active - 1, 0));
-    }
+    if (event.key === "Escape") clearQuery();
+  }
+
+  /** A row chosen in the search: priced by the same lookup as a scan. */
+  function handleSearchPick(entry: CatalogEntry) {
+    setSearchOpen(false);
+    void addByCode(entry.barcode);
   }
 
   const busy =
@@ -511,14 +551,29 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   // Enter belongs to the scanner, so every billing action lives on a chord.
-  useHotkey(INVOICE_HOTKEYS.create, () => handleInvoice(false), canInvoice);
+  // None of them answers from inside the product search: a chord meant for
+  // the modal must not bill the ticket behind it.
+  const billingHotkeys = !searchOpen;
+  useHotkey(
+    INVOICE_HOTKEYS.create,
+    () => handleInvoice(false),
+    canInvoice && billingHotkeys,
+  );
   useHotkey(
     INVOICE_HOTKEYS.createAndPrint,
     () => handleInvoice(true),
-    canInvoice,
+    canInvoice && billingHotkeys,
   );
-  useHotkey(INVOICE_HOTKEYS.sale, () => handleSale(false), canSell);
-  useHotkey(INVOICE_HOTKEYS.saleAndPrint, () => handleSale(true), canSell);
+  useHotkey(
+    INVOICE_HOTKEYS.sale,
+    () => handleSale(false),
+    canSell && billingHotkeys,
+  );
+  useHotkey(
+    INVOICE_HOTKEYS.saleAndPrint,
+    () => handleSale(true),
+    canSell && billingHotkeys,
+  );
   // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) walk the cart back and forward, unless
   // the cashier is editing text in a field, where they keep their native
   // meaning.
@@ -529,57 +584,85 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   /** The row the feedback points at (see LastAdded). */
   const addedLine = lastAdded ? lines.at(-1) : undefined;
-  // Bring the row into view once per add (a long ticket scrolls), not on
-  // every re-render while the cashier types.
-  useEffect(() => {
-    addedRow.current?.scrollIntoView({ block: "nearest" });
-  }, [lastAdded?.seq]);
-  useHotkey(CART_HOTKEYS.customItem, () => setCustomOpen(true), !busy);
+  // The search is a modal, so the manual item form does not open behind it.
+  useHotkey(
+    CART_HOTKEYS.customItem,
+    openCustomItem,
+    !busy && !searchOpen,
+  );
+  useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy);
+  // A scan reaches the cart from anywhere on the page: the search, the
+  // manual item form, the discount field. addByCode queues it behind any
+  // lookup in flight and drops it while a ticket is being billed. A `3*`
+  // typed in the scan field before the scan is the register's × key: the
+  // hook has already taken the scanned characters out of the field, so
+  // the prefix is all that is left in it (see scannedQuantity).
+  useScanner((code, target) => {
+    const quantity = scannedQuantity(target, inputRef.current);
+    if (quantity === undefined) {
+      void addByCode(code);
+      return;
+    }
+    clearQuery();
+    void addByCode(code, quantity);
+  });
 
   return (
-    <div className="flex flex-col gap-6">
-      <Card>
+    <div className="flex min-h-0 flex-1 flex-col gap-6">
+      <Card className="shrink-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <ScanBarcode className="size-4" />
-            Escanear o buscar producto
+            Escanear producto
           </CardTitle>
           <CardDescription>
-            Escaneá el código o escribí parte del nombre (sirve con errores de
-            tipeo). <Kbd>↑</Kbd> <Kbd>↓</Kbd> para elegir, <Kbd>Enter</Kbd>{" "}
-            para agregar.
+            Escaneá el código, o tipealo y <Kbd>Enter</Kbd>. Para buscar por
+            nombre, <Kbd>{searchHotkeyLabel}</Kbd>; para un ítem fuera del
+            catálogo,{" "}
+            {departments[0] ? (
+              <>
+                tecla de departamento + precio y <Kbd>Enter</Kbd> (ej.{" "}
+                <Kbd>{`${departments[0].key}1500`}</Kbd>) o{" "}
+                <Kbd>{customHotkeyLabel}</Kbd> para el formulario completo. Una
+                cantidad adelante multiplica: <Kbd>3*1234</Kbd>,{" "}
+                <Kbd>{`3*${departments[0].key}1500`}</Kbd>.
+              </>
+            ) : (
+              <>
+                <Kbd>{customHotkeyLabel}</Kbd>. Una cantidad adelante
+                multiplica: <Kbd>3*1234</Kbd>.
+              </>
+            )}
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
-          <form onSubmit={handleScan} className="relative flex gap-2">
+          <form onSubmit={handleScan} className="flex gap-2">
             <Input
               ref={inputRef}
               autoFocus
               value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setHighlighted(0);
-              }}
+              onChange={(event) => setQuery(event.target.value)}
               onKeyDown={handleQueryKeyDown}
-              placeholder="Código de barras o nombre (Enter para agregar)"
+              placeholder="Código de barras (Enter para agregar)"
               autoComplete="off"
-              aria-label="Código de barras o nombre"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={suggestions.length > 0}
-              aria-controls="product-suggestions"
-              aria-activedescendant={
-                suggestions.length > 0
-                  ? `product-suggestion-${active}`
-                  : undefined
-              }
+              aria-label="Código de barras"
             />
             <Button type="submit">Agregar</Button>
             <Button
               type="button"
               variant="outline"
               disabled={busy}
-              onClick={() => setCustomOpen((open) => !open)}
+              onClick={() => setSearchOpen(true)}
+            >
+              <Search />
+              Buscar
+              <Kbd>{searchHotkeyLabel}</Kbd>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={toggleCustomItem}
               aria-expanded={customOpen}
               aria-controls="custom-item-form"
             >
@@ -587,40 +670,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               Ítem manual
               <Kbd>{customHotkeyLabel}</Kbd>
             </Button>
-            {suggestions.length > 0 && (
-              <ul
-                id="product-suggestions"
-                role="listbox"
-                aria-label="Productos que coinciden"
-                className="absolute inset-x-0 top-full z-10 mt-1 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md"
-              >
-                {suggestions.map((entry, index) => (
-                  <li
-                    key={entry._id}
-                    id={`product-suggestion-${index}`}
-                    role="option"
-                    aria-selected={index === active}
-                    className={cn(
-                      "flex cursor-pointer items-center justify-between gap-3 px-3 py-2 text-sm",
-                      index === active && "bg-accent text-accent-foreground",
-                    )}
-                    // Keep the focus (and the list) in the input on click.
-                    onMouseDown={(event) => event.preventDefault()}
-                    onMouseEnter={() => setHighlighted(index)}
-                    onClick={() => {
-                      clearQuery();
-                      void addByCode(entry.barcode);
-                    }}
-                  >
-                    <span className="truncate font-medium">{entry.name}</span>
-                    <span className="shrink-0 text-muted-foreground tabular-nums">
-                      {entry.barcode} · {formatCents(entry.unitPriceCents)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
           </form>
+          {departments.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              Ítem rápido:{" "}
+              {departments.map((department, index) => (
+                <span key={department.key}>
+                  {index > 0 && " · "}
+                  <Kbd>{department.key}</Kbd> {department.name}
+                </span>
+              ))}
+            </p>
+          )}
           {scanError ? (
             <p className="text-sm text-destructive">{scanError}</p>
           ) : (
@@ -644,19 +705,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           {customOpen && (
             <CustomItemForm
               id="custom-item-form"
-              // The rate only reaches ARCA on A/B; a Monotributista's C
-              // has no IVA breakdown, so the field would only confuse.
-              withIvaRate={issuerCondition === "responsable_inscripto"}
+              initialPrice={customInitialPrice}
+              defaultName={departments[0]?.name ?? DEFAULT_CUSTOM_ITEM_NAME}
+              withIvaRate={withIvaRate}
               onAdd={handleCustomItem}
               onCancel={closeCustomItem}
             />
-          )}
-          {catalog.loading && hasProducts && (
-            <p className="text-sm text-muted-foreground">
-              {catalog.error
-                ? `No se pudo preparar la búsqueda por nombre (${catalog.error}); reintentando…`
-                : "Preparando la búsqueda por nombre…"}
-            </p>
           )}
           {hasProducts === false && (
             <p className="text-sm text-muted-foreground">
@@ -670,7 +724,23 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         </CardContent>
       </Card>
 
-      <Card>
+      <ProductSearchPalette
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        catalog={catalog}
+        onPick={handleSearchPick}
+        returnFocusTo={inputRef}
+      />
+
+      {/* The card fills the rest of the viewport: the table scrolls inside
+          it and the totals and actions stay pinned below. The shared Card
+          clips its overflow, which would let a short viewport shrink the
+          card and cut the buttons off; overflow-visible keeps the card at
+          least as tall as its content so <main> scrolls instead. The table
+          gets a fixed basis (h-40) because that is what the card's minimum
+          height counts: the list grows into spare room on tall screens and
+          keeps this floor on short ones instead of collapsing. */}
+      <Card className="flex-1 overflow-visible">
         <CardHeader>
           <CardTitle>Ticket</CardTitle>
           <CardAction className="flex gap-1">
@@ -698,14 +768,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </Button>
           </CardAction>
         </CardHeader>
-        <CardContent className="flex flex-col gap-4">
+        <CardContent className="flex flex-1 flex-col gap-4">
           {lines.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
+            <p className="flex-1 text-sm text-muted-foreground">
               Todavía no hay productos. Escaneá un código para empezar.
             </p>
           ) : (
-            <Table>
-              <TableHeader>
+            <Table containerClassName="h-40 flex-auto overflow-y-auto">
+              <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead className="w-8 text-right">#</TableHead>
                   <TableHead>Producto</TableHead>
@@ -728,7 +798,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                           ? `${line.barcode}#${lastAdded?.seq}`
                           : line.barcode
                       }
-                      ref={justAdded ? addedRow : undefined}
+                      ref={index === lines.length - 1 ? lastRowRef : undefined}
                       className={cn(
                         justAdded &&
                           "animate-line-added motion-reduce:animate-none",
@@ -761,7 +831,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                           <Badge variant="outline">
                             Manual
                             {line.ivaRateId !== undefined &&
-                              issuerCondition === "responsable_inscripto" &&
+                              withIvaRate &&
                               ` · IVA ${ivaRateLabel(line.ivaRateId)}`}
                           </Badge>
                         ) : (
@@ -1086,12 +1156,16 @@ const ivaItems = IVA_RATES.map((rate) => ({
   value: String(rate.id),
 }));
 
+/** A stable empty list, so a loading query does not re-create it per render. */
+const EMPTY_DEPARTMENTS: readonly Department[] = [];
+
 /**
- * The description most custom lines get: a loose "grocery" item whose price
- * the cashier reads off the product. The field starts with it and the focus
- * lands on the price, so F2 → price → Enter is the whole gesture.
+ * The description the manual item form starts with when the shop has no
+ * department keys (with keys, it is the first department: a loose "grocery"
+ * item whose price the cashier reads off the product). The focus lands on
+ * the price, so F2 → price → Enter is the whole gesture.
  */
-const DEFAULT_CUSTOM_ITEM_NAME = "Almacen";
+const DEFAULT_CUSTOM_ITEM_NAME = "Varios";
 
 /**
  * Price (+ quantity, and the IVA rate when it matters) and a description for
@@ -1101,17 +1175,23 @@ const DEFAULT_CUSTOM_ITEM_NAME = "Almacen";
  */
 function CustomItemForm({
   id,
+  initialPrice = "",
+  defaultName,
   withIvaRate,
   onAdd,
   onCancel,
 }: {
   id: string;
+  /** What the price field starts with (a price typed before F2). */
+  initialPrice?: string;
+  /** What the description field starts with. */
+  defaultName: string;
   withIvaRate: boolean;
   onAdd: (item: CustomItem) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState(DEFAULT_CUSTOM_ITEM_NAME);
-  const [price, setPrice] = useState("");
+  const [name, setName] = useState(defaultName);
+  const [price, setPrice] = useState(initialPrice);
   const [quantity, setQuantity] = useState("1");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
 
@@ -1252,11 +1332,8 @@ function toPrintable(
     docTipo: result.receptorDocTipo,
     docNro: result.receptorDocNro,
     receptorCondicionIVAId: result.receptorCondicionIVAId,
-    // Factura C authorizes the gross total only; no net/IVA split to print.
-    netAmount:
-      result.invoiceClass === "C" ? undefined : result.netCents / 100,
-    ivaAmount:
-      result.invoiceClass === "C" ? undefined : result.ivaCents / 100,
+    netAmount: result.netCents / 100,
+    ivaAmount: result.ivaCents / 100,
     items: result.items.map((item) => ({
       description: item.name,
       quantity: item.quantity,
@@ -1317,12 +1394,10 @@ function InvoiceResult({
               ` (incluye ${result.globalDiscountPercent}% global)`}
           </p>
         )}
-        {result.invoiceClass !== "C" && (
-          <p className="text-muted-foreground">
-            Neto {formatCents(result.netCents)} · IVA{" "}
-            {formatCents(result.ivaCents)}
-          </p>
-        )}
+        <p className="text-muted-foreground">
+          Neto {formatCents(result.netCents)} · IVA{" "}
+          {formatCents(result.ivaCents)}
+        </p>
         {result.cae && (
           <p>
             CAE <span className="font-mono">{result.cae}</span>

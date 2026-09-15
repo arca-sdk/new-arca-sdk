@@ -66,6 +66,18 @@ export const scaleTemplateValidator = v.object({
   quantityDecimals: v.number(),
 });
 
+/**
+ * A department key (see src/lib/departments.ts): letters typed before a
+ * price in the scan field add a line with this description, e.g. `a1500`.
+ */
+export const departmentValidator = v.object({
+  /** Lowercase letters, 1 to 3. */
+  key: v.string(),
+  name: v.string(),
+  /** AlicIva Id when it differs from the default rate. */
+  ivaRateId: v.optional(v.number()),
+});
+
 /** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
 export const invoiceItemValidator = v.object({
   /** The scanned code; empty for a custom line (see `custom`). */
@@ -208,6 +220,11 @@ export default defineSchema({
     userId: v.string(),
     /** Scale label layouts the cash register recognises, first match wins. */
     scaleTemplates: v.array(scaleTemplateValidator),
+    /**
+     * Department keys for items without a code; absent → the defaults in
+     * src/lib/departments.ts (an empty list is a choice and is kept).
+     */
+    departments: v.optional(v.array(departmentValidator)),
   }).index("by_user", ["userId"]),
 
   /**

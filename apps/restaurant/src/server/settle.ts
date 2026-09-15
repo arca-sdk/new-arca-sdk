@@ -1,6 +1,7 @@
 import {
   availableInvoiceClasses,
   computeInvoiceAmounts,
+  fecaeAmountFields,
   DOC_TIPO_OTRO,
   finalLineTotalCents,
   invoiceClassLabel,
@@ -131,11 +132,7 @@ export const settleTable = createServerFn({ method: "POST" })
       // percentage applies to every line (globalDiscountApplies defaults on).
       const globalDiscountPercent = info.globalDiscountPercent ?? undefined;
       const lines = info.items;
-      const amounts = computeInvoiceAmounts(
-        lines,
-        invoiceClass,
-        globalDiscountPercent,
-      );
+      const amounts = computeInvoiceAmounts(lines, globalDiscountPercent);
       if (amounts.totalCents <= 0) {
         throw new Error("El total con descuentos debe ser mayor a cero.");
       }
@@ -171,25 +168,7 @@ export const settleTable = createServerFn({ method: "POST" })
                 CbteDesde: voucherNumber,
                 CbteHasta: voucherNumber,
                 CbteFch: todayInBuenosAires(),
-                ImpTotal: amount,
-                ImpTotConc: 0,
-                ImpNeto: amounts.netCents / 100,
-                ImpOpEx: 0,
-                ImpTrib: 0,
-                // C: must be 0 and the Iva array must not be sent (1438/1443).
-                // A/B: one AlicIva per rate, Importe = gross − net per bucket.
-                ImpIVA: amounts.ivaCents / 100,
-                ...(amounts.buckets.length > 0
-                  ? {
-                      Iva: {
-                        AlicIva: amounts.buckets.map((bucket) => ({
-                          Id: bucket.id,
-                          BaseImp: bucket.baseCents / 100,
-                          Importe: bucket.importeCents / 100,
-                        })),
-                      },
-                    }
-                  : {}),
+                ...fecaeAmountFields(amounts, invoiceClass),
                 MonId: "PES",
                 MonCotiz: 1,
                 CondicionIVAReceptorId: receptor.condicionIVAId,
@@ -222,8 +201,8 @@ export const settleTable = createServerFn({ method: "POST" })
           status,
           cae,
           caeExpiration,
-          netAmount: invoiceClass === "C" ? undefined : amounts.netCents / 100,
-          ivaAmount: invoiceClass === "C" ? undefined : amounts.ivaCents / 100,
+          netAmount: amounts.netCents / 100,
+          ivaAmount: amounts.ivaCents / 100,
           receptorDocTipo:
             receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
           receptorDocNro:
