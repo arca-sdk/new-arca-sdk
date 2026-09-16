@@ -8,7 +8,9 @@ export const MAX_ENTRY_QUANTITY = 9_999;
  * quantity is a whole number from 1 to {@link MAX_ENTRY_QUANTITY}; `x` is
  * accepted next to `*` for a keyboard without a numpad.
  */
-const QUANTITY_PATTERN = /^([1-9]\d{0,3})\s*[*xX×]\s*(\S.*)$/;
+const QUANTITY_PREFIX = String.raw`([1-9]\d{0,3})\s*[*xX×]\s*`;
+/** A quantity prefix followed by what it multiplies (`3*1234`). */
+const QUANTITY_PATTERN = new RegExp(`^${QUANTITY_PREFIX}(\\S.*)$`);
 
 /** What Enter in the scan field means. */
 export type ScanEntry =
@@ -28,6 +30,10 @@ export type ScanEntry =
  * `3*1234` is three of the product coded 1234; `a1500` and `1234` are one
  * of each. Anything that is not a quantity prefix is left in the code, so
  * an internal code never loses characters.
+ *
+ * This is the one reading of an entry: a code typed and entered, and a
+ * hardware scan with whatever was typed before it, both come through here,
+ * so the two cannot behave differently.
  */
 export function parseScanEntry(
   text: string,

@@ -7,6 +7,7 @@ import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
+import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -48,17 +49,22 @@ import {
   discountLabel,
   isValidDiscountPercent,
   isValidNForM,
+  isValidPack,
   IVA_RATES,
   ivaRateLabel,
-  pricePerKiloCents,
+  pricePerReferenceUnitCents,
   type ProductDiscount,
 } from "@arca-sdk/core/invoice";
 import {
   centsToPriceInput,
+  detectNetContent,
   formatCents,
-  formatGrams,
+  formatNetContent,
   formatTimestamp,
+  parseNetContent,
   parsePriceToCents,
+  referenceUnitLabel,
+  type NetContent,
 } from "@arca-sdk/core/format";
 
 const ivaItems = IVA_RATES.map((rate) => ({
@@ -112,30 +118,53 @@ function stockValueOf(stockQuantity: number | undefined): string {
   return stockQuantity === undefined ? "" : String(stockQuantity);
 }
 
-/** Empty → not sold by weight; otherwise whole grams above zero. */
-function parseWeight(raw: string): number | undefined | "invalid" {
-  const trimmed = raw.trim();
-  if (trimmed === "") return undefined;
-  const value = Number(trimmed);
-  if (!Number.isInteger(value) || value <= 0) return "invalid";
-  return value;
+/** Empty → pack size unknown; otherwise "500 g", "1,5 kg", "900 ml", "12 u". */
+function parseContent(raw: string): NetContent | undefined | "invalid" {
+  if (raw.trim() === "") return undefined;
+  return parseNetContent(raw) ?? "invalid";
 }
 
-function weightValueOf(weightGrams: number | undefined): string {
-  return weightGrams === undefined ? "" : String(weightGrams);
+/** The content field text for a stored content: 1500 g → "1,5 kg", none → "". */
+function contentValueOf(content: NetContent | undefined): string {
+  return content === undefined ? "" : formatNetContent(content);
 }
+
+/** The content field text a product name implies, or "" when it says nothing. */
+function contentDetectedIn(name: string): string {
+  return contentValueOf(detectNetContent(name));
+}
+
+/**
+ * Carries a name change into the content field while the field still says
+ * what the previous name said (both empty included): typing "Yerba 1kg"
+ * fills "1 kg", fixing it to "500g" follows, and a content typed by hand
+ * is never overwritten.
+ */
+function followName(
+  previousName: string,
+  nextName: string,
+  content: string,
+  setContent: (content: string) => void,
+) {
+  if (content === contentDetectedIn(previousName)) {
+    setContent(contentDetectedIn(nextName));
+  }
+}
+
+const CONTENT_PLACEHOLDER = "500 g · 1 kg · 900 ml · 12 u";
 
 /** "500 g · $ 100,00/kg" for the catalog list. */
-function WeightCell({ product }: { product: Doc<"products"> }) {
-  if (product.weightGrams === undefined) {
+function ContentCell({ product }: { product: Doc<"products"> }) {
+  const content = netContentOf(product);
+  if (content === undefined) {
     return <span className="text-muted-foreground">—</span>;
   }
   return (
     <>
-      {formatGrams(product.weightGrams)}
+      {formatNetContent(content)}
       <span className="block text-xs text-muted-foreground">
-        {formatCents(pricePerKiloCents(product.unitPriceCents, product.weightGrams))}
-        /kg
+        {formatCents(pricePerReferenceUnitCents(product.unitPriceCents, content))}
+        /{referenceUnitLabel(content.unit)}
       </span>
     </>
   );
@@ -177,6 +206,7 @@ const discountKindItems: { value: DiscountKind; label: string }[] = [
   { value: "percent", label: "Porcentaje" },
   { value: "price", label: "Precio oferta" },
   { value: "nForM", label: "Promo NxM (2x1, 3x2…)" },
+  { value: "pack", label: "Precio por cantidad (2 x $…)" },
 ];
 
 function DiscountKindSelect({
@@ -244,8 +274,8 @@ function GlobalDiscountSelect({
 
 /**
  * The discount editor's state → the mutation payload. "invalid" keeps the
- * save button disabled (bad percent, bad price, oferta ≥ precio de lista, or
- * a malformed NxM promo).
+ * save button disabled (bad percent, bad price, oferta ≥ precio de lista, a
+ * malformed NxM promo, or a pack that costs as much as its units at list).
  */
 function parseDiscount(
   kind: DiscountKind,
@@ -261,6 +291,25 @@ function parseDiscount(
       const buy = Number(match[1]);
       const pay = Number(match[2]);
       return isValidNForM(buy, pay) ? { kind: "nForM", buy, pay } : "invalid";
+    }
+    case "pack": {
+      // "2 x 16000" / "2x16.000,00": units, then the price of the whole pack.
+      const match = /^(\d+)\s*[xX]\s*(.+)$/.exec(value.trim());
+      if (!match) return "invalid";
+      const units = Number(match[1]);
+      const packPriceCents = parsePriceToCents(match[2]);
+      if (packPriceCents === undefined) return "invalid";
+      // Without a list price yet (new product) only the shape is checked.
+      if (
+        !isValidPack(
+          units,
+          packPriceCents,
+          unitPriceCents ?? Number.POSITIVE_INFINITY,
+        )
+      ) {
+        return "invalid";
+      }
+      return { kind: "pack", units, packPriceCents };
     }
     case "percent": {
       const percent = Number(value.trim());
@@ -289,6 +338,7 @@ const discountValueMeta: Record<
   percent: { label: "Porcentaje (1–99)", placeholder: "20" },
   price: { label: "Precio oferta (ARS)", placeholder: "990,00" },
   nForM: { label: "Promo (lleva x paga)", placeholder: "3x2" },
+  pack: { label: "Unidades x precio del pack", placeholder: "2x16000" },
 };
 
 function discountValueOf(discount: ProductDiscount | undefined): string {
@@ -297,6 +347,9 @@ function discountValueOf(discount: ProductDiscount | undefined): string {
     return centsToPriceInput(discount.salePriceCents);
   }
   if (discount?.kind === "nForM") return `${discount.buy}x${discount.pay}`;
+  if (discount?.kind === "pack") {
+    return `${discount.units}x${centsToPriceInput(discount.packPriceCents)}`;
+  }
   return "";
 }
 
@@ -319,11 +372,16 @@ function Catalog() {
   );
 }
 
+/**
+ * The scan-to-edit form at the top of the page: a barcode loads the product
+ * it belongs to (or starts a new one), and saving upserts it and returns the
+ * focus to the barcode for the next scan.
+ */
 function ProductForm() {
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
-  const [weight, setWeight] = useState("");
+  const [content, setContent] = useState("");
   const [stock, setStock] = useState("");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
   const [discountKind, setDiscountKind] = useState<DiscountKind>("none");
@@ -336,7 +394,7 @@ function ProductForm() {
   function clearFields() {
     setName("");
     setPrice("");
-    setWeight("");
+    setContent("");
     setStock("");
     setIvaRateId(String(DEFAULT_IVA_RATE_ID));
     setDiscountKind("none");
@@ -380,7 +438,7 @@ function ProductForm() {
     if (loadedBarcode === existing.barcode) return;
     setName(existing.name);
     setPrice(centsToPriceInput(existing.unitPriceCents));
-    setWeight(weightValueOf(existing.weightGrams));
+    setContent(contentValueOf(netContentOf(existing)));
     // For an existing product the stock field is a receive delta, not the
     // total, so it starts empty; the current count shows below the form.
     setStock("");
@@ -405,7 +463,7 @@ function ProductForm() {
   }
 
   const priceCents = parsePriceToCents(price);
-  const weightGrams = parseWeight(weight);
+  const netContent = parseContent(content);
   const stockInput = parseStock(stock);
   /** For an existing product the field is a receive delta, so 0 says nothing. */
   const stockInvalid =
@@ -415,20 +473,20 @@ function ProductForm() {
     barcode.trim() !== "" &&
     name.trim() !== "" &&
     priceCents !== undefined &&
-    weightGrams !== "invalid" &&
+    netContent !== "invalid" &&
     !stockInvalid &&
     discount !== "invalid";
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
-    // canSave already rules out an invalid weight (TS narrows through it).
+    // canSave already rules out an invalid content (TS narrows through it).
     if (!canSave || upsert.isPending) return;
     upsert.mutate({
       barcode: barcode.trim(),
       name: name.trim(),
       unitPriceCents: priceCents!,
       ivaRateId: Number(ivaRateId),
-      weightGrams,
+      netContent,
       discount,
       globalDiscountApplies: globalApplies === "no" ? false : undefined,
       // Only a new product takes its opening count from this form; edits
@@ -454,8 +512,14 @@ function ProductForm() {
           código existente lo actualiza en lugar de
           duplicarlo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
-          Facturas A y B. El peso es opcional: si lo cargás, las etiquetas
-          de góndola muestran el peso y el precio por kilo. El descuento
+          Facturas A y B. El contenido es opcional: si lo cargás (&ldquo;500
+          g&rdquo;, &ldquo;1,5 kg&rdquo;, &ldquo;900 ml&rdquo;, &ldquo;2,25
+          L&rdquo;, &ldquo;12 u&rdquo;), el catálogo y las etiquetas de
+          góndola muestran el contenido y el precio por kilo, por litro o por
+          unidad. Si el nombre ya lo dice (&ldquo;Yerba mate 1kg&rdquo;,
+          &ldquo;Aceite 900 ml&rdquo;, &ldquo;Cerveza 6x473ml&rdquo;,
+          &ldquo;Huevos x12&rdquo;), el campo se completa solo mientras no lo
+          escribas a mano. El descuento
           puede ser un porcentaje, un precio de
           oferta o una promo NxM (2x1, 3x2, 3x1…); &ldquo;Aplica desc.
           global&rdquo; decide si el
@@ -471,7 +535,7 @@ function ProductForm() {
       <CardContent>
         <form onSubmit={onSubmit}>
           <FieldGroup>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_2fr_1fr_5rem_5rem_auto_auto] sm:items-end">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_2fr_1fr_7rem_5rem_auto_auto] sm:items-end">
               <Field>
                 <FieldLabel htmlFor="barcode">Código de barras</FieldLabel>
                 <Input
@@ -504,7 +568,10 @@ function ProductForm() {
                   id="name"
                   placeholder="Yerba mate 1kg"
                   value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => {
+                    followName(name, event.target.value, content, setContent);
+                    setName(event.target.value);
+                  }}
                 />
               </Field>
               <Field>
@@ -520,15 +587,14 @@ function ProductForm() {
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="weight">Peso (g)</FieldLabel>
+                <FieldLabel htmlFor="content">Contenido</FieldLabel>
                 <Input
-                  id="weight"
-                  inputMode="numeric"
+                  id="content"
                   autoComplete="off"
-                  placeholder="—"
-                  value={weight}
-                  onChange={(event) => setWeight(event.target.value)}
-                  aria-invalid={weightGrams === "invalid"}
+                  placeholder={CONTENT_PLACEHOLDER}
+                  value={content}
+                  onChange={(event) => setContent(event.target.value)}
+                  aria-invalid={netContent === "invalid"}
                 />
               </Field>
               <Field>
@@ -718,7 +784,7 @@ function ProductList() {
                 <TableHead>Código</TableHead>
                 <TableHead>Nombre</TableHead>
                 <TableHead className="text-right">Precio</TableHead>
-                <TableHead className="text-right">Peso</TableHead>
+                <TableHead className="text-right">Contenido</TableHead>
                 <TableHead className="text-right">Stock</TableHead>
                 <TableHead className="text-right">Descuento</TableHead>
                 <TableHead className="text-right">IVA</TableHead>
@@ -757,6 +823,7 @@ function ProductList() {
   );
 }
 
+/** One catalog line, with an inline editor behind the pencil button. */
 function ProductRow({
   product,
   onDelete,
@@ -784,7 +851,9 @@ function ProductRow({
     product.globalDiscountApplies === false ? "no" : "yes",
   );
   const [stock, setStock] = useState(stockValueOf(product.stockQuantity));
-  const [weight, setWeight] = useState(weightValueOf(product.weightGrams));
+  const [content, setContent] = useState(
+    contentValueOf(netContentOf(product)),
+  );
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
@@ -792,7 +861,7 @@ function ProductRow({
   });
 
   const priceCents = parsePriceToCents(price);
-  const weightGrams = parseWeight(weight);
+  const netContent = parseContent(content);
   const stockInput = parseStock(stock);
   /** An untouched field must not correct stock a concurrent sale moved. */
   const stockDirty = stock !== stockValueOf(product.stockQuantity);
@@ -800,7 +869,7 @@ function ProductRow({
   const canSave =
     name.trim() !== "" &&
     priceCents !== undefined &&
-    weightGrams !== "invalid" &&
+    netContent !== "invalid" &&
     stockInput !== "invalid" &&
     discount !== "invalid";
 
@@ -813,7 +882,7 @@ function ProductRow({
           {formatCents(product.unitPriceCents)}
         </TableCell>
         <TableCell className="text-right tabular-nums">
-          <WeightCell product={product} />
+          <ContentCell product={product} />
         </TableCell>
         <TableCell className="text-right tabular-nums">
           {product.stockQuantity === undefined ? (
@@ -856,7 +925,7 @@ function ProductRow({
               onClick={() => {
                 setName(product.name);
                 setPrice(centsToPriceInput(product.unitPriceCents));
-                setWeight(weightValueOf(product.weightGrams));
+                setContent(contentValueOf(netContentOf(product)));
                 setStock(stockValueOf(product.stockQuantity));
                 setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
                 setDiscountKind(discountKindOf(product.discount));
@@ -891,7 +960,10 @@ function ProductRow({
         <Input
           value={name}
           aria-label={`Nombre de ${product.barcode}`}
-          onChange={(event) => setName(event.target.value)}
+          onChange={(event) => {
+            followName(name, event.target.value, content, setContent);
+            setName(event.target.value);
+          }}
         />
       </TableCell>
       <TableCell>
@@ -906,13 +978,12 @@ function ProductRow({
       </TableCell>
       <TableCell>
         <Input
-          className="text-right"
-          inputMode="numeric"
+          className="min-w-24 text-right"
           placeholder="—"
-          value={weight}
-          aria-label={`Peso en gramos de ${product.barcode}`}
-          onChange={(event) => setWeight(event.target.value)}
-          aria-invalid={weightGrams === "invalid"}
+          value={content}
+          aria-label={`Contenido de ${product.barcode}`}
+          onChange={(event) => setContent(event.target.value)}
+          aria-invalid={netContent === "invalid"}
         />
       </TableCell>
       <TableCell>
@@ -971,7 +1042,7 @@ function ProductRow({
               if (
                 discount === "invalid" ||
                 stockInput === "invalid" ||
-                weightGrams === "invalid"
+                netContent === "invalid"
               ) {
                 return;
               }
@@ -980,7 +1051,7 @@ function ProductRow({
                 name: name.trim(),
                 unitPriceCents: priceCents!,
                 ivaRateId: Number(ivaRateId),
-                weightGrams,
+                netContent,
                 discount,
                 globalDiscountApplies:
                   globalApplies === "no" ? false : undefined,
@@ -1035,7 +1106,7 @@ function LegacyImportCard() {
     { done: number; total: number } | undefined
   >();
   const [result, setResult] = useState<
-    { created: number; updated: number } | undefined
+    { created: number; updated: number; discountsCleared: number } | undefined
   >();
   const [importError, setImportError] = useState<string | undefined>();
 
@@ -1059,16 +1130,19 @@ function LegacyImportCard() {
     const products = importStock
       ? parsed.catalog.products
       : parsed.catalog.products.map(({ stockQuantity: _, ...rest }) => rest);
-    const totals = { created: 0, updated: 0 };
+    const totals = { created: 0, updated: 0, discountsCleared: 0 };
     setImportError(undefined);
     setResult(undefined);
     setProgress({ done: 0, total: products.length });
     try {
       for (let i = 0; i < products.length; i += IMPORT_BATCH_SIZE) {
         const batch = products.slice(i, i + IMPORT_BATCH_SIZE);
-        const { created, updated } = await importBatch({ products: batch });
+        const { created, updated, discountsCleared } = await importBatch({
+          products: batch,
+        });
         totals.created += created;
         totals.updated += updated;
+        totals.discountsCleared += discountsCleared;
         setProgress({ done: i + batch.length, total: products.length });
       }
       setResult(totals);
@@ -1181,6 +1255,8 @@ function LegacyImportCard() {
           <p className="text-sm">
             Importación terminada: {result.created} productos creados y{" "}
             {result.updated} actualizados.
+            {result.discountsCleared > 0 &&
+              ` Se quitaron ${result.discountsCleared} descuentos que ya no quedaban por debajo del precio de lista nuevo.`}
           </p>
         )}
         {importError && (

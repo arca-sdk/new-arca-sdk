@@ -46,6 +46,7 @@ import {
 } from "@arca-sdk/ui/lib/hotkeys";
 import { useHistoryState } from "@arca-sdk/ui/lib/history";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
+import { cn } from "@arca-sdk/ui/lib/utils";
 import {
   Table,
   TableBody,
@@ -92,6 +93,7 @@ import {
 import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
+import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
@@ -112,6 +114,27 @@ import {
 } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
+
+/**
+ * How long a scan may wait on the server while the register's catalog copy
+ * is still loading (the only time a scan needs the network). Long enough
+ * for a slow link, short enough that the cashier is told the code did not
+ * go in before they assume the register froze and scan it again.
+ */
+const SCAN_LOOKUP_TIMEOUT_MS = 5000;
+
+/**
+ * The last add to the ticket. It has no line key on purpose: a scan and a
+ * manual item both leave the line they touched at the end of the ticket, and
+ * every other edit clears this, so "the last row" is always the right one,
+ * even when a queued scan lands after a manual item was typed.
+ */
+interface LastAdded {
+  /** Units that add put on the line (1 per scan; as typed for a manual item). */
+  added: number;
+  /** Grows per add, so a re-scan of the same product plays the flash again. */
+  seq: number;
+}
 
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
 
@@ -190,6 +213,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** The lookup chain: each scan waits for the previous one (see addByCode). */
   const scanQueue = useRef<Promise<void>>(Promise.resolve());
   const [scanError, setScanError] = useState<string | undefined>();
+  /** Drives the row flash and the status line under the scan field. */
+  const [lastAdded, setLastAdded] = useState<LastAdded | undefined>();
+  const addSeq = useRef(0);
   /** Whether the form for an item outside the catalog is open. */
   const [customOpen, setCustomOpen] = useState(false);
   /** A price typed in the scan field when F2 was pressed; the form starts with it. */
@@ -327,13 +353,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   /**
-   * Each scan asks Convex for the handful of barcodes the code could be
-   * stored under (as scanned, padded, unpadded, or the header + PLU of a
-   * scale label): the catalog is too large to hold in the browser, and one
-   * indexed lookup returns well within the time a scanner takes to read the
-   * next code. A name hit goes through here too, so the line is always
-   * priced from the catalog row and never from the search index. `quantity`
-   * is the `3*` the cashier may type before a code; a scan is always one.
+   * Each scan tries the handful of barcodes the code could be stored under
+   * (as scanned, padded, unpadded, or the header + PLU of a scale label)
+   * against the register's copy of the catalog, so a line lands at once and
+   * without the network. Only while that copy is still loading does the
+   * lookup go to Convex, and then with a deadline: a query behind a dead
+   * socket would otherwise wait in silence and land the line minutes later,
+   * after the cashier has re-scanned it. A name hit goes through here too. `quantity` is the `3*` the
+   * cashier may type before a code, or before a scan.
    */
   function addByCode(code: string, quantity = 1): Promise<void> {
     // A cart being billed must not change under the request; a lookup in
@@ -353,9 +380,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     const templates = scaleTemplates ?? [];
     let line: ScannedProduct;
     try {
-      const found = await convex.query(api.products.productsByBarcodes, {
-        barcodes: scanLookup(code, templates).barcodes,
-      });
+      const { barcodes } = scanLookup(code, templates);
+      const products = catalog.products;
+      const found = products
+        ? barcodes.flatMap((barcode) => products.get(barcode) ?? [])
+        : await withTimeout(
+            convex.query(api.products.productsByBarcodes, { barcodes }),
+            SCAN_LOOKUP_TIMEOUT_MS,
+            "sin conexión con el servidor. Cuando vuelva, escanealo de nuevo.",
+          );
       const resolved = resolveScan(code, templates, found);
       if (!resolved) {
         setScanError(`Código no encontrado en el catálogo: ${code}`);
@@ -367,8 +400,33 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       return;
     }
     setLines((current) => addScan(current, line, quantity));
-    setScanError(undefined);
+    noteAdded(quantity);
     startNewTicketView();
+  }
+
+  /** Points the feedback (row flash, status line) at the last row. */
+  function noteAdded(added: number) {
+    setScanError(undefined);
+    setLastAdded({ added, seq: (addSeq.current += 1) });
+  }
+
+  /**
+   * A correction by hand (±1, remove, undo, redo) is not an add: the row
+   * stops flashing and the status line no longer claims units were added.
+   */
+  function editLines(update: (current: CartLine[]) => CartLine[]) {
+    setLastAdded(undefined);
+    setLines(update);
+  }
+
+  function undo() {
+    setLastAdded(undefined);
+    cart.undo();
+  }
+
+  function redo() {
+    setLastAdded(undefined);
+    cart.redo();
   }
 
   /** A new line starts a new ticket view; drop the previous result. */
@@ -388,7 +446,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   function handleCustomItem(item: CustomItem) {
     if (mutation.isPending || saleMutation.isPending) return;
     setLines((current) => addCustomLine(current, item));
-    setScanError(undefined);
+    noteAdded(item.quantity);
     startNewTicketView();
     setCustomOpen(false);
     inputRef.current?.focus();
@@ -418,20 +476,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   /**
-   * Enter means "this is a code": a PLU or an internal code the cashier
-   * typed (a scanner's Enter is taken by useScanner before it gets here).
-   * The one exception is a department key, letters + price (`a1500`): an
+   * Adds what the scan field reads as one entry: a PLU or an internal code
+   * the cashier typed, or a department key, letters + price (`a1500`): an
    * item without a code, added on the spot with the department's name.
    * Either may take a quantity in front (`3*1234`, `3*a1500`), the
-   * register's "×" key. The field never guesses a name: an unknown code
-   * says so instead of adding the closest-sounding product. Names are
-   * looked up in the search (F3).
+   * register's "×" key. A hardware scan comes through here as well, with
+   * whatever was typed before it in front of the code, so a typed entry
+   * and a scanned one are read by the one parser and cannot drift apart.
+   * The field never guesses a name: an unknown code says so instead of
+   * adding the closest-sounding product. Names are looked up in the
+   * search (F3).
    */
-  async function handleScan(event: React.FormEvent) {
-    event.preventDefault();
-    const text = query.trim();
-    if (!text) return;
-    clearQuery();
+  function submitEntry(text: string): Promise<void> {
     const entry = parseScanEntry(text, departments);
     if (entry.kind === "department") {
       handleCustomItem({
@@ -442,9 +498,21 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           ? (entry.department.ivaRateId ?? DEFAULT_IVA_RATE_ID)
           : undefined,
       });
-      return;
+      return Promise.resolve();
     }
-    await addByCode(entry.code, entry.quantity);
+    return addByCode(entry.code, entry.quantity);
+  }
+
+  /**
+   * Enter in the scan field: the text typed there is one entry (a
+   * scanner's Enter is taken by useScanner before it gets here).
+   */
+  function handleScan(event: React.FormEvent) {
+    event.preventDefault();
+    const text = query.trim();
+    if (!text) return;
+    clearQuery();
+    void submitEntry(text);
   }
 
   function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -536,9 +604,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // the cashier is editing text in a field, where they keep their native
   // meaning.
   const editing = { yieldToTextEditing: true };
-  useHotkey(EDIT_HOTKEYS.undo, cart.undo, cart.canUndo && !busy, editing);
-  useHotkey(EDIT_HOTKEYS.redo, cart.redo, cart.canRedo && !busy, editing);
-  useHotkey(EDIT_HOTKEYS.redoAlt, cart.redo, cart.canRedo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.undo, undo, cart.canUndo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redo, redo, cart.canRedo && !busy, editing);
+  useHotkey(EDIT_HOTKEYS.redoAlt, redo, cart.canRedo && !busy, editing);
+
+  /** The row the feedback points at (see LastAdded). */
+  const addedLine = lastAdded ? lines.at(-1) : undefined;
   // The search is a modal, so the manual item form does not open behind it.
   useHotkey(
     CART_HOTKEYS.customItem,
@@ -548,8 +619,23 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy);
   // A scan reaches the cart from anywhere on the page: the search, the
   // manual item form, the discount field. addByCode queues it behind any
-  // lookup in flight and drops it while a ticket is being billed.
-  useScanner((code) => addByCode(code));
+  // lookup in flight and drops it while a ticket is being billed. A scan
+  // that landed in the scan field is read as if the cashier had typed the
+  // code and pressed Enter: the hook has already taken the scanned
+  // characters out of the field, so what is left in it (a `3*`, the
+  // register's × key, or a typo) goes in front of the code and the whole
+  // is submitted through the same parser as a typed entry. Anywhere else,
+  // what is around the scan is a query, not part of the entry.
+  useScanner((code, target) => {
+    const scanField = inputRef.current;
+    if (scanField === null || target !== scanField) {
+      void submitEntry(code);
+      return;
+    }
+    const text = scanField.value + code;
+    clearQuery();
+    void submitEntry(text);
+  });
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6">
@@ -626,7 +712,30 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               ))}
             </p>
           )}
-          {scanError && <p className="text-sm text-destructive">{scanError}</p>}
+          {scanError ? (
+            <p className="text-sm text-destructive">{scanError}</p>
+          ) : (
+            // Announced even when the ticket is long and its last row has
+            // scrolled out of view.
+            <p role="status" aria-live="polite" className="min-h-5 text-sm">
+              {pendingScans > 0
+                ? "Buscando en el catálogo…"
+                : lastAdded &&
+                  addedLine && (
+                    <>
+                      Se agregó{" "}
+                      {lastAdded.added > 1 && `${lastAdded.added} × `}
+                      <span className="font-medium">{addedLine.name}</span>
+                      {addedLine.quantity > lastAdded.added && (
+                        <span className="text-muted-foreground">
+                          {" "}
+                          · ahora {addedLine.quantity} en el ticket
+                        </span>
+                      )}
+                    </>
+                  )}
+            </p>
+          )}
           {customOpen && (
             <CustomItemForm
               id="custom-item-form"
@@ -636,6 +745,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               onAdd={handleCustomItem}
               onCancel={closeCustomItem}
             />
+          )}
+          {catalog.loading && !catalog.products && hasProducts && (
+            <p className="text-sm text-muted-foreground">
+              {catalog.error
+                ? `No se pudo cargar el catálogo en esta caja (${catalog.error}); reintentando…`
+                : "Cargando el catálogo en esta caja… mientras tanto cada lectura consulta al servidor."}
+            </p>
           )}
           {hasProducts === false && (
             <p className="text-sm text-muted-foreground">
@@ -673,7 +789,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               variant="outline"
               size="sm"
               disabled={!cart.canUndo || busy}
-              onClick={cart.undo}
+              onClick={undo}
               aria-label="Deshacer el último cambio del ticket"
             >
               <Undo2 />
@@ -684,7 +800,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               variant="outline"
               size="sm"
               disabled={!cart.canRedo || busy}
-              onClick={cart.redo}
+              onClick={redo}
               aria-label="Rehacer el cambio deshecho del ticket"
             >
               <Redo2 />
@@ -702,6 +818,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Table containerClassName="h-40 flex-auto overflow-y-auto">
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
+                  <TableHead className="w-8 text-right">#</TableHead>
                   <TableHead>Producto</TableHead>
                   <TableHead>Código</TableHead>
                   <TableHead className="text-right">Precio unit.</TableHead>
@@ -711,104 +828,137 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {lines.map((line, index) => (
-                  <TableRow
-                    key={line.barcode}
-                    ref={index === lines.length - 1 ? lastRowRef : undefined}
-                  >
-                    <TableCell className="font-medium">
-                      {line.name}
-                      {line.discount && (
-                        <Badge variant="secondary" className="ml-2">
-                          {discountLabel(line.discount)}
-                        </Badge>
+                {lines.map((line, index) => {
+                  const justAdded = line === addedLine;
+                  return (
+                    // The key changes with each add, so a re-scan of the same
+                    // product remounts the row and the flash plays again.
+                    <TableRow
+                      key={
+                        justAdded
+                          ? `${line.barcode}#${lastAdded?.seq}`
+                          : line.barcode
+                      }
+                      ref={index === lines.length - 1 ? lastRowRef : undefined}
+                      className={cn(
+                        justAdded &&
+                          "animate-line-added motion-reduce:animate-none",
                       )}
-                    </TableCell>
-                    <TableCell className="text-muted-foreground">
-                      {line.custom ? (
-                        <Badge variant="outline">
-                          Manual
-                          {line.ivaRateId !== undefined &&
-                            withIvaRate &&
-                            ` · IVA ${ivaRateLabel(line.ivaRateId)}`}
-                        </Badge>
-                      ) : (
-                        line.barcode
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {formatCents(line.unitPriceCents)}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center justify-center gap-1">
-                        <Button
-                          variant="outline"
-                          size="icon-xs"
-                          aria-label={`Restar uno de ${line.name}`}
-                          onClick={() =>
-                            setLines((current) =>
-                              setQuantity(
-                                current,
-                                line.barcode,
-                                line.quantity - 1,
-                              ),
-                            )
-                          }
-                        >
-                          <Minus />
-                        </Button>
-                        <span className="w-8 text-center tabular-nums">
-                          {line.quantity}
-                        </span>
-                        <Button
-                          variant="outline"
-                          size="icon-xs"
-                          aria-label={`Sumar uno de ${line.name}`}
-                          onClick={() =>
-                            setLines((current) =>
-                              setQuantity(
-                                current,
-                                line.barcode,
-                                line.quantity + 1,
-                              ),
-                            )
-                          }
-                        >
-                          <Plus />
-                        </Button>
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {discountedLineTotalCents(line) !==
-                        listLineTotalCents(line) && (
-                        <span className="mr-1.5 text-muted-foreground line-through">
-                          {formatCents(listLineTotalCents(line))}
-                        </span>
-                      )}
-                      {formatCents(discountedLineTotalCents(line))}
-                      {globalDiscountPercent !== undefined &&
-                        line.globalDiscountApplies === false && (
-                          <span className="block text-xs text-muted-foreground">
-                            sin desc. global
+                    >
+                      {/* Position on the ticket, so the cashier can point at
+                          "line 3" while checking the bag against the screen. */}
+                      <TableCell className="text-right tabular-nums text-muted-foreground">
+                        {index + 1}
+                      </TableCell>
+                      <TableCell className="font-medium">
+                        {line.name}
+                        {line.quantity > 1 && (
+                          <Badge
+                            variant={justAdded ? "default" : "secondary"}
+                            className="ml-2 tabular-nums"
+                            aria-hidden
+                          >
+                            ×{line.quantity}
+                          </Badge>
+                        )}
+                        {line.discount && (
+                          <Badge variant="secondary" className="ml-2">
+                            {discountLabel(line.discount)}
+                          </Badge>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {line.custom ? (
+                          <Badge variant="outline">
+                            Manual
+                            {line.ivaRateId !== undefined &&
+                              withIvaRate &&
+                              ` · IVA ${ivaRateLabel(line.ivaRateId)}`}
+                          </Badge>
+                        ) : (
+                          line.barcode
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {formatCents(line.unitPriceCents)}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex items-center justify-center gap-1">
+                          <Button
+                            variant="outline"
+                            size="icon-xs"
+                            aria-label={`Restar uno de ${line.name}`}
+                            onClick={() =>
+                              editLines((current) =>
+                                setQuantity(
+                                  current,
+                                  line.barcode,
+                                  line.quantity - 1,
+                                ),
+                              )
+                            }
+                          >
+                            <Minus />
+                          </Button>
+                          <span
+                            className={cn(
+                              "w-8 text-center tabular-nums",
+                              justAdded &&
+                                "animate-in zoom-in-150 font-semibold duration-300 motion-reduce:animate-none",
+                            )}
+                          >
+                            {line.quantity}
+                          </span>
+                          <Button
+                            variant="outline"
+                            size="icon-xs"
+                            aria-label={`Sumar uno de ${line.name}`}
+                            onClick={() =>
+                              editLines((current) =>
+                                setQuantity(
+                                  current,
+                                  line.barcode,
+                                  line.quantity + 1,
+                                ),
+                              )
+                            }
+                          >
+                            <Plus />
+                          </Button>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {discountedLineTotalCents(line) !==
+                          listLineTotalCents(line) && (
+                          <span className="mr-1.5 text-muted-foreground line-through">
+                            {formatCents(listLineTotalCents(line))}
                           </span>
                         )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={`Quitar ${line.name}`}
-                        onClick={() =>
-                          setLines((current) =>
-                            removeLine(current, line.barcode),
-                          )
-                        }
-                      >
-                        <Trash2 />
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                        {formatCents(discountedLineTotalCents(line))}
+                        {globalDiscountPercent !== undefined &&
+                          line.globalDiscountApplies === false && (
+                            <span className="block text-xs text-muted-foreground">
+                              sin desc. global
+                            </span>
+                          )}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={`Quitar ${line.name}`}
+                          onClick={() =>
+                            editLines((current) =>
+                              removeLine(current, line.barcode),
+                            )
+                          }
+                        >
+                          <Trash2 />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           )}
@@ -938,12 +1088,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
           {mutation.isError && (
             <p className="text-sm break-words text-destructive">
-              {(mutation.error as Error).message}
+              {requestErrorMessage(mutation.error)}
             </p>
           )}
           {saleMutation.isError && (
             <p className="text-sm break-words text-destructive">
-              {(saleMutation.error as Error).message}
+              {requestErrorMessage(saleMutation.error)}
             </p>
           )}
         </CardContent>

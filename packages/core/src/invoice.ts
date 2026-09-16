@@ -9,7 +9,12 @@
  */
 
 import { normalizeCuit } from "./cuit";
-import { formatCents, formatCuit } from "./format";
+import {
+  formatCents,
+  formatCuit,
+  isValidNetContent,
+  type NetContent,
+} from "./format";
 import type { FEDetRequest } from "./wsfe/types.generated";
 
 /* -------------------------------------------------------------------------
@@ -25,11 +30,15 @@ import type { FEDetRequest } from "./wsfe/types.generated";
  * - `nForM`: "lleva N, paga M" — every full group of `buy` units charges only
  *   `pay` of them; leftover units pay full price. 2x1 is buy 2 / pay 1, 3x2 is
  *   buy 3 / pay 2, 3x1 is buy 3 / pay 1.
+ * - `pack`: "N x $P" — every full group of `units` units is charged
+ *   `packPriceCents` in total (a $10.000 item at 2 x $16.000 sells the pair
+ *   for $16.000, i.e. $8.000 each); leftover units pay full price, like NxM.
  */
 export type ProductDiscount =
   | { kind: "percent"; percent: number }
   | { kind: "price"; salePriceCents: number }
-  | { kind: "nForM"; buy: number; pay: number };
+  | { kind: "nForM"; buy: number; pay: number }
+  | { kind: "pack"; units: number; packPriceCents: number };
 
 /** An NxM promo must charge fewer units than it hands over. */
 export function isValidNForM(buy: number, pay: number): boolean {
@@ -39,6 +48,25 @@ export function isValidNForM(buy: number, pay: number): boolean {
     buy >= 2 &&
     pay >= 1 &&
     pay < buy
+  );
+}
+
+/**
+ * A pack promo must hand over at least two units for a whole number of cents,
+ * and charge less for them than the list price does — otherwise it is not a
+ * discount. Needs the list price, unlike {@link isValidNForM}.
+ */
+export function isValidPack(
+  units: number,
+  packPriceCents: number,
+  unitPriceCents: number,
+): boolean {
+  return (
+    Number.isInteger(units) &&
+    units >= 2 &&
+    Number.isInteger(packPriceCents) &&
+    packPriceCents > 0 &&
+    packPriceCents < units * unitPriceCents
   );
 }
 
@@ -98,6 +126,41 @@ export function assertValidProductDiscount(
         );
       }
       return;
+    case "pack":
+      if (!Number.isInteger(discount.units) || discount.units < 2) {
+        throw new Error("La promo por cantidad debe ser de al menos 2 unidades.");
+      }
+      if (
+        !Number.isInteger(discount.packPriceCents) ||
+        discount.packPriceCents <= 0
+      ) {
+        throw new Error("El precio del pack debe ser mayor a cero.");
+      }
+      if (discount.packPriceCents >= discount.units * unitPriceCents) {
+        throw new Error(
+          "El precio del pack debe ser menor a las unidades al precio de lista.",
+        );
+      }
+      return;
+  }
+}
+
+/**
+ * Whether a stored discount still makes sense against `unitPriceCents`: the
+ * same rules as {@link assertValidProductDiscount}, as a boolean. Used where
+ * the list price changes underneath an existing discount (a catalog import)
+ * to drop a promo that is no longer one, e.g. a 2 x $16.000 pack after the
+ * unit price fell to $7.000.
+ */
+export function isValidProductDiscount(
+  discount: ProductDiscount | undefined,
+  unitPriceCents: number,
+): boolean {
+  try {
+    assertValidProductDiscount(discount, unitPriceCents);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -133,6 +196,11 @@ export function discountedLineTotalCents(line: DiscountableLine): number {
       const chargedUnits =
         groups * discount.pay + (line.quantity % discount.buy);
       return line.unitPriceCents * chargedUnits;
+    }
+    case "pack": {
+      const packs = Math.floor(line.quantity / discount.units);
+      const leftover = line.quantity % discount.units;
+      return packs * discount.packPriceCents + leftover * line.unitPriceCents;
     }
   }
 }
@@ -196,7 +264,10 @@ export function cartTotals(
   };
 }
 
-/** Short badge text for a discount: "-20%", "Oferta $ 99,00", "2x1", "3x2". */
+/**
+ * Short badge text for a discount: "-20%", "Oferta $ 99,00", "2x1", "3x2",
+ * "2 x $ 16.000,00".
+ */
 export function discountLabel(discount: ProductDiscount): string {
   switch (discount.kind) {
     case "percent":
@@ -205,6 +276,8 @@ export function discountLabel(discount: ProductDiscount): string {
       return `Oferta ${formatCents(discount.salePriceCents)}`;
     case "nForM":
       return `${discount.buy}x${discount.pay}`;
+    case "pack":
+      return `${discount.units} x ${formatCents(discount.packPriceCents)}`;
   }
 }
 
@@ -328,18 +401,20 @@ export function ivaRateLabel(id: number | undefined): string {
 }
 
 /**
- * Unit price scaled to one kilogram from the product's net weight in grams,
- * half-even to the cent: $50 for 500 g → $100/kg. Shelf labels show it so
- * shoppers can compare pack sizes; it never enters an invoice.
+ * Unit price scaled to the reference unit of the pack's net content, half-
+ * even to the cent: $50 for 500 g → $100/kg, $450 for 2250 ml → $200/L,
+ * $1200 for 12 u → $100/u. Shelf labels show it so shoppers can compare pack
+ * sizes; it never enters an invoice.
  */
-export function pricePerKiloCents(
+export function pricePerReferenceUnitCents(
   unitPriceCents: number,
-  weightGrams: number,
+  content: NetContent,
 ): number {
-  if (!Number.isInteger(weightGrams) || weightGrams <= 0) {
-    throw new Error("El peso debe ser un número entero de gramos mayor a cero.");
+  if (!isValidNetContent(content)) {
+    throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
   }
-  return divideHalfEven(unitPriceCents * 1000, weightGrams);
+  const perReference = content.unit === "u" ? 1 : 1000;
+  return divideHalfEven(unitPriceCents * perReference, content.quantity);
 }
 
 /**

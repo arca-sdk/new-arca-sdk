@@ -33,14 +33,32 @@ export const issuerIvaConditionValidator = v.union(
 
 /**
  * A product-level discount: a percentage off (integer 1–99), a lower sale
- * price per unit, or an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1,
- * 3x2 is buy 3 / pay 2; leftover units pay full price).
+ * price per unit, an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1,
+ * 3x2 is buy 3 / pay 2; leftover units pay full price) or a pack price
+ * ("2 x $16.000": every full group of `units` is charged `packPriceCents`;
+ * leftover units pay full price). Mirrors `ProductDiscount` in
+ * @arca-sdk/core/invoice.
  */
 export const productDiscountValidator = v.union(
   v.object({ kind: v.literal("percent"), percent: v.number() }),
   v.object({ kind: v.literal("price"), salePriceCents: v.number() }),
   v.object({ kind: v.literal("nForM"), buy: v.number(), pay: v.number() }),
+  v.object({
+    kind: v.literal("pack"),
+    units: v.number(),
+    packPriceCents: v.number(),
+  }),
 );
+
+/**
+ * What a pack holds, in whole base units: grams, millilitres or units
+ * (1,5 kg → 1500 g). Only informative: the catalog and the shelf labels show
+ * it with the derived price per kilo, litre or unit.
+ */
+export const netContentValidator = v.object({
+  quantity: v.number(),
+  unit: v.union(v.literal("g"), v.literal("ml"), v.literal("u")),
+});
 
 /**
  * Why a stock movement happened: the opening count ("initial", also when a
@@ -168,9 +186,12 @@ export default defineSchema({
     unitPriceCents: v.number(),
     /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
     ivaRateId: v.optional(v.number()),
+    /** Net content; absent → the pack size is not known. */
+    netContent: v.optional(netContentValidator),
     /**
-     * Net weight in whole grams; absent → not by weight. Only informative:
-     * labels print it with the derived price per kilo.
+     * Net weight in whole grams, the field netContent replaced. Rows written
+     * before it still carry it and are read as grams (see
+     * src/lib/net-content.ts); every save moves the row to netContent.
      */
     weightGrams: v.optional(v.number()),
     /** Product-level discount; absent → sells at list price. */

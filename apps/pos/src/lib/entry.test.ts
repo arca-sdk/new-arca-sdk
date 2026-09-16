@@ -62,4 +62,20 @@ describe("parseScanEntry", () => {
   it("does not take a letter inside an internal code for a multiply sign", () => {
     expect(parseScanEntry("AX12", DEFAULT_DEPARTMENTS)).toEqual({ kind: "code", code: "AX12", quantity: 1 });
   });
+
+  it("keeps a mistyped prefix in the code, so the lookup fails instead of guessing", () => {
+    // `x2` for `2x`, then a scan: the field held `x2` and the scanned code
+    // is appended, the same text Enter would have submitted.
+    expect(parseScanEntry("x27790001234567", DEFAULT_DEPARTMENTS)).toEqual({
+      kind: "code",
+      code: "x27790001234567",
+      quantity: 1,
+    });
+    // The same with the prefix typed right counts for two.
+    expect(parseScanEntry("2x7790001234567", DEFAULT_DEPARTMENTS)).toEqual({
+      kind: "code",
+      code: "7790001234567",
+      quantity: 2,
+    });
+  });
 });

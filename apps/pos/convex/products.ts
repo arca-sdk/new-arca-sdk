@@ -2,11 +2,13 @@ import {
   assertValidProductDiscount,
   DEFAULT_IVA_RATE_ID,
   isValidIvaRateId,
+  isValidProductDiscount,
 } from "@arca-sdk/core/invoice";
+import { detectNetContent, isValidNetContent } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
-import { productDiscountValidator } from "./schema";
+import { netContentValidator, productDiscountValidator } from "./schema";
 import { labelDataChanged, MAX_PICKED_PRODUCTS } from "../src/lib/labels";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -227,12 +229,14 @@ export const markLabelsPrinted = mutation({
 });
 
 /**
- * The compact projection the register's name search runs over: id, barcode,
- * name and price of every product, one page at a time. The register loads
- * the pages once (one-shot queries, not subscriptions), builds the
- * typo-tolerant index in memory and reloads it when catalogVersion changes;
- * picking a hit still prices the line through productsByBarcodes. About 75
- * bytes per product, so a 17k catalog is roughly 1.3 MB once.
+ * The compact projection the register keeps in memory: id, barcode, name,
+ * price and discount of every product, one page at a time. The register
+ * loads the pages once (one-shot queries, not subscriptions), builds the
+ * typo-tolerant name index plus a barcode map from them and reloads both
+ * when catalogVersion changes. Scans and name hits resolve against this copy
+ * (so the register keeps ringing up items while the network is down); the
+ * server prices every line again from the live catalog when the ticket is
+ * billed. About 75 bytes per product, so a 17k catalog is roughly 1.3 MB.
  */
 export const searchEntries = query({
   args: { paginationOpts: paginationOptsValidator },
@@ -250,6 +254,8 @@ export const searchEntries = query({
         barcode: product.barcode,
         name: product.name,
         unitPriceCents: product.unitPriceCents,
+        discount: product.discount,
+        globalDiscountApplies: product.globalDiscountApplies,
       })),
     };
   },
@@ -422,8 +428,8 @@ export const upsertProduct = mutation({
     name: v.string(),
     unitPriceCents: v.number(),
     ivaRateId: v.optional(v.number()),
-    /** Net weight in whole grams; absent (or omitted on update) clears it. */
-    weightGrams: v.optional(v.number()),
+    /** Net content in base units; absent (or omitted on update) clears it. */
+    netContent: v.optional(netContentValidator),
     discount: v.optional(productDiscountValidator),
     globalDiscountApplies: v.optional(v.boolean()),
     /**
@@ -440,11 +446,8 @@ export const upsertProduct = mutation({
 
     const { barcode, name, ivaRateId } = validateProductFields(args);
     assertValidProductDiscount(args.discount, args.unitPriceCents);
-    if (
-      args.weightGrams !== undefined &&
-      (!Number.isInteger(args.weightGrams) || args.weightGrams <= 0)
-    ) {
-      throw new Error("El peso debe ser un número entero de gramos mayor a cero.");
+    if (args.netContent !== undefined && !isValidNetContent(args.netContent)) {
+      throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
     }
     if (
       typeof args.stockQuantity === "number" &&
@@ -457,10 +460,12 @@ export const upsertProduct = mutation({
       name,
       unitPriceCents: args.unitPriceCents,
       ivaRateId,
-      // Undefined deletes on patch, so saving without a weight or a discount
-      // clears it; the opt-out flag is only stored when false (absent means
-      // "applies").
-      weightGrams: args.weightGrams,
+      // Undefined deletes on patch, so saving without a content or a
+      // discount clears it; the opt-out flag is only stored when false
+      // (absent means "applies"). The legacy weight field is dropped as
+      // well: the form loaded it as grams, so it is already in netContent.
+      netContent: args.netContent,
+      weightGrams: undefined,
       discount: args.discount,
       globalDiscountApplies:
         args.globalDiscountApplies === false ? false : undefined,
@@ -532,6 +537,11 @@ const IMPORT_BATCH_LIMIT = 500;
  * count in the POS is the live one); a new barcode is created with the
  * imported count as its opening stock. Re-running an import is therefore
  * safe: it converges instead of duplicating.
+ *
+ * A kept discount is re-checked against the imported price: a sale price or
+ * a pack that is no longer below the new list price would charge *more* than
+ * list, so it is cleared instead (reported in `discountsCleared`) — the
+ * import must not fail on one stale promo among hundreds of rows.
  */
 export const importProducts = mutation({
   args: {
@@ -555,6 +565,7 @@ export const importProducts = mutation({
 
     let created = 0;
     let updated = 0;
+    let discountsCleared = 0;
     const seen = new Set<string>();
     for (const item of args.products) {
       const { barcode, name, ivaRateId } = validateProductFields(item);
@@ -569,14 +580,28 @@ export const importProducts = mutation({
         throw new Error(`El stock de ${barcode} debe ser un número entero.`);
       }
 
+      // The legacy names carry the pack size ("Yerba mate 1kg"); a row that
+      // already has a content keeps it, since it may have been set by hand.
+      const detected = detectNetContent(name);
       const row = await productRowForBarcode(ctx, userId, barcode);
       if (row && row.deletedAt === undefined) {
         const fields = { name, unitPriceCents: item.unitPriceCents, ivaRateId };
+        const hasContent =
+          row.netContent !== undefined || row.weightGrams !== undefined;
+        const content = hasContent || !detected ? {} : { netContent: detected };
+        const staleDiscount =
+          row.discount !== undefined &&
+          !isValidProductDiscount(row.discount, item.unitPriceCents);
+        if (staleDiscount) discountsCleared++;
         // A re-run that changes nothing must not queue every product for a
         // new label, so the timestamp only moves with the data.
         await ctx.db.patch(row._id, {
           ...fields,
-          ...(labelDataChanged(row, { ...row, ...fields }) ? labelChangedNow() : {}),
+          ...content,
+          ...(staleDiscount ? { discount: undefined } : {}),
+          ...(labelDataChanged(row, { ...row, ...fields, ...content })
+            ? labelChangedNow()
+            : {}),
         });
         updated++;
         continue;
@@ -585,14 +610,19 @@ export const importProducts = mutation({
         ctx,
         userId,
         barcode,
-        { name, unitPriceCents: item.unitPriceCents, ivaRateId },
+        {
+          name,
+          unitPriceCents: item.unitPriceCents,
+          ivaRateId,
+          netContent: detected,
+        },
         item.stockQuantity,
         row,
       );
       created++;
     }
     if (created + updated > 0) await bumpCatalogVersion(ctx, userId);
-    return { created, updated };
+    return { created, updated, discountsCleared };
   },
 });
 
@@ -622,21 +652,21 @@ const DEMO_PRODUCTS: {
   name: string;
   unitPriceCents: number;
   ivaRateId: number;
-  weightGrams?: number;
+  netContent?: Infer<typeof netContentValidator>;
   discount?: Infer<typeof productDiscountValidator>;
   globalDiscountApplies?: boolean;
   stockQuantity?: number;
 }[] = [
-  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3, stockQuantity: 36 },
-  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, weightGrams: 460, stockQuantity: 12 },
-  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4, weightGrams: 1000 },
-  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4, weightGrams: 1000 },
-  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4 },
-  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4, weightGrams: 1000 },
-  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4, weightGrams: 500 },
-  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, weightGrams: 300, discount: { kind: "percent", percent: 20 } },
-  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
-  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5, weightGrams: 1000 },
+  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3, netContent: { quantity: 1000, unit: "ml" }, stockQuantity: 36 },
+  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, netContent: { quantity: 460, unit: "g" }, stockQuantity: 12 },
+  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
+  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
+  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4, netContent: { quantity: 900, unit: "ml" }, discount: { kind: "pack", units: 2, packPriceCents: 650_000 } },
+  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
+  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4, netContent: { quantity: 500, unit: "g" } },
+  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" }, discount: { kind: "percent", percent: 20 } },
+  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, netContent: { quantity: 2250, unit: "ml" }, discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
+  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5, netContent: { quantity: 1000, unit: "g" } },
 ];
 
 /** Fills an empty catalog with demo products so the POS can be tried immediately. */

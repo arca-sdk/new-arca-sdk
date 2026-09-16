@@ -15,7 +15,7 @@ import {
   isFacturaAFamily,
   isValidIvaRateId,
   netFromGrossCents,
-  pricePerKiloCents,
+  pricePerReferenceUnitCents,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "../src/invoice";
@@ -461,24 +461,32 @@ describe("netFromGrossCents", () => {
   });
 });
 
-describe("pricePerKiloCents", () => {
+describe("pricePerReferenceUnitCents", () => {
   it("scales the unit price to a kilo: $50 for 500 g is $100/kg", () => {
-    expect(pricePerKiloCents(5_000, 500)).toBe(10_000);
-    expect(pricePerKiloCents(84_500, 1000)).toBe(84_500);
+    expect(pricePerReferenceUnitCents(5_000, { quantity: 500, unit: "g" })).toBe(10_000);
+    expect(pricePerReferenceUnitCents(84_500, { quantity: 1000, unit: "g" })).toBe(84_500);
+  });
+
+  it("scales to a litre for a volume and to one unit for a count", () => {
+    expect(pricePerReferenceUnitCents(45_000, { quantity: 2250, unit: "ml" })).toBe(20_000);
+    expect(pricePerReferenceUnitCents(37_800, { quantity: 900, unit: "ml" })).toBe(42_000);
+    expect(pricePerReferenceUnitCents(120_000, { quantity: 12, unit: "u" })).toBe(10_000);
   });
 
   it("rounds half-even to the cent", () => {
     // 299.00 / 460 g → 650.000 → exact; 1.00 / 3 g → 333.333… → 333.33
-    expect(pricePerKiloCents(29_900, 460)).toBe(65_000);
-    expect(pricePerKiloCents(100, 3)).toBe(33_333);
+    expect(pricePerReferenceUnitCents(29_900, { quantity: 460, unit: "g" })).toBe(65_000);
+    expect(pricePerReferenceUnitCents(100, { quantity: 3, unit: "g" })).toBe(33_333);
     // Exact .5 ties go to the even cent: 62.5 → 62, 187.5 → 188.
-    expect(pricePerKiloCents(1, 16)).toBe(62);
-    expect(pricePerKiloCents(3, 16)).toBe(188);
+    expect(pricePerReferenceUnitCents(1, { quantity: 16, unit: "g" })).toBe(62);
+    expect(pricePerReferenceUnitCents(3, { quantity: 16, unit: "g" })).toBe(188);
+    expect(pricePerReferenceUnitCents(1, { quantity: 2, unit: "u" })).toBe(0);
+    expect(pricePerReferenceUnitCents(3, { quantity: 2, unit: "u" })).toBe(2);
   });
 
-  it("rejects a weight that isn't whole positive grams", () => {
-    expect(() => pricePerKiloCents(5_000, 0)).toThrow(/peso/);
-    expect(() => pricePerKiloCents(5_000, 12.5)).toThrow(/peso/);
+  it("rejects a content that isn't a whole positive quantity", () => {
+    expect(() => pricePerReferenceUnitCents(5_000, { quantity: 0, unit: "g" })).toThrow(/contenido/);
+    expect(() => pricePerReferenceUnitCents(5_000, { quantity: 12.5, unit: "g" })).toThrow(/contenido/);
   });
 });
 

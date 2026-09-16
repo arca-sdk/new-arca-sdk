@@ -42,7 +42,12 @@ describe("presets", () => {
 });
 
 describe("labelDataChanged", () => {
-  const base = { name: "Leche", unitPriceCents: 1000, ivaRateId: 5, weightGrams: 1000 };
+  const base = {
+    name: "Leche",
+    unitPriceCents: 1000,
+    ivaRateId: 5,
+    netContent: { quantity: 1000, unit: "g" as const },
+  };
 
   it("ignores fields a label does not print", () => {
     expect(labelDataChanged(base, { ...base })).toBe(false);
@@ -55,10 +60,22 @@ describe("labelDataChanged", () => {
     expect(labelDataChanged(base, { ...base, ivaRateId: 4 })).toBe(true);
   });
 
-  it("flags a change of name, price or weight", () => {
+  it("flags a change of name, price or content", () => {
     expect(labelDataChanged(base, { ...base, name: "Leche entera" })).toBe(true);
     expect(labelDataChanged(base, { ...base, unitPriceCents: 1100 })).toBe(true);
-    expect(labelDataChanged(base, { ...base, weightGrams: undefined })).toBe(true);
+    expect(labelDataChanged(base, { ...base, netContent: undefined })).toBe(true);
+    expect(
+      labelDataChanged(base, { ...base, netContent: { quantity: 1000, unit: "ml" } }),
+    ).toBe(true);
+  });
+
+  it("reads the legacy weight as the same content in grams", () => {
+    const { netContent, ...legacy } = base;
+    expect(labelDataChanged({ ...legacy, weightGrams: 1000 }, base)).toBe(false);
+    // The catalog form drops the legacy field on save; that alone is no change.
+    expect(
+      labelDataChanged({ ...legacy, weightGrams: 1000 }, { ...base, weightGrams: undefined }),
+    ).toBe(false);
   });
 });
 
