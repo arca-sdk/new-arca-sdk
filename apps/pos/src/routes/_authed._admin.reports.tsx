@@ -51,6 +51,7 @@ import {
   monthOf,
   shiftIsoDate,
 } from "@arca-sdk/core/format";
+import { requestErrorMessage } from "#/lib/connection.ts";
 import { settingsQueryOptions } from "#/lib/queries";
 import { useToday } from "#/lib/use-today";
 
@@ -132,7 +133,7 @@ function ReportsPage() {
   const defaultRange = presets(today)[4]!;
   const from = search.from ?? defaultRange.from;
   const to = search.to ?? defaultRange.to;
-  const rangeDays = daysInclusive(from, to);
+  const rangeDays = isoDatesBetween(from, to).length;
   const rangeValid = rangeDays >= 1 && rangeDays <= MAX_RANGE_DAYS;
 
   return (
@@ -213,27 +214,29 @@ function ReportsPage() {
   );
 }
 
-/** Days from `from` to `to`, both included; 0 or negative when `to` comes first. */
-function daysInclusive(from: string, to: string): number {
-  const perDay = 86_400_000;
-  return (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / perDay + 1;
-}
-
 type DailyRow = DailyTotals;
 
 function Report({ from, to }: { from: string; to: string }) {
   const previous = previousRange(from, to);
-  const { data: settings } = useQuery(settingsQueryOptions);
-  const { data: dailyRows } = useQuery(
+  const settingsQuery = useQuery(settingsQueryOptions);
+  const dailyQuery = useQuery(
     convexQuery(api.analytics.listDailyTotals, { fromDay: from, toDay: to }),
   );
-  const { data: previousRows } = useQuery(
+  const previousQuery = useQuery(
     convexQuery(api.analytics.listDailyTotals, {
       fromDay: previous.fromDay,
       toDay: previous.toDay,
     }),
   );
-
+  const failed = [settingsQuery, dailyQuery, previousQuery].find(
+    (query) => query.isError,
+  );
+  if (failed) {
+    return <QueryError error={failed.error} onRetry={() => void failed.refetch()} />;
+  }
+  const settings = settingsQuery.data;
+  const dailyRows = dailyQuery.data;
+  const previousRows = previousQuery.data;
   if (!dailyRows || !previousRows || !settings) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
@@ -386,6 +389,24 @@ function salesOverTime(rows: DailyRow[], days: string[]): BarDatum[] {
     detail: `${formatMonth(month)} · ${slot.tickets} ticket(s)`,
     value: slot.cents,
   }));
+}
+
+/**
+ * A query that failed, with a way to try again. The report queries do not
+ * throw to the route, so without this a failed one would sit on "Cargando…"
+ * forever.
+ */
+function QueryError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-sm">
+      <p className="text-destructive">
+        No se pudo cargar el informe: {requestErrorMessage(error)}
+      </p>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        Reintentar
+      </Button>
+    </div>
+  );
 }
 
 function Summary({
@@ -570,6 +591,7 @@ function Ranking({
       convexQuery(api.analytics.listProductSales, { period }),
     ),
   });
+  const failedPeriod = periodQueries.find((query) => query.isError);
   const loading = periodQueries.some((query) => query.data === undefined);
   const rows = periodQueries.flatMap((query) => query.data ?? []);
   const truncated = periodQueries.some(
@@ -625,7 +647,12 @@ function Ranking({
             ranking no los cuenta a todos.
           </p>
         )}
-        {loading ? (
+        {failedPeriod ? (
+          <QueryError
+            error={failedPeriod.error}
+            onRetry={() => void failedPeriod.refetch()}
+          />
+        ) : loading ? (
           <p className="text-sm text-muted-foreground">Cargando…</p>
         ) : ranked.length === 0 ? (
           <p className="text-sm text-muted-foreground">Sin ventas en el período.</p>

@@ -191,9 +191,21 @@ export const listStaleStock = query({
           q.gt(q.field("stockQuantity"), 0),
         ),
       )
-      .paginate(args.paginationOpts);
+      // The index does not know about stock or removal, so a page may have
+      // to read past many products the filter rejects; the cap makes Convex
+      // split the page instead of running into its per-query scan limit.
+      .paginate({
+        ...args.paginationOpts,
+        maximumRowsRead: Math.min(
+          args.paginationOpts.maximumRowsRead ?? STALE_STOCK_MAX_ROWS_READ,
+          STALE_STOCK_MAX_ROWS_READ,
+        ),
+      });
   },
 });
+
+/** Most products one stale-stock page may read before the filter (see listStaleStock). */
+const STALE_STOCK_MAX_ROWS_READ = 5000;
 
 /* -------------------------------------------------------------------------
  * Backfill. The rollups exist from the deploy that introduced them; the
@@ -213,7 +225,14 @@ export const listStaleStock = query({
  * history rather than from the deploy.
  * ------------------------------------------------------------------------- */
 
-const BACKFILL_PAGE = 100;
+/**
+ * Tickets per backfill transaction. Every distinct product on a ticket
+ * costs three index reads (one per rollup period, plus the lastSoldAt
+ * stamp), and a Convex mutation may read at most a few thousand index
+ * ranges, so a page of line-heavy tickets must stay small: 20 tickets of
+ * 30 distinct products each are ~1,800 reads, well inside the limit.
+ */
+const BACKFILL_PAGE = 20;
 
 const backfillArgs = {
   utcOffsetMinutes: v.number(),
