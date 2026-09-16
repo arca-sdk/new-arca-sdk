@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, usePaginatedQuery } from "convex/react";
+import type { FunctionArgs } from "convex/server";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
@@ -49,6 +50,7 @@ import {
   discountLabel,
   isValidDiscountPercent,
   isValidNForM,
+  isValidPack,
   IVA_RATES,
   ivaRateLabel,
   pricePerReferenceUnitCents,
@@ -205,6 +207,7 @@ const discountKindItems: { value: DiscountKind; label: string }[] = [
   { value: "percent", label: "Porcentaje" },
   { value: "price", label: "Precio oferta" },
   { value: "nForM", label: "Promo NxM (2x1, 3x2…)" },
+  { value: "pack", label: "Precio por cantidad (2 x $…)" },
 ];
 
 function DiscountKindSelect({
@@ -272,8 +275,8 @@ function GlobalDiscountSelect({
 
 /**
  * The discount editor's state → the mutation payload. "invalid" keeps the
- * save button disabled (bad percent, bad price, oferta ≥ precio de lista, or
- * a malformed NxM promo).
+ * save button disabled (bad percent, bad price, oferta ≥ precio de lista, a
+ * malformed NxM promo, or a pack that costs as much as its units at list).
  */
 function parseDiscount(
   kind: DiscountKind,
@@ -289,6 +292,25 @@ function parseDiscount(
       const buy = Number(match[1]);
       const pay = Number(match[2]);
       return isValidNForM(buy, pay) ? { kind: "nForM", buy, pay } : "invalid";
+    }
+    case "pack": {
+      // "2 x 16000" / "2x16.000,00": units, then the price of the whole pack.
+      const match = /^(\d+)\s*[xX]\s*(.+)$/.exec(value.trim());
+      if (!match) return "invalid";
+      const units = Number(match[1]);
+      const packPriceCents = parsePriceToCents(match[2]);
+      if (packPriceCents === undefined) return "invalid";
+      // Without a list price yet (new product) only the shape is checked.
+      if (
+        !isValidPack(
+          units,
+          packPriceCents,
+          unitPriceCents ?? Number.POSITIVE_INFINITY,
+        )
+      ) {
+        return "invalid";
+      }
+      return { kind: "pack", units, packPriceCents };
     }
     case "percent": {
       const percent = Number(value.trim());
@@ -317,6 +339,7 @@ const discountValueMeta: Record<
   percent: { label: "Porcentaje (1–99)", placeholder: "20" },
   price: { label: "Precio oferta (ARS)", placeholder: "990,00" },
   nForM: { label: "Promo (lleva x paga)", placeholder: "3x2" },
+  pack: { label: "Unidades x precio del pack", placeholder: "2x16000" },
 };
 
 function discountValueOf(discount: ProductDiscount | undefined): string {
@@ -325,6 +348,9 @@ function discountValueOf(discount: ProductDiscount | undefined): string {
     return centsToPriceInput(discount.salePriceCents);
   }
   if (discount?.kind === "nForM") return `${discount.buy}x${discount.pay}`;
+  if (discount?.kind === "pack") {
+    return `${discount.units}x${centsToPriceInput(discount.packPriceCents)}`;
+  }
   return "";
 }
 
@@ -378,13 +404,30 @@ function ProductForm() {
     setLoadedBarcode(undefined);
   }
 
+  const upsertProduct = useConvexMutation(api.products.upsertProduct);
   const upsert = useMutation({
-    mutationFn: useConvexMutation(api.products.upsertProduct),
-    onSuccess: () => {
-      setBarcode("");
-      clearFields();
-      // Back to the scanner: the next scan starts the next edit.
-      barcodeRef.current?.focus();
+    // Typed by hand so onSuccess can read the submitted barcode.
+    mutationFn: (args: FunctionArgs<typeof api.products.upsertProduct>) =>
+      upsertProduct(args),
+    onSuccess: (_id, saved) => {
+      // The input stays editable while the save is in flight, so the
+      // operator may already be on another product: a stale success must
+      // not reset that form or steal its focus. The DOM value is read
+      // directly because this callback's closure may predate the change.
+      const input = barcodeRef.current;
+      if (!input || input.value.trim() !== saved.barcode) return;
+      // Saving behaves like scanning the same code again: the barcode stays,
+      // and dropping the loaded marker makes the lookup refill the form with
+      // the values just stored, so the operator sees what was saved. Convex
+      // resolves the mutation only after subscribed queries reflect it, so
+      // the refill never sees the pre-save product. The received stock was
+      // already added, so the delta field starts empty again.
+      setStock("");
+      setLoadedBarcode(undefined);
+      // Back to the scanner with the code selected, so the next scan
+      // replaces it instead of appending to it.
+      input.focus();
+      input.select();
     },
   });
   const receive = useMutation({
@@ -485,7 +528,9 @@ function ProductForm() {
           código, así podés seguir escaneando un producto tras otro. Si no
           existe, completá el nombre y el precio para crearlo. Guardar un
           código existente lo actualiza en lugar de
-          duplicarlo. El precio es final
+          duplicarlo; al guardar, el formulario vuelve a mostrar el producto
+          con los datos guardados y el código queda seleccionado para el
+          siguiente escaneo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
           Facturas A y B. El contenido es opcional: si lo cargás (&ldquo;500
           g&rdquo;, &ldquo;1,5 kg&rdquo;, &ldquo;900 ml&rdquo;, &ldquo;2,25
@@ -1081,7 +1126,7 @@ function LegacyImportCard() {
     { done: number; total: number } | undefined
   >();
   const [result, setResult] = useState<
-    { created: number; updated: number } | undefined
+    { created: number; updated: number; discountsCleared: number } | undefined
   >();
   const [importError, setImportError] = useState<string | undefined>();
 
@@ -1105,16 +1150,19 @@ function LegacyImportCard() {
     const products = importStock
       ? parsed.catalog.products
       : parsed.catalog.products.map(({ stockQuantity: _, ...rest }) => rest);
-    const totals = { created: 0, updated: 0 };
+    const totals = { created: 0, updated: 0, discountsCleared: 0 };
     setImportError(undefined);
     setResult(undefined);
     setProgress({ done: 0, total: products.length });
     try {
       for (let i = 0; i < products.length; i += IMPORT_BATCH_SIZE) {
         const batch = products.slice(i, i + IMPORT_BATCH_SIZE);
-        const { created, updated } = await importBatch({ products: batch });
+        const { created, updated, discountsCleared } = await importBatch({
+          products: batch,
+        });
         totals.created += created;
         totals.updated += updated;
+        totals.discountsCleared += discountsCleared;
         setProgress({ done: i + batch.length, total: products.length });
       }
       setResult(totals);
@@ -1227,6 +1275,8 @@ function LegacyImportCard() {
           <p className="text-sm">
             Importación terminada: {result.created} productos creados y{" "}
             {result.updated} actualizados.
+            {result.discountsCleared > 0 &&
+              ` Se quitaron ${result.discountsCleared} descuentos que ya no quedaban por debajo del precio de lista nuevo.`}
           </p>
         )}
         {importError && (

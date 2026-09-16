@@ -77,13 +77,15 @@ import {
 import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
+import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { CartTable } from "#/components/cart-table.tsx";
+import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { RegisterHeader } from "#/components/register-header.tsx";
 import { RegisterHelpDialog } from "#/components/register-help.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
-import { parseScanEntry, scannedQuantity } from "#/lib/entry.ts";
+import { parseScanEntry } from "#/lib/entry.ts";
 import {
   formatCents,
   formatVoucher,
@@ -100,6 +102,14 @@ import {
 } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
+
+/**
+ * How long a scan may wait on the server while the register's catalog copy
+ * is still loading (the only time a scan needs the network). Long enough
+ * for a slow link, short enough that the cashier is told the code did not
+ * go in before they assume the register froze and scan it again.
+ */
+const SCAN_LOOKUP_TIMEOUT_MS = 5000;
 
 /**
  * The last add to the ticket. It has no line key on purpose: a scan and a
@@ -183,6 +193,7 @@ function RegisterScreen({
   return (
     <div className="flex h-dvh flex-col">
       <RegisterHeader onHelp={onHelp} helpLabel={helpLabel} />
+      <ConnectionBanner className="m-4 mb-0 shrink-0" />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:overflow-hidden">
         {children}
       </div>
@@ -371,13 +382,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   /**
-   * Each scan asks Convex for the handful of barcodes the code could be
-   * stored under (as scanned, padded, unpadded, or the header + PLU of a
-   * scale label): the catalog is too large to hold in the browser, and one
-   * indexed lookup returns well within the time a scanner takes to read the
-   * next code. A name hit goes through here too, so the line is always
-   * priced from the catalog row and never from the search index. `quantity`
-   * is the `3*` the cashier may type before a code, or before a scan.
+   * Each scan tries the handful of barcodes the code could be stored under
+   * (as scanned, padded, unpadded, or the header + PLU of a scale label)
+   * against the register's copy of the catalog, so a line lands at once and
+   * without the network. Only while that copy is still loading does the
+   * lookup go to Convex, and then with a deadline: a query behind a dead
+   * socket would otherwise wait in silence and land the line minutes later,
+   * after the cashier has re-scanned it. A name hit goes through here too. `quantity` is the `3*` the
+   * cashier may type before a code, or before a scan.
    */
   function addByCode(code: string, quantity = 1): Promise<void> {
     // A cart being billed must not change under the request; a lookup in
@@ -397,9 +409,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     const templates = scaleTemplates ?? [];
     let line: ScannedProduct;
     try {
-      const found = await convex.query(api.products.productsByBarcodes, {
-        barcodes: scanLookup(code, templates).barcodes,
-      });
+      const { barcodes } = scanLookup(code, templates);
+      const products = catalog.products;
+      const found = products
+        ? barcodes.flatMap((barcode) => products.get(barcode) ?? [])
+        : await withTimeout(
+            convex.query(api.products.productsByBarcodes, { barcodes }),
+            SCAN_LOOKUP_TIMEOUT_MS,
+            "sin conexión con el servidor. Cuando vuelva, escanealo de nuevo.",
+          );
       const resolved = resolveScan(code, templates, found);
       if (!resolved) {
         setScanError(`Código no encontrado en el catálogo: ${code}`);
@@ -487,20 +505,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   }
 
   /**
-   * Enter means "this is a code": a PLU or an internal code the cashier
-   * typed (a scanner's Enter is taken by useScanner before it gets here).
-   * The one exception is a department key, letters + price (`a1500`): an
+   * Adds what the scan field reads as one entry: a PLU or an internal code
+   * the cashier typed, or a department key, letters + price (`a1500`): an
    * item without a code, added on the spot with the department's name.
    * Either may take a quantity in front (`3*1234`, `3*a1500`), the
-   * register's "×" key. The field never guesses a name: an unknown code
-   * says so instead of adding the closest-sounding product. Names are
-   * looked up in the search (F3).
+   * register's "×" key. A hardware scan comes through here as well, with
+   * whatever was typed before it in front of the code, so a typed entry
+   * and a scanned one are read by the one parser and cannot drift apart.
+   * The field never guesses a name: an unknown code says so instead of
+   * adding the closest-sounding product. Names are looked up in the
+   * search (F3).
    */
-  async function handleScan(event: React.FormEvent) {
-    event.preventDefault();
-    const text = query.trim();
-    if (!text) return;
-    clearQuery();
+  function submitEntry(text: string): Promise<void> {
     const entry = parseScanEntry(text, departments);
     if (entry.kind === "department") {
       handleCustomItem({
@@ -511,9 +527,21 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           ? (entry.department.ivaRateId ?? DEFAULT_IVA_RATE_ID)
           : undefined,
       });
-      return;
+      return Promise.resolve();
     }
-    await addByCode(entry.code, entry.quantity);
+    return addByCode(entry.code, entry.quantity);
+  }
+
+  /**
+   * Enter in the scan field: the text typed there is one entry (a
+   * scanner's Enter is taken by useScanner before it gets here).
+   */
+  function handleScan(event: React.FormEvent) {
+    event.preventDefault();
+    const text = query.trim();
+    if (!text) return;
+    clearQuery();
+    void submitEntry(text);
   }
 
   function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -618,18 +646,22 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useHotkey(CART_HOTKEYS.help, () => setHelpOpen(true), !modalOpen);
   // A scan reaches the cart from anywhere on the page: the search, the
   // manual item form, the discount field. addByCode queues it behind any
-  // lookup in flight and drops it while a ticket is being billed. A `3*`
-  // typed in the scan field before the scan is the register's × key: the
-  // hook has already taken the scanned characters out of the field, so
-  // the prefix is all that is left in it (see scannedQuantity).
+  // lookup in flight and drops it while a ticket is being billed. A scan
+  // that landed in the scan field is read as if the cashier had typed the
+  // code and pressed Enter: the hook has already taken the scanned
+  // characters out of the field, so what is left in it (a `3*`, the
+  // register's × key, or a typo) goes in front of the code and the whole
+  // is submitted through the same parser as a typed entry. Anywhere else,
+  // what is around the scan is a query, not part of the entry.
   useScanner((code, target) => {
-    const quantity = scannedQuantity(target, inputRef.current);
-    if (quantity === undefined) {
-      void addByCode(code);
+    const scanField = inputRef.current;
+    if (scanField === null || target !== scanField) {
+      void submitEntry(code);
       return;
     }
+    const text = scanField.value + code;
     clearQuery();
-    void addByCode(code, quantity);
+    void submitEntry(text);
   });
 
   const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
@@ -741,18 +773,22 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               // Announced even when the ticket is long and its last row has
               // scrolled out of view.
               <p role="status" aria-live="polite" className="min-h-5 text-sm">
-                {lastAdded && addedLine && (
-                  <>
-                    Se agregó {lastAdded.added > 1 && `${lastAdded.added} × `}
-                    <span className="font-medium">{addedLine.name}</span>
-                    {addedLine.quantity > lastAdded.added && (
-                      <span className="text-muted-foreground">
-                        {" "}
-                        · ahora {addedLine.quantity} en el ticket
-                      </span>
+                {pendingScans > 0
+                  ? "Buscando en el catálogo…"
+                  : lastAdded &&
+                    addedLine && (
+                      <>
+                        Se agregó{" "}
+                        {lastAdded.added > 1 && `${lastAdded.added} × `}
+                        <span className="font-medium">{addedLine.name}</span>
+                        {addedLine.quantity > lastAdded.added && (
+                          <span className="text-muted-foreground">
+                            {" "}
+                            · ahora {addedLine.quantity} en el ticket
+                          </span>
+                        )}
+                      </>
                     )}
-                  </>
-                )}
               </p>
             )}
             <div className="flex items-center gap-1">
@@ -801,6 +837,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 </Button>
               </div>
             </div>
+            {catalog.loading && !catalog.products && hasProducts && (
+              <p className="text-sm text-muted-foreground">
+                {catalog.error
+                  ? `No se pudo cargar el catálogo en esta caja (${catalog.error}); reintentando…`
+                  : "Cargando el catálogo en esta caja… mientras tanto cada lectura consulta al servidor."}
+              </p>
+            )}
             {hasProducts === false && (
               <p className="text-sm text-muted-foreground">
                 El catálogo está vacío.{" "}
@@ -907,12 +950,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
           {mutation.isError && (
             <p className="text-sm break-words text-destructive">
-              {(mutation.error as Error).message}
+              {requestErrorMessage(mutation.error)}
             </p>
           )}
           {saleMutation.isError && (
             <p className="text-sm break-words text-destructive">
-              {(saleMutation.error as Error).message}
+              {requestErrorMessage(saleMutation.error)}
             </p>
           )}
 

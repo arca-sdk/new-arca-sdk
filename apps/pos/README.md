@@ -20,11 +20,12 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    pide un producto por nombre, **Buscar** (o `F3`) abre la búsqueda
    (`@arca-sdk/core/search`), que tolera acentos faltantes, errores de
    tipeo, palabras en cualquier orden y espacios de menos ("cocacola");
-   ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. El índice
-   se arma en el navegador con una proyección compacta de todo el catálogo
-   (id, código, nombre y precio; ~1,3 MB para 17k productos) cargada una
-   vez y renovada cuando el catálogo cambia; la línea se agrega siempre con
-   el precio que devuelve el servidor. El lector se reconoce por el ritmo
+   ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. La caja
+   arma en el navegador una copia compacta de todo el catálogo (id, código,
+   nombre, precio y descuento; ~1,3 MB para 17k productos), cargada una vez
+   y renovada cuando el catálogo cambia, y tanto la búsqueda por nombre
+   como cada lectura del lector se resuelven contra esa copia, sin ir al
+   servidor. El lector se reconoce por el ritmo
    de las teclas (todo el código en milisegundos y Enter al final), así
    que una lectura entra al ticket aunque el foco esté en la búsqueda, el
    ítem manual o el descuento: lo que el lector tipeó en ese campo se
@@ -53,6 +54,32 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    vuelve a verse si el producto se carga de nuevo) y su código puede volver
    a cargarse: la fila revive con los datos nuevos, sin arrastrar descuento,
    contenido ni stock anteriores.
+
+## Cortes de conexión
+
+La caja está pensada para seguir operando durante un corte de red, que en
+Argentina puede durar varios minutos:
+
+- Mientras la pestaña siga abierta, escanear y buscar por nombre funcionan
+  igual, porque la copia del catálogo ya está en memoria. Recargar la
+  página sí necesita conexión (Clerk y el servidor).
+- Si la copia todavía no terminó de cargarse (los primeros segundos después
+  de abrir la caja), cada lectura consulta al servidor con un límite de
+  5 segundos: si no responde, la caja avisa que el código **no** se agregó
+  y hay que volver a escanearlo cuando vuelva la conexión. Una consulta a
+  Convex sin ese límite quedaría esperando en silencio y agregaría la línea
+  minutos después, cuando el cajero ya la escaneó de nuevo.
+- Un cartel arriba de cada página avisa cuando no hay conexión con el
+  servidor (se combina el estado de red del sistema con el WebSocket de
+  Convex, con 2 segundos de gracia para no parpadear en una reconexión).
+- Facturar y registrar ventas necesitan el servidor (y, para la factura,
+  ARCA). Si el pedido no sale, el ticket queda armado y se muestra un
+  mensaje claro; reintentar es seguro porque cada operación lleva una clave
+  de idempotencia.
+- La copia del catálogo puede quedar desactualizada durante el corte (un
+  precio cambiado desde otra terminal, por ejemplo): eso solo afecta lo que
+  muestra la pantalla, porque al facturar o registrar la venta el servidor
+  vuelve a fijar el precio de cada línea contra el catálogo real.
 
 ## Ítems fuera del catálogo
 
@@ -108,8 +135,10 @@ barras, nombre largo, precio de venta, alícuota de IVA y, opcionalmente, el
 stock; las filas borradas se omiten y un código repetido conserva su fila
 modificada más recientemente. Un código ya existente actualiza nombre, precio
 e IVA y conserva descuento y stock, así que repetir la importación no
-duplica. El contenido neto se lee del nombre largo (ver abajo) en los
-productos nuevos y en los que todavía no lo tienen.
+duplica; un precio de oferta o un pack que ya no queda por debajo del precio
+de lista nuevo (el pack se compara con sus unidades a ese precio) se quita, y
+la importación lo informa. El contenido neto se lee del nombre largo (ver
+abajo) en los productos nuevos y en los que todavía no lo tienen.
 
 ## Contenido neto y precio por unidad
 
@@ -128,6 +157,31 @@ formato viven en `@arca-sdk/core/format` (`parseNetContent`,
 en `@arca-sdk/core/invoice` (`pricePerReferenceUnitCents`). Las filas
 guardadas antes con `weightGrams` se leen como gramos hasta que se vuelven a
 guardar.
+
+## Etiquetas de góndola
+
+**Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24) con el
+código de barras, el nombre, el precio final y sin IVA y, si hay contenido
+cargado, el contenido y el precio por kilo, litro o unidad. La lista sale ordenada del producto **modificado
+más recientemente** al más antiguo y se acota a un período: pendientes de
+imprimir (por defecto), hoy, últimos 7 o 30 días, desde una fecha o todo el
+catálogo; la búsqueda respeta el período elegido. Cuenta como modificación
+un cambio en lo que la etiqueta imprime (nombre, precio, alícuota o contenido):
+las mutaciones de productos anotan la fecha en `products.labelChangedAt` y
+marcan el producto como pendiente (`labelPending`); un ajuste de stock, un
+descuento o una reimportación que no cambia nada no tocan ninguna de las
+dos, así que no piden etiqueta nueva. **Imprimir** abre el diálogo del
+navegador y, al cerrarse (el navegador no avisa si se imprimió o se
+canceló), la página pregunta si las etiquetas salieron bien; al confirmar,
+saca de pendientes los productos impresos (`products.markLabelsPrinted`),
+cada uno con la fecha de los datos que fueron al papel, así que un producto
+editado mientras el diálogo estaba abierto sigue pendiente, porque su
+etiqueta recién impresa ya quedó vieja. Los que no se imprimieron siguen en
+la cola. Si se responde que no, o el diálogo se canceló, la selección sigue
+armada y se puede volver a imprimir; para reimprimir algo ya impreso se
+elige otro período. Las filas cargadas antes de que existieran estos
+campos no tienen fecha: cierran la lista de "todo el catálogo", no entran en
+ningún período y no están pendientes.
 
 ## Etiquetas de balanza y códigos propios
 

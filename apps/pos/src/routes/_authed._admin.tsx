@@ -1,5 +1,6 @@
 import { Link, Outlet, createFileRoute } from "@tanstack/react-router";
 import { UserButton } from "@clerk/tanstack-react-start";
+import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { EnvironmentBadge } from "#/components/environment-badge.tsx";
 
 /**
@@ -46,7 +47,8 @@ function AdminShell() {
           </div>
         </nav>
       </header>
-      <main className="flex flex-1 flex-col py-8 print:py-0">
+      <main className="flex flex-1 flex-col gap-6 py-8 print:py-0">
+        <ConnectionBanner className="print:hidden" />
         <Outlet />
       </main>
       <footer className="border-t py-4 text-xs text-muted-foreground print:hidden">

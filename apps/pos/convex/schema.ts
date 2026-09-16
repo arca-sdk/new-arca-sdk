@@ -33,13 +33,21 @@ export const issuerIvaConditionValidator = v.union(
 
 /**
  * A product-level discount: a percentage off (integer 1–99), a lower sale
- * price per unit, or an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1,
- * 3x2 is buy 3 / pay 2; leftover units pay full price).
+ * price per unit, an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1,
+ * 3x2 is buy 3 / pay 2; leftover units pay full price) or a pack price
+ * ("2 x $16.000": every full group of `units` is charged `packPriceCents`;
+ * leftover units pay full price). Mirrors `ProductDiscount` in
+ * @arca-sdk/core/invoice.
  */
 export const productDiscountValidator = v.union(
   v.object({ kind: v.literal("percent"), percent: v.number() }),
   v.object({ kind: v.literal("price"), salePriceCents: v.number() }),
   v.object({ kind: v.literal("nForM"), buy: v.number(), pay: v.number() }),
+  v.object({
+    kind: v.literal("pack"),
+    units: v.number(),
+    packPriceCents: v.number(),
+  }),
 );
 
 /**
@@ -208,9 +216,27 @@ export default defineSchema({
      * catalog page or the labels skips removed rows.
      */
     deletedAt: v.optional(v.number()),
+    /**
+     * When the data a shelf label prints (name, price, IVA rate, weight)
+     * last changed, or the product was created (ms since epoch). The labels
+     * page lists the catalog by it, newest first, and cuts it off at a date
+     * or at the last print. Absent on rows written before the field existed:
+     * they count as never changed and sort last.
+     */
+    labelChangedAt: v.optional(v.number()),
+    /**
+     * Set together with labelChangedAt and cleared by products.markLabelsPrinted
+     * once a label with that data was printed: the shelf label is out of
+     * date. Only ever stored as true, so the index below holds exactly the
+     * pending products. Absent on rows from before the field existed.
+     */
+    labelPending: v.optional(v.literal(true)),
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"])
+    .index("by_user_label_changed", ["userId", "labelChangedAt"])
+    /** The label queue: pending products, most recently changed first. */
+    .index("by_user_label_pending", ["userId", "labelPending", "labelChangedAt"])
     /** Catalog search by name; a numeric term goes through by_user_barcode instead. */
     .searchIndex("search_name", {
       searchField: "name",
