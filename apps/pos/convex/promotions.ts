@@ -403,19 +403,23 @@ export const migrateLegacyPromotions = mutation({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .paginate(args.paginationOpts);
     let converted = 0;
+    // Any patch to a product on sale changes what the register's copy
+    // holds (a legacy discount is part of it), so the version bumps once
+    // per page that touched one; removed products are not in the copy.
     let changed = false;
+    const clearLegacy = async (product: Doc<"products">) => {
+      if (!hasLegacyFields(product)) return;
+      await ctx.db.patch(product._id, CLEARED_LEGACY_FIELDS);
+      if (product.deletedAt === undefined) changed = true;
+    };
     for (const product of page.page) {
       if (product.deletedAt !== undefined || product.promotionId !== undefined) {
-        if (hasLegacyFields(product)) {
-          await ctx.db.patch(product._id, CLEARED_LEGACY_FIELDS);
-        }
+        await clearLegacy(product);
         continue;
       }
       const promotionId = await legacyPromotionIdFor(ctx, product);
       if (promotionId === undefined) {
-        if (hasLegacyFields(product)) {
-          await ctx.db.patch(product._id, CLEARED_LEGACY_FIELDS);
-        }
+        await clearLegacy(product);
         continue;
       }
       await ctx.db.patch(product._id, { ...CLEARED_LEGACY_FIELDS, promotionId });
