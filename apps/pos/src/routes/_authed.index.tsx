@@ -54,6 +54,7 @@ import {
 import {
   addCustomLine,
   addScan,
+  repriceLines,
   removeLine,
   setQuantity,
   type CartLine,
@@ -61,6 +62,7 @@ import {
   type ScannedProduct,
 } from "#/lib/cart.ts";
 import {
+  applyPromotions,
   availableInvoiceClasses,
   cartTotals,
   classAAuthorizationHint,
@@ -72,11 +74,13 @@ import {
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
+  type Promotion,
   type IssuerIvaCondition,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
+import { withPromotion } from "#/lib/promotions.ts";
 import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { CartTable } from "#/components/cart-table.tsx";
@@ -217,6 +221,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: scaleTemplates } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
+  // Tag promotions (Catálogo → Promociones): a handful of rows, so a live
+  // subscription. None while loading — the server prices the ticket again
+  // from the live list anyway.
+  const { data: promotions = EMPTY_PROMOTIONS } = useQuery(
+    convexQuery(api.promotions.listPromotions, {}),
+  );
+  const promotionNames = new Map(
+    promotions.map((promotion) => [promotion.id, promotion.name]),
+  );
   // Department keys (Configuración → Teclas de departamento); none while
   // loading, so a key typed before they arrive goes to the lookup and says
   // "not found" instead of adding a line with the wrong description.
@@ -236,6 +249,22 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [helpOpen, setHelpOpen] = useState(false);
   /** Loaded on mount so the search answers at once when F3 is pressed. */
   const catalog = useCatalogIndex();
+  // A line is scanned with the promotions known at that moment. When the
+  // list arrives later (a scan before it loaded) or changes while the ticket
+  // is open, the lines are priced again from the catalog copy so the screen
+  // matches what the server will charge. A correction, not an edit: it does
+  // not add an undo step and reaches the undo/redo states too.
+  const catalogProducts = catalog.products;
+  const amendCart = cart.amend;
+  useEffect(() => {
+    if (!catalogProducts) return;
+    amendCart((current) =>
+      repriceLines(current, (barcode) => {
+        const entry = catalogProducts.get(barcode);
+        return entry ? applyPromotions(entry, promotions) : undefined;
+      }),
+    );
+  }, [amendCart, catalogProducts, promotions]);
   /** Barcode lookups in flight; scans may overlap, so a count, not a flag. */
   const [pendingScans, setPendingScans] = useState(0);
   /** The lookup chain: each scan waits for the previous one (see addByCode). */
@@ -423,7 +452,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         setScanError(`Código no encontrado en el catálogo: ${code}`);
         return;
       }
-      line = scannedLine(code, resolved.product, resolved.scale);
+      line = scannedLine(
+        code,
+        withPromotion(resolved.product, promotions),
+        resolved.scale,
+      );
     } catch (error) {
       setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
       return;
@@ -690,6 +723,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           ) : (
             <CartTable
               lines={lines}
+              promotionNames={promotionNames}
               addedLine={addedLine}
               addedSeq={lastAdded?.seq}
               withIvaRate={withIvaRate}
@@ -1103,6 +1137,8 @@ const ivaItems = IVA_RATES.map((rate) => ({
 
 /** A stable empty list, so a loading query does not re-create it per render. */
 const EMPTY_DEPARTMENTS: readonly Department[] = [];
+/** Stable empty list so the register does not rebuild on every render. */
+const EMPTY_PROMOTIONS: Promotion[] = [];
 
 /**
  * The description the manual item form starts with when the shop has no

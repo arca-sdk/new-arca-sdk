@@ -12,6 +12,7 @@ import type * as auth from "../auth.js";
 import type * as config from "../config.js";
 import type * as invoices from "../invoices.js";
 import type * as products from "../products.js";
+import type * as promotions from "../promotions.js";
 import type * as sales from "../sales.js";
 import type * as settings from "../settings.js";
 import type * as stock from "../stock.js";
@@ -28,6 +29,7 @@ declare const fullApi: ApiFromModules<{
   config: typeof config;
   invoices: typeof invoices;
   products: typeof products;
+  promotions: typeof promotions;
   sales: typeof sales;
   settings: typeof settings;
   stock: typeof stock;

@@ -11,7 +11,7 @@ import {
 } from "@arca-sdk/ui/components/table";
 import { cn } from "@arca-sdk/ui/lib/utils";
 import {
-  discountedLineTotalCents,
+  discountedLineTotalsCents,
   discountLabel,
   ivaRateLabel,
   listLineTotalCents,
@@ -28,6 +28,7 @@ import type { CartLine } from "#/lib/cart.ts";
  */
 export function CartTable({
   lines,
+  promotionNames,
   addedLine,
   addedSeq,
   withIvaRate,
@@ -37,6 +38,8 @@ export function CartTable({
   onRemove,
 }: {
   lines: readonly CartLine[];
+  /** Promotion names by id, shown next to the rule so the customer sees which lines combine. */
+  promotionNames: ReadonlyMap<string, string>;
   /** The row the last add landed on, flashed so the cashier sees it. */
   addedLine: CartLine | undefined;
   /** Grows per add, so a re-scan of the same product plays the flash again. */
@@ -50,6 +53,8 @@ export function CartTable({
   onQuantityChange: (line: CartLine, quantity: number) => void;
   onRemove: (line: CartLine) => void;
 }) {
+  // Per row, with the units of one promotion pooled across the ticket.
+  const lineTotals = discountedLineTotalsCents(lines);
   return (
     <Table
       containerClassName="min-h-40 flex-auto overflow-y-auto"
@@ -69,7 +74,7 @@ export function CartTable({
         {lines.map((line, index) => {
           const justAdded = line === addedLine;
           const listCents = listLineTotalCents(line);
-          const totalCents = discountedLineTotalCents(line);
+          const totalCents = lineTotals[index]!;
           return (
             // The key changes with each add, so a re-scan of the same
             // product remounts the row and the flash plays again.
@@ -99,6 +104,9 @@ export function CartTable({
                 {line.discount && (
                   <Badge variant="secondary" className="ml-2">
                     {discountLabel(line.discount)}
+                    {line.promotionId !== undefined &&
+                      promotionNames.has(line.promotionId) &&
+                      ` · ${promotionNames.get(line.promotionId)}`}
                   </Badge>
                 )}
               </TableCell>

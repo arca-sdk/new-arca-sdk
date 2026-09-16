@@ -33,12 +33,172 @@ import type { FEDetRequest } from "./wsfe/types.generated";
  * - `pack`: "N x $P" — every full group of `units` units is charged
  *   `packPriceCents` in total (a $10.000 item at 2 x $16.000 sells the pair
  *   for $16.000, i.e. $8.000 each); leftover units pay full price, like NxM.
+ *
+ * The rule of a {@link Promotion}, stored once and applied to whatever the
+ * promotion targets.
  */
 export type ProductDiscount =
   | { kind: "percent"; percent: number }
   | { kind: "price"; salePriceCents: number }
   | { kind: "nForM"; buy: number; pay: number }
   | { kind: "pack"; units: number; packPriceCents: number };
+
+/** A promo whose units pool across the lines of one promotion. */
+type PoolableDiscount = Extract<ProductDiscount, { kind: "nForM" | "pack" }>;
+
+/* -------------------------------------------------------------------------
+ * Tags and promotions. A product carries free-text tags ("Galletitas",
+ * "Marca X"); a promotion is a discount rule stored once and targeted at a
+ * tag or at one product, so a brand's four cookie flavours share one
+ * 2 x $16.000 without each product repeating the rule — and the register
+ * pools their units.
+ * ------------------------------------------------------------------------- */
+
+/** Longest tag the catalog accepts, in characters. */
+export const TAG_MAX_LENGTH = 40;
+/** Most tags one product may carry. */
+export const MAX_TAGS_PER_PRODUCT = 20;
+/** Longest promotion name the catalog accepts, in characters. */
+export const PROMOTION_NAME_MAX_LENGTH = 60;
+
+/** A tag is a trimmed, non-empty text of at most {@link TAG_MAX_LENGTH}. */
+export function isValidTag(tag: string): boolean {
+  return tag.length > 0 && tag.length <= TAG_MAX_LENGTH && tag === tag.trim();
+}
+
+/**
+ * Tags as the catalog stores them: trimmed, without blanks, without repeats
+ * (exact text — "Galletitas" and "galletitas" are two tags), in the order
+ * given. The order matters: when several of a product's tags carry a
+ * promotion, the first one wins (see {@link applyPromotions}).
+ */
+export function normalizeTags(tags: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of tags) {
+    const tag = raw.trim();
+    if (tag === "" || seen.has(tag)) continue;
+    seen.add(tag);
+    result.push(tag);
+  }
+  return result;
+}
+
+/**
+ * Validates a product's tags, throwing the user-facing reason. Call on the
+ * output of {@link normalizeTags}.
+ */
+export function assertValidTags(tags: readonly string[]): void {
+  if (tags.length > MAX_TAGS_PER_PRODUCT) {
+    throw new Error(
+      `Un producto admite hasta ${MAX_TAGS_PER_PRODUCT} etiquetas.`,
+    );
+  }
+  for (const tag of tags) {
+    if (!isValidTag(tag)) {
+      throw new Error(
+        `La etiqueta "${tag}" debe tener entre 1 y ${TAG_MAX_LENGTH} caracteres.`,
+      );
+    }
+  }
+}
+
+/** What a promotion applies to: every product with a tag, or one product. */
+export type PromotionTarget =
+  | { kind: "tag"; tag: string }
+  | { kind: "product"; barcode: string };
+
+/**
+ * A discount rule stored once and applied to whatever its target names:
+ * every product on sale with a tag ("Galletitas") or a single product by
+ * barcode. The only place a discount lives. `id` is whatever identifies it
+ * in the store (a Convex id): the ticket pools NxM and pack units across
+ * the lines that share it.
+ */
+export interface Promotion {
+  id: string;
+  name: string;
+  target: PromotionTarget;
+  discount: ProductDiscount;
+  /**
+   * Whether the whole-ticket discount stacks on top of this promotion.
+   * Absent → it does; false opts every line it prices out.
+   */
+  globalDiscountApplies?: boolean;
+}
+
+/** What {@link applyPromotions} needs to know about a product. */
+export interface PromotableProduct {
+  barcode: string;
+  unitPriceCents: number;
+  tags?: readonly string[];
+  /**
+   * A discount stored on the product itself, from before promotions
+   * existed. Honoured until the catalog converts it into a promotion
+   * targeting the product (the POS offers that conversion); never edited.
+   */
+  discount?: ProductDiscount;
+  /** The legacy opt-out that went with `discount`. */
+  globalDiscountApplies?: boolean;
+}
+
+/** The discount a product sells with, and the promotion it came from. */
+export interface AppliedDiscount {
+  discount?: ProductDiscount;
+  /** Set when `discount` came from a promotion (not a legacy own discount). */
+  promotionId?: string;
+  globalDiscountApplies?: boolean;
+}
+
+/**
+ * Decides the discount a product sells with. The most specific promotion
+ * wins: one targeting the product itself, else (for a product not yet
+ * converted) its legacy own discount, else its tags walked in order, the
+ * first with a promotion applying. A promotion that is not a real discount
+ * at this list price (a sale price or a pack above list) is skipped, like
+ * the catalog import drops a stale discount. The whole-ticket discount is
+ * off for the line if either the product's legacy flag or the promotion
+ * opted out.
+ */
+export function applyPromotions(
+  product: PromotableProduct,
+  promotions: readonly Promotion[],
+): AppliedDiscount {
+  const optedOut = product.globalDiscountApplies === false;
+  const applicable = (promotion: Promotion) =>
+    isValidProductDiscount(promotion.discount, product.unitPriceCents);
+  const apply = (promotion: Promotion): AppliedDiscount => ({
+    discount: promotion.discount,
+    promotionId: promotion.id,
+    ...(optedOut || promotion.globalDiscountApplies === false
+      ? { globalDiscountApplies: false }
+      : {}),
+  });
+
+  const own = promotions.find(
+    (candidate) =>
+      candidate.target.kind === "product" &&
+      candidate.target.barcode === product.barcode &&
+      applicable(candidate),
+  );
+  if (own) return apply(own);
+  if (product.discount) {
+    return {
+      discount: product.discount,
+      ...(optedOut ? { globalDiscountApplies: false } : {}),
+    };
+  }
+  for (const tag of product.tags ?? []) {
+    const promotion = promotions.find(
+      (candidate) =>
+        candidate.target.kind === "tag" &&
+        candidate.target.tag === tag &&
+        applicable(candidate),
+    );
+    if (promotion) return apply(promotion);
+  }
+  return optedOut ? { globalDiscountApplies: false } : {};
+}
 
 /** An NxM promo must charge fewer units than it hands over. */
 export function isValidNForM(buy: number, pay: number): boolean {
@@ -74,6 +234,12 @@ export interface DiscountableLine {
   unitPriceCents: number;
   quantity: number;
   discount?: ProductDiscount;
+  /**
+   * The promotion `discount` came from, when it did (see
+   * {@link applyPromotions}). Lines of one promotion pool their units for an
+   * NxM or pack rule; a product's own discount never pools.
+   */
+  promotionId?: string;
   /**
    * Whether a whole-ticket discount (e.g. for paying cash) also applies to
    * this line on top of its own discount. Absent → it applies; the catalog
@@ -181,7 +347,12 @@ export function listLineTotalCents(line: DiscountableLine): number {
   return line.unitPriceCents * line.quantity;
 }
 
-/** Line total after the product's own discount, before any global discount. */
+/**
+ * Line total after the product's own discount, before any global discount,
+ * for a line on its own. On a ticket, a promotion may pool this line with
+ * others (see {@link discountedLineTotalsCents}); use that for cart math
+ * and keep this for a single line's own price.
+ */
 export function discountedLineTotalCents(line: DiscountableLine): number {
   const list = listLineTotalCents(line);
   const discount = line.discount;
@@ -206,23 +377,184 @@ export function discountedLineTotalCents(line: DiscountableLine): number {
 }
 
 /**
- * The whole-ticket discount taken off this line: a percentage of the already
- * product-discounted total, or zero when the line opted out. Computed per line
+ * The key under which a line pools with other lines: the promotion it was
+ * priced by, and only for the NxM and pack rules, which count units.
+ */
+function promoPoolKey(line: DiscountableLine): string | undefined {
+  const kind = line.discount?.kind;
+  if (line.promotionId === undefined) return undefined;
+  return kind === "nForM" || kind === "pack" ? line.promotionId : undefined;
+}
+
+/**
+ * Splits `total` among `weights` in proportion, in whole cents that add up
+ * to `total` exactly: each cumulative share is floored, so every piece is
+ * within one cent of its ideal and the last one absorbs the remainder.
+ * BigInt because total × weight can pass 2^53 with catalog-sized amounts.
+ */
+function splitProportionally(
+  total: number,
+  weights: readonly number[],
+): number[] {
+  const weightSum = weights.reduce((sum, w) => sum + w, 0);
+  if (weightSum === 0) {
+    return weights.map((_, i) => (i === weights.length - 1 ? total : 0));
+  }
+  const shares: number[] = [];
+  let cumulativeWeight = 0n;
+  let cumulativeShare = 0;
+  for (const weight of weights) {
+    cumulativeWeight += BigInt(weight);
+    const cumulative = Number(
+      (BigInt(total) * cumulativeWeight) / BigInt(weightSum),
+    );
+    shares.push(cumulative - cumulativeShare);
+    cumulativeShare = cumulative;
+  }
+  return shares;
+}
+
+/**
+ * Number of free units among the first `n` units of a sequence grouped in
+ * runs of `buy`, where the last `buy − pay` units of every run are free.
+ */
+function freeUnitsBefore(n: number, buy: number, pay: number): number {
+  return Math.floor(n / buy) * (buy - pay) + Math.max(0, (n % buy) - pay);
+}
+
+/**
+ * Totals of lines that share one promotion, pooled: the rule counts the
+ * units of all of them together. The units are ordered from dearest to
+ * cheapest (ties keep ticket order) and grouped in that order, so the
+ * cheapest units are the leftover that pays list price. Inside an NxM run
+ * the cheapest units of the run are the free ones ("se bonifica la unidad
+ * de menor valor"); a pack is made of the dearest units, and its price is
+ * split among the lines that fed it in proportion to the list value they
+ * put in, so equal prices split evenly and the pieces add up exactly. This
+ * is the grouping that charges the customer least, so pooling never costs
+ * more than pricing each line on its own.
+ */
+function pooledLineTotalsCents(
+  members: readonly DiscountableLine[],
+  discount: PoolableDiscount,
+): number[] {
+  const quantity = members.reduce((sum, line) => sum + line.quantity, 0);
+  const dearestFirst = members
+    .map((_, index) => index)
+    .sort(
+      (a, b) =>
+        members[b]!.unitPriceCents - members[a]!.unitPriceCents || a - b,
+    );
+  const totals = members.map((line) => listLineTotalCents(line));
+
+  if (discount.kind === "nForM") {
+    // Only complete runs discount; the tail of the sequence pays list.
+    const grouped = Math.floor(quantity / discount.buy) * discount.buy;
+    let start = 0;
+    for (const index of dearestFirst) {
+      const line = members[index]!;
+      const end = start + line.quantity;
+      const free =
+        freeUnitsBefore(Math.min(end, grouped), discount.buy, discount.pay) -
+        freeUnitsBefore(Math.min(start, grouped), discount.buy, discount.pay);
+      totals[index] = (line.quantity - free) * line.unitPriceCents;
+      start = end;
+    }
+    return totals;
+  }
+
+  const packs = Math.floor(quantity / discount.units);
+  if (packs === 0) return totals;
+  let packedUnits = packs * discount.units;
+  const packedByLine = members.map(() => 0);
+  for (const index of dearestFirst) {
+    if (packedUnits === 0) break;
+    const take = Math.min(packedUnits, members[index]!.quantity);
+    packedByLine[index] = take;
+    packedUnits -= take;
+  }
+  const shares = splitProportionally(
+    packs * discount.packPriceCents,
+    dearestFirst.map(
+      (index) => packedByLine[index]! * members[index]!.unitPriceCents,
+    ),
+  );
+  dearestFirst.forEach((index, position) => {
+    const line = members[index]!;
+    const leftover = line.quantity - packedByLine[index]!;
+    totals[index] = leftover * line.unitPriceCents + shares[position]!;
+  });
+  return totals;
+}
+
+/**
+ * Line totals after each product's own discount, in ticket order. Unlike
+ * {@link discountedLineTotalCents} this sees the whole ticket: lines priced
+ * by the same promotion pool their units, so two flavours of a 2x1 cookie
+ * count as one pair and four flavours of a 2 x $16.000 pack make two packs.
+ * Lines without a promotion, or alone in theirs, price as on their own.
+ */
+export function discountedLineTotalsCents(
+  lines: readonly DiscountableLine[],
+): number[] {
+  const totals = lines.map((line) => discountedLineTotalCents(line));
+  const pools = new Map<string, number[]>();
+  lines.forEach((line, index) => {
+    const key = promoPoolKey(line);
+    if (key === undefined) return;
+    const members = pools.get(key);
+    if (members) members.push(index);
+    else pools.set(key, [index]);
+  });
+  for (const members of pools.values()) {
+    if (members.length < 2) continue;
+    const pooled = pooledLineTotalsCents(
+      members.map((index) => lines[index]!),
+      lines[members[0]!]!.discount as PoolableDiscount,
+    );
+    members.forEach((index, position) => {
+      totals[index] = pooled[position]!;
+    });
+  }
+  return totals;
+}
+
+/**
+ * The whole-ticket discount on a line already priced at `discountedCents`:
+ * a percentage of it, or zero when the line opted out. Computed per line
  * (not on the cart sum) so lines with different IVA rates keep exact buckets.
+ */
+function globalDiscountOnCents(
+  line: DiscountableLine,
+  discountedCents: number,
+  globalDiscountPercent: number | undefined,
+): number {
+  if (globalDiscountPercent === undefined) return 0;
+  if (line.globalDiscountApplies === false) return 0;
+  return divideHalfEven(discountedCents * globalDiscountPercent, 100);
+}
+
+/**
+ * The whole-ticket discount taken off this line: a percentage of the already
+ * product-discounted total, or zero when the line opted out. For a line on
+ * its own, like {@link discountedLineTotalCents}.
  */
 export function globalDiscountLineCents(
   line: DiscountableLine,
   globalDiscountPercent: number | undefined,
 ): number {
-  if (globalDiscountPercent === undefined) return 0;
-  if (line.globalDiscountApplies === false) return 0;
-  return divideHalfEven(
-    discountedLineTotalCents(line) * globalDiscountPercent,
-    100,
+  return globalDiscountOnCents(
+    line,
+    discountedLineTotalCents(line),
+    globalDiscountPercent,
   );
 }
 
-/** What the customer pays for the line after both discounts. */
+/**
+ * What the customer pays for the line after both discounts, for a line on
+ * its own. Ticket math goes through {@link finalLineTotalsCents}, which
+ * pools promotions across lines.
+ */
 export function finalLineTotalCents(
   line: DiscountableLine,
   globalDiscountPercent: number | undefined,
@@ -230,6 +562,22 @@ export function finalLineTotalCents(
   return (
     discountedLineTotalCents(line) -
     globalDiscountLineCents(line, globalDiscountPercent)
+  );
+}
+
+/**
+ * What the customer pays for each line after both discounts, in ticket
+ * order, with promotions pooled across lines. This is what the recorded
+ * ticket lines and the IVA buckets are built from.
+ */
+export function finalLineTotalsCents(
+  lines: readonly DiscountableLine[],
+  globalDiscountPercent: number | undefined,
+): number[] {
+  return discountedLineTotalsCents(lines).map(
+    (discounted, index) =>
+      discounted -
+      globalDiscountOnCents(lines[index]!, discounted, globalDiscountPercent),
   );
 }
 
@@ -249,13 +597,18 @@ export function cartTotals(
   let listCents = 0;
   let productDiscountCents = 0;
   let globalDiscountCents = 0;
-  for (const line of lines) {
+  const discountedTotals = discountedLineTotalsCents(lines);
+  lines.forEach((line, index) => {
     const list = listLineTotalCents(line);
-    const discounted = discountedLineTotalCents(line);
+    const discounted = discountedTotals[index]!;
     listCents += list;
     productDiscountCents += list - discounted;
-    globalDiscountCents += globalDiscountLineCents(line, globalDiscountPercent);
-  }
+    globalDiscountCents += globalDiscountOnCents(
+      line,
+      discounted,
+      globalDiscountPercent,
+    );
+  });
   return {
     listCents,
     productDiscountCents,
@@ -482,20 +835,14 @@ export function computeInvoiceAmounts(
   lines: readonly InvoiceLineAmounts[],
   globalDiscountPercent?: number,
 ): InvoiceAmounts {
-  const totalCents = lines.reduce(
-    (sum, line) => sum + finalLineTotalCents(line, globalDiscountPercent),
-    0,
-  );
+  const lineTotals = finalLineTotalsCents(lines, globalDiscountPercent);
+  const totalCents = lineTotals.reduce((sum, cents) => sum + cents, 0);
 
   const grossByRate = new Map<number, number>();
-  for (const line of lines) {
+  lines.forEach((line, index) => {
     const id = line.ivaRateId ?? DEFAULT_IVA_RATE_ID;
-    grossByRate.set(
-      id,
-      (grossByRate.get(id) ?? 0) +
-        finalLineTotalCents(line, globalDiscountPercent),
-    );
-  }
+    grossByRate.set(id, (grossByRate.get(id) ?? 0) + lineTotals[index]!);
+  });
 
   const buckets: IvaBucket[] = [...grossByRate.entries()]
     // A fully discounted rate contributes nothing, and BaseImp must be > 0.

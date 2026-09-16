@@ -33,6 +33,31 @@ export function pushHistory<T>(history: History<T>, next: T): History<T> {
   };
 }
 
+/**
+ * Rewrites every state — present, past and future — through `fn` without
+ * adding a step: a correction to data the states carry (a catalog price or
+ * promotion that changed underneath a cart), not an edit the user made and
+ * could undo. States `fn` returns unchanged (by reference) are kept as is.
+ */
+export function amendHistory<T>(
+  history: History<T>,
+  fn: (state: T) => T,
+): History<T> {
+  const present = fn(history.present);
+  const past = history.past.map(fn);
+  const future = history.future.map(fn);
+  const same = (a: readonly T[], b: readonly T[]) =>
+    a.every((state, index) => Object.is(state, b[index]));
+  if (
+    Object.is(present, history.present) &&
+    same(past, history.past) &&
+    same(future, history.future)
+  ) {
+    return history;
+  }
+  return { past, present, future };
+}
+
 export function undoHistory<T>(history: History<T>): History<T> {
   if (history.past.length === 0) return history;
   return {
@@ -59,6 +84,8 @@ export interface HistoryState<T> {
   redo(): void;
   /** Starts over from `value` with nothing to undo or redo. */
   reset(value: T): void;
+  /** Rewrites every state through `fn` without adding a step (see amendHistory). */
+  amend(fn: (state: T) => T): void;
   canUndo: boolean;
   canRedo: boolean;
 }
@@ -83,6 +110,10 @@ export function useHistoryState<T>(initial: T | (() => T)): HistoryState<T> {
   const undo = useCallback(() => setHistory(undoHistory), []);
   const redo = useCallback(() => setHistory(redoHistory), []);
   const reset = useCallback((value: T) => setHistory(createHistory(value)), []);
+  const amend = useCallback(
+    (fn: (state: T) => T) => setHistory((current) => amendHistory(current, fn)),
+    [],
+  );
   return useMemo(
     () => ({
       value: history.present,
@@ -90,9 +121,10 @@ export function useHistoryState<T>(initial: T | (() => T)): HistoryState<T> {
       undo,
       redo,
       reset,
+      amend,
       canUndo: history.past.length > 0,
       canRedo: history.future.length > 0,
     }),
-    [history, set, undo, redo, reset],
+    [history, set, undo, redo, reset, amend],
   );
 }
