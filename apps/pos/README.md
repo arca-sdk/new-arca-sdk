@@ -22,7 +22,8 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    tipeo, palabras en cualquier orden y espacios de menos ("cocacola");
    ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. La caja
    arma en el navegador una copia compacta de todo el catálogo (id, código,
-   nombre, precio y descuento; ~1,3 MB para 17k productos), cargada una vez
+   nombre, precio y etiquetas, más el descuento anterior si lo tiene; ~1,3 MB
+   para 17k productos) y se suscribe a la lista de promociones, cargada una vez
    y renovada cuando el catálogo cambia, y tanto la búsqueda por nombre
    como cada lectura del lector se resuelven contra esa copia, sin ir al
    servidor. El lector se reconoce por el ritmo

@@ -20,6 +20,19 @@ describe("addScan", () => {
     ]);
   });
 
+  it("re-scanning takes the promotion the scan resolved now", () => {
+    const promo = { kind: "nForM", buy: 2, pay: 1 } as const;
+    let lines = addScan([], milk);
+    lines = addScan(lines, { ...milk, discount: promo, promotionId: "promo-milk" });
+    expect(lines).toEqual([
+      { ...lines[0], quantity: 2, discount: promo, promotionId: "promo-milk" },
+    ]);
+    lines = addScan(lines, milk);
+    expect(lines[0]).toMatchObject({ quantity: 3 });
+    expect(lines[0]!.discount).toBeUndefined();
+    expect(lines[0]!.promotionId).toBeUndefined();
+  });
+
   it("re-scanning does not duplicate: it bumps the quantity and moves the line to the end", () => {
     // The scenario from the spec: 1234, then 5678, then 1234 again.
     let lines: CartLine[] = [];

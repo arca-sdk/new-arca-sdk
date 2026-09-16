@@ -93,6 +93,8 @@ export function addCustomLine(
  * up by `quantity` (one per scan; more when the cashier typed `3*` before
  * the code) AND the line moves to the end of the list, so the cashier always
  * sees the item they just scanned at the bottom, next to the running total.
+ * The scan resolved the promotion as of now, so the merged line takes its
+ * discount fields: a rule that changed since the first scan must not linger.
  */
 export function addScan(
   lines: readonly CartLine[],
@@ -106,7 +108,13 @@ export function addScan(
   return [
     ...rest,
     existing
-      ? { ...existing, quantity: existing.quantity + quantity }
+      ? {
+          ...existing,
+          quantity: existing.quantity + quantity,
+          discount: product.discount,
+          promotionId: product.promotionId,
+          globalDiscountApplies: product.globalDiscountApplies,
+        }
       : {
           barcode: product.barcode,
           name: product.name,
