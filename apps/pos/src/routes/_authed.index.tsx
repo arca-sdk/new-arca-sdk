@@ -709,7 +709,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             how to run the register; that is behind F1. */}
         <section
           aria-label="Ticket"
-          className="flex min-h-0 flex-1 flex-col"
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
         >
           {lines.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-1 p-8 text-center">
