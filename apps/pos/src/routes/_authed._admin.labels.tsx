@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, usePaginatedQuery } from "convex/react";
-import { Printer } from "lucide-react";
+import { Minus, Plus, Printer } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -216,8 +216,8 @@ function Labels() {
     }
   }
 
-  function setCopyCount(product: Doc<"products">, raw: string) {
-    setCopies(setPickCount(copies, product, raw));
+  function setCopyCount(product: Doc<"products">, count: number) {
+    setCopies(setPickCount(copies, product, String(count)));
   }
 
   // Undefined while the first page (of a new period too) or a new search
@@ -511,35 +511,44 @@ function Labels() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Código</TableHead>
-                  <TableHead>Nombre</TableHead>
+                  <TableHead className="w-32 text-right">Etiquetas</TableHead>
+                  <TableHead>Producto</TableHead>
                   <TableHead className="text-right">Precio</TableHead>
-                  <TableHead className="text-right">Sin IVA</TableHead>
                   <TableHead className="text-right">Contenido</TableHead>
                   <TableHead className="text-right">IVA</TableHead>
                   <TableHead className="text-right">Modificado</TableHead>
-                  <TableHead className="w-28 text-right">Etiquetas</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {visible.map((product) => (
                   <TableRow key={product._id}>
-                    <TableCell className="font-mono">
-                      {product.barcode}
+                    <TableCell>
+                      <CopiesStepper
+                        name={product.name}
+                        count={copies.get(product._id)?.count ?? 0}
+                        disabled={pickedAll && !copies.has(product._id)}
+                        onChange={(count) => setCopyCount(product, count)}
+                      />
                     </TableCell>
-                    <TableCell className="font-medium">
-                      {product.name}
+                    {/* The only column that wraps, so the table never
+                        outgrows the card whatever the name's length. */}
+                    <TableCell className="whitespace-normal">
+                      <div className="font-medium">{product.name}</div>
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {product.barcode}
+                      </div>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      {formatCents(product.unitPriceCents)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums text-muted-foreground">
-                      {formatCents(
-                        netFromGrossCents(
-                          product.unitPriceCents,
-                          product.ivaRateId,
-                        ),
-                      )}
+                      <div>{formatCents(product.unitPriceCents)}</div>
+                      <div className="text-xs text-muted-foreground">
+                        sin IVA{" "}
+                        {formatCents(
+                          netFromGrossCents(
+                            product.unitPriceCents,
+                            product.ivaRateId,
+                          ),
+                        )}
+                      </div>
                     </TableCell>
                     <TableCell className="text-right tabular-nums text-muted-foreground">
                       {contentSummary(product) ?? "—"}
@@ -551,19 +560,6 @@ function Labels() {
                       {product.labelChangedAt === undefined
                         ? "—"
                         : formatTimestamp(product.labelChangedAt)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Input
-                        className="ml-auto w-20 text-right"
-                        inputMode="numeric"
-                        placeholder="0"
-                        aria-label={`Etiquetas de ${product.name}`}
-                        disabled={pickedAll && !copies.has(product._id)}
-                        value={String(copies.get(product._id)?.count ?? "")}
-                        onChange={(event) =>
-                          setCopyCount(product, event.target.value)
-                        }
-                      />
                     </TableCell>
                   </TableRow>
                 ))}
@@ -605,6 +601,101 @@ function Labels() {
           </div>
         </section>
       )}
+    </div>
+  );
+}
+
+/**
+ * How many labels of one product to print. A product not picked shows a
+ * single "+" that picks it at one label; from there "−"/"+" step the count
+ * and the number in between can be typed for a big run. "−" at one (or
+ * clearing the number) drops the product from the picks. The "+" sits in
+ * the same spot in both states, so a second click adds a second label
+ * instead of landing on "−".
+ */
+function CopiesStepper({
+  name,
+  count,
+  disabled,
+  onChange,
+}: {
+  name: string;
+  /** Labels picked; 0 when the product isn't picked. */
+  count: number;
+  /** No more products fit in the round (a picked one can still change). */
+  disabled: boolean;
+  onChange: (count: number) => void;
+}) {
+  // What's in the box, which may lag `count` while a number is being typed
+  // (an empty box mid-edit keeps the pick until the box loses focus).
+  const [draft, setDraft] = useState(String(count));
+  const [seen, setSeen] = useState(count);
+  if (count !== seen) {
+    setSeen(count);
+    setDraft(String(count));
+  }
+
+  function onDraftChange(raw: string) {
+    setDraft(raw);
+    const value = Number(raw);
+    if (raw.trim() !== "" && Number.isInteger(value) && value > 0) {
+      onChange(value);
+    }
+  }
+
+  function onBlur() {
+    const value = Number(draft);
+    if (draft.trim() === "" || !Number.isInteger(value) || value <= 0) {
+      onChange(0);
+    } else {
+      setDraft(String(count)); // Normalizes "007" or a clamped number.
+    }
+  }
+
+  if (count === 0) {
+    return (
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-xs"
+          aria-label={`Agregar etiqueta de ${name}`}
+          disabled={disabled}
+          onClick={() => onChange(1)}
+        >
+          <Plus />
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center justify-end gap-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-xs"
+        aria-label={`Una etiqueta menos de ${name}`}
+        onClick={() => onChange(count - 1)}
+      >
+        <Minus />
+      </Button>
+      <Input
+        className="h-6 w-12 px-1 text-center text-sm tabular-nums"
+        inputMode="numeric"
+        aria-label={`Etiquetas de ${name}`}
+        value={draft}
+        onChange={(event) => onDraftChange(event.target.value)}
+        onBlur={onBlur}
+      />
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-xs"
+        aria-label={`Una etiqueta más de ${name}`}
+        onClick={() => onChange(count + 1)}
+      >
+        <Plus />
+      </Button>
     </div>
   );
 }
