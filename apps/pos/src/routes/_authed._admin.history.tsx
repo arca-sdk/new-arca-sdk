@@ -54,7 +54,7 @@ import { useToday } from "#/lib/use-today";
  * The day shown lives in the URL (`/history?date=2026-09-13`), so a reload
  * or a shared link lands on the same day; no date means today.
  */
-export const Route = createFileRoute("/_authed/history")({
+export const Route = createFileRoute("/_authed/_admin/history")({
   validateSearch: (search: Record<string, unknown>): { date?: string } =>
     typeof search.date === "string" && isIsoDate(search.date)
       ? { date: search.date }

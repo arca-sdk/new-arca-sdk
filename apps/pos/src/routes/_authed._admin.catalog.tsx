@@ -3,9 +3,11 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, usePaginatedQuery } from "convex/react";
+import type { FunctionArgs } from "convex/server";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import type { PromotionRow } from "../../convex/promotions";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
@@ -40,19 +42,26 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 
-export const Route = createFileRoute("/_authed/catalog")({
+export const Route = createFileRoute("/_authed/_admin/catalog")({
   component: CatalogPage,
 });
 
 import {
+  applyPromotions,
   DEFAULT_IVA_RATE_ID,
   discountLabel,
   isValidDiscountPercent,
   isValidNForM,
+  isValidPack,
   IVA_RATES,
   ivaRateLabel,
+  MAX_TAGS_PER_PRODUCT,
+  normalizeTags,
   pricePerReferenceUnitCents,
+  PROMOTION_NAME_MAX_LENGTH,
+  TAG_MAX_LENGTH,
   type ProductDiscount,
+  type PromotionTarget,
 } from "@arca-sdk/core/invoice";
 import {
   centsToPriceInput,
@@ -198,13 +207,13 @@ function StockMovements({ productId }: { productId: Id<"products"> }) {
   );
 }
 
-type DiscountKind = "none" | ProductDiscount["kind"];
+type DiscountKind = ProductDiscount["kind"];
 
 const discountKindItems: { value: DiscountKind; label: string }[] = [
-  { value: "none", label: "Sin descuento" },
   { value: "percent", label: "Porcentaje" },
   { value: "price", label: "Precio oferta" },
   { value: "nForM", label: "Promo NxM (2x1, 3x2…)" },
+  { value: "pack", label: "Precio por cantidad (2 x $…)" },
 ];
 
 function DiscountKindSelect({
@@ -271,24 +280,60 @@ function GlobalDiscountSelect({
 }
 
 /**
- * The discount editor's state → the mutation payload. "invalid" keeps the
- * save button disabled (bad percent, bad price, oferta ≥ precio de lista, or
- * a malformed NxM promo).
+ * The tags field ("Galletitas, Marca X") → the stored list, or "invalid"
+ * when a tag is too long or there are too many. Order is kept: the first
+ * tag with a promotion is the one that prices the product.
+ */
+function parseTags(value: string): string[] | "invalid" {
+  const tags = normalizeTags(value.split(","));
+  if (tags.length > MAX_TAGS_PER_PRODUCT) return "invalid";
+  return tags.every((tag) => tag.length <= TAG_MAX_LENGTH) ? tags : "invalid";
+}
+
+function tagsValueOf(tags: readonly string[] | undefined): string {
+  return (tags ?? []).join(", ");
+}
+
+/** The datalist the tag inputs suggest from: every tag with a promotion. */
+const PROMOTION_TAGS_LIST_ID = "promotion-tags";
+
+/**
+ * The promotion editor's rule → the mutation payload. "invalid" keeps the
+ * save button disabled (bad percent, bad price, oferta ≥ precio de lista, a
+ * malformed NxM promo, or a pack that costs as much as its units at list).
  */
 function parseDiscount(
   kind: DiscountKind,
   value: string,
   unitPriceCents: number | undefined,
-): ProductDiscount | undefined | "invalid" {
+): ProductDiscount | "invalid" {
   switch (kind) {
-    case "none":
-      return undefined;
     case "nForM": {
       const match = /^(\d+)\s*[xX]\s*(\d+)$/.exec(value.trim());
       if (!match) return "invalid";
       const buy = Number(match[1]);
       const pay = Number(match[2]);
       return isValidNForM(buy, pay) ? { kind: "nForM", buy, pay } : "invalid";
+    }
+    case "pack": {
+      // "2 x 16000" / "2x16.000,00": units, then the price of the whole pack.
+      const match = /^(\d+)\s*[xX]\s*(.+)$/.exec(value.trim());
+      if (!match) return "invalid";
+      const units = Number(match[1]);
+      const packPriceCents = parsePriceToCents(match[2]);
+      if (packPriceCents === undefined) return "invalid";
+      // A promotion for a tag applies to many prices, so only the shape is
+      // checked; the server checks a product-targeted one against its price.
+      if (
+        !isValidPack(
+          units,
+          packPriceCents,
+          unitPriceCents ?? Number.POSITIVE_INFINITY,
+        )
+      ) {
+        return "invalid";
+      }
+      return { kind: "pack", units, packPriceCents };
     }
     case "percent": {
       const percent = Number(value.trim());
@@ -305,10 +350,6 @@ function parseDiscount(
   }
 }
 
-function discountKindOf(discount: ProductDiscount | undefined): DiscountKind {
-  return discount?.kind ?? "none";
-}
-
 /** Label and example for the value each discount kind expects. */
 const discountValueMeta: Record<
   ProductDiscount["kind"],
@@ -317,6 +358,7 @@ const discountValueMeta: Record<
   percent: { label: "Porcentaje (1–99)", placeholder: "20" },
   price: { label: "Precio oferta (ARS)", placeholder: "990,00" },
   nForM: { label: "Promo (lleva x paga)", placeholder: "3x2" },
+  pack: { label: "Unidades x precio del pack", placeholder: "2x16000" },
 };
 
 function discountValueOf(discount: ProductDiscount | undefined): string {
@@ -325,7 +367,50 @@ function discountValueOf(discount: ProductDiscount | undefined): string {
     return centsToPriceInput(discount.salePriceCents);
   }
   if (discount?.kind === "nForM") return `${discount.buy}x${discount.pay}`;
+  if (discount?.kind === "pack") {
+    return `${discount.units}x${centsToPriceInput(discount.packPriceCents)}`;
+  }
   return "";
+}
+
+/** Every promotion, for the product list and the tag suggestions. */
+function usePromotions(): PromotionRow[] {
+  const { data } = useQuery(convexQuery(api.promotions.listPromotions, {}));
+  return data ?? EMPTY_PROMOTIONS;
+}
+
+const EMPTY_PROMOTIONS: PromotionRow[] = [];
+
+/** The `<datalist>` behind every tag input, rendered once per page. */
+function PromotionTagsDatalist({ promotions }: { promotions: PromotionRow[] }) {
+  return (
+    <datalist id={PROMOTION_TAGS_LIST_ID}>
+      {promotions.flatMap((promotion) =>
+        promotion.target.kind === "tag"
+          ? [<option key={promotion.id} value={promotion.target.tag} />]
+          : [],
+      )}
+    </datalist>
+  );
+}
+
+/** How the promotion reaches its products: "etiqueta Galletitas" or the product. */
+function PromotionTargetBadge({ promotion }: { promotion: PromotionRow }) {
+  const { target } = promotion;
+  return target.kind === "tag" ? (
+    <Badge variant="outline" className="font-normal">
+      etiqueta {target.tag}
+    </Badge>
+  ) : (
+    <span className="text-sm">
+      {promotion.productName ?? (
+        <span className="text-muted-foreground">producto eliminado</span>
+      )}
+      <span className="block font-mono text-xs text-muted-foreground">
+        {target.barcode}
+      </span>
+    </span>
+  );
 }
 
 function CatalogPage() {
@@ -338,10 +423,13 @@ function CatalogPage() {
 }
 
 function Catalog() {
+  const promotions = usePromotions();
   return (
     <div className="flex flex-col gap-6">
+      <PromotionTagsDatalist promotions={promotions} />
       <ProductForm />
-      <ProductList />
+      <ProductList promotions={promotions} />
+      <PromotionsCard promotions={promotions} />
       <LegacyImportCard />
     </div>
   );
@@ -359,9 +447,7 @@ function ProductForm() {
   const [content, setContent] = useState("");
   const [stock, setStock] = useState("");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
-  const [discountKind, setDiscountKind] = useState<DiscountKind>("none");
-  const [discountValue, setDiscountValue] = useState("");
-  const [globalApplies, setGlobalApplies] = useState("yes");
+  const [tags, setTags] = useState("");
   /** Barcode whose stored values were loaded into the form by a scan. */
   const [loadedBarcode, setLoadedBarcode] = useState<string | undefined>();
   const barcodeRef = useRef<HTMLInputElement>(null);
@@ -372,19 +458,34 @@ function ProductForm() {
     setContent("");
     setStock("");
     setIvaRateId(String(DEFAULT_IVA_RATE_ID));
-    setDiscountKind("none");
-    setDiscountValue("");
-    setGlobalApplies("yes");
+    setTags("");
     setLoadedBarcode(undefined);
   }
 
+  const upsertProduct = useConvexMutation(api.products.upsertProduct);
   const upsert = useMutation({
-    mutationFn: useConvexMutation(api.products.upsertProduct),
-    onSuccess: () => {
-      setBarcode("");
-      clearFields();
-      // Back to the scanner: the next scan starts the next edit.
-      barcodeRef.current?.focus();
+    // Typed by hand so onSuccess can read the submitted barcode.
+    mutationFn: (args: FunctionArgs<typeof api.products.upsertProduct>) =>
+      upsertProduct(args),
+    onSuccess: (_id, saved) => {
+      // The input stays editable while the save is in flight, so the
+      // operator may already be on another product: a stale success must
+      // not reset that form or steal its focus. The DOM value is read
+      // directly because this callback's closure may predate the change.
+      const input = barcodeRef.current;
+      if (!input || input.value.trim() !== saved.barcode) return;
+      // Saving behaves like scanning the same code again: the barcode stays,
+      // and dropping the loaded marker makes the lookup refill the form with
+      // the values just stored, so the operator sees what was saved. Convex
+      // resolves the mutation only after subscribed queries reflect it, so
+      // the refill never sees the pre-save product. The received stock was
+      // already added, so the delta field starts empty again.
+      setStock("");
+      setLoadedBarcode(undefined);
+      // Back to the scanner with the code selected, so the next scan
+      // replaces it instead of appending to it.
+      input.focus();
+      input.select();
     },
   });
   const receive = useMutation({
@@ -418,9 +519,7 @@ function ProductForm() {
     // total, so it starts empty; the current count shows below the form.
     setStock("");
     setIvaRateId(String(existing.ivaRateId ?? DEFAULT_IVA_RATE_ID));
-    setDiscountKind(discountKindOf(existing.discount));
-    setDiscountValue(discountValueOf(existing.discount));
-    setGlobalApplies(existing.globalDiscountApplies === false ? "no" : "yes");
+    setTags(tagsValueOf(existing.tags));
     setLoadedBarcode(existing.barcode);
   }, [existing, barcode, loadedBarcode]);
 
@@ -443,14 +542,14 @@ function ProductForm() {
   /** For an existing product the field is a receive delta, so 0 says nothing. */
   const stockInvalid =
     stockInput === "invalid" || (existing !== undefined && stockInput === 0);
-  const discount = parseDiscount(discountKind, discountValue, priceCents);
+  const parsedTags = parseTags(tags);
   const canSave =
     barcode.trim() !== "" &&
     name.trim() !== "" &&
     priceCents !== undefined &&
     netContent !== "invalid" &&
     !stockInvalid &&
-    discount !== "invalid";
+    parsedTags !== "invalid";
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -462,8 +561,7 @@ function ProductForm() {
       unitPriceCents: priceCents!,
       ivaRateId: Number(ivaRateId),
       netContent,
-      discount,
-      globalDiscountApplies: globalApplies === "no" ? false : undefined,
+      tags: parsedTags,
       // Only a new product takes its opening count from this form; edits
       // never set totals here (corrections live in the row editor).
       stockQuantity:
@@ -485,7 +583,9 @@ function ProductForm() {
           código, así podés seguir escaneando un producto tras otro. Si no
           existe, completá el nombre y el precio para crearlo. Guardar un
           código existente lo actualiza en lugar de
-          duplicarlo. El precio es final
+          duplicarlo; al guardar, el formulario vuelve a mostrar el producto
+          con los datos guardados y el código queda seleccionado para el
+          siguiente escaneo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
           Facturas A y B. El contenido es opcional: si lo cargás (&ldquo;500
           g&rdquo;, &ldquo;1,5 kg&rdquo;, &ldquo;900 ml&rdquo;, &ldquo;2,25
@@ -494,12 +594,12 @@ function ProductForm() {
           unidad. Si el nombre ya lo dice (&ldquo;Yerba mate 1kg&rdquo;,
           &ldquo;Aceite 900 ml&rdquo;, &ldquo;Cerveza 6x473ml&rdquo;,
           &ldquo;Huevos x12&rdquo;), el campo se completa solo mientras no lo
-          escribas a mano. El descuento
-          puede ser un porcentaje, un precio de
-          oferta o una promo NxM (2x1, 3x2, 3x1…); &ldquo;Aplica desc.
-          global&rdquo; decide si el
-          descuento de todo el ticket (por ejemplo, por pago en efectivo) se
-          suma al descuento propio del producto. El stock es opcional: dejá el
+          escribas a mano. Los descuentos se cargan en
+          &ldquo;Promociones&rdquo;, más abajo: una promoción apunta a un
+          producto o a una etiqueta. Las etiquetas (&ldquo;Galletitas, Marca
+          X&rdquo;) agrupan productos: la promoción de una etiqueta vale para
+          todos los que la llevan y el ticket combina sus unidades, así el
+          cliente arma el 2x1 o el pack mezclando sabores. El stock es opcional: dejá el
           campo vacío para no controlarlo. En un producto nuevo el campo es el
           stock inicial; en uno existente es &ldquo;recibir stock&rdquo; y suma
           unidades al total (negativo para restar por rotura o vencimiento).
@@ -617,38 +717,17 @@ function ProductForm() {
             )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:items-end">
               <Field>
-                <FieldLabel>Descuento</FieldLabel>
-                <DiscountKindSelect
-                  value={discountKind}
-                  onChange={(kind) => {
-                    setDiscountKind(kind);
-                    setDiscountValue("");
-                  }}
-                  ariaLabel="Tipo de descuento"
-                />
-              </Field>
-              {discountKind !== "none" && (
-                <Field>
-                  <FieldLabel htmlFor="discount-value">
-                    {discountValueMeta[discountKind].label}
-                  </FieldLabel>
-                  <Input
-                    id="discount-value"
-                    inputMode={discountKind === "price" ? "decimal" : "text"}
-                    autoComplete="off"
-                    placeholder={discountValueMeta[discountKind].placeholder}
-                    value={discountValue}
-                    onChange={(event) => setDiscountValue(event.target.value)}
-                    aria-invalid={discountValue !== "" && discount === "invalid"}
-                  />
-                </Field>
-              )}
-              <Field>
-                <FieldLabel>Aplica desc. global</FieldLabel>
-                <GlobalDiscountSelect
-                  value={globalApplies}
-                  onChange={setGlobalApplies}
-                  ariaLabel="Aplica el descuento global del ticket"
+                <FieldLabel htmlFor="product-tags">
+                  Etiquetas (separadas por coma)
+                </FieldLabel>
+                <Input
+                  id="product-tags"
+                  autoComplete="off"
+                  list={PROMOTION_TAGS_LIST_ID}
+                  placeholder="Galletitas, Marca X"
+                  value={tags}
+                  onChange={(event) => setTags(event.target.value)}
+                  aria-invalid={parsedTags === "invalid"}
                 />
               </Field>
             </div>
@@ -679,7 +758,7 @@ const SEARCH_LIMIT = 50;
  * migrated catalog has tens of thousands of products, far too many to send
  * to the browser or to filter and render on every keystroke.
  */
-function ProductList() {
+function ProductList({ promotions }: { promotions: PromotionRow[] }) {
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
@@ -761,7 +840,7 @@ function ProductList() {
                 <TableHead className="text-right">Precio</TableHead>
                 <TableHead className="text-right">Contenido</TableHead>
                 <TableHead className="text-right">Stock</TableHead>
-                <TableHead className="text-right">Descuento</TableHead>
+                <TableHead className="text-right">Promoción</TableHead>
                 <TableHead className="text-right">IVA</TableHead>
                 <TableHead />
               </TableRow>
@@ -771,6 +850,7 @@ function ProductList() {
                 <ProductRow
                   key={product._id}
                   product={product}
+                  promotions={promotions}
                   onDelete={() => remove.mutate({ id: product._id })}
                   deleting={remove.isPending}
                 />
@@ -801,10 +881,12 @@ function ProductList() {
 /** One catalog line, with an inline editor behind the pencil button. */
 function ProductRow({
   product,
+  promotions,
   onDelete,
   deleting,
 }: {
   product: Doc<"products">;
+  promotions: PromotionRow[];
   onDelete: () => void;
   deleting: boolean;
 }) {
@@ -816,15 +898,7 @@ function ProductRow({
   const [ivaRateId, setIvaRateId] = useState(
     String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
   );
-  const [discountKind, setDiscountKind] = useState<DiscountKind>(
-    discountKindOf(product.discount),
-  );
-  const [discountValue, setDiscountValue] = useState(
-    discountValueOf(product.discount),
-  );
-  const [globalApplies, setGlobalApplies] = useState(
-    product.globalDiscountApplies === false ? "no" : "yes",
-  );
+  const [tags, setTags] = useState(tagsValueOf(product.tags));
   const [stock, setStock] = useState(stockValueOf(product.stockQuantity));
   const [content, setContent] = useState(
     contentValueOf(netContentOf(product)),
@@ -840,19 +914,37 @@ function ProductRow({
   const stockInput = parseStock(stock);
   /** An untouched field must not correct stock a concurrent sale moved. */
   const stockDirty = stock !== stockValueOf(product.stockQuantity);
-  const discount = parseDiscount(discountKind, discountValue, priceCents);
+  const parsedTags = parseTags(tags);
   const canSave =
     name.trim() !== "" &&
     priceCents !== undefined &&
     netContent !== "invalid" &&
     stockInput !== "invalid" &&
-    discount !== "invalid";
+    parsedTags !== "invalid";
 
   if (!editing) {
+    // What the register would sell it with: the promotion targeting it,
+    // a legacy own discount, or a promotion reached through its tags.
+    const applied = applyPromotions(product, promotions);
+    const promotion =
+      applied.promotionId === undefined
+        ? undefined
+        : promotions.find((candidate) => candidate.id === applied.promotionId);
     return (
       <TableRow>
         <TableCell className="font-mono">{product.barcode}</TableCell>
-        <TableCell className="font-medium">{product.name}</TableCell>
+        <TableCell className="font-medium">
+          {product.name}
+          {product.tags !== undefined && product.tags.length > 0 && (
+            <span className="mt-1 flex flex-wrap gap-1">
+              {product.tags.map((tag) => (
+                <Badge key={tag} variant="outline" className="font-normal">
+                  {tag}
+                </Badge>
+              ))}
+            </span>
+          )}
+        </TableCell>
         <TableCell className="text-right tabular-nums">
           {formatCents(product.unitPriceCents)}
         </TableCell>
@@ -873,12 +965,15 @@ function ProductRow({
           )}
         </TableCell>
         <TableCell className="text-right">
-          {product.discount ? (
+          {applied.discount ? (
             <>
               <Badge variant="secondary">
-                {discountLabel(product.discount)}
+                {discountLabel(applied.discount)}
               </Badge>
-              {product.globalDiscountApplies === false && (
+              <span className="block text-xs text-muted-foreground">
+                {promotion ? promotion.name : "descuento anterior, sin convertir"}
+              </span>
+              {applied.globalDiscountApplies === false && (
                 <span className="block text-xs text-muted-foreground">
                   sin desc. global
                 </span>
@@ -903,11 +998,7 @@ function ProductRow({
                 setContent(contentValueOf(netContentOf(product)));
                 setStock(stockValueOf(product.stockQuantity));
                 setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
-                setDiscountKind(discountKindOf(product.discount));
-                setDiscountValue(discountValueOf(product.discount));
-                setGlobalApplies(
-                  product.globalDiscountApplies === false ? "no" : "yes",
-                );
+                setTags(tagsValueOf(product.tags));
                 setEditing(true);
               }}
             >
@@ -974,30 +1065,14 @@ function ProductRow({
       </TableCell>
       <TableCell>
         <div className="flex flex-col gap-1">
-          <DiscountKindSelect
-            value={discountKind}
-            onChange={(kind) => {
-              setDiscountKind(kind);
-              setDiscountValue("");
-            }}
-            ariaLabel={`Descuento de ${product.barcode}`}
-          />
-          {discountKind !== "none" && (
-            <Input
-              className="text-right"
-              inputMode={discountKind === "price" ? "decimal" : "text"}
-              placeholder={discountValueMeta[discountKind].placeholder}
-              value={discountValue}
-              aria-label={`Valor del descuento de ${product.barcode}`}
-              onChange={(event) => setDiscountValue(event.target.value)}
-              aria-invalid={discount === "invalid"}
-            />
-          )}
-          <span className="text-xs text-muted-foreground">Desc. global:</span>
-          <GlobalDiscountSelect
-            value={globalApplies}
-            onChange={setGlobalApplies}
-            ariaLabel={`Descuento global de ${product.barcode}`}
+          <span className="text-xs text-muted-foreground">Etiquetas:</span>
+          <Input
+            list={PROMOTION_TAGS_LIST_ID}
+            placeholder="Galletitas, Marca X"
+            value={tags}
+            aria-label={`Etiquetas de ${product.barcode}`}
+            onChange={(event) => setTags(event.target.value)}
+            aria-invalid={parsedTags === "invalid"}
           />
         </div>
       </TableCell>
@@ -1015,9 +1090,9 @@ function ProductRow({
             disabled={!canSave || upsert.isPending}
             onClick={() => {
               if (
-                discount === "invalid" ||
                 stockInput === "invalid" ||
-                netContent === "invalid"
+                netContent === "invalid" ||
+                parsedTags === "invalid"
               ) {
                 return;
               }
@@ -1027,9 +1102,7 @@ function ProductRow({
                 unitPriceCents: priceCents!,
                 ivaRateId: Number(ivaRateId),
                 netContent,
-                discount,
-                globalDiscountApplies:
-                  globalApplies === "no" ? false : undefined,
+                tags: parsedTags,
                 // Edited → correct to the counted total (empty stops
                 // tracking); untouched → leave the stock alone.
                 stockQuantity: !stockDirty
@@ -1069,6 +1142,347 @@ const IMPORT_BATCH_SIZE = 500;
  * file is parsed in the browser and sent in slices, so a failure midway
  * leaves a partially imported catalog that a second run completes.
  */
+type PromotionTargetKind = PromotionTarget["kind"];
+
+const promotionTargetItems: { value: PromotionTargetKind; label: string }[] = [
+  { value: "tag", label: "Etiqueta" },
+  { value: "product", label: "Un producto (código)" },
+];
+
+/** Products per migrateProductDiscounts call. */
+const MIGRATION_PAGE_SIZE = 500;
+
+/**
+ * The promotions, the only place a discount lives: one rule per target, a
+ * tag (every product that carries it) or a single product. The form at the
+ * top creates one or, after the pencil, edits an existing one; the list
+ * shows them by name. The button at the bottom converts discounts stored on
+ * products by the previous version into product promotions.
+ */
+function PromotionsCard({ promotions }: { promotions: PromotionRow[] }) {
+  const [editingId, setEditingId] = useState<Id<"promotions"> | undefined>();
+  const [name, setName] = useState("");
+  const [targetKind, setTargetKind] = useState<PromotionTargetKind>("tag");
+  const [targetValue, setTargetValue] = useState("");
+  const [discountKind, setDiscountKind] = useState<DiscountKind>("nForM");
+  const [discountValue, setDiscountValue] = useState("");
+  const [globalApplies, setGlobalApplies] = useState("yes");
+
+  function reset() {
+    setEditingId(undefined);
+    setName("");
+    setTargetKind("tag");
+    setTargetValue("");
+    setDiscountKind("nForM");
+    setDiscountValue("");
+    setGlobalApplies("yes");
+  }
+
+  const upsert = useMutation({
+    mutationFn: useConvexMutation(api.promotions.upsertPromotion),
+    onSuccess: reset,
+  });
+  const remove = useMutation({
+    mutationFn: useConvexMutation(api.promotions.removePromotion),
+    onSuccess: (_result, variables: { id: Id<"promotions"> }) => {
+      if (variables.id === editingId) reset();
+    },
+  });
+  const migratePage = useConvexMutation(api.promotions.migrateProductDiscounts);
+  const migrate = useMutation({
+    mutationFn: async () => {
+      let converted = 0;
+      let cursor: string | null = null;
+      do {
+        const page: {
+          converted: number;
+          isDone: boolean;
+          continueCursor: string;
+        } = await migratePage({
+          paginationOpts: { numItems: MIGRATION_PAGE_SIZE, cursor },
+        });
+        converted += page.converted;
+        cursor = page.isDone ? null : page.continueCursor;
+      } while (cursor !== null);
+      return converted;
+    },
+  });
+
+  // A promotion for a tag prices many products, so the rule is checked for
+  // shape only; the server checks a product-targeted one against the
+  // product's price and reports the reason.
+  const discount = parseDiscount(discountKind, discountValue, undefined);
+  const target = targetValue.trim();
+  const canSave =
+    name.trim() !== "" &&
+    name.trim().length <= PROMOTION_NAME_MAX_LENGTH &&
+    target !== "" &&
+    (targetKind !== "tag" || target.length <= TAG_MAX_LENGTH) &&
+    discount !== "invalid";
+
+  function onSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    // canSave already rules out an invalid rule (TS narrows through it).
+    if (!canSave || upsert.isPending) return;
+    upsert.mutate({
+      ...(editingId ? { id: editingId } : {}),
+      name: name.trim(),
+      target:
+        targetKind === "tag"
+          ? { kind: "tag", tag: target }
+          : { kind: "product", barcode: target },
+      discount,
+      globalDiscountApplies: globalApplies === "no" ? false : undefined,
+    });
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Promociones</CardTitle>
+        <CardDescription>
+          Acá se cargan todos los descuentos. Una promoción apunta a un
+          producto (por su código) o a una etiqueta: &ldquo;2 x $4.500&rdquo;
+          para la etiqueta &ldquo;Galletitas&rdquo; deja al cliente combinar
+          cualquiera de los sabores que la lleven. Cada producto y cada
+          etiqueta admiten una sola promoción; la del producto le gana a la
+          de sus etiquetas, y entre etiquetas vale la primera del producto.
+          Un precio de oferta o un pack de una etiqueta que no quede por
+          debajo del precio de lista de un producto no se aplica a ese
+          producto. &ldquo;Aplica desc. global&rdquo; decide si el descuento
+          de todo el ticket (por ejemplo, por pago en efectivo) se suma a la
+          promoción.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <form onSubmit={onSubmit}>
+          <FieldGroup>
+            {editingId && (
+              <p className="text-sm text-muted-foreground">
+                Editando{" "}
+                <span className="font-medium">
+                  {promotions.find((p) => p.id === editingId)?.name}
+                </span>
+                .
+              </p>
+            )}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:items-end">
+              <Field>
+                <FieldLabel htmlFor="promotion-name">Nombre</FieldLabel>
+                <Input
+                  id="promotion-name"
+                  autoComplete="off"
+                  maxLength={PROMOTION_NAME_MAX_LENGTH}
+                  placeholder="Galletitas 2 x $4.500"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Aplica a</FieldLabel>
+                <Select
+                  items={promotionTargetItems}
+                  value={targetKind}
+                  onValueChange={(next) => {
+                    setTargetKind(next as PromotionTargetKind);
+                    setTargetValue("");
+                  }}
+                >
+                  <SelectTrigger
+                    className="w-full"
+                    aria-label="A qué aplica la promoción"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {promotionTargetItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="promotion-target">
+                  {targetKind === "tag" ? "Etiqueta" : "Código de barras"}
+                </FieldLabel>
+                <Input
+                  id="promotion-target"
+                  autoComplete="off"
+                  inputMode={targetKind === "tag" ? "text" : "numeric"}
+                  maxLength={targetKind === "tag" ? TAG_MAX_LENGTH : undefined}
+                  placeholder={targetKind === "tag" ? "Galletitas" : "7790001000103"}
+                  value={targetValue}
+                  onChange={(event) => setTargetValue(event.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Descuento</FieldLabel>
+                <DiscountKindSelect
+                  value={discountKind}
+                  onChange={(kind) => {
+                    setDiscountKind(kind);
+                    setDiscountValue("");
+                  }}
+                  ariaLabel="Tipo de descuento de la promoción"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="promotion-value">
+                  {discountValueMeta[discountKind].label}
+                </FieldLabel>
+                <Input
+                  id="promotion-value"
+                  inputMode={discountKind === "price" ? "decimal" : "text"}
+                  autoComplete="off"
+                  placeholder={discountValueMeta[discountKind].placeholder}
+                  value={discountValue}
+                  onChange={(event) => setDiscountValue(event.target.value)}
+                  aria-invalid={discountValue !== "" && discount === "invalid"}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Aplica desc. global</FieldLabel>
+                <GlobalDiscountSelect
+                  value={globalApplies}
+                  onChange={setGlobalApplies}
+                  ariaLabel="Aplica el descuento global del ticket a la promoción"
+                />
+              </Field>
+              <div className="flex gap-2">
+                <Button type="submit" disabled={!canSave || upsert.isPending}>
+                  {editingId ? "Guardar" : "Agregar"}
+                </Button>
+                {editingId && (
+                  <Button type="button" variant="outline" onClick={reset}>
+                    Cancelar
+                  </Button>
+                )}
+              </div>
+            </div>
+            {upsert.isError && (
+              <p className="text-sm text-destructive">
+                {(upsert.error as Error).message}
+              </p>
+            )}
+          </FieldGroup>
+        </form>
+        {promotions.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Todavía no hay promociones.
+          </p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Nombre</TableHead>
+                <TableHead>Aplica a</TableHead>
+                <TableHead className="text-right">Descuento</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {promotions.map((promotion) => (
+                <TableRow key={promotion.id}>
+                  <TableCell className="font-medium">{promotion.name}</TableCell>
+                  <TableCell>
+                    <PromotionTargetBadge promotion={promotion} />
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Badge variant="secondary">
+                      {discountLabel(promotion.discount)}
+                    </Badge>
+                    {promotion.globalDiscountApplies === false && (
+                      <span className="block text-xs text-muted-foreground">
+                        sin desc. global
+                      </span>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="flex justify-end gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Editar ${promotion.name}`}
+                        onClick={() => {
+                          setEditingId(promotion.id as Id<"promotions">);
+                          setName(promotion.name);
+                          setTargetKind(promotion.target.kind);
+                          setTargetValue(
+                            promotion.target.kind === "tag"
+                              ? promotion.target.tag
+                              : promotion.target.barcode,
+                          );
+                          setDiscountKind(promotion.discount.kind);
+                          setDiscountValue(discountValueOf(promotion.discount));
+                          setGlobalApplies(
+                            promotion.globalDiscountApplies === false
+                              ? "no"
+                              : "yes",
+                          );
+                        }}
+                      >
+                        <Pencil />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Eliminar ${promotion.name}`}
+                        disabled={remove.isPending}
+                        onClick={() =>
+                          remove.mutate({ id: promotion.id as Id<"promotions"> })
+                        }
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+        {remove.isError && (
+          <p className="text-sm text-destructive">
+            {(remove.error as Error).message}
+          </p>
+        )}
+        <div className="flex flex-col items-start gap-2 border-t pt-4">
+          <p className="text-sm text-muted-foreground">
+            La versión anterior guardaba el descuento en cada producto. Esos
+            descuentos siguen valiendo en la caja hasta que se conviertan en
+            promociones de un producto; la conversión recorre todo el catálogo
+            y se puede repetir sin efecto.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={migrate.isPending}
+            onClick={() => migrate.mutate()}
+          >
+            {migrate.isPending
+              ? "Convirtiendo…"
+              : "Convertir descuentos de productos en promociones"}
+          </Button>
+          {migrate.isSuccess && (
+            <p className="text-sm text-muted-foreground">
+              {migrate.data === 0
+                ? "No había descuentos por convertir."
+                : `Se convirtieron ${migrate.data} descuentos en promociones.`}
+            </p>
+          )}
+          {migrate.isError && (
+            <p className="text-sm text-destructive">
+              {(migrate.error as Error).message}
+            </p>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function LegacyImportCard() {
   const importBatch = useConvexMutation(api.products.importProducts);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -1081,7 +1495,7 @@ function LegacyImportCard() {
     { done: number; total: number } | undefined
   >();
   const [result, setResult] = useState<
-    { created: number; updated: number } | undefined
+    { created: number; updated: number; discountsCleared: number } | undefined
   >();
   const [importError, setImportError] = useState<string | undefined>();
 
@@ -1105,16 +1519,19 @@ function LegacyImportCard() {
     const products = importStock
       ? parsed.catalog.products
       : parsed.catalog.products.map(({ stockQuantity: _, ...rest }) => rest);
-    const totals = { created: 0, updated: 0 };
+    const totals = { created: 0, updated: 0, discountsCleared: 0 };
     setImportError(undefined);
     setResult(undefined);
     setProgress({ done: 0, total: products.length });
     try {
       for (let i = 0; i < products.length; i += IMPORT_BATCH_SIZE) {
         const batch = products.slice(i, i + IMPORT_BATCH_SIZE);
-        const { created, updated } = await importBatch({ products: batch });
+        const { created, updated, discountsCleared } = await importBatch({
+          products: batch,
+        });
         totals.created += created;
         totals.updated += updated;
+        totals.discountsCleared += discountsCleared;
         setProgress({ done: i + batch.length, total: products.length });
       }
       setResult(totals);
@@ -1227,6 +1644,8 @@ function LegacyImportCard() {
           <p className="text-sm">
             Importación terminada: {result.created} productos creados y{" "}
             {result.updated} actualizados.
+            {result.discountsCleared > 0 &&
+              ` Se quitaron ${result.discountsCleared} descuentos que ya no quedaban por debajo del precio de lista nuevo.`}
           </p>
         )}
         {importError && (

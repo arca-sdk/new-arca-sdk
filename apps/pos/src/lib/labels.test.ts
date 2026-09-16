@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
+import { localDayRange } from "@arca-sdk/core/format";
 import {
   chunkIntoPages,
+  isLabelPeriodKey,
+  labelDataChanged,
+  labelFilterFor,
+  MAX_COPIES,
+  MAX_PICKED_PRODUCTS,
+  pickOneOfEach,
+  setPickCount,
   presetByKey,
   SHEET_PRESETS,
 } from "./labels.ts";
@@ -29,5 +38,108 @@ describe("presets", () => {
   it("falls back to the first preset for an unknown key", () => {
     expect(presetByKey("a4-40").key).toBe("a4-40");
     expect(presetByKey("nope").key).toBe(SHEET_PRESETS[0].key);
+  });
+});
+
+describe("labelDataChanged", () => {
+  const base = {
+    name: "Leche",
+    unitPriceCents: 1000,
+    ivaRateId: 5,
+    netContent: { quantity: 1000, unit: "g" as const },
+  };
+
+  it("ignores fields a label does not print", () => {
+    expect(labelDataChanged(base, { ...base })).toBe(false);
+  });
+
+  it("treats a missing IVA rate as the default one", () => {
+    expect(
+      labelDataChanged({ ...base, ivaRateId: undefined }, { ...base, ivaRateId: DEFAULT_IVA_RATE_ID }),
+    ).toBe(false);
+    expect(labelDataChanged(base, { ...base, ivaRateId: 4 })).toBe(true);
+  });
+
+  it("flags a change of name, price or content", () => {
+    expect(labelDataChanged(base, { ...base, name: "Leche entera" })).toBe(true);
+    expect(labelDataChanged(base, { ...base, unitPriceCents: 1100 })).toBe(true);
+    expect(labelDataChanged(base, { ...base, netContent: undefined })).toBe(true);
+    expect(
+      labelDataChanged(base, { ...base, netContent: { quantity: 1000, unit: "ml" } }),
+    ).toBe(true);
+  });
+
+  it("reads the legacy weight as the same content in grams", () => {
+    const { netContent, ...legacy } = base;
+    expect(labelDataChanged({ ...legacy, weightGrams: 1000 }, base)).toBe(false);
+    // The catalog form drops the legacy field on save; that alone is no change.
+    expect(
+      labelDataChanged({ ...legacy, weightGrams: 1000 }, { ...base, weightGrams: undefined }),
+    ).toBe(false);
+  });
+});
+
+describe("labelFilterFor", () => {
+  const today = "2026-09-14";
+  const midnight = (isoDate: string) => localDayRange(isoDate).from;
+
+  it("starts day periods at local midnight, counting today as a day", () => {
+    expect(labelFilterFor("today", { today })).toEqual({ since: midnight("2026-09-14") });
+    expect(labelFilterFor("7d", { today })).toEqual({ since: midnight("2026-09-08") });
+    expect(labelFilterFor("30d", { today })).toEqual({ since: midnight("2026-08-16") });
+  });
+
+  it("asks for the pending queue, or for everything", () => {
+    expect(labelFilterFor("pending", { today })).toEqual({ pendingOnly: true });
+    expect(labelFilterFor("all", { today })).toEqual({});
+  });
+
+  it("starts at the chosen date and is not ready without a valid one", () => {
+    expect(labelFilterFor("from", { today, from: "2026-09-01" })).toEqual({
+      since: midnight("2026-09-01"),
+    });
+    expect(labelFilterFor("from", { today, from: "" })).toBeNull();
+    expect(labelFilterFor("from", { today })).toBeNull();
+    expect(labelFilterFor("from", { today, from: "2026-02-30" })).toBeNull();
+  });
+});
+
+describe("isLabelPeriodKey", () => {
+  it("accepts the listed keys only", () => {
+    expect(isLabelPeriodKey("pending")).toBe(true);
+    expect(isLabelPeriodKey("yesterday")).toBe(false);
+  });
+});
+
+describe("picks", () => {
+  const product = (n: number) => ({ _id: `p${n}`, name: `Producto ${n}` });
+  const full = pickOneOfEach(
+    new Map(),
+    Array.from({ length: MAX_PICKED_PRODUCTS }, (_, n) => product(n)),
+  );
+
+  it("sets, clamps and removes a product's copies", () => {
+    let picks = setPickCount(new Map(), product(1), "3");
+    expect(picks.get("p1")?.count).toBe(3);
+    picks = setPickCount(picks, product(1), "5000");
+    expect(picks.get("p1")?.count).toBe(MAX_COPIES);
+    expect(setPickCount(picks, product(1), "").size).toBe(0);
+    expect(setPickCount(picks, product(1), "0").size).toBe(0);
+    expect(setPickCount(picks, product(1), "1.5").size).toBe(0);
+  });
+
+  it("picks one label of each product that has none yet", () => {
+    const picks = setPickCount(new Map(), product(1), "4");
+    const next = pickOneOfEach(picks, [product(1), product(2), product(3)]);
+    expect([...next.values()].map((pick) => pick.count)).toEqual([4, 1, 1]);
+  });
+
+  it("stops at the most products one round can take", () => {
+    expect(full.size).toBe(MAX_PICKED_PRODUCTS);
+    expect(pickOneOfEach(full, [product(9999)]).size).toBe(MAX_PICKED_PRODUCTS);
+    expect(setPickCount(full, product(9999), "1")).toBe(full);
+    // A product already picked can still change or drop its count.
+    expect(setPickCount(full, product(0), "2").get("p0")?.count).toBe(2);
+    expect(setPickCount(full, product(0), "").size).toBe(MAX_PICKED_PRODUCTS - 1);
   });
 });

@@ -22,7 +22,8 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    tipeo, palabras en cualquier orden y espacios de menos ("cocacola");
    ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. La caja
    arma en el navegador una copia compacta de todo el catálogo (id, código,
-   nombre, precio y descuento; ~1,3 MB para 17k productos), cargada una vez
+   nombre, precio y etiquetas, más el descuento anterior si lo tiene; ~1,3 MB
+   para 17k productos) y se suscribe a la lista de promociones, cargada una vez
    y renovada cuando el catálogo cambia, y tanto la búsqueda por nombre
    como cada lectura del lector se resuelven contra esa copia, sin ir al
    servidor. El lector se reconoce por el ritmo
@@ -35,7 +36,28 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    escaneado quede siempre abajo, junto al total. Una cantidad adelante
    del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
    como la tecla × de una registradora; también vale tipear `3*` en el
-   campo y escanear.
+   campo y escanear. La pantalla de la caja la ve también el cliente, así
+   que muestra solo el ticket y el total: las demás páginas
+   (**Comprobantes**, **Catálogo**, **Etiquetas**, **Configuración**) y el
+   cierre de sesión están detrás del botón de menú de la esquina, y las
+   instrucciones (teclas, sintaxis del campo, teclas de departamento) en la
+   ayuda (`F1`).
+   Cada línea se cobra con la **promoción** que le toca: la que apunta al
+   producto o, si no tiene, la de la primera de sus etiquetas que tenga una
+   (ver "Etiquetas y promociones"). Las líneas cobradas por la misma promoción
+   suman sus unidades entre sí, así el cliente arma el 2x1 o el pack
+   mezclando sabores (cuatro sabores de una galletita con la etiqueta de la
+   promo hacen dos packs). Las unidades se ordenan de la más cara a la más
+   barata y se agrupan en ese orden, así que el sobrante que paga lista son
+   las más baratas: en un NxM, en cada grupo las gratis son las más baratas
+   del grupo ("se bonifica la unidad de menor valor"); en un pack, el pack
+   lo forman las más caras y su precio se reparte entre las líneas en
+   proporción a lo que pusieron. Es el agrupamiento que menos cobra, así que
+   combinar nunca sale más caro que cobrar cada línea por separado. La caja
+   resuelve la promoción con su copia del catálogo al escanear y vuelve a
+   aplicarla a las líneas del ticket si la lista de promociones llega o
+   cambia después (sin sumar un paso de deshacer); el servidor la resuelve
+   otra vez contra el catálogo vivo al facturar.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
@@ -171,8 +193,37 @@ barras, nombre largo, precio de venta, alícuota de IVA y, opcionalmente, el
 stock; las filas borradas se omiten y un código repetido conserva su fila
 modificada más recientemente. Un código ya existente actualiza nombre, precio
 e IVA y conserva descuento y stock, así que repetir la importación no
-duplica. El contenido neto se lee del nombre largo (ver abajo) en los
-productos nuevos y en los que todavía no lo tienen.
+duplica; un precio de oferta o un pack que ya no queda por debajo del precio
+de lista nuevo (el pack se compara con sus unidades a ese precio) se quita, y
+la importación lo informa. El contenido neto se lee del nombre largo (ver
+abajo) en los productos nuevos y en los que todavía no lo tienen.
+
+## Etiquetas y promociones
+
+Todos los descuentos se cargan en **Promociones** (Catálogo → Promociones);
+el producto no lleva descuento propio. Una promoción es un descuento
+—porcentaje, precio de oferta, NxM o precio por cantidad— que apunta a **un
+producto** (por su código) o a **una etiqueta**. Un producto puede llevar
+etiquetas ("Galletitas", "Marca X"), texto libre separado por coma en el
+formulario y en el editor de la fila; la promoción de una etiqueta vale para
+todos los productos en venta que la llevan, sin repetir la regla en cada uno:
+cambiar el pack de $16.000 a $17.000 es editar una sola promoción. Cada
+producto y cada etiqueta admiten una sola promoción; la del producto le gana
+a la de sus etiquetas y, entre etiquetas, vale la primera en el orden en que
+están cargadas. Un precio de oferta o un pack de una etiqueta que no quede
+por debajo del precio de lista de un producto no se le aplica; en una
+promoción de un producto ese caso se rechaza al guardarla, y la importación
+de un catálogo no la toca (la caja la saltea sola mientras no sea un
+descuento). La importación conserva las etiquetas, igual que el stock. Las
+líneas grabadas en cada factura o venta copian el descuento tal como se cobró
+y el id de la promoción, así el historial no cambia si la promoción se edita
+o se elimina.
+
+La versión anterior guardaba el descuento en el producto (`discount` y
+`globalDiscountApplies` en `products`). Esas filas siguen cobrándose así en
+la caja hasta que el botón "Convertir descuentos de productos en
+promociones" las convierta en promociones de un producto y limpie los
+campos; la conversión recorre el catálogo de a 500 y se puede repetir.
 
 ## Contenido neto y precio por unidad
 
@@ -191,6 +242,31 @@ formato viven en `@arca-sdk/core/format` (`parseNetContent`,
 en `@arca-sdk/core/invoice` (`pricePerReferenceUnitCents`). Las filas
 guardadas antes con `weightGrams` se leen como gramos hasta que se vuelven a
 guardar.
+
+## Etiquetas de góndola
+
+**Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24) con el
+código de barras, el nombre, el precio final y sin IVA y, si hay contenido
+cargado, el contenido y el precio por kilo, litro o unidad. La lista sale ordenada del producto **modificado
+más recientemente** al más antiguo y se acota a un período: pendientes de
+imprimir (por defecto), hoy, últimos 7 o 30 días, desde una fecha o todo el
+catálogo; la búsqueda respeta el período elegido. Cuenta como modificación
+un cambio en lo que la etiqueta imprime (nombre, precio, alícuota o contenido):
+las mutaciones de productos anotan la fecha en `products.labelChangedAt` y
+marcan el producto como pendiente (`labelPending`); un ajuste de stock, un
+descuento o una reimportación que no cambia nada no tocan ninguna de las
+dos, así que no piden etiqueta nueva. **Imprimir** abre el diálogo del
+navegador y, al cerrarse (el navegador no avisa si se imprimió o se
+canceló), la página pregunta si las etiquetas salieron bien; al confirmar,
+saca de pendientes los productos impresos (`products.markLabelsPrinted`),
+cada uno con la fecha de los datos que fueron al papel, así que un producto
+editado mientras el diálogo estaba abierto sigue pendiente, porque su
+etiqueta recién impresa ya quedó vieja. Los que no se imprimieron siguen en
+la cola. Si se responde que no, o el diálogo se canceló, la selección sigue
+armada y se puede volver a imprimir; para reimprimir algo ya impreso se
+elige otro período. Las filas cargadas antes de que existieran estos
+campos no tienen fecha: cierran la lista de "todo el catálogo", no entran en
+ningún período y no están pendientes.
 
 ## Etiquetas de balanza y códigos propios
 

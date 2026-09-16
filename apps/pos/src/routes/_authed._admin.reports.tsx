@@ -59,7 +59,7 @@ import { useToday } from "#/lib/use-today";
  * a reload or a shared link lands on the same report; no range means the
  * current month to date.
  */
-export const Route = createFileRoute("/_authed/reports")({
+export const Route = createFileRoute("/_authed/_admin/reports")({
   validateSearch: (
     search: Record<string, unknown>,
   ): { from?: string; to?: string } => ({

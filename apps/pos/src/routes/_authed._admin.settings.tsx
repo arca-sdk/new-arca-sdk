@@ -42,7 +42,7 @@ import type { PadronPersonaResult } from "@arca-sdk/core";
 import { settingsQueryOptions } from "#/lib/queries";
 import { checkService, lookupCuit, saveSettings } from "#/server/functions";
 
-export const Route = createFileRoute("/_authed/settings")({
+export const Route = createFileRoute("/_authed/_admin/settings")({
   component: SettingsPage,
 });
 

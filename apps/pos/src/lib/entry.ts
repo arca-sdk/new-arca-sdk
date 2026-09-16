@@ -11,8 +11,6 @@ export const MAX_ENTRY_QUANTITY = 9_999;
 const QUANTITY_PREFIX = String.raw`([1-9]\d{0,3})\s*[*xX×]\s*`;
 /** A quantity prefix followed by what it multiplies (`3*1234`). */
 const QUANTITY_PATTERN = new RegExp(`^${QUANTITY_PREFIX}(\\S.*)$`);
-/** A quantity prefix on its own (`3*`). */
-const BARE_QUANTITY_PATTERN = new RegExp(`^${QUANTITY_PREFIX}$`);
 
 /** What Enter in the scan field means. */
 export type ScanEntry =
@@ -32,6 +30,10 @@ export type ScanEntry =
  * `3*1234` is three of the product coded 1234; `a1500` and `1234` are one
  * of each. Anything that is not a quantity prefix is left in the code, so
  * an internal code never loses characters.
+ *
+ * This is the one reading of an entry: a code typed and entered, and a
+ * hardware scan with whatever was typed before it, both come through here,
+ * so the two cannot behave differently.
  */
 export function parseScanEntry(
   text: string,
@@ -44,32 +46,4 @@ export function parseScanEntry(
   const entry = parseDepartmentEntry(rest, departments);
   if (entry) return { kind: "department", ...entry, quantity };
   return { kind: "code", code: rest, quantity };
-}
-
-/**
- * Reads a quantity prefix standing alone: `3*` with nothing after it. This
- * is what the scan field holds once the cashier types `3*` and then scans:
- * the scanner's characters are taken back out of the field, so the prefix
- * is left by itself and the scan counts for that many. Anything else,
- * including an empty field, is undefined.
- */
-export function parseQuantityPrefix(text: string): number | undefined {
-  const bare = BARE_QUANTITY_PATTERN.exec(text.trim());
-  return bare ? Number(bare[1]) : undefined;
-}
-
-/**
- * The quantity a hardware scan carries, given the element it landed in
- * (with the scanned characters already taken out) and the scan field. A
- * bare prefix left in the scan field is the register's × key, so the scan
- * counts for that many and the caller clears the field. A scan that landed
- * anywhere else (the search, the discount) is undefined: what is left there
- * is a query, not a count, even when it happens to read `3*`.
- */
-export function scannedQuantity(
-  target: unknown,
-  scanField: { value: string } | null,
-): number | undefined {
-  if (scanField === null || target !== scanField) return undefined;
-  return parseQuantityPrefix(scanField.value);
 }
