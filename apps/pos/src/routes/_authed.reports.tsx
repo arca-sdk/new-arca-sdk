@@ -75,6 +75,12 @@ export const Route = createFileRoute("/_authed/reports")({
 
 /** Mirrors DAILY_TOTALS_LIMIT / PRODUCT_SALES_LIMIT in convex/analytics.ts. */
 const DAILY_LIMIT = 1100;
+/**
+ * Longest range the page accepts, in days: three years, which keeps the
+ * day lists and the per-period queries bounded and stays under
+ * DAILY_LIMIT. A wider range in the URL is refused, not silently cut.
+ */
+const MAX_RANGE_DAYS = 3 * 366;
 const PRODUCT_LIMIT = 8000;
 /** Ranking rows shown before "ver más", and the most ever shown. */
 const RANKING_PAGE = 25;
@@ -126,7 +132,8 @@ function ReportsPage() {
   const defaultRange = presets(today)[4]!;
   const from = search.from ?? defaultRange.from;
   const to = search.to ?? defaultRange.to;
-  const rangeValid = from <= to;
+  const rangeDays = daysInclusive(from, to);
+  const rangeValid = rangeDays >= 1 && rangeDays <= MAX_RANGE_DAYS;
 
   return (
     <div className="flex flex-col gap-6">
@@ -184,9 +191,14 @@ function ReportsPage() {
               }}
             />
           </div>
-          {!rangeValid && (
+          {rangeDays < 1 && (
             <p className="text-sm text-destructive">
               La fecha "desde" tiene que ser anterior o igual a "hasta".
+            </p>
+          )}
+          {rangeDays > MAX_RANGE_DAYS && (
+            <p className="text-sm text-destructive">
+              El período no puede superar los tres años.
             </p>
           )}
         </CardContent>
@@ -199,6 +211,12 @@ function ReportsPage() {
       )}
     </div>
   );
+}
+
+/** Days from `from` to `to`, both included; 0 or negative when `to` comes first. */
+function daysInclusive(from: string, to: string): number {
+  const perDay = 86_400_000;
+  return (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / perDay + 1;
 }
 
 type DailyRow = DailyTotals;

@@ -105,7 +105,13 @@ export const recordInvoice = mutation({
     const userId = await requireUserId(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
     const { utcOffsetMinutes, ...row } = args;
-    const invoiceId = await ctx.db.insert("invoices", { userId, ...row });
+    // rolledUpAt marks the row as counted whether or not it adds anything
+    // (a rejected attempt adds nothing), so the backfill skips it.
+    const invoiceId = await ctx.db.insert("invoices", {
+      userId,
+      ...row,
+      rolledUpAt: Date.now(),
+    });
 
     // An approved invoice consumes stock from every tracked product it sold
     // and counts toward the sales rollups (its total counts even when the

@@ -197,41 +197,42 @@ export const listStaleStock = query({
 
 /* -------------------------------------------------------------------------
  * Backfill. The rollups exist from the deploy that introduced them; the
- * tickets recorded before that are folded in once by these internal
- * mutations, run from the CLI:
+ * tickets recorded before that are folded in by this internal mutation, run
+ * from the CLI:
  *
- *   npx convex run analytics:backfill '{"before": <ms>, "utcOffsetMinutes": -180}'
+ *   npx convex run analytics:backfill '{"utcOffsetMinutes": -180}'
  *
- * `before` is the deploy time in ms: only rows written to Convex before it
- * (their `_creationTime`, not the ticket's own `createdAt`, which a ticket
- * recorded right after the deploy could carry from before it) are counted,
- * because everything from the deploy on is already in the rollups. Running
- * it twice double-counts — it is a one-off migration, not a repair tool.
- * `utcOffsetMinutes` is the register's timezone (-180 for Argentina). Both
- * tables are walked in pages that reschedule themselves. Besides the
- * rollups, every product sold gets its `lastSoldAt` stamp, so the stale
- * stock list starts from the real history rather than from the deploy.
+ * A row is counted exactly once: recordInvoice and recordSale stamp
+ * `rolledUpAt` on every row they insert, the backfill only visits rows
+ * without the stamp and stamps them as it goes, so running it again (or a
+ * second run started by mistake while one is in flight — Convex serializes
+ * the conflicting writes) never double-counts. `utcOffsetMinutes` is the
+ * register's timezone (-180 for Argentina). Both tables are walked in pages
+ * that reschedule themselves. Besides the rollups, every product sold gets
+ * its `lastSoldAt` stamp, so the stale stock list starts from the real
+ * history rather than from the deploy.
  * ------------------------------------------------------------------------- */
 
 const BACKFILL_PAGE = 100;
 
 const backfillArgs = {
-  before: v.number(),
   utcOffsetMinutes: v.number(),
   /** Internal: where the previous page stopped. */
   cursor: v.optional(v.union(v.string(), v.null())),
   table: v.optional(v.union(v.literal("invoices"), v.literal("sales"))),
 };
 
+/** The rollup view of a historical invoice; undefined for a rejected attempt, which adds nothing. */
 function ticketOfInvoice(
   row: Doc<"invoices">,
   utcOffsetMinutes: number,
 ): RollupTicket | undefined {
-  if (row.status !== "approved" || !row.items) return undefined;
+  if (row.status !== "approved") return undefined;
   return {
     createdAt: row.createdAt,
     utcOffsetMinutes,
-    items: row.items,
+    // Rows recorded before line detail existed still count their total.
+    items: row.items ?? [],
     totalCents: Math.round(row.amount * 100),
     invoiced: true,
     paymentMethod: row.paymentMethod,
@@ -253,8 +254,8 @@ function ticketOfSale(row: Doc<"sales">, utcOffsetMinutes: number): RollupTicket
  * Moves `lastSoldAt` forward on every catalog product of a historical
  * ticket (the live path does this inside consumeStock, which the backfill
  * must not call: the stock was already consumed when the ticket was
- * recorded). Rows are visited in creation order, so a later ticket of the
- * same product never has to move the stamp backwards.
+ * recorded). Only ever moves the stamp forward, so revisiting a ticket is
+ * harmless.
  */
 async function stampLastSold(
   ctx: MutationCtx,
@@ -281,28 +282,32 @@ export const backfill = internalMutation({
     const table = args.table ?? "invoices";
     const page = await ctx.db
       .query(table)
-      .filter((q) => q.lt(q.field("_creationTime"), args.before))
+      .filter((q) => q.eq(q.field("rolledUpAt"), undefined))
       .paginate({ numItems: BACKFILL_PAGE, cursor: args.cursor ?? null });
 
+    const now = Date.now();
     for (const row of page.page) {
       const ticket =
         table === "invoices"
           ? ticketOfInvoice(row as Doc<"invoices">, args.utcOffsetMinutes)
           : ticketOfSale(row as Doc<"sales">, args.utcOffsetMinutes);
-      if (!ticket) continue;
-      await applyRollups(ctx, row.userId, ticket);
-      await stampLastSold(ctx, row.userId, ticket);
+      if (ticket) {
+        await applyRollups(ctx, row.userId, ticket);
+        await stampLastSold(ctx, row.userId, ticket);
+      }
+      // Stamped in the same transaction as the rollup writes, so a page
+      // either counts and marks its rows or does neither.
+      await ctx.db.patch(row._id, { rolledUpAt: now });
     }
 
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.analytics.backfill, {
-        ...args,
+        utcOffsetMinutes: args.utcOffsetMinutes,
         table,
         cursor: page.continueCursor,
       });
     } else if (table === "invoices") {
       await ctx.scheduler.runAfter(0, internal.analytics.backfill, {
-        before: args.before,
         utcOffsetMinutes: args.utcOffsetMinutes,
         table: "sales",
       });

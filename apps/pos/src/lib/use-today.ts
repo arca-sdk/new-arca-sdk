@@ -15,12 +15,13 @@ export function useToday(): string | undefined {
   const [today, setToday] = useState<string | undefined>();
   useEffect(() => {
     const refresh = () => setToday(toIsoDate(Date.now()));
-    refresh();
-    const { to: nextMidnight } = localDayRange(toIsoDate(Date.now()));
-    const timer = setTimeout(
-      refresh,
-      Math.max(nextMidnight - Date.now(), 0) + 1000,
-    );
+    // One clock reading for the day stored and the midnight waited for, so
+    // an effect that runs exactly at midnight never keeps yesterday until
+    // the following midnight.
+    const now = Date.now();
+    setToday(toIsoDate(now));
+    const { to: nextMidnight } = localDayRange(toIsoDate(now));
+    const timer = setTimeout(refresh, Math.max(nextMidnight - now, 0) + 1000);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {

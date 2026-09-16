@@ -149,17 +149,17 @@ ticket (`utcOffsetMinutes`), no con el del servidor. La lógica pura está en
 `@arca-sdk/core/analytics` y la escritura en `convex/analytics.ts`; los
 comprobantes siguen siendo la fuente de verdad.
 
-Los comprobantes anteriores a que existieran los acumulados se cargan una
-sola vez desde la CLI, con la hora del deploy en milisegundos como corte
-(solo se suman los tickets anteriores; los posteriores ya están) y el huso
-de la caja (-180 para Argentina):
+Los comprobantes anteriores a que existieran los acumulados se cargan desde
+la CLI, con el huso de la caja (-180 para Argentina):
 
 ```sh
-npx convex run analytics:backfill '{"before": 1789500000000, "utcOffsetMinutes": -180}'
+npx convex run analytics:backfill '{"utcOffsetMinutes": -180}'
 ```
 
-Recorre facturas y ventas de a páginas que se reprograman solas. Correrlo dos
-veces duplica los totales: es una migración, no una herramienta de reparación.
+Recorre facturas y ventas de a páginas que se reprograman solas. Cada fila
+se cuenta una sola vez: la caja marca con `rolledUpAt` cada comprobante que
+registra, y el backfill solo visita las filas sin la marca y las marca al
+sumarlas, así que correrlo de nuevo no duplica nada.
 
 ## Importar el catálogo de otro sistema
 

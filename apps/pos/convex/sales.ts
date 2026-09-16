@@ -53,7 +53,11 @@ export const recordSale = mutation({
     }
 
     const { utcOffsetMinutes, ...row } = args;
-    const saleId = await ctx.db.insert("sales", { userId, ...row });
+    const saleId = await ctx.db.insert("sales", {
+      userId,
+      ...row,
+      rolledUpAt: Date.now(),
+    });
     await consumeStock(ctx, userId, args.items, { saleId }, args.createdAt);
     await applyRollups(ctx, userId, {
       createdAt: args.createdAt,
