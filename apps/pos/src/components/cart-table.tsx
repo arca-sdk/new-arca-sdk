@@ -91,7 +91,7 @@ export function CartTable({
               <TableCell className="pl-4 text-right text-sm tabular-nums text-muted-foreground">
                 {index + 1}
               </TableCell>
-              <TableCell className="font-medium">
+              <TableCell className="font-medium whitespace-normal break-words">
                 {line.name}
                 {line.custom && (
                   <Badge variant="outline" className="ml-2">
