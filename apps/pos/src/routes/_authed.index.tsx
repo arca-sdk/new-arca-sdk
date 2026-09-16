@@ -852,15 +852,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                       </TableCell>
                       <TableCell className="font-medium">
                         {line.name}
-                        {line.quantity > 1 && (
-                          <Badge
-                            variant={justAdded ? "default" : "secondary"}
-                            className="ml-2 tabular-nums"
-                            aria-hidden
-                          >
-                            ×{line.quantity}
-                          </Badge>
-                        )}
                         {line.discount && (
                           <Badge variant="secondary" className="ml-2">
                             {discountLabel(line.discount)}
