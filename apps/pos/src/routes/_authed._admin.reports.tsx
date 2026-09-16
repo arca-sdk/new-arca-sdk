@@ -133,8 +133,12 @@ function ReportsPage() {
   const defaultRange = presets(today)[4]!;
   const from = search.from ?? defaultRange.from;
   const to = search.to ?? defaultRange.to;
-  const rangeDays = isoDatesBetween(from, to).length;
-  const rangeValid = rangeDays >= 1 && rangeDays <= MAX_RANGE_DAYS;
+  // Checked on the strings themselves, before any day list is built: a
+  // hand-typed URL may span centuries.
+  const rangeReversed = from > to;
+  const rangeTooLong =
+    !rangeReversed && to > shiftIsoDate(from, MAX_RANGE_DAYS - 1);
+  const rangeValid = !rangeReversed && !rangeTooLong;
 
   return (
     <div className="flex flex-col gap-6">
@@ -192,12 +196,12 @@ function ReportsPage() {
               }}
             />
           </div>
-          {rangeDays < 1 && (
+          {rangeReversed && (
             <p className="text-sm text-destructive">
               La fecha "desde" tiene que ser anterior o igual a "hasta".
             </p>
           )}
-          {rangeDays > MAX_RANGE_DAYS && (
+          {rangeTooLong && (
             <p className="text-sm text-destructive">
               El período no puede superar los tres años.
             </p>

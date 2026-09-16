@@ -178,8 +178,8 @@ la CLI, con el huso de la caja (-180 para Argentina):
 npx convex run analytics:backfill '{"utcOffsetMinutes": -180}'
 ```
 
-Recorre facturas y ventas de a páginas que se reprograman solas. Cada fila
-se cuenta una sola vez: la caja marca con `rolledUpAt` cada comprobante que
+Recorre facturas y ventas de a unos pocos tickets por transacción, que se
+reprograma sola hasta terminar. Cada fila se cuenta una sola vez: la caja marca con `rolledUpAt` cada comprobante que
 registra, y el backfill solo visita las filas sin la marca y las marca al
 sumarlas, así que correrlo de nuevo no duplica nada.
 

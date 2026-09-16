@@ -219,25 +219,28 @@ const STALE_STOCK_MAX_ROWS_READ = 5000;
  * without the stamp and stamps them as it goes, so running it again (or a
  * second run started by mistake while one is in flight — Convex serializes
  * the conflicting writes) never double-counts. `utcOffsetMinutes` is the
- * register's timezone (-180 for Argentina). Both tables are walked in pages
- * that reschedule themselves. Besides the rollups, every product sold gets
+ * register's timezone (-180 for Argentina). Both tables are walked a few
+ * tickets at a time by transactions that reschedule themselves. Besides the rollups, every product sold gets
  * its `lastSoldAt` stamp, so the stale stock list starts from the real
  * history rather than from the deploy.
  * ------------------------------------------------------------------------- */
 
 /**
- * Tickets per backfill transaction. Every distinct product on a ticket
- * costs three index reads (one per rollup period, plus the lastSoldAt
- * stamp), and a Convex mutation may read at most a few thousand index
- * ranges, so a page of line-heavy tickets must stay small: 20 tickets of
- * 30 distinct products each are ~1,800 reads, well inside the limit.
+ * Lines per backfill transaction, the unit the transaction's reads scale
+ * with: every distinct product on a ticket costs three index reads (one per
+ * rollup period, plus the lastSoldAt stamp), and a Convex mutation may read
+ * at most a few thousand index ranges. A transaction takes whole tickets
+ * until it has this many lines (always at least one ticket): about 900
+ * reads for a full budget of distinct products, well inside the limit even
+ * for a single ticket several times this long.
  */
-const BACKFILL_PAGE = 20;
+const BACKFILL_LINE_BUDGET = 300;
+
+/** Most tickets one transaction looks at; a page of short tickets stops here. */
+const BACKFILL_PAGE = 50;
 
 const backfillArgs = {
   utcOffsetMinutes: v.number(),
-  /** Internal: where the previous page stopped. */
-  cursor: v.optional(v.union(v.string(), v.null())),
   table: v.optional(v.union(v.literal("invoices"), v.literal("sales"))),
 };
 
@@ -299,16 +302,25 @@ export const backfill = internalMutation({
   handler: async (ctx, args) => {
     assertValidUtcOffset(args.utcOffsetMinutes);
     const table = args.table ?? "invoices";
-    // Index-backed, so a rerun over a table where nearly every row is
-    // already stamped reads only the unstamped ones instead of scanning
-    // (and being charged for) every row the filter would reject.
-    const page = await ctx.db
+    // No cursor: every transaction stamps the rows it counted, so the
+    // index of unstamped rows is the queue itself and each run starts at
+    // its head. Index-backed, so a rerun over a table where nearly every
+    // row is already stamped reads only the unstamped ones instead of
+    // scanning (and being charged for) every row a filter would reject.
+    const rows = await ctx.db
       .query(table)
       .withIndex("by_rolledUpAt", (q) => q.eq("rolledUpAt", undefined))
-      .paginate({ numItems: BACKFILL_PAGE, cursor: args.cursor ?? null });
+      .take(BACKFILL_PAGE);
 
     const now = Date.now();
-    for (const row of page.page) {
+    let lines = 0;
+    let processed = 0;
+    for (const row of rows) {
+      // Invoices recorded before line detail existed have no items.
+      const lineCount = row.items?.length ?? 0;
+      // Whole tickets only, and always the first one: a ticket longer than
+      // the whole budget still goes through, alone.
+      if (processed > 0 && lines + lineCount > BACKFILL_LINE_BUDGET) break;
       const ticket =
         table === "invoices"
           ? ticketOfInvoice(row as Doc<"invoices">, args.utcOffsetMinutes)
@@ -317,16 +329,18 @@ export const backfill = internalMutation({
         await applyRollups(ctx, row.userId, ticket);
         await stampLastSold(ctx, row.userId, ticket);
       }
-      // Stamped in the same transaction as the rollup writes, so a page
-      // either counts and marks its rows or does neither.
+      // Stamped in the same transaction as the rollup writes, so a ticket
+      // is either counted and marked or neither.
       await ctx.db.patch(row._id, { rolledUpAt: now });
+      lines += lineCount;
+      processed += 1;
     }
 
-    if (!page.isDone) {
+    const done = rows.length === 0;
+    if (!done) {
       await ctx.scheduler.runAfter(0, internal.analytics.backfill, {
         utcOffsetMinutes: args.utcOffsetMinutes,
         table,
-        cursor: page.continueCursor,
       });
     } else if (table === "invoices") {
       await ctx.scheduler.runAfter(0, internal.analytics.backfill, {
@@ -334,6 +348,6 @@ export const backfill = internalMutation({
         table: "sales",
       });
     }
-    return { table, processed: page.page.length, done: page.isDone };
+    return { table, processed, done };
   },
 });
