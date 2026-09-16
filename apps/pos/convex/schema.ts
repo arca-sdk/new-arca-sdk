@@ -328,7 +328,9 @@ export default defineSchema({
     rolledUpAt: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
-    .index("by_user_operation", ["userId", "operationId"]),
+    .index("by_user_operation", ["userId", "operationId"])
+    /** The backfill's queue: rows without the stamp, across users. */
+    .index("by_rolledUpAt", ["rolledUpAt"]),
 
   /**
    * One row per createInvoice operation id, claimed atomically BEFORE the
@@ -373,7 +375,8 @@ export default defineSchema({
     rolledUpAt: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
-    .index("by_user_operation", ["userId", "operationId"]),
+    .index("by_user_operation", ["userId", "operationId"])
+    .index("by_rolledUpAt", ["rolledUpAt"]),
 
   /**
    * Sales rollup, one row per user and register day, kept in the same

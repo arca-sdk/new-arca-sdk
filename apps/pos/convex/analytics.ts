@@ -280,9 +280,12 @@ export const backfill = internalMutation({
   handler: async (ctx, args) => {
     assertValidUtcOffset(args.utcOffsetMinutes);
     const table = args.table ?? "invoices";
+    // Index-backed, so a rerun over a table where nearly every row is
+    // already stamped reads only the unstamped ones instead of scanning
+    // (and being charged for) every row the filter would reject.
     const page = await ctx.db
       .query(table)
-      .filter((q) => q.eq(q.field("rolledUpAt"), undefined))
+      .withIndex("by_rolledUpAt", (q) => q.eq("rolledUpAt", undefined))
       .paginate({ numItems: BACKFILL_PAGE, cursor: args.cursor ?? null });
 
     const now = Date.now();
