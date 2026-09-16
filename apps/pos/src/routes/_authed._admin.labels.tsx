@@ -55,6 +55,7 @@ import {
   LABEL_PERIODS,
   labelFilterFor,
   type LabelPeriodKey,
+  MAX_COPIES,
   MAX_PICKED_PRODUCTS,
   type LabelPick,
   pickOneOfEach,
@@ -531,8 +532,10 @@ function Labels() {
                       />
                     </TableCell>
                     {/* The only column that wraps, so the table never
-                        outgrows the card whatever the name's length. */}
-                    <TableCell className="whitespace-normal">
+                        outgrows the card whatever the name's length;
+                        wrap-anywhere lets a long unbroken name or code
+                        break too, and lets the column shrink to fit. */}
+                    <TableCell className="whitespace-normal wrap-anywhere">
                       <div className="font-medium">{product.name}</div>
                       <div className="font-mono text-xs text-muted-foreground">
                         {product.barcode}
@@ -692,6 +695,7 @@ function CopiesStepper({
         variant="outline"
         size="icon-xs"
         aria-label={`Una etiqueta más de ${name}`}
+        disabled={count >= MAX_COPIES}
         onClick={() => onChange(count + 1)}
       >
         <Plus />
