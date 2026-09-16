@@ -1,3 +1,3 @@
 import { defineAppConfig } from "@arca-sdk/config/vite";
 
-export default defineAppConfig();
+export default defineAppConfig({ port: 4001 });
