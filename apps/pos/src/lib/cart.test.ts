@@ -188,6 +188,37 @@ describe("repriceLines", () => {
     expect(same).toBe(withPromo);
   });
 
+  it("resolves a scale label through its catalog barcode and keeps only a percentage", () => {
+    const label = addScan([], {
+      barcode: "2000123004500",
+      productBarcode: "111",
+      name: "Queso · 0,450 kg",
+      unitPriceCents: 4500,
+    });
+    const seen: string[] = [];
+    const tenOff = { kind: "percent", percent: 10 } as const;
+    const withPercent = repriceLines(label, (barcode) => {
+      seen.push(barcode);
+      return { discount: tenOff, promotionId: "promo-cheese" };
+    });
+    expect(seen).toEqual(["111"]);
+    expect(withPercent[0]).toMatchObject({
+      barcode: "2000123004500",
+      productBarcode: "111",
+      discount: tenOff,
+      promotionId: "promo-cheese",
+    });
+    // An NxM has no meaning for a weighed price: the label sells at list.
+    const withPair = repriceLines(withPercent, () => ({
+      discount: twoForOne,
+      promotionId: "promo-cheese",
+      globalDiscountApplies: false,
+    }));
+    expect(withPair[0]!.discount).toBeUndefined();
+    expect(withPair[0]!.promotionId).toBeUndefined();
+    expect(withPair[0]!.globalDiscountApplies).toBe(false);
+  });
+
   it("leaves custom lines and codes the catalog does not know alone", () => {
     const lines = addCustomLine(cookies, { name: "Bolsa", unitPriceCents: 100, quantity: 1 });
     const seen: string[] = [];

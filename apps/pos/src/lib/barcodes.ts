@@ -222,7 +222,8 @@ export function resolveScan<P extends CatalogProduct>(
  * the label's amount, or the catalog price per kg × the label's quantity.
  * Only a percentage discount survives: a fixed sale price or an NxM promo
  * has no meaning for a price the scale already computed (and with it goes
- * the promotion it came from).
+ * the promotion it came from). repriceLines in cart.ts applies the same
+ * rule when the promotions change under an open ticket.
  */
 export function scannedLine<P extends CatalogProduct>(
   code: string,

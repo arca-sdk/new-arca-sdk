@@ -6,6 +6,11 @@ import type { AppliedDiscount, ProductDiscount } from "@arca-sdk/core/invoice";
  */
 export interface ScannedProduct {
   barcode: string;
+  /**
+   * For a scale label, the catalog barcode the line came from (`barcode` is
+   * then the full label); absent when `barcode` is the product itself.
+   */
+  productBarcode?: string;
   name: string;
   unitPriceCents: number;
   discount?: ProductDiscount;
@@ -21,6 +26,8 @@ export interface CartLine {
    * `manual:N` key for an item typed by hand (see {@link addCustomLine}).
    */
   barcode: string;
+  /** The catalog barcode behind a scale label (see {@link ScannedProduct}). */
+  productBarcode?: string;
   name: string;
   unitPriceCents: number;
   quantity: number;
@@ -117,6 +124,7 @@ export function addScan(
         }
       : {
           barcode: product.barcode,
+          productBarcode: product.productBarcode,
           name: product.name,
           unitPriceCents: product.unitPriceCents,
           quantity,
@@ -148,8 +156,10 @@ export function setQuantity(
  * discount it was scanned with otherwise, and the server would price the
  * ticket differently from what the screen shows. `resolve` answers with the
  * discount the catalog product behind a barcode sells with now, or
- * undefined for a code it does not know (a scale label, a removed product),
- * which leaves the line alone. Lines whose pricing did not change are kept
+ * undefined for a code it does not know (a removed product), which leaves
+ * the line alone. A scale label resolves through the catalog barcode it
+ * came from and, as at scan time (see scannedLine in barcodes.ts), keeps
+ * only a percentage discount. Lines whose pricing did not change are kept
  * by reference, and so is the array when nothing changed.
  */
 export function repriceLines(
@@ -159,8 +169,14 @@ export function repriceLines(
   let changed = false;
   const next = lines.map((line) => {
     if (line.custom) return line;
-    const applied = resolve(line.barcode);
-    if (!applied) return line;
+    const resolved = resolve(line.productBarcode ?? line.barcode);
+    if (!resolved) return line;
+    const applied =
+      line.productBarcode === undefined || resolved.discount?.kind === "percent"
+        ? resolved
+        : resolved.globalDiscountApplies === false
+          ? { globalDiscountApplies: false }
+          : {};
     if (
       sameDiscount(line.discount, applied.discount) &&
       line.promotionId === applied.promotionId &&
