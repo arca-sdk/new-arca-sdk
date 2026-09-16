@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
 import { requireUserId } from "./auth";
-import { consumeStock, HISTORY_DAY_LIMIT } from "./invoices";
+import { consumeStock, HISTORY_DAY_LIMIT, RECENT_LIMIT } from "./invoices";
 import { mutation, query } from "./_generated/server";
 import { invoiceItemValidator } from "./schema";
 
@@ -50,6 +50,22 @@ export const recordSale = mutation({
     const saleId = await ctx.db.insert("sales", { userId, ...args });
     await consumeStock(ctx, userId, args.items, { saleId });
     return (await ctx.db.get(saleId))!;
+  },
+});
+
+/**
+ * The calling user's latest RECENT_LIMIT non-invoiced sales, newest first;
+ * the sales half of the register's dialog (see `listRecentInvoices`).
+ */
+export const listRecentSales = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    return await ctx.db
+      .query("sales")
+      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+      .order("desc")
+      .take(RECENT_LIMIT);
   },
 });
 

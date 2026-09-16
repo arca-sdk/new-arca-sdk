@@ -181,6 +181,31 @@ export const releaseOperation = mutation({
 export const HISTORY_DAY_LIMIT = 1000;
 
 /**
+ * How many of the latest tickets the register's "Últimos tickets" dialog
+ * shows, per table. Enough to find the customer who just left and came
+ * back, few enough that the list (on a screen the customer sees too) never
+ * amounts to the day's takings; those stay on the history page.
+ */
+export const RECENT_LIMIT = 10;
+
+/**
+ * The calling user's latest RECENT_LIMIT invoices, newest first, for the
+ * register's dialog; no date range, so the last ticket shows up even right
+ * after midnight or after a slow day.
+ */
+export const listRecentInvoices = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    return await ctx.db
+      .query("invoices")
+      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+      .order("desc")
+      .take(RECENT_LIMIT);
+  },
+});
+
+/**
  * The calling user's invoices with `from <= createdAt < to`, newest first.
  * The history page asks for one calendar day at a time (see
  * src/routes/_authed.history.tsx), which keeps the result bounded without
