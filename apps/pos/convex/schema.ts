@@ -216,9 +216,27 @@ export default defineSchema({
      * catalog page or the labels skips removed rows.
      */
     deletedAt: v.optional(v.number()),
+    /**
+     * When the data a shelf label prints (name, price, IVA rate, weight)
+     * last changed, or the product was created (ms since epoch). The labels
+     * page lists the catalog by it, newest first, and cuts it off at a date
+     * or at the last print. Absent on rows written before the field existed:
+     * they count as never changed and sort last.
+     */
+    labelChangedAt: v.optional(v.number()),
+    /**
+     * Set together with labelChangedAt and cleared by products.markLabelsPrinted
+     * once a label with that data was printed: the shelf label is out of
+     * date. Only ever stored as true, so the index below holds exactly the
+     * pending products. Absent on rows from before the field existed.
+     */
+    labelPending: v.optional(v.literal(true)),
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"])
+    .index("by_user_label_changed", ["userId", "labelChangedAt"])
+    /** The label queue: pending products, most recently changed first. */
+    .index("by_user_label_pending", ["userId", "labelPending", "labelChangedAt"])
     /** Catalog search by name; a numeric term goes through by_user_barcode instead. */
     .searchIndex("search_name", {
       searchField: "name",

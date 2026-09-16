@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { convexQuery } from "@convex-dev/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, usePaginatedQuery } from "convex/react";
 import { Printer } from "lucide-react";
 import { api } from "../../convex/_generated/api";
@@ -38,6 +38,7 @@ import {
 import {
   formatCents,
   formatNetContent,
+  formatTimestamp,
   referenceUnitLabel,
 } from "@arca-sdk/core/format";
 import {
@@ -45,15 +46,26 @@ import {
   barcodeModules,
   quietZoneModules,
 } from "#/lib/barcode.ts";
+import { isIsoDate } from "#/lib/day.ts";
 import {
   chunkIntoPages,
+  DEFAULT_PERIOD_KEY,
   DEFAULT_PRESET_KEY,
+  isLabelPeriodKey,
+  LABEL_PERIODS,
+  labelFilterFor,
+  type LabelPeriodKey,
+  MAX_PICKED_PRODUCTS,
+  type LabelPick,
+  pickOneOfEach,
+  setPickCount,
   presetByKey,
   SHEET_PRESETS,
   type SheetPreset,
 } from "#/lib/labels.ts";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
+import { useToday } from "#/lib/use-today.ts";
 
 export const Route = createFileRoute("/_authed/labels")({
   component: LabelsPage,
@@ -61,6 +73,8 @@ export const Route = createFileRoute("/_authed/labels")({
 
 const PRESET_STORAGE_KEY = "label-sheet-preset";
 const BORDERS_STORAGE_KEY = "label-borders";
+const PERIOD_STORAGE_KEY = "label-period";
+const FROM_STORAGE_KEY = "label-period-from";
 
 function storedPresetKey(): string {
   if (typeof window === "undefined") return DEFAULT_PRESET_KEY;
@@ -76,15 +90,33 @@ function storedBorders(): boolean {
   return window.localStorage.getItem(BORDERS_STORAGE_KEY) !== "off";
 }
 
+function storedPeriodKey(): LabelPeriodKey {
+  if (typeof window === "undefined") return DEFAULT_PERIOD_KEY;
+  const stored = window.localStorage.getItem(PERIOD_STORAGE_KEY);
+  return stored !== null && isLabelPeriodKey(stored) ? stored : DEFAULT_PERIOD_KEY;
+}
+
+function storedFromDate(): string {
+  if (typeof window === "undefined") return "";
+  const stored = window.localStorage.getItem(FROM_STORAGE_KEY);
+  return stored !== null && isIsoDate(stored) ? stored : "";
+}
+
 const presetItems = SHEET_PRESETS.map((preset) => ({
   label: preset.name,
   value: preset.key,
+}));
+
+const periodItems = LABEL_PERIODS.map((period) => ({
+  label: period.label,
+  value: period.key,
 }));
 
 /** Products per page of the picker. */
 const PAGE_SIZE = 50;
 /** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
 const SEARCH_LIMIT = 50;
+type Selection = LabelPick<Doc<"products">>;
 
 /**
  * "500 g · $ 100,00/kg" — the pack size and the price per kilo, litre or
@@ -97,8 +129,11 @@ function contentSummary(product: Doc<"products">): string | undefined {
   return `${formatNetContent(content)} · ${formatCents(perReference)}/${referenceUnitLabel(content.unit)}`;
 }
 
-/** A product picked for printing and how many labels of it to print. */
-type Selection = { product: Doc<"products">; count: number };
+/** What went to the printer: the picks as printed and the queue entries to clear. */
+type PrintRun = {
+  picks: Selection[];
+  printed: { id: Id<"products">; labelChangedAt?: number }[];
+};
 
 function LabelsPage() {
   return (
@@ -110,25 +145,42 @@ function LabelsPage() {
 }
 
 /**
- * The catalog is browsed a page at a time and searched on the server, like
- * the catalog page: a migrated catalog holds tens of thousands of products.
- * The picked products travel with their counts so the sheets can be built
- * without the whole catalog in memory.
+ * The catalog is listed by when each product's label data last changed
+ * (newest first) and cut off at a period, so what a price update or a
+ * delivery touched is at the top. The default period is the label queue:
+ * products marked pending since their data changed, until their labels
+ * are printed. The list is browsed a page at a time and searched on the
+ * server, like the catalog page: a migrated catalog holds tens of
+ * thousands of products. The picked products travel with their counts so
+ * the sheets can be built without the whole catalog in memory, and they
+ * survive the list changing under them.
  */
 function Labels() {
   const { data: hasProducts } = useQuery(
     convexQuery(api.products.hasProducts, {}),
   );
+  const markPrinted = useMutation({
+    mutationFn: useConvexMutation(api.products.markLabelsPrinted),
+  });
+  const today = useToday();
+  const [periodKey, setPeriodKey] = useState(storedPeriodKey);
+  const [fromDate, setFromDate] = useState(storedFromDate);
+  // Null while "desde una fecha" has no date yet: nothing is queried, so
+  // the page never lists the whole catalog under a period that says a date.
+  const labelFilter = labelFilterFor(periodKey, { today, from: fromDate });
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
   const page = usePaginatedQuery(
-    api.products.listProducts,
-    searching ? "skip" : {},
+    api.products.listProductsForLabels,
+    searching || labelFilter === null ? "skip" : labelFilter,
     { initialNumItems: PAGE_SIZE },
   );
   const { data: hits } = useQuery(
-    convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
+    convexQuery(
+      api.products.searchProducts,
+      searching && labelFilter !== null ? { term, ...labelFilter } : "skip",
+    ),
   );
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
@@ -149,27 +201,132 @@ function Labels() {
     window.localStorage.setItem(BORDERS_STORAGE_KEY, next ? "on" : "off");
   }
 
-  function setCopyCount(product: Doc<"products">, raw: string) {
-    const next = new Map(copies);
-    const value = Number(raw);
-    if (raw.trim() === "" || !Number.isInteger(value) || value <= 0) {
-      next.delete(product._id);
-    } else {
-      next.set(product._id, { product, count: Math.min(value, 999) });
-    }
-    setCopies(next);
+  function onPeriodChange(value: string | null) {
+    if (!value || !isLabelPeriodKey(value)) return;
+    setPeriodKey(value);
+    window.localStorage.setItem(PERIOD_STORAGE_KEY, value);
   }
 
-  // Undefined while the first page or a new search term is in flight. The
+  function onFromDateChange(value: string) {
+    setFromDate(value);
+    if (isIsoDate(value)) {
+      window.localStorage.setItem(FROM_STORAGE_KEY, value);
+    } else {
+      window.localStorage.removeItem(FROM_STORAGE_KEY);
+    }
+  }
+
+  function setCopyCount(product: Doc<"products">, raw: string) {
+    setCopies(setPickCount(copies, product, raw));
+  }
+
+  // Undefined while the first page (of a new period too) or a new search
+  // term is in flight, so a pending list never reads as an empty one. The
   // card (and the search input, with its focus) stays mounted meanwhile.
-  const visible = searching ? hits : page.results;
+  const visible = searching
+    ? hits
+    : labelFilter === null || page.status === "LoadingFirstPage"
+      ? undefined
+      : page.results;
   const loading = hasProducts === undefined || visible === undefined;
 
+  const unpicked = visible?.filter((product) => !copies.has(product._id)) ?? [];
+  const pickedAll = copies.size >= MAX_PICKED_PRODUCTS;
+
+  /**
+   * The picks with their current data, from a subscription on their ids:
+   * a product edited after it was picked prints (and previews) as it is
+   * now, not as it was, whether or not it is still on the list, and one
+   * removed from the catalog drops out of the picks. The snapshot taken at
+   * pick time only fills in while the subscription loads.
+   */
+  const pickedIds = Array.from(copies.keys());
+  const { data: picked } = useQuery(
+    convexQuery(
+      api.products.productsByIds,
+      pickedIds.length > 0 ? { ids: pickedIds } : "skip",
+    ),
+  );
+  const live = new Map((picked ?? []).map((product) => [product._id, product]));
+  const selected = Array.from(copies.values(), ({ product, count }) => ({
+    product: live.get(product._id) ?? product,
+    count,
+  })).filter(({ product }) => picked === undefined || live.has(product._id));
+
+  // A pick the subscription no longer returns (the product was removed) is
+  // dropped from the picks themselves, not only from `selected`, so it
+  // doesn't hold a place under the cap or come back as a stale snapshot.
+  useEffect(() => {
+    if (picked === undefined) return;
+    if (Array.from(copies.keys()).every((id) => live.has(id))) return;
+    setCopies(
+      (current) => new Map(Array.from(current).filter(([id]) => live.has(id))),
+    );
+  }, [picked, copies]);
+
+  /**
+   * The run waiting for the cashier to say whether the labels came out.
+   * The browser's print dialog reports neither printing nor cancelling, so
+   * the queue is only cleared on that word; a cancelled dialog or a jammed
+   * printer just answers no, and the picks stay to print again.
+   */
+  const [pendingRun, setPendingRun] = useState<PrintRun | null>(null);
+
+  /** Opens the print dialog and, once it closes, asks how it went. */
+  function print() {
+    const run: PrintRun = {
+      picks: selected,
+      // The timestamps of the data that goes on paper, captured before the
+      // dialog opens (see products.markLabelsPrinted).
+      printed: selected.map(({ product }) => ({
+        id: product._id,
+        labelChangedAt: product.labelChangedAt,
+      })),
+    };
+    window.print();
+    setPendingRun(run);
+  }
+
+  /**
+   * Takes the printed products out of the queue; a product edited meanwhile
+   * stays. The prompt stays open until every batch went through, so a
+   * failed one shows its error and can be retried instead of leaving
+   * products pending behind a closed prompt.
+   */
+  async function confirmPrinted(run: PrintRun) {
+    try {
+      await markPrinted.mutateAsync({ printed: run.printed });
+    } catch {
+      return; // Rendered from markPrinted.error below.
+    }
+    // Refresh the pick-time snapshots of the picks still selected to what
+    // was printed; counts changed or picks added meanwhile stay.
+    setCopies((current) => {
+      const next = new Map(current);
+      for (const { product } of run.picks) {
+        const pick = next.get(product._id);
+        if (pick) next.set(product._id, { ...pick, product });
+      }
+      return next;
+    });
+    setPendingRun(null);
+  }
+
   /** The selection expanded to one entry per physical label, in pick order. */
-  const labels = Array.from(copies.values()).flatMap(({ product, count }) =>
+  const labels = selected.flatMap(({ product, count }) =>
     Array.from({ length: count }, () => product),
   );
   const pages = chunkIntoPages(labels, preset.cols * preset.rows);
+
+  const periodLabel = LABEL_PERIODS.find((p) => p.key === periodKey)?.label;
+  /** What the empty list means, in the words of the period picked. */
+  const emptyMessage = searching
+    ? periodKey === "all"
+      ? `Ningún producto coincide con «${term}».`
+      : `Ningún producto del período elegido (${periodLabel?.toLowerCase()}) coincide con «${term}». Probá con «Todo el catálogo».`
+    : periodKey === "pending"
+      ? "No hay etiquetas pendientes: cada producto tiene impresa su última etiqueta. Elegí otro período para reimprimir."
+      : `Ningún producto se modificó en el período elegido (${periodLabel?.toLowerCase()}).`;
 
   return (
     <div className="flex flex-col gap-6">
@@ -177,15 +334,21 @@ function Labels() {
         <CardHeader>
           <CardTitle>Etiquetas de góndola</CardTitle>
           <CardDescription>
-            Elegí cuántas etiquetas imprimir de cada producto: cada una lleva
-            el código de barras, el nombre, el precio final, el precio sin
-            IVA y, si el producto tiene contenido cargado, el contenido y el
-            precio por kilo, por litro o por unidad. Se imprimen en hojas A4
-            comunes o autoadhesivas desde el diálogo de impresión del
-            navegador; imprimí al 100% de escala
-            (&ldquo;sin ajustar a página&rdquo;) para que la grilla coincida
-            con las etiquetas de la hoja. En papel común, los bordes marcan
-            por dónde cortar.
+            Los productos se listan del modificado más recientemente al más
+            antiguo (cuenta un cambio de nombre, precio, IVA o contenido, no
+            de stock ni descuento) y se pueden acotar a un período; por
+            defecto, los pendientes: los que cambiaron desde la última vez que
+            se imprimió su etiqueta; al cerrarse el diálogo de impresión, la
+            página pregunta si salieron bien y recién entonces los saca de
+            pendientes. Elegí cuántas etiquetas imprimir de cada producto:
+            cada una lleva el código de barras, el nombre, el precio final, el
+            precio sin IVA y, si el producto tiene contenido cargado, el
+            contenido y el precio por kilo, por litro o por unidad. Se
+            imprimen en hojas A4 comunes o autoadhesivas desde el diálogo de
+            impresión del navegador; imprimí al 100% de escala (&ldquo;sin
+            ajustar a página&rdquo;) para que la grilla coincida con las
+            etiquetas de la hoja. En papel común, los bordes marcan por dónde
+            cortar.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -197,6 +360,32 @@ function Labels() {
                 className="sm:max-w-xs"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
+              />
+            )}
+            <Select
+              items={periodItems}
+              value={periodKey}
+              onValueChange={(next) => onPeriodChange(next as string)}
+            >
+              <SelectTrigger className="w-56" aria-label="Modificados">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {periodItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {periodKey === "from" && (
+              <Input
+                type="date"
+                aria-label="Modificados desde"
+                className="w-40"
+                value={fromDate}
+                max={today}
+                onChange={(event) => onFromDateChange(event.target.value)}
               />
             )}
             <Select
@@ -231,29 +420,93 @@ function Labels() {
               </span>
               <Button
                 type="button"
-                disabled={labels.length === 0}
-                onClick={() => window.print()}
+                variant="outline"
+                disabled={unpicked.length === 0 || pickedAll}
+                title="Una etiqueta de cada producto listado que todavía no tiene"
+                onClick={() => setCopies(pickOneOfEach(copies, visible ?? []))}
+              >
+                Una a cada uno
+              </Button>
+              {copies.size > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCopies(new Map())}
+                >
+                  Limpiar
+                </Button>
+              )}
+              <Button
+                type="button"
+                disabled={labels.length === 0 || pendingRun !== null}
+                onClick={print}
               >
                 <Printer /> Imprimir
               </Button>
             </div>
           </div>
+          {pendingRun && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2 text-sm"
+            >
+              <span>
+                ¿Salieron bien las {pendingRun.printed.length === 1 ? "etiquetas del producto" : `etiquetas de los ${pendingRun.printed.length} productos`}?
+                Al confirmar dejan de estar pendientes.
+              </span>
+              <div className="ml-auto flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={markPrinted.isPending}
+                  onClick={() => void confirmPrinted(pendingRun)}
+                >
+                  {markPrinted.isPending ? "Actualizando…" : "Sí, se imprimieron"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={markPrinted.isPending}
+                  onClick={() => setPendingRun(null)}
+                >
+                  No, dejarlas pendientes
+                </Button>
+              </div>
+              {markPrinted.isError && (
+                <p className="w-full text-destructive">
+                  No se pudieron sacar de pendientes:{" "}
+                  {(markPrinted.error as Error).message} Probá de nuevo.
+                </p>
+              )}
+            </div>
+          )}
+          {pickedAll && (
+            <p className="text-sm text-muted-foreground">
+              Se llegó a los {MAX_PICKED_PRODUCTS} productos que entran en
+              una tanda: imprimí estos y seguí con el resto.
+            </p>
+          )}
+          {labelFilter === null && (
+            <p className="text-sm text-muted-foreground">
+              Elegí una fecha para ver los productos modificados desde
+              entonces.
+            </p>
+          )}
           {searching && visible !== undefined && visible.length >= SEARCH_LIMIT && (
             <p className="text-sm text-muted-foreground">
               Se muestran los primeros {SEARCH_LIMIT} resultados; afiná la
               búsqueda para ver el resto.
             </p>
           )}
-          {loading ? (
+          {labelFilter === null ? null : loading ? (
             <p className="text-sm text-muted-foreground">Cargando…</p>
           ) : !hasProducts ? (
             <p className="text-sm text-muted-foreground">
               Todavía no hay productos. Cargalos desde el catálogo.
             </p>
           ) : visible.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Ningún producto coincide con «{term}».
-            </p>
+            <p className="text-sm text-muted-foreground">{emptyMessage}</p>
           ) : (
             <Table>
               <TableHeader>
@@ -264,6 +517,7 @@ function Labels() {
                   <TableHead className="text-right">Sin IVA</TableHead>
                   <TableHead className="text-right">Contenido</TableHead>
                   <TableHead className="text-right">IVA</TableHead>
+                  <TableHead className="text-right">Modificado</TableHead>
                   <TableHead className="w-28 text-right">Etiquetas</TableHead>
                 </TableRow>
               </TableHeader>
@@ -293,12 +547,18 @@ function Labels() {
                     <TableCell className="text-right text-muted-foreground">
                       {ivaRateLabel(product.ivaRateId)}
                     </TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
+                      {product.labelChangedAt === undefined
+                        ? "—"
+                        : formatTimestamp(product.labelChangedAt)}
+                    </TableCell>
                     <TableCell className="text-right">
                       <Input
                         className="ml-auto w-20 text-right"
                         inputMode="numeric"
                         placeholder="0"
                         aria-label={`Etiquetas de ${product.name}`}
+                        disabled={pickedAll && !copies.has(product._id)}
                         value={String(copies.get(product._id)?.count ?? "")}
                         onChange={(event) =>
                           setCopyCount(product, event.target.value)

@@ -153,6 +153,31 @@ en `@arca-sdk/core/invoice` (`pricePerReferenceUnitCents`). Las filas
 guardadas antes con `weightGrams` se leen como gramos hasta que se vuelven a
 guardar.
 
+## Etiquetas de góndola
+
+**Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24) con el
+código de barras, el nombre, el precio final y sin IVA y, si hay contenido
+cargado, el contenido y el precio por kilo, litro o unidad. La lista sale ordenada del producto **modificado
+más recientemente** al más antiguo y se acota a un período: pendientes de
+imprimir (por defecto), hoy, últimos 7 o 30 días, desde una fecha o todo el
+catálogo; la búsqueda respeta el período elegido. Cuenta como modificación
+un cambio en lo que la etiqueta imprime (nombre, precio, alícuota o contenido):
+las mutaciones de productos anotan la fecha en `products.labelChangedAt` y
+marcan el producto como pendiente (`labelPending`); un ajuste de stock, un
+descuento o una reimportación que no cambia nada no tocan ninguna de las
+dos, así que no piden etiqueta nueva. **Imprimir** abre el diálogo del
+navegador y, al cerrarse (el navegador no avisa si se imprimió o se
+canceló), la página pregunta si las etiquetas salieron bien; al confirmar,
+saca de pendientes los productos impresos (`products.markLabelsPrinted`),
+cada uno con la fecha de los datos que fueron al papel, así que un producto
+editado mientras el diálogo estaba abierto sigue pendiente, porque su
+etiqueta recién impresa ya quedó vieja. Los que no se imprimieron siguen en
+la cola. Si se responde que no, o el diálogo se canceló, la selección sigue
+armada y se puede volver a imprimir; para reimprimir algo ya impreso se
+elige otro período. Las filas cargadas antes de que existieran estos
+campos no tienen fecha: cierran la lista de "todo el catálogo", no entran en
+ningún período y no están pendientes.
+
 ## Etiquetas de balanza y códigos propios
 
 **Configuración → Balanza con etiquetas** guarda las plantillas EAN-13 de la
