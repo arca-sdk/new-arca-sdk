@@ -72,10 +72,10 @@ export function RegisterHelpDialog({
               Facturar sin imprimir
             </HelpRow>
             <HelpRow hotkeys={[INVOICE_HOTKEYS.saleAndPrint]}>
-              Venta sin factura e imprimir
+              Ticket e imprimir
             </HelpRow>
             <HelpRow hotkeys={[INVOICE_HOTKEYS.sale]}>
-              Venta sin factura, sin imprimir
+              Ticket sin imprimir
             </HelpRow>
           </HelpSection>
 
