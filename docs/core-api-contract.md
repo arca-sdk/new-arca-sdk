@@ -151,12 +151,10 @@ Invoice-class rules and money math shared by the apps: `InvoiceClass`,
 — each for a line on its own — and the ticket-level
 `discountedLineTotalsCents` / `finalLineTotalsCents`, which pool the NxM and
 pack units of lines priced by the same promotion (`DiscountableLine.promotionId`),
-`cartTotals`, `discountLabel`); tags and promotions (`TAG_MAX_LENGTH`,
-`MAX_TAGS_PER_PRODUCT`, `PROMOTION_NAME_MAX_LENGTH`, `isValidTag`,
-`normalizeTags`, `assertValidTags`, `PromotionTarget`, `Promotion`,
-`PromotableProduct`, `AppliedDiscount`, `applyPromotions` — the promotion
-targeting the product, else a legacy own discount, else the promotion of its
-first tag that has one); and
+`cartTotals`, `discountLabel`); promotions (`PROMOTION_NAME_MAX_LENGTH`,
+`Promotion`, `PromotableProduct`, `AppliedDiscount`, `applyPromotions` — the
+one promotion the product belongs to, when it is a discount at its price,
+else a legacy own discount); and
 `classAAuthorizationHint(invoiceClass, errors)`, which explains the WSFE
 error 10000 variant about class-A authorization (the code is shared by the
 other issuer validations — `ISSUER_VALIDATION_ERROR_CODE` — so the hint keys

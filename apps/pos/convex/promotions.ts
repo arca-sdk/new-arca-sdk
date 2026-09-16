@@ -1,106 +1,162 @@
 import {
   assertValidProductDiscount,
-  isValidTag,
+  isValidProductDiscount,
   PROMOTION_NAME_MAX_LENGTH,
+  type ProductDiscount,
   type Promotion,
-  type PromotionTarget,
 } from "@arca-sdk/core/invoice";
+import { formatCents } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
-import { productForBarcode } from "./products";
-import { productDiscountValidator, promotionTargetValidator } from "./schema";
+import { bumpCatalogVersion, productForBarcode } from "./products";
+import { productDiscountValidator } from "./schema";
+import { COUNTED_PRODUCTS_LIMIT } from "../src/lib/promotions";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 
-/** A promotion as the catalog page lists it: the product's name for a product target. */
-export type PromotionRow = Promotion & { productName?: string };
-
-/** The promotion targeting exactly this target, if any. */
-export async function promotionForTarget(
+/** The caller's promotion with this id, or a user-facing error. */
+export async function requirePromotion(
   ctx: QueryCtx,
   userId: string,
-  target: PromotionTarget,
-) {
-  return target.kind === "tag"
-    ? await ctx.db
-        .query("promotions")
-        .withIndex("by_user_tag", (q) =>
-          q.eq("userId", userId).eq("target.tag", target.tag),
-        )
-        .unique()
-    : await ctx.db
-        .query("promotions")
-        .withIndex("by_user_barcode", (q) =>
-          q.eq("userId", userId).eq("target.barcode", target.barcode),
-        )
-        .unique();
+  id: Id<"promotions">,
+): Promise<Doc<"promotions">> {
+  const row = await ctx.db.get(id);
+  if (!row || row.userId !== userId) throw new Error("Promo inexistente.");
+  return row;
 }
 
 /**
- * The caller's promotions, by name, in the shape `applyPromotions` takes
- * plus the product's name for a product target. A catalog has a handful,
- * so the register and the catalog page subscribe to the whole list.
+ * Checks that a rule is a real discount for a product at its list price,
+ * throwing the reason with the product's name. A percentage or an NxM
+ * always is; a sale price or a pack must stay below list. Run whenever a
+ * product joins a promotion, is saved with one, or the rule of a promotion
+ * with members changes, so a member never sells above list and the owner
+ * hears about the clash at the moment it is made instead of at the till.
+ */
+export function assertDiscountFitsProduct(
+  discount: ProductDiscount,
+  product: { name: string; unitPriceCents: number },
+): void {
+  if (isValidProductDiscount(discount, product.unitPriceCents)) return;
+  if (discount.kind === "price") {
+    throw new Error(
+      `La oferta de ${formatCents(discount.salePriceCents)} no queda por debajo del precio de lista de «${product.name}» (${formatCents(product.unitPriceCents)}).`,
+    );
+  }
+  if (discount.kind === "pack") {
+    throw new Error(
+      `El pack ${discount.units} x ${formatCents(discount.packPriceCents)} no queda por debajo de ${discount.units} unidades de «${product.name}» a precio de lista (${formatCents(discount.units * product.unitPriceCents)}).`,
+    );
+  }
+  assertValidProductDiscount(discount, product.unitPriceCents);
+}
+
+/** The promotion as `applyPromotions` and the pages take it. */
+function toPromotion(row: Doc<"promotions">): Promotion {
+  return {
+    id: row._id,
+    name: row.name,
+    discount: row.discount,
+    ...(row.globalDiscountApplies === false
+      ? { globalDiscountApplies: false }
+      : {}),
+  };
+}
+
+async function promotionRows(ctx: QueryCtx, userId: string) {
+  return await ctx.db
+    .query("promotions")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+}
+
+/**
+ * The caller's promotions, by name, in the shape `applyPromotions` takes.
+ * A catalog has a handful, so the register, the server and the back-office
+ * pages subscribe to the whole list.
  */
 export const listPromotions = query({
   args: {},
-  handler: async (ctx): Promise<PromotionRow[]> => {
+  handler: async (ctx): Promise<Promotion[]> => {
     const userId = await requireUserId(ctx);
-    const rows = await ctx.db
-      .query("promotions")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
-    const promotions = await Promise.all(
-      rows.map(async (row): Promise<PromotionRow> => {
-        const product =
-          row.target.kind === "product"
-            ? await productForBarcode(ctx, userId, row.target.barcode)
-            : null;
-        return {
-          id: row._id,
-          name: row.name,
-          target: row.target,
-          discount: row.discount,
-          ...(row.globalDiscountApplies === false
-            ? { globalDiscountApplies: false }
-            : {}),
-          ...(product ? { productName: product.name } : {}),
-        };
-      }),
-    );
-    return promotions.sort((a, b) => a.name.localeCompare(b.name, "es"));
+    const rows = await promotionRows(ctx, userId);
+    return rows
+      .map(toPromotion)
+      .sort((a, b) => a.name.localeCompare(b.name, "es"));
   },
 });
 
-/** Validates a target and returns it trimmed, throwing the user-facing reason. */
-function normalizeTarget(target: PromotionTarget): PromotionTarget {
-  if (target.kind === "tag") {
-    const tag = target.tag.trim();
-    if (!isValidTag(tag)) throw new Error("La promo necesita una etiqueta.");
-    return { kind: "tag", tag };
-  }
-  const barcode = target.barcode.trim();
-  if (barcode === "") {
-    throw new Error("La promo necesita el código de barras del producto.");
-  }
-  return { kind: "product", barcode };
+/**
+ * Members read or written per mutation: far below the per-mutation limits,
+ * so removing a promotion with thousands of products takes a few calls
+ * instead of failing (an update checks its rule against this many).
+ */
+const MEMBER_WRITE_BATCH = 1000;
+
+/** The members of a promotion still on sale, up to `limit` rows. */
+async function memberRows(
+  ctx: QueryCtx,
+  userId: string,
+  promotionId: Id<"promotions">,
+  limit: number,
+) {
+  return await ctx.db
+    .query("products")
+    .withIndex("by_user_promotion", (q) =>
+      q.eq("userId", userId).eq("promotionId", promotionId),
+    )
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
+    .take(limit);
 }
 
 /**
- * Creates a promotion, or updates the one with `id`. A rule for a tag is
- * checked for shape only — a sale price or a pack is measured against each
- * product's list price when the register prices a line, and skipped where
- * it would not be a discount; a rule for one product is checked against
- * that product's price right here, as the old per-product discount was. A
- * target carries a single promotion, so the register never has to choose
- * between two.
+ * How many products on sale each promotion has, for the promotions page;
+ * capped at COUNTED_PRODUCTS_LIMIT so a promotion covering the whole
+ * catalog does not read it all on every change.
+ */
+export const promotionProductCounts = query({
+  args: {},
+  handler: async (ctx): Promise<{ id: string; count: number }[]> => {
+    const userId = await requireUserId(ctx);
+    const rows = await promotionRows(ctx, userId);
+    return await Promise.all(
+      rows.map(async (row) => ({
+        id: row._id,
+        count: (
+          await memberRows(ctx, userId, row._id, COUNTED_PRODUCTS_LIMIT + 1)
+        ).length,
+      })),
+    );
+  },
+});
+
+/** The products on sale that belong to a promotion, one page at a time. */
+export const listPromotionProducts = query({
+  args: { promotionId: v.id("promotions"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    return await ctx.db
+      .query("products")
+      .withIndex("by_user_promotion", (q) =>
+        q.eq("userId", userId).eq("promotionId", args.promotionId),
+      )
+      .filter((q) => q.eq(q.field("deletedAt"), undefined))
+      .paginate(args.paginationOpts);
+  },
+});
+
+/**
+ * Creates a promotion, or updates the one with `id`. The rule is checked
+ * for shape and, on an update, against the list price of every member, so
+ * a sale price or a pack raised above what a member sells for is refused
+ * with the product's name instead of silently skipped at the register.
  */
 export const upsertPromotion = mutation({
   args: {
     id: v.optional(v.id("promotions")),
     name: v.string(),
-    target: promotionTargetValidator,
     discount: productDiscountValidator,
     globalDiscountApplies: v.optional(v.boolean()),
   },
@@ -112,38 +168,27 @@ export const upsertPromotion = mutation({
         `El nombre de la promo debe tener entre 1 y ${PROMOTION_NAME_MAX_LENGTH} caracteres.`,
       );
     }
-    const target = normalizeTarget(args.target);
-    if (target.kind === "product") {
-      const product = await productForBarcode(ctx, userId, target.barcode);
-      if (!product) {
-        throw new Error(`El código ${target.barcode} no está en el catálogo.`);
-      }
-      assertValidProductDiscount(args.discount, product.unitPriceCents);
-    } else {
-      assertValidProductDiscount(args.discount, Number.POSITIVE_INFINITY);
-    }
-
-    const taken = await promotionForTarget(ctx, userId, target);
-    if (taken && taken._id !== args.id) {
-      throw new Error(
-        target.kind === "tag"
-          ? `La etiqueta "${target.tag}" ya tiene la promo "${taken.name}".`
-          : `El producto ${target.barcode} ya tiene la promo "${taken.name}".`,
-      );
-    }
+    assertValidProductDiscount(args.discount, Number.POSITIVE_INFINITY);
 
     const fields = {
       name,
-      target,
       discount: args.discount,
       // Undefined deletes on patch: the opt-out is only stored when false.
       globalDiscountApplies:
         args.globalDiscountApplies === false ? false : undefined,
     };
     if (args.id) {
-      const row = await ctx.db.get(args.id);
-      if (!row || row.userId !== userId) {
-        throw new Error("Promo inexistente.");
+      await requirePromotion(ctx, userId, args.id);
+      // Only a sale price or a pack depends on the list price.
+      if (args.discount.kind === "price" || args.discount.kind === "pack") {
+        for (const member of await memberRows(
+          ctx,
+          userId,
+          args.id,
+          MEMBER_WRITE_BATCH,
+        )) {
+          assertDiscountFitsProduct(args.discount, member);
+        }
       }
       await ctx.db.patch(args.id, fields);
       return args.id;
@@ -152,63 +197,204 @@ export const upsertPromotion = mutation({
   },
 });
 
-/** Deletes a promotion; the products keep their tags. */
+/**
+ * Deletes a promotion and takes its products out of it, a batch of members
+ * per call: the browser calls again until `done`. The row itself goes with
+ * the last batch, so a product never points at a promotion that is gone
+ * for longer than the removal takes (and if it did, it would sell at list
+ * price: see `applyPromotions`).
+ */
 export const removePromotion = mutation({
   args: { id: v.id("promotions") },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ done: boolean }> => {
     const userId = await requireUserId(ctx);
     const row = await ctx.db.get(args.id);
-    if (!row || row.userId !== userId) return;
+    if (!row || row.userId !== userId) return { done: true };
+    // Removed products are cleared too, so a revived one starts clean.
+    const members = await ctx.db
+      .query("products")
+      .withIndex("by_user_promotion", (q) =>
+        q.eq("userId", userId).eq("promotionId", args.id),
+      )
+      .take(MEMBER_WRITE_BATCH + 1);
+    for (const member of members.slice(0, MEMBER_WRITE_BATCH)) {
+      await ctx.db.patch(member._id, { promotionId: undefined });
+    }
+    if (members.length > 0) await bumpCatalogVersion(ctx, userId);
+    if (members.length > MEMBER_WRITE_BATCH) return { done: false };
     await ctx.db.delete(args.id);
+    return { done: true };
   },
 });
 
 /**
- * Moves a product's legacy own discount into a promotion targeting the
- * product, named after it, and clears the product's fields. A product that
- * already has a product-targeted promotion just loses the legacy copy (the
- * promotion was already winning). Shared by the migration below and the
- * demo seed.
+ * Puts the product with this barcode into a promotion: the scan-in flow of
+ * the promotions page. Answers, instead of throwing, when the product is
+ * already in it or belongs to another promotion, so the page can say which
+ * one and ask before moving it (`move`). Throws for a code that is not in
+ * the catalog or a rule that is not a discount at the product's price.
  */
-export async function convertProductDiscount(
-  ctx: MutationCtx,
-  product: {
-    _id: Id<"products">;
-    userId: string;
-    barcode: string;
-    name: string;
-    discount?: Promotion["discount"];
-    globalDiscountApplies?: boolean;
+export const addProductToPromotion = mutation({
+  args: {
+    promotionId: v.id("promotions"),
+    barcode: v.string(),
+    move: v.optional(v.boolean()),
   },
-): Promise<boolean> {
-  if (!product.discount) return false;
-  const target: PromotionTarget = { kind: "product", barcode: product.barcode };
-  const taken = await promotionForTarget(ctx, product.userId, target);
-  if (!taken) {
-    await ctx.db.insert("promotions", {
+  handler: async (
+    ctx,
+    args,
+  ): Promise<
+    | { status: "added" | "already"; product: { name: string; barcode: string } }
+    | {
+        status: "conflict";
+        product: { name: string; barcode: string };
+        currentPromotion: { id: Id<"promotions">; name: string };
+      }
+  > => {
+    const userId = await requireUserId(ctx);
+    const promotion = await requirePromotion(ctx, userId, args.promotionId);
+    const barcode = args.barcode.trim();
+    const product = await productForBarcode(ctx, userId, barcode);
+    if (!product) {
+      throw new Error(`El código ${barcode} no está en el catálogo.`);
+    }
+    const summary = { name: product.name, barcode: product.barcode };
+    if (product.promotionId === promotion._id) {
+      return { status: "already", product: summary };
+    }
+    if (product.promotionId !== undefined && !args.move) {
+      const current = await ctx.db.get(product.promotionId);
+      if (current && current.userId === userId) {
+        return {
+          status: "conflict",
+          product: summary,
+          currentPromotion: { id: current._id, name: current.name },
+        };
+      }
+      // A dangling id (promotion deleted mid-removal) is no conflict.
+    }
+    assertDiscountFitsProduct(promotion.discount, product);
+    await ctx.db.patch(product._id, { promotionId: promotion._id });
+    await bumpCatalogVersion(ctx, userId);
+    return { status: "added", product: summary };
+  },
+});
+
+/** Takes a product out of whatever promotion it is in. */
+export const removeProductFromPromotion = mutation({
+  args: { productId: v.id("products") },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const product = await ctx.db.get(args.productId);
+    if (!product || product.userId !== userId) {
+      throw new Error("Producto inexistente.");
+    }
+    if (product.promotionId === undefined) return;
+    await ctx.db.patch(product._id, { promotionId: undefined });
+    await bumpCatalogVersion(ctx, userId);
+  },
+});
+
+/* -------------------------------------------------------------------------
+ * Migration from the previous scheme (a promotion targeted a tag or a
+ * barcode; before that, a discount lived on the product).
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Whether any promotion still carries a legacy target: until the migration
+ * runs, its products do not point at it and sell at list price, so the
+ * promotions page asks for the conversion.
+ */
+export const hasUnmigratedPromotions = query({
+  args: {},
+  handler: async (ctx): Promise<boolean> => {
+    const userId = await requireUserId(ctx);
+    const rows = await promotionRows(ctx, userId);
+    return rows.some((row) => row.target !== undefined);
+  },
+});
+
+/** The unmigrated promotion that targeted exactly this tag or barcode. */
+async function legacyPromotionFor(
+  ctx: QueryCtx,
+  userId: string,
+  target: { kind: "tag"; tag: string } | { kind: "product"; barcode: string },
+) {
+  return target.kind === "tag"
+    ? await ctx.db
+        .query("promotions")
+        .withIndex("by_user_tag", (q) =>
+          q.eq("userId", userId).eq("target.tag", target.tag),
+        )
+        .first()
+    : await ctx.db
+        .query("promotions")
+        .withIndex("by_user_barcode", (q) =>
+          q.eq("userId", userId).eq("target.barcode", target.barcode),
+        )
+        .first();
+}
+
+/** The legacy fields a product row may still carry, all cleared together. */
+const CLEARED_LEGACY_FIELDS = {
+  tags: undefined,
+  discount: undefined,
+  globalDiscountApplies: undefined,
+};
+
+function hasLegacyFields(product: Doc<"products">): boolean {
+  return (
+    product.tags !== undefined ||
+    product.discount !== undefined ||
+    product.globalDiscountApplies !== undefined
+  );
+}
+
+/**
+ * Decides which promotion a product from before the change belongs to,
+ * by the priority the register applied then: the promotion that targeted
+ * the product, else its own discount (turned into a promotion of its own,
+ * named after it), else the first of its tags that had a promotion.
+ */
+async function legacyPromotionIdFor(
+  ctx: MutationCtx,
+  product: Doc<"products">,
+): Promise<Id<"promotions"> | undefined> {
+  const own = await legacyPromotionFor(ctx, product.userId, {
+    kind: "product",
+    barcode: product.barcode,
+  });
+  if (own) return own._id;
+  if (product.discount) {
+    return await ctx.db.insert("promotions", {
       userId: product.userId,
       name: product.name,
-      target,
       discount: product.discount,
       globalDiscountApplies:
         product.globalDiscountApplies === false ? false : undefined,
     });
   }
-  await ctx.db.patch(product._id, {
-    discount: undefined,
-    globalDiscountApplies: undefined,
-  });
-  return true;
+  for (const tag of product.tags ?? []) {
+    const promotion = await legacyPromotionFor(ctx, product.userId, {
+      kind: "tag",
+      tag,
+    });
+    if (promotion) return promotion._id;
+  }
+  return undefined;
 }
 
 /**
- * One-off conversion of the discounts stored on products (the system
- * before promotions) into product-targeted promotions, one page of the
- * catalog per call so a 17k catalog stays under the per-mutation limits;
- * the browser loops on `continueCursor` until `isDone`. Idempotent: a
- * second run finds nothing to convert.
+ * One-off conversion to the current scheme, one page of the catalog per
+ * call so a 17k catalog stays under the per-mutation limits; the browser
+ * loops on `continueCursor` until `isDone`. Every product gets the
+ * promotion it sold with before (see legacyPromotionIdFor) and loses its
+ * legacy fields; a removed product just loses them; a product that already
+ * points at a promotion is left as it is. With the last page, the legacy
+ * targets are cleared from the promotions, so a second run finds nothing
+ * to convert. Idempotent.
  */
-export const migrateProductDiscounts = mutation({
+export const migrateLegacyPromotions = mutation({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
@@ -217,19 +403,33 @@ export const migrateProductDiscounts = mutation({
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .paginate(args.paginationOpts);
     let converted = 0;
+    let changed = false;
     for (const product of page.page) {
-      // A removed product's discount is history: dropped, not promoted.
-      if (product.deletedAt !== undefined) {
-        if (product.discount !== undefined) {
-          await ctx.db.patch(product._id, {
-            discount: undefined,
-            globalDiscountApplies: undefined,
-          });
+      if (product.deletedAt !== undefined || product.promotionId !== undefined) {
+        if (hasLegacyFields(product)) {
+          await ctx.db.patch(product._id, CLEARED_LEGACY_FIELDS);
         }
         continue;
       }
-      if (await convertProductDiscount(ctx, product)) converted++;
+      const promotionId = await legacyPromotionIdFor(ctx, product);
+      if (promotionId === undefined) {
+        if (hasLegacyFields(product)) {
+          await ctx.db.patch(product._id, CLEARED_LEGACY_FIELDS);
+        }
+        continue;
+      }
+      await ctx.db.patch(product._id, { ...CLEARED_LEGACY_FIELDS, promotionId });
+      converted++;
+      changed = true;
     }
+    if (page.isDone) {
+      for (const row of await promotionRows(ctx, userId)) {
+        if (row.target !== undefined) {
+          await ctx.db.patch(row._id, { target: undefined });
+        }
+      }
+    }
+    if (changed) await bumpCatalogVersion(ctx, userId);
     return {
       converted,
       isDone: page.isDone,
