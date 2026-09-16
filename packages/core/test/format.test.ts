@@ -8,11 +8,27 @@ import {
   formatNetContent,
   formatVoucher,
   formatYyyymmdd,
+  formatIsoDate,
+  formatIsoDateShort,
+  formatMonth,
+  formatMonthShort,
+  hourAtOffset,
+  isIsoDate,
+  isoDateAtOffset,
   isoDateInBuenosAires,
+  isoDatesBetween,
+  isValidUtcOffset,
+  localDayRange,
+  localUtcOffsetMinutes,
   MAX_AMOUNT_CENTS,
+  monthDayRange,
+  monthOf,
   parseNetContent,
   parsePriceToCents,
   referenceUnitLabel,
+  shiftIsoDate,
+  toIsoDate,
+  weekdayOf,
   yyyymmddInBuenosAires,
 } from "../src/format";
 
@@ -215,5 +231,76 @@ describe("formatCuit", () => {
   it("prints the 2-8-1 groups, padding a short number", () => {
     expect(formatCuit(20123456789)).toBe("20-12345678-9");
     expect(formatCuit(123456789)).toBe("00-12345678-9");
+  });
+});
+
+describe("calendar days", () => {
+  it("isIsoDate accepts real calendar dates only", () => {
+    expect(isIsoDate("2026-09-13")).toBe(true);
+    expect(isIsoDate("2024-02-29")).toBe(true);
+    expect(isIsoDate("2026-02-30")).toBe(false);
+    expect(isIsoDate("2026-13-01")).toBe(false);
+    expect(isIsoDate("13/09/2026")).toBe(false);
+    expect(isIsoDate("")).toBe(false);
+  });
+
+  it("localDayRange spans local midnight to the next local midnight", () => {
+    const { from, to } = localDayRange("2026-09-13");
+    expect(new Date(from).toString()).toContain("00:00:00");
+    expect(toIsoDate(from)).toBe("2026-09-13");
+    expect(toIsoDate(to)).toBe("2026-09-14");
+    expect(toIsoDate(to - 1)).toBe("2026-09-13");
+  });
+
+  it("shiftIsoDate crosses month and year boundaries", () => {
+    expect(shiftIsoDate("2026-09-30", 1)).toBe("2026-10-01");
+    expect(shiftIsoDate("2026-01-01", -1)).toBe("2025-12-31");
+    expect(shiftIsoDate("2026-09-13", 0)).toBe("2026-09-13");
+  });
+
+  it("keys a timestamp by the register's day and hour, not the runtime's", () => {
+    // 2026-09-14T01:30Z is still the 13th at 22:30 in Buenos Aires (UTC-3).
+    const late = Date.UTC(2026, 8, 14, 1, 30);
+    expect(isoDateAtOffset(late, -180)).toBe("2026-09-13");
+    expect(hourAtOffset(late, -180)).toBe(22);
+    expect(isoDateAtOffset(late, 0)).toBe("2026-09-14");
+    expect(hourAtOffset(late, 0)).toBe(1);
+    // UTC+14 (Kiribati) is already on the 14th at 15:30.
+    expect(isoDateAtOffset(late, 840)).toBe("2026-09-14");
+    expect(hourAtOffset(late, 840)).toBe(15);
+  });
+
+  it("validates offsets and reports the browser's with the ISO sign", () => {
+    expect(isValidUtcOffset(-180)).toBe(true);
+    expect(isValidUtcOffset(840)).toBe(true);
+    expect(isValidUtcOffset(841)).toBe(false);
+    expect(isValidUtcOffset(-721)).toBe(true);
+    expect(isValidUtcOffset(90.5)).toBe(false);
+    const fakeNow = { getTimezoneOffset: () => 180 } as Date;
+    expect(localUtcOffsetMinutes(fakeNow)).toBe(-180);
+  });
+
+  it("walks months, ranges and weekdays without touching the runtime timezone", () => {
+    expect(monthOf("2026-09-13")).toBe("2026-09");
+    expect(monthDayRange("2026-02")).toEqual({ first: "2026-02-01", last: "2026-02-28" });
+    expect(monthDayRange("2024-02")).toEqual({ first: "2024-02-01", last: "2024-02-29" });
+    expect(isoDatesBetween("2026-09-29", "2026-10-02")).toEqual([
+      "2026-09-29",
+      "2026-09-30",
+      "2026-10-01",
+      "2026-10-02",
+    ]);
+    expect(isoDatesBetween("2026-09-13", "2026-09-13")).toEqual(["2026-09-13"]);
+    expect(isoDatesBetween("2026-09-14", "2026-09-13")).toEqual([]);
+    // 2026-09-14 is a Monday.
+    expect(weekdayOf("2026-09-14")).toBe(0);
+    expect(weekdayOf("2026-09-13")).toBe(6);
+  });
+
+  it("formats days and months for lists and axes", () => {
+    expect(formatIsoDate("2026-09-13")).toBe("13/09/2026");
+    expect(formatIsoDateShort("2026-09-13")).toMatch(/^13 sep/);
+    expect(formatMonth("2026-09")).toBe("septiembre de 2026");
+    expect(formatMonthShort("2026-09")).toMatch(/^sep.* 2026$/);
   });
 });

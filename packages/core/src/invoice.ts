@@ -1038,3 +1038,36 @@ export function resolveReceptor(
     condicionIVAId: CONSUMIDOR_FINAL,
   };
 }
+
+/* -------------------------------------------------------------------------
+ * Payment methods. ARCA never sees how a ticket was paid; the register
+ * records it so the reports can split the day by cash, cards and transfers
+ * (and so a cash-count at closing time has a figure to match against).
+ * ------------------------------------------------------------------------- */
+
+export const PAYMENT_METHODS = [
+  "cash",
+  "debit",
+  "credit",
+  "transfer",
+  "other",
+] as const;
+
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  cash: "Efectivo",
+  debit: "Débito",
+  credit: "Crédito",
+  transfer: "Transferencia / QR",
+  other: "Otro",
+};
+
+/** The Spanish label of a payment method; "Sin registrar" for a ticket recorded without one. */
+export function paymentMethodLabel(method: PaymentMethod | undefined): string {
+  return method === undefined ? "Sin registrar" : PAYMENT_METHOD_LABELS[method];
+}
+
+export function isPaymentMethod(value: unknown): value is PaymentMethod {
+  return (PAYMENT_METHODS as readonly unknown[]).includes(value);
+}

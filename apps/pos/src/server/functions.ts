@@ -16,13 +16,19 @@ import {
   invoiceClassLabel,
   isValidIvaRateId,
   listLineTotalCents,
+  PAYMENT_METHODS,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
+  type PaymentMethod,
   type ProductDiscount,
   type Promotion,
 } from "@arca-sdk/core/invoice";
-import { MAX_AMOUNT_CENTS, todayInBuenosAires } from "@arca-sdk/core/format";
+import {
+  MAX_AMOUNT_CENTS,
+  MAX_UTC_OFFSET_MINUTES,
+  todayInBuenosAires,
+} from "@arca-sdk/core/format";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -297,6 +303,21 @@ export type CartRequestItem = z.infer<typeof itemSchema>;
 /** Whole-ticket discount (e.g. cash payment), integer percent 1–99. */
 const globalDiscountPercentSchema = z.number().int().min(1).max(99).optional();
 
+/** How the customer paid; only the reports care, ARCA never sees it. */
+const paymentMethodSchema = z.enum(PAYMENT_METHODS).optional();
+
+/**
+ * The register's timezone as minutes to add to UTC (see
+ * localUtcOffsetMinutes). Decides which day and hour the ticket counts
+ * toward in the sales rollups, so it comes from the browser, whose clock the
+ * cashier lives by, not from the server's.
+ */
+const utcOffsetMinutesSchema = z
+  .number()
+  .int()
+  .min(-MAX_UTC_OFFSET_MINUTES)
+  .max(MAX_UTC_OFFSET_MINUTES);
+
 /** A priced ticket line, in the shape `invoiceItemValidator` stores. */
 interface ResolvedLine {
   barcode: string;
@@ -388,6 +409,7 @@ interface SaleRow {
   createdAt: number;
   totalCents: number;
   globalDiscountPercent?: number;
+  paymentMethod?: PaymentMethod;
   items: {
     name: string;
     unitPriceCents: number;
@@ -405,6 +427,7 @@ export interface CreateSaleResult {
   /** List-price total minus every discount; 0 when nothing was discounted. */
   discountCents: number;
   globalDiscountPercent?: number;
+  paymentMethod?: PaymentMethod;
 }
 
 /**
@@ -418,8 +441,10 @@ export const createSale = createServerFn({ method: "POST" })
     z.object({
       items: itemsSchema,
       globalDiscountPercent: globalDiscountPercentSchema,
+      paymentMethod: paymentMethodSchema,
       /** Per-cart idempotency key; a retry with the same key is a no-op. */
       operationId: z.string().uuid(),
+      utcOffsetMinutes: utcOffsetMinutesSchema,
     }),
   )
   .handler(({ data }): Promise<CreateSaleResult> =>
@@ -443,8 +468,10 @@ export const createSale = createServerFn({ method: "POST" })
           createdAt: Date.now(),
           totalCents: totals.totalCents,
           globalDiscountPercent: data.globalDiscountPercent,
+          paymentMethod: data.paymentMethod,
           items: recordedItems,
           operationId: data.operationId,
+          utcOffsetMinutes: data.utcOffsetMinutes,
         }),
       )) as SaleRow;
 
@@ -462,6 +489,7 @@ export const createSale = createServerFn({ method: "POST" })
         totalCents: sale.totalCents,
         discountCents: listCents - sale.totalCents,
         globalDiscountPercent: sale.globalDiscountPercent,
+        paymentMethod: sale.paymentMethod,
       };
     }),
   );
@@ -470,8 +498,10 @@ const createInvoiceSchema = z.object({
   items: itemsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
   globalDiscountPercent: globalDiscountPercentSchema,
+  paymentMethod: paymentMethodSchema,
   /** Per-cart idempotency key; a retry with the same key replays the result. */
   operationId: z.string().uuid(),
+  utcOffsetMinutes: utcOffsetMinutesSchema,
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
   /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
@@ -687,10 +717,12 @@ export const createInvoice = createServerFn({ method: "POST" })
               receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
             receptorCondicionIVAId: receptor.condicionIVAId,
             globalDiscountPercent: data.globalDiscountPercent,
+            paymentMethod: data.paymentMethod,
             items: recordedItems,
             observations: observations.length > 0 ? observations : undefined,
             errors: errors.length > 0 ? errors : undefined,
             operationId: data.operationId,
+            utcOffsetMinutes: data.utcOffsetMinutes,
           }),
         );
 

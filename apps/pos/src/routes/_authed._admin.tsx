@@ -33,6 +33,9 @@ function AdminShell() {
           <Link to="/history" className={navLinkClass}>
             Comprobantes
           </Link>
+          <Link to="/reports" className={navLinkClass}>
+            Informes
+          </Link>
           <Link to="/catalog" className={navLinkClass}>
             Catálogo
           </Link>
