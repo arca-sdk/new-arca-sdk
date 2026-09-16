@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, usePaginatedQuery } from "convex/react";
+import type { FunctionArgs } from "convex/server";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
@@ -403,13 +404,30 @@ function ProductForm() {
     setLoadedBarcode(undefined);
   }
 
+  const upsertProduct = useConvexMutation(api.products.upsertProduct);
   const upsert = useMutation({
-    mutationFn: useConvexMutation(api.products.upsertProduct),
-    onSuccess: () => {
-      setBarcode("");
-      clearFields();
-      // Back to the scanner: the next scan starts the next edit.
-      barcodeRef.current?.focus();
+    // Typed by hand so onSuccess can read the submitted barcode.
+    mutationFn: (args: FunctionArgs<typeof api.products.upsertProduct>) =>
+      upsertProduct(args),
+    onSuccess: (_id, saved) => {
+      // The input stays editable while the save is in flight, so the
+      // operator may already be on another product: a stale success must
+      // not reset that form or steal its focus. The DOM value is read
+      // directly because this callback's closure may predate the change.
+      const input = barcodeRef.current;
+      if (!input || input.value.trim() !== saved.barcode) return;
+      // Saving behaves like scanning the same code again: the barcode stays,
+      // and dropping the loaded marker makes the lookup refill the form with
+      // the values just stored, so the operator sees what was saved. Convex
+      // resolves the mutation only after subscribed queries reflect it, so
+      // the refill never sees the pre-save product. The received stock was
+      // already added, so the delta field starts empty again.
+      setStock("");
+      setLoadedBarcode(undefined);
+      // Back to the scanner with the code selected, so the next scan
+      // replaces it instead of appending to it.
+      input.focus();
+      input.select();
     },
   });
   const receive = useMutation({
@@ -510,7 +528,9 @@ function ProductForm() {
           código, así podés seguir escaneando un producto tras otro. Si no
           existe, completá el nombre y el precio para crearlo. Guardar un
           código existente lo actualiza en lugar de
-          duplicarlo. El precio es final
+          duplicarlo; al guardar, el formulario vuelve a mostrar el producto
+          con los datos guardados y el código queda seleccionado para el
+          siguiente escaneo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
           Facturas A y B. El contenido es opcional: si lo cargás (&ldquo;500
           g&rdquo;, &ldquo;1,5 kg&rdquo;, &ldquo;900 ml&rdquo;, &ldquo;2,25
