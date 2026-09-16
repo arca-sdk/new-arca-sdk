@@ -35,7 +35,12 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    escaneado quede siempre abajo, junto al total. Una cantidad adelante
    del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
    como la tecla × de una registradora; también vale tipear `3*` en el
-   campo y escanear.
+   campo y escanear. La pantalla de la caja la ve también el cliente, así
+   que muestra solo el ticket y el total: las demás páginas
+   (**Comprobantes**, **Catálogo**, **Etiquetas**, **Configuración**) y el
+   cierre de sesión están detrás del botón de menú de la esquina, y las
+   instrucciones (teclas, sintaxis del campo, teclas de departamento) en la
+   ayuda (`F1`).
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se

@@ -3,27 +3,24 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated, useConvex } from "convex/react";
-import {
-  Minus,
-  PencilLine,
-  Plus,
-  Redo2,
-  ScanBarcode,
-  Search,
-  Trash2,
-  Undo2,
-} from "lucide-react";
+import { PencilLine, Redo2, Search, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
-  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@arca-sdk/ui/components/dialog";
 import { Field, FieldLabel } from "@arca-sdk/ui/components/field";
 import { Input } from "@arca-sdk/ui/components/input";
 import { Kbd } from "@arca-sdk/ui/components/kbd";
@@ -46,15 +43,6 @@ import {
 } from "@arca-sdk/ui/lib/hotkeys";
 import { useHistoryState } from "@arca-sdk/ui/lib/history";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
-import { cn } from "@arca-sdk/ui/lib/utils";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@arca-sdk/ui/components/table";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import {
   buildFacturaTicket,
@@ -77,14 +65,10 @@ import {
   cartTotals,
   classAAuthorizationHint,
   DEFAULT_IVA_RATE_ID,
-  discountedLineTotalCents,
-  discountLabel,
   invoiceClassLabel,
   isFacturaAFamily,
   isValidDiscountPercent,
   IVA_RATES,
-  ivaRateLabel,
-  listLineTotalCents,
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
@@ -95,6 +79,10 @@ import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
+import { CartTable } from "#/components/cart-table.tsx";
+import { ConnectionBanner } from "#/components/connection-banner.tsx";
+import { RegisterHeader } from "#/components/register-header.tsx";
+import { RegisterHelpDialog } from "#/components/register-help.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
@@ -138,27 +126,44 @@ interface LastAdded {
 
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
 
+/**
+ * The register fills the viewport and faces the customer as much as the
+ * cashier, so it draws its own thin title bar (see RegisterHeader) instead
+ * of the back-office navigation. On wide screens the ticket and the total
+ * sit side by side and each scrolls on its own; on narrow ones they stack
+ * and the page scrolls.
+ */
 function Home() {
   const { data: settings } = useQuery(settingsQueryOptions);
 
   if (!settings) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return (
+      <RegisterScreen>
+        <p className="p-4 text-sm text-muted-foreground">Cargando…</p>
+      </RegisterScreen>
+    );
   }
 
   if (!settings.configured) {
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Falta configurar ARCA</CardTitle>
-          <CardDescription>
-            Antes de facturar hay que cargar el CUIT, el punto de venta, el
-            certificado y la clave privada.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Button render={<Link to="/settings" />}>Ir a Configuración</Button>
-        </CardContent>
-      </Card>
+      <RegisterScreen>
+        <div className="p-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Falta configurar ARCA</CardTitle>
+              <CardDescription>
+                Antes de facturar hay que cargar el CUIT, el punto de venta,
+                el certificado y la clave privada.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button render={<Link to="/settings" />}>
+                Ir a Configuración
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      </RegisterScreen>
     );
   }
 
@@ -172,6 +177,27 @@ function Home() {
         settings={settings}
       />
     </Authenticated>
+  );
+}
+
+/** The viewport-high frame: title bar on top, the rest given to `children`. */
+function RegisterScreen({
+  children,
+  onHelp,
+  helpLabel,
+}: {
+  children: React.ReactNode;
+  onHelp?: () => void;
+  helpLabel?: string;
+}) {
+  return (
+    <div className="flex h-dvh flex-col">
+      <RegisterHeader onHelp={onHelp} helpLabel={helpLabel} />
+      <ConnectionBanner className="m-4 mb-0 shrink-0" />
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:overflow-hidden">
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -206,6 +232,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [query, setQuery] = useState("");
   /** Whether the product search (F3) is open. */
   const [searchOpen, setSearchOpen] = useState(false);
+  /** Whether the cheat sheet (F1) is open. */
+  const [helpOpen, setHelpOpen] = useState(false);
   /** Loaded on mount so the search answers at once when F3 is pressed. */
   const catalog = useCatalogIndex();
   /** Barcode lookups in flight; scans may overlap, so a count, not a flag. */
@@ -255,6 +283,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const redoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.redo);
   const customHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.customItem);
   const searchHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.search);
+  const helpHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.help);
 
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
@@ -576,10 +605,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     });
   }
 
+  // The search, the manual item form and the help are modals; a chord
+  // meant for one of them must not act on the ticket behind it, and no
+  // second modal opens on top of the first.
+  const modalOpen = searchOpen || customOpen || helpOpen;
   // Enter belongs to the scanner, so every billing action lives on a chord.
-  // None of them answers from inside the product search: a chord meant for
-  // the modal must not bill the ticket behind it.
-  const billingHotkeys = !searchOpen;
+  const billingHotkeys = !modalOpen;
   useHotkey(
     INVOICE_HOTKEYS.create,
     () => handleInvoice(false),
@@ -610,13 +641,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   /** The row the feedback points at (see LastAdded). */
   const addedLine = lastAdded ? lines.at(-1) : undefined;
-  // The search is a modal, so the manual item form does not open behind it.
-  useHotkey(
-    CART_HOTKEYS.customItem,
-    openCustomItem,
-    !busy && !searchOpen,
-  );
-  useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy);
+  useHotkey(CART_HOTKEYS.customItem, openCustomItem, !busy && !modalOpen);
+  useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy && !modalOpen);
+  useHotkey(CART_HOTKEYS.help, () => setHelpOpen(true), !modalOpen);
   // A scan reaches the cart from anywhere on the page: the search, the
   // manual item form, the discount field. addByCode queues it behind any
   // lookup in flight and drops it while a ticket is being billed. A scan
@@ -637,336 +664,206 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     void submitEntry(text);
   });
 
+  const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
+  const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
+  const hasDiscounts =
+    totals.productDiscountCents > 0 || totals.globalDiscountCents > 0;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-6">
-      <Card className="shrink-0">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <ScanBarcode className="size-4" />
-            Escanear producto
-          </CardTitle>
-          <CardDescription>
-            Escaneá el código, o tipealo y <Kbd>Enter</Kbd>. Para buscar por
-            nombre, <Kbd>{searchHotkeyLabel}</Kbd>; para un ítem fuera del
-            catálogo,{" "}
-            {departments[0] ? (
-              <>
-                tecla de departamento + precio y <Kbd>Enter</Kbd> (ej.{" "}
-                <Kbd>{`${departments[0].key}1500`}</Kbd>) o{" "}
-                <Kbd>{customHotkeyLabel}</Kbd> para el formulario completo. Una
-                cantidad adelante multiplica: <Kbd>3*1234</Kbd>,{" "}
-                <Kbd>{`3*${departments[0].key}1500`}</Kbd>.
-              </>
-            ) : (
-              <>
-                <Kbd>{customHotkeyLabel}</Kbd>. Una cantidad adelante
-                multiplica: <Kbd>3*1234</Kbd>.
-              </>
-            )}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2">
-          <form onSubmit={handleScan} className="flex gap-2">
-            <Input
-              ref={inputRef}
-              autoFocus
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={handleQueryKeyDown}
-              placeholder="Código de barras (Enter para agregar)"
-              autoComplete="off"
-              aria-label="Código de barras"
-            />
-            <Button type="submit">Agregar</Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={() => setSearchOpen(true)}
-            >
-              <Search />
-              Buscar
-              <Kbd>{searchHotkeyLabel}</Kbd>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={toggleCustomItem}
-              aria-expanded={customOpen}
-              aria-controls="custom-item-form"
-            >
-              <PencilLine />
-              Ítem manual
-              <Kbd>{customHotkeyLabel}</Kbd>
-            </Button>
-          </form>
-          {departments.length > 0 && (
-            <p className="text-sm text-muted-foreground">
-              Ítem rápido:{" "}
-              {departments.map((department, index) => (
-                <span key={department.key}>
-                  {index > 0 && " · "}
-                  <Kbd>{department.key}</Kbd> {department.name}
-                </span>
-              ))}
-            </p>
-          )}
-          {scanError ? (
-            <p className="text-sm text-destructive">{scanError}</p>
-          ) : (
-            // Announced even when the ticket is long and its last row has
-            // scrolled out of view.
-            <p role="status" aria-live="polite" className="min-h-5 text-sm">
-              {pendingScans > 0
-                ? "Buscando en el catálogo…"
-                : lastAdded &&
-                  addedLine && (
-                    <>
-                      Se agregó{" "}
-                      {lastAdded.added > 1 && `${lastAdded.added} × `}
-                      <span className="font-medium">{addedLine.name}</span>
-                      {addedLine.quantity > lastAdded.added && (
-                        <span className="text-muted-foreground">
-                          {" "}
-                          · ahora {addedLine.quantity} en el ticket
-                        </span>
-                      )}
-                    </>
-                  )}
-            </p>
-          )}
-          {customOpen && (
-            <CustomItemForm
-              id="custom-item-form"
-              initialPrice={customInitialPrice}
-              defaultName={departments[0]?.name ?? DEFAULT_CUSTOM_ITEM_NAME}
-              withIvaRate={withIvaRate}
-              onAdd={handleCustomItem}
-              onCancel={closeCustomItem}
-            />
-          )}
-          {catalog.loading && !catalog.products && hasProducts && (
-            <p className="text-sm text-muted-foreground">
-              {catalog.error
-                ? `No se pudo cargar el catálogo en esta caja (${catalog.error}); reintentando…`
-                : "Cargando el catálogo en esta caja… mientras tanto cada lectura consulta al servidor."}
-            </p>
-          )}
-          {hasProducts === false && (
-            <p className="text-sm text-muted-foreground">
-              El catálogo está vacío.{" "}
-              <Link to="/catalog" className="underline underline-offset-4">
-                Cargá productos
-              </Link>{" "}
-              antes de empezar a escanear.
-            </p>
-          )}
-        </CardContent>
-      </Card>
-
-      <ProductSearchPalette
-        open={searchOpen}
-        onOpenChange={setSearchOpen}
-        catalog={catalog}
-        onPick={handleSearchPick}
-        returnFocusTo={inputRef}
-      />
-
-      {/* The card fills the rest of the viewport: the table scrolls inside
-          it and the totals and actions stay pinned below. The shared Card
-          clips its overflow, which would let a short viewport shrink the
-          card and cut the buttons off; overflow-visible keeps the card at
-          least as tall as its content so <main> scrolls instead. The table
-          gets a fixed basis (h-40) because that is what the card's minimum
-          height counts: the list grows into spare room on tall screens and
-          keeps this floor on short ones instead of collapsing. */}
-      <Card className="flex-1 overflow-visible">
-        <CardHeader>
-          <CardTitle>Ticket</CardTitle>
-          <CardAction className="flex gap-1">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!cart.canUndo || busy}
-              onClick={undo}
-              aria-label="Deshacer el último cambio del ticket"
-            >
-              <Undo2 />
-              Deshacer
-              <Kbd>{undoHotkeyLabel}</Kbd>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!cart.canRedo || busy}
-              onClick={redo}
-              aria-label="Rehacer el cambio deshecho del ticket"
-            >
-              <Redo2 />
-              Rehacer
-              <Kbd>{redoHotkeyLabel}</Kbd>
-            </Button>
-          </CardAction>
-        </CardHeader>
-        <CardContent className="flex flex-1 flex-col gap-4">
+    <RegisterScreen onHelp={() => setHelpOpen(true)} helpLabel={helpHotkeyLabel}>
+      <div className="flex flex-1 flex-col lg:min-h-0 lg:flex-row">
+        {/* The ticket: the customer's side of the screen. Nothing here says
+            how to run the register; that is behind F1. */}
+        <section
+          aria-label="Ticket"
+          className="flex min-h-0 flex-1 flex-col"
+        >
           {lines.length === 0 ? (
-            <p className="flex-1 text-sm text-muted-foreground">
-              Todavía no hay productos. Escaneá un código para empezar.
-            </p>
+            <div className="flex flex-1 flex-col items-center justify-center gap-1 p-8 text-center">
+              <p className="text-2xl font-medium text-muted-foreground">
+                Ticket vacío
+              </p>
+              <p className="text-sm text-muted-foreground">
+                Escaneá el primer producto.
+              </p>
+            </div>
           ) : (
-            <Table containerClassName="h-40 flex-auto overflow-y-auto">
-              <TableHeader className="sticky top-0 z-10 bg-card">
-                <TableRow>
-                  <TableHead className="w-8 text-right">#</TableHead>
-                  <TableHead>Producto</TableHead>
-                  <TableHead>Código</TableHead>
-                  <TableHead className="text-right">Precio unit.</TableHead>
-                  <TableHead className="text-center">Cantidad</TableHead>
-                  <TableHead className="text-right">Subtotal</TableHead>
-                  <TableHead />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {lines.map((line, index) => {
-                  const justAdded = line === addedLine;
-                  return (
-                    // The key changes with each add, so a re-scan of the same
-                    // product remounts the row and the flash plays again.
-                    <TableRow
-                      key={
-                        justAdded
-                          ? `${line.barcode}#${lastAdded?.seq}`
-                          : line.barcode
-                      }
-                      ref={index === lines.length - 1 ? lastRowRef : undefined}
-                      className={cn(
-                        justAdded &&
-                          "animate-line-added motion-reduce:animate-none",
-                      )}
-                    >
-                      {/* Position on the ticket, so the cashier can point at
-                          "line 3" while checking the bag against the screen. */}
-                      <TableCell className="text-right tabular-nums text-muted-foreground">
-                        {index + 1}
-                      </TableCell>
-                      <TableCell className="font-medium">
-                        {line.name}
-                        {line.discount && (
-                          <Badge variant="secondary" className="ml-2">
-                            {discountLabel(line.discount)}
-                          </Badge>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {line.custom ? (
-                          <Badge variant="outline">
-                            Manual
-                            {line.ivaRateId !== undefined &&
-                              withIvaRate &&
-                              ` · IVA ${ivaRateLabel(line.ivaRateId)}`}
-                          </Badge>
-                        ) : (
-                          line.barcode
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        {formatCents(line.unitPriceCents)}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center justify-center gap-1">
-                          <Button
-                            variant="outline"
-                            size="icon-xs"
-                            aria-label={`Restar uno de ${line.name}`}
-                            onClick={() =>
-                              editLines((current) =>
-                                setQuantity(
-                                  current,
-                                  line.barcode,
-                                  line.quantity - 1,
-                                ),
-                              )
-                            }
-                          >
-                            <Minus />
-                          </Button>
-                          <span
-                            className={cn(
-                              "w-8 text-center tabular-nums",
-                              justAdded &&
-                                "animate-in zoom-in-150 font-semibold duration-300 motion-reduce:animate-none",
-                            )}
-                          >
-                            {line.quantity}
-                          </span>
-                          <Button
-                            variant="outline"
-                            size="icon-xs"
-                            aria-label={`Sumar uno de ${line.name}`}
-                            onClick={() =>
-                              editLines((current) =>
-                                setQuantity(
-                                  current,
-                                  line.barcode,
-                                  line.quantity + 1,
-                                ),
-                              )
-                            }
-                          >
-                            <Plus />
-                          </Button>
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {discountedLineTotalCents(line) !==
-                          listLineTotalCents(line) && (
-                          <span className="mr-1.5 text-muted-foreground line-through">
-                            {formatCents(listLineTotalCents(line))}
-                          </span>
-                        )}
-                        {formatCents(discountedLineTotalCents(line))}
-                        {globalDiscountPercent !== undefined &&
-                          line.globalDiscountApplies === false && (
-                            <span className="block text-xs text-muted-foreground">
-                              sin desc. global
-                            </span>
-                          )}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={`Quitar ${line.name}`}
-                          onClick={() =>
-                            editLines((current) =>
-                              removeLine(current, line.barcode),
-                            )
-                          }
-                        >
-                          <Trash2 />
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
+            <CartTable
+              lines={lines}
+              addedLine={addedLine}
+              addedSeq={lastAdded?.seq}
+              withIvaRate={withIvaRate}
+              globalDiscountApplied={globalDiscountPercent !== undefined}
+              lastRowRef={lastRowRef}
+              onQuantityChange={(line, quantity) => {
+                if (rowControlsDisabled) return;
+                editLines((current) =>
+                  setQuantity(current, line.barcode, quantity),
+                );
+              }}
+              onRemove={(line) => {
+                if (rowControlsDisabled) return;
+                editLines((current) => removeLine(current, line.barcode));
+              }}
+            />
           )}
+        </section>
+
+        {/* The register: the total, big, and under it the cashier's tools. */}
+        <aside
+          aria-label="Caja"
+          className="flex w-full shrink-0 flex-col gap-4 border-t bg-muted/30 p-4 lg:w-96 lg:overflow-y-auto lg:border-t-0 lg:border-l xl:w-[26rem]"
+        >
+          <div className="flex flex-col gap-1">
+            <div className="flex items-baseline justify-between">
+              <span className="text-sm font-medium uppercase tracking-wide text-muted-foreground">
+                Total
+              </span>
+              <span className="text-sm tabular-nums text-muted-foreground">
+                {itemCount} artículo{itemCount === 1 ? "" : "s"}
+              </span>
+            </div>
+            <p className="text-right text-5xl font-bold tabular-nums tracking-tight">
+              {formatCents(totals.totalCents)}
+            </p>
+            {hasDiscounts && (
+              <div className="mt-1 flex flex-col gap-0.5 text-sm text-muted-foreground tabular-nums">
+                <div className="flex items-center justify-between">
+                  <span>Subtotal</span>
+                  <span>{formatCents(totals.listCents)}</span>
+                </div>
+                {totals.productDiscountCents > 0 && (
+                  <div className="flex items-center justify-between">
+                    <span>Descuentos por producto</span>
+                    <span>−{formatCents(totals.productDiscountCents)}</span>
+                  </div>
+                )}
+                {totals.globalDiscountCents > 0 && (
+                  <div className="flex items-center justify-between">
+                    <span>Descuento global ({globalDiscountPercent}%)</span>
+                    <span>−{formatCents(totals.globalDiscountCents)}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           <Separator />
 
-          <div className="flex items-center justify-between">
-            <span className="text-sm text-muted-foreground">
-              {lines.reduce((count, line) => count + line.quantity, 0)}{" "}
-              artículo(s)
-            </span>
-            <div className="flex items-center gap-2">
+          <div className="flex flex-col gap-2">
+            <form onSubmit={handleScan} className="flex gap-2">
+              <Input
+                ref={inputRef}
+                autoFocus
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={handleQueryKeyDown}
+                placeholder="Código de barras"
+                autoComplete="off"
+                aria-label="Código de barras"
+                className="h-10 text-base"
+              />
+              <Button type="submit" size="lg" className="h-10">
+                Agregar
+              </Button>
+            </form>
+            {scanError ? (
+              <p className="min-h-5 text-sm text-destructive">{scanError}</p>
+            ) : (
+              // Announced even when the ticket is long and its last row has
+              // scrolled out of view.
+              <p role="status" aria-live="polite" className="min-h-5 text-sm">
+                {pendingScans > 0
+                  ? "Buscando en el catálogo…"
+                  : lastAdded &&
+                    addedLine && (
+                      <>
+                        Se agregó{" "}
+                        {lastAdded.added > 1 && `${lastAdded.added} × `}
+                        <span className="font-medium">{addedLine.name}</span>
+                        {addedLine.quantity > lastAdded.added && (
+                          <span className="text-muted-foreground">
+                            {" "}
+                            · ahora {addedLine.quantity} en el ticket
+                          </span>
+                        )}
+                      </>
+                    )}
+              </p>
+            )}
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => setSearchOpen(true)}
+                title={`Buscar por nombre o código (${searchHotkeyLabel})`}
+              >
+                <Search />
+                Buscar
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={toggleCustomItem}
+                title={`Ítem fuera del catálogo (${customHotkeyLabel})`}
+              >
+                <PencilLine />
+                Ítem manual
+              </Button>
+              <div className="ml-auto flex items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={!cart.canUndo || busy}
+                  onClick={undo}
+                  aria-label="Deshacer el último cambio del ticket"
+                  title={`Deshacer (${undoHotkeyLabel})`}
+                >
+                  <Undo2 />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={!cart.canRedo || busy}
+                  onClick={redo}
+                  aria-label="Rehacer el cambio deshecho del ticket"
+                  title={`Rehacer (${redoHotkeyLabel})`}
+                >
+                  <Redo2 />
+                </Button>
+              </div>
+            </div>
+            {catalog.loading && !catalog.products && hasProducts && (
+              <p className="text-sm text-muted-foreground">
+                {catalog.error
+                  ? `No se pudo cargar el catálogo en esta caja (${catalog.error}); reintentando…`
+                  : "Cargando el catálogo en esta caja… mientras tanto cada lectura consulta al servidor."}
+              </p>
+            )}
+            {hasProducts === false && (
+              <p className="text-sm text-muted-foreground">
+                El catálogo está vacío.{" "}
+                <Link to="/catalog" className="underline underline-offset-4">
+                  Cargá productos
+                </Link>{" "}
+                antes de empezar a escanear.
+              </p>
+            )}
+          </div>
+
+          <Separator />
+
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="global-discount"
                 className="text-sm text-muted-foreground"
               >
-                Desc. global % (ej. efectivo)
+                Descuento global % (ej. efectivo)
               </label>
               <Input
                 id="global-discount"
@@ -979,101 +876,75 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 aria-invalid={globalDiscountInvalid}
               />
             </div>
-          </div>
-          {globalDiscountInvalid && (
-            <p className="text-right text-sm text-destructive">
-              El descuento global debe ser un entero entre 1 y 99.
-            </p>
-          )}
-
-          {(totals.productDiscountCents > 0 ||
-            totals.globalDiscountCents > 0) && (
-            <div className="flex flex-col gap-1 text-sm text-muted-foreground tabular-nums">
-              <div className="flex items-center justify-between">
-                <span>Subtotal</span>
-                <span>{formatCents(totals.listCents)}</span>
-              </div>
-              {totals.productDiscountCents > 0 && (
-                <div className="flex items-center justify-between">
-                  <span>Descuentos por producto</span>
-                  <span>−{formatCents(totals.productDiscountCents)}</span>
-                </div>
-              )}
-              {totals.globalDiscountCents > 0 && (
-                <div className="flex items-center justify-between">
-                  <span>Descuento global ({globalDiscountPercent}%)</span>
-                  <span>−{formatCents(totals.globalDiscountCents)}</span>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="flex items-baseline justify-between gap-4">
-            <span className="text-lg text-muted-foreground">Total</span>
-            <span className="text-5xl font-bold tabular-nums tracking-tight">
-              {formatCents(totals.totalCents)}
-            </span>
+            {globalDiscountInvalid && (
+              <p className="text-sm text-destructive">
+                El descuento global debe ser un entero entre 1 y 99.
+              </p>
+            )}
+            {classes.length > 1 && (
+              <>
+                <InvoiceClassSelector
+                  classes={classes}
+                  value={invoiceClass}
+                  onChange={setInvoiceClass}
+                  labels={{ ALEY: "Factura A (Operación sujeta a retención)" }}
+                />
+                <ReceptorFields
+                  invoiceClass={invoiceClass}
+                  receptorCuit={receptorCuit}
+                  onReceptorCuitChange={setReceptorCuit}
+                  receptorCuitInvalid={receptorCuit !== "" && !receptorReady}
+                  receptorConditions={RECEPTOR_CONDITIONS_A}
+                  receptorCondicionIVAId={receptorCondicionIVAId}
+                  onReceptorCondicionIVAIdChange={setReceptorCondicionIVAId}
+                  receptorDoc={receptorDoc}
+                  onReceptorDocChange={setReceptorDoc}
+                />
+              </>
+            )}
           </div>
 
-          {classes.length > 1 && (
-            <div className="flex flex-col gap-3">
-              <InvoiceClassSelector
-                classes={classes}
-                value={invoiceClass}
-                onChange={setInvoiceClass}
-                labels={{ ALEY: "Factura A (Operación sujeta a retención)" }}
-              />
-              <ReceptorFields
-                invoiceClass={invoiceClass}
-                receptorCuit={receptorCuit}
-                onReceptorCuitChange={setReceptorCuit}
-                receptorCuitInvalid={receptorCuit !== "" && !receptorReady}
-                receptorConditions={RECEPTOR_CONDITIONS_A}
-                receptorCondicionIVAId={receptorCondicionIVAId}
-                onReceptorCondicionIVAIdChange={setReceptorCondicionIVAId}
-                receptorDoc={receptorDoc}
-                onReceptorDocChange={setReceptorDoc}
-              />
-            </div>
-          )}
-
-          <div className="flex flex-wrap justify-end gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <Button
               size="lg"
+              className="h-11"
               disabled={!canInvoice}
               onClick={() => handleInvoice(false)}
+              title={createHotkeyLabel}
             >
               {mutation.isPending
                 ? "Facturando…"
                 : `Facturar (${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])})`}
-              <Kbd>{createHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
               variant="outline"
+              className="h-11"
               disabled={!canInvoice}
               onClick={() => handleInvoice(true)}
+              title={printHotkeyLabel}
             >
               Facturar e imprimir
-              <Kbd>{printHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
               variant="secondary"
+              className="h-11"
               disabled={!canSell}
               onClick={() => handleSale(false)}
+              title={saleHotkeyLabel}
             >
               {saleMutation.isPending ? "Registrando…" : "Venta sin factura"}
-              <Kbd>{saleHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
               variant="secondary"
+              className="h-11"
               disabled={!canSell}
               onClick={() => handleSale(true)}
+              title={salePrintHotkeyLabel}
             >
               Venta sin factura e imprimir
-              <Kbd>{salePrintHotkeyLabel}</Kbd>
             </Button>
           </div>
 
@@ -1087,25 +958,67 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               {requestErrorMessage(saleMutation.error)}
             </p>
           )}
-        </CardContent>
-      </Card>
 
-      {result && (
-        <InvoiceResult
-          result={result}
-          settings={settings}
-          printOnMount={printRequested}
-        />
-      )}
+          {result && (
+            <InvoiceResult
+              result={result}
+              settings={settings}
+              printOnMount={printRequested}
+            />
+          )}
 
-      {saleResult && (
-        <SaleResult
-          sale={saleResult}
-          business={businessInfo(settings)}
-          printOnMount={printRequested}
-        />
-      )}
-    </div>
+          {saleResult && (
+            <SaleResult
+              sale={saleResult}
+              business={businessInfo(settings)}
+              printOnMount={printRequested}
+            />
+          )}
+        </aside>
+      </div>
+
+      <ProductSearchPalette
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        catalog={catalog}
+        onPick={handleSearchPick}
+        returnFocusTo={inputRef}
+      />
+
+      <Dialog
+        open={customOpen}
+        onOpenChange={(open) => {
+          if (!open) closeCustomItem();
+        }}
+      >
+        <DialogContent className="sm:max-w-xl" finalFocus={inputRef}>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <PencilLine className="size-4" />
+              Ítem manual
+            </DialogTitle>
+            <DialogDescription>
+              Un ítem fuera del catálogo; no se guarda en él.
+            </DialogDescription>
+          </DialogHeader>
+          <CustomItemForm
+            id="custom-item-form"
+            initialPrice={customInitialPrice}
+            defaultName={departments[0]?.name ?? DEFAULT_CUSTOM_ITEM_NAME}
+            withIvaRate={withIvaRate}
+            onAdd={handleCustomItem}
+            onCancel={closeCustomItem}
+          />
+        </DialogContent>
+      </Dialog>
+
+      <RegisterHelpDialog
+        open={helpOpen}
+        onOpenChange={setHelpOpen}
+        departments={departments}
+        returnFocusTo={inputRef}
+      />
+    </RegisterScreen>
   );
 }
 
@@ -1202,8 +1115,9 @@ const DEFAULT_CUSTOM_ITEM_NAME = "Varios";
 /**
  * Price (+ quantity, and the IVA rate when it matters) and a description for
  * an item that is not in the catalog: a service, an odd product, a bag.
- * Enter in any field adds it; Escape returns to the scanner. Nothing here is
- * saved to the catalog — a recurring item belongs there, with a code.
+ * Shown in a dialog over the ticket. Enter in any field adds it; Escape
+ * returns to the scanner. Nothing here is saved to the catalog — a
+ * recurring item belongs there, with a code.
  */
 function CustomItemForm({
   id,
@@ -1259,10 +1173,9 @@ function CustomItemForm({
           onCancel();
         }
       }}
-      className="flex flex-col gap-3 rounded-lg border p-3"
+      className="flex flex-col gap-3"
       aria-label="Ítem manual"
     >
-      <p className="text-sm font-medium">Ítem manual (no se guarda en el catálogo)</p>
       <div className="grid gap-3 sm:grid-cols-[2fr_1fr_1fr]">
         <Field>
           <FieldLabel htmlFor="custom-name">Descripción</FieldLabel>
