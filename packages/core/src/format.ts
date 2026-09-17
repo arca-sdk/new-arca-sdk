@@ -32,6 +32,7 @@ export function formatCents(cents: number): string {
 
 let wholeArsFormatter: Intl.NumberFormat | undefined;
 
+/** The ARS formatter with no decimals, built lazily like `ars()`. */
 function wholeArs(): Intl.NumberFormat {
   wholeArsFormatter ??= new Intl.NumberFormat("es-AR", {
     style: "currency",
