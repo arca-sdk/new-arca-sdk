@@ -25,7 +25,7 @@
  *                in the main checkout).
  *   --force      Replace `.env.local` and the Convex state even if the
  *                worktree already has them.
- *   --no-install Skip `pnpm install` when node_modules is missing.
+ *   --no-install Do not run `pnpm install`; node_modules must already exist.
  *   --skip-clerk Do not boot the deployment to set CLERK_FRONTEND_API_URL.
  *   --from <dir> Main checkout to copy from (default: the worktree's
  *                `git rev-parse --git-common-dir` parent).
@@ -81,7 +81,7 @@ async function main() {
       execFileSync("pnpm", ["install", "--prefer-offline"], { cwd: worktreeRoot, stdio: "inherit" });
       console.log();
     } else {
-      console.log("⚠ node_modules is missing and --no-install was given; `pnpm dev` needs `pnpm install` first.\n");
+      throw new Error("`--no-install` requires node_modules: run `pnpm install` first or omit the flag.");
     }
   }
 
@@ -121,7 +121,6 @@ async function setupApp({ app, slot, slug, mainRoot, worktreeRoot, options }) {
   const { name } = app;
   const sourceDir = path.join(mainRoot, "apps", name);
   const targetDir = path.join(worktreeRoot, "apps", name);
-  const ports = portsFor(slot, app);
   console.log(`▸ ${name}`);
 
   // 1. .env.local ------------------------------------------------------------
@@ -134,11 +133,24 @@ async function setupApp({ app, slot, slug, mainRoot, worktreeRoot, options }) {
   const sourceState = path.join(sourceDir, CONVEX_STATE_DIR);
   const targetState = path.join(targetDir, CONVEX_STATE_DIR);
   const sourceConfig = readJson(path.join(sourceState, "config.json"));
-  let deploymentName = sourceConfig?.deploymentName ?? `anonymous-${name}`;
   let wroteState = false;
 
-  if (fs.existsSync(path.join(targetState, "config.json")) && !options.force) {
-    deploymentName = readJson(path.join(targetState, "config.json")).deploymentName ?? deploymentName;
+  // config.json (backend ports, deployment name) and .env.local (the URLs the
+  // app dials, PORT) describe one setup. Whatever survives a re-run dictates
+  // the values for whatever gets (re)generated, so they can never point at
+  // different backends.
+  const keptConfig = options.force ? null : readJson(path.join(targetState, "config.json"));
+  const keptEnv = options.force || !fs.existsSync(targetEnvPath) ? null : parseEnv(fs.readFileSync(targetEnvPath, "utf8"));
+  const kept = keptConfig
+    ? { deploymentName: keptConfig.deploymentName, cloud: keptConfig.ports?.cloud, site: keptConfig.ports?.site, app: Number(keptEnv?.PORT) }
+    : keptEnv
+      ? { deploymentName: keptEnv.CONVEX_DEPLOYMENT?.replace(/^anonymous:/, ""), cloud: urlPort(keptEnv.VITE_CONVEX_URL), site: urlPort(keptEnv.VITE_CONVEX_SITE_URL), app: Number(keptEnv.PORT) }
+      : {};
+  const fresh = portsFor(slot, app);
+  const ports = { app: kept.app || fresh.app, cloud: kept.cloud || fresh.cloud, site: kept.site || fresh.site };
+  let deploymentName = kept.deploymentName || sourceConfig?.deploymentName || `anonymous-${name}`;
+
+  if (keptConfig) {
     console.log(`  · Convex state already present (${deploymentName}); keeping it. Use --force to replace.`);
   } else if (sourceConfig === null) {
     console.log("  · The main checkout has no local Convex deployment for this app; `pnpm dev` will create an empty one.");
@@ -156,7 +168,7 @@ async function setupApp({ app, slot, slug, mainRoot, worktreeRoot, options }) {
       fs.cpSync(sourceStorage, path.join(targetState, "convex_local_storage"), { recursive: true });
     }
 
-    const credentials = renameDeployment(sourceConfig, `anonymous-${name}-${slug}`);
+    const credentials = renameDeployment(sourceConfig, kept.deploymentName || `anonymous-${name}-${slug}`);
     deploymentName = credentials.deploymentName;
     const config = {
       ...sourceConfig,
@@ -171,7 +183,7 @@ async function setupApp({ app, slot, slug, mainRoot, worktreeRoot, options }) {
   }
 
   // Write .env.local after the deployment name is final.
-  if (fs.existsSync(targetEnvPath) && !options.force) {
+  if (keptEnv) {
     console.log("  · .env.local already present; keeping it. Use --force to replace.");
   } else {
     let text = sourceEnvText;
@@ -182,9 +194,7 @@ async function setupApp({ app, slot, slug, mainRoot, worktreeRoot, options }) {
     fs.writeFileSync(targetEnvPath, text);
     console.log(`  · .env.local written (PORT=${ports.app})`);
   }
-  const targetEnv = parseEnv(fs.readFileSync(targetEnvPath, "utf8"));
-  const appPort = Number(targetEnv.PORT) || ports.app;
-  const cloudPort = Number(new URL(targetEnv.VITE_CONVEX_URL ?? `http://127.0.0.1:${ports.cloud}`).port) || ports.cloud;
+  const { app: appPort, cloud: cloudPort } = ports;
 
   // 3. CLERK_FRONTEND_API_URL on the copied deployment ------------------------
   let clerkCommand = null;
@@ -305,7 +315,9 @@ async function withConvexBackend({ appDir, cloudPort, deploymentName, backendVer
       if (/\[ERROR\]/.test(output)) return true;
       if (done || !/Convex functions ready/.test(output)) return done;
       try {
-        const response = await fetch(`http://127.0.0.1:${cloudPort}/instance_name`);
+        const response = await fetch(`http://127.0.0.1:${cloudPort}/instance_name`, {
+          signal: AbortSignal.timeout(2_000),
+        });
         return response.ok && (await response.text()) === deploymentName;
       } catch {
         return false;
@@ -361,16 +373,16 @@ function currentWorktreePorts(worktreeRoot, app) {
   const envPath = path.join(worktreeRoot, "apps", app.name, ".env.local");
   if (!fs.existsSync(envPath)) return [];
   const env = parseEnv(fs.readFileSync(envPath, "utf8"));
-  const ports = [];
-  if (env.PORT) ports.push(Number(env.PORT));
-  for (const key of ["VITE_CONVEX_URL", "VITE_CONVEX_SITE_URL"]) {
-    try {
-      if (env[key]) ports.push(Number(new URL(env[key]).port));
-    } catch {
-      /* ignore malformed */
-    }
+  return [Number(env.PORT), urlPort(env.VITE_CONVEX_URL), urlPort(env.VITE_CONVEX_SITE_URL)].filter(Boolean);
+}
+
+/** Port of a URL such as `http://127.0.0.1:3470`, or null when unusable. */
+function urlPort(url) {
+  try {
+    return url ? Number(new URL(url).port) || null : null;
+  } catch {
+    return null;
   }
-  return ports;
 }
 
 function isPortFree(port) {
