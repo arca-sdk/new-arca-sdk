@@ -21,10 +21,8 @@ import {
   toIsoDate,
 } from "@arca-sdk/core/format";
 import { mergeReceipts } from "#/lib/receipts.ts";
-import {
-  ReceiptDetail,
-  ReceiptStatusBadge,
-} from "#/components/receipt-detail.tsx";
+import { ReceiptStatusBadge } from "@arca-sdk/ui/components/receipt-status-badge";
+import { ReceiptDetail } from "#/components/receipt-detail.tsx";
 
 /**
  * Mirrors RECENT_LIMIT in convex/invoices.ts (the browser can't import it):

@@ -4,7 +4,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
 import { api } from "../../convex/_generated/api";
-import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
@@ -25,17 +24,7 @@ import {
 } from "@arca-sdk/ui/lib/hotkeys";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@arca-sdk/ui/components/table";
-import {
   availableInvoiceClasses,
-  classAAuthorizationHint,
-  INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
   isFacturaAFamily,
   RECEPTOR_CONDITIONS_A,
@@ -44,37 +33,32 @@ import {
 } from "@arca-sdk/core/invoice";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import {
-  buildFacturaTicket,
   buildSaleTicket,
   businessInfo,
   type BusinessInfo,
   type PrintableInvoice,
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
-import { settingsQueryOptions } from "#/lib/queries";
 import {
-  formatArs,
   formatCents,
   formatTimestamp,
-  formatVoucher,
-  formatYyyymmdd,
   MAX_AMOUNT_CENTS,
   parsePriceToCents,
 } from "@arca-sdk/core/format";
-import type { InvoiceRow, SaleRow } from "#/lib/types";
+import { InvoiceResult } from "#/components/invoice-result";
+import { NotConfiguredCard } from "#/components/not-configured-card";
+import { ReceiptHistory } from "#/components/receipt-history";
+import { settingsQueryOptions } from "#/lib/queries";
+import type { ConfiguredSettings } from "#/lib/receipts";
 import {
-  createCreditNote,
   createInvoice,
   createSale,
   type CreateInvoiceInput,
   type CreateInvoiceResult,
   type CreateSaleResult,
-  type SettingsView,
 } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
-
-type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
 
 function Home() {
   const { data: settings } = useQuery(settingsQueryOptions);
@@ -83,22 +67,7 @@ function Home() {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
 
-  if (!settings.configured) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Falta configurar ARCA</CardTitle>
-          <CardDescription>
-            Antes de emitir facturas hay que cargar el CUIT, el punto de venta,
-            el certificado y la clave privada.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Button render={<Link to="/settings" />}>Ir a Configuración</Button>
-        </CardContent>
-      </Card>
-    );
-  }
+  if (!settings.configured) return <NotConfiguredCard />;
 
   return (
     <div className="flex flex-col gap-8">
@@ -108,10 +77,10 @@ function Home() {
         key={`${settings.issuerIvaCondition}:${settings.facturaALeyenda}`}
         settings={settings}
       />
-      {/* `listInvoices` requires an identity, so wait until the Convex client
-          has the Clerk token rather than firing an unauthenticated query. */}
+      {/* The list queries require an identity, so wait until the Convex
+          client has the Clerk token rather than firing them unauthenticated. */}
       <Authenticated>
-        <InvoiceHistory settings={settings} />
+        <RecentReceipts settings={settings} />
       </Authenticated>
     </div>
   );
@@ -470,409 +439,30 @@ function SaleResult({
   );
 }
 
-function InvoiceResult({
-  result,
-  pointOfSale,
-  printable,
-  printOnMount = false,
-  business,
-}: {
-  result: CreateInvoiceResult;
-  pointOfSale: number;
-  printable?: PrintableInvoice;
-  printOnMount?: boolean;
-  business: BusinessInfo;
-}) {
-  if (result.status === "approved") {
-    return (
-      <div className="rounded-lg border border-emerald-600/30 bg-emerald-600/5 p-4">
-        <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">
-          {invoiceClassLabel(result.voucherType)} aprobada
-        </p>
-        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <p className="text-xs text-muted-foreground">Importe</p>
-            <p className="font-mono text-lg font-semibold">
-              {formatCents(result.totalCents)}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-muted-foreground">Comprobante</p>
-            <p className="font-mono text-lg font-semibold">
-              {formatVoucher(pointOfSale, result.voucherNumber)}
-            </p>
-          </div>
-          <div>
-            <p className="text-xs text-muted-foreground">CAE</p>
-            <p className="font-mono text-lg font-semibold">{result.cae}</p>
-          </div>
-          <div>
-            <p className="text-xs text-muted-foreground">Vencimiento CAE</p>
-            <p className="font-mono text-lg font-semibold">
-              {result.caeExpiration ? formatYyyymmdd(result.caeExpiration) : "—"}
-            </p>
-          </div>
-        </div>
-        {result.observations.length > 0 ? (
-          <ul className="mt-3 space-y-1 text-sm text-muted-foreground">
-            {result.observations.map((obs) => (
-              <li key={obs.code}>
-                Observación {obs.code}: {obs.msg}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-        {printable ? (
-          <div className="mt-4">
-            <PrintTicketButton
-              buildTicket={(width) =>
-                buildFacturaTicket(printable, business, width)
-              }
-              showWidthToggle
-              printOnMount={printOnMount}
-            />
-          </div>
-        ) : null}
-      </div>
-    );
-  }
-
-  const authorizationHint = classAAuthorizationHint(
-    result.invoiceClass,
-    result.errors,
+/** The latest comprobantes, with a way into the full day-by-day history. */
+function RecentReceipts({ settings }: { settings: ConfiguredSettings }) {
+  const { data: invoices } = useQuery(
+    convexQuery(api.invoices.listRecentInvoices, {}),
   );
-  return (
-    <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
-      <p className="text-sm font-medium text-destructive">
-        {invoiceClassLabel(result.voucherType)} rechazada por ARCA
-      </p>
-      <ul className="mt-2 space-y-1 text-sm">
-        {result.errors.map((err) => (
-          <li key={`err-${err.code}`}>
-            Error {err.code}: {err.msg}
-          </li>
-        ))}
-        {result.observations.map((obs) => (
-          <li key={`obs-${obs.code}`}>
-            Observación {obs.code}: {obs.msg}
-          </li>
-        ))}
-        {result.errors.length === 0 && result.observations.length === 0 ? (
-          <li>ARCA no devolvió detalles.</li>
-        ) : null}
-      </ul>
-      {authorizationHint ? (
-        <p className="mt-2 text-sm text-muted-foreground">
-          {authorizationHint}
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-/** The "Asociado" ticket line for a nota de crédito. */
-function asociadoRef(original: {
-  voucherType: number;
-  pointOfSale: number;
-  voucherNumber: number;
-}): { label: string; voucher: string } {
-  return {
-    label: invoiceClassLabel(original.voucherType),
-    voucher: formatVoucher(original.pointOfSale, original.voucherNumber),
-  };
-}
-
-function rowToPrintable(
-  row: InvoiceRow,
-  annulled?: InvoiceRow,
-): PrintableInvoice | undefined {
-  if (row.status !== "approved" || !row.cae) return undefined;
-  return {
-    createdAt: row.createdAt,
-    environment: row.environment,
-    cuit: row.cuit,
-    pointOfSale: row.pointOfSale,
-    voucherType: row.voucherType,
-    voucherNumber: row.voucherNumber,
-    amount: row.amount,
-    currency: row.currency,
-    cae: row.cae,
-    caeExpiration: row.caeExpiration,
-    // Rows recorded before receptor support default to sin identificar (99/0).
-    docTipo: row.receptorDocTipo ?? 99,
-    docNro: row.receptorDocNro ?? 0,
-    receptorCondicionIVAId: row.receptorCondicionIVAId,
-    netAmount: row.netAmount,
-    ivaAmount: row.ivaAmount,
-    asociado: annulled ? asociadoRef(annulled) : undefined,
-  };
-}
-
-function StatusBadge({ status }: { status: InvoiceRow["status"] | "sale" }) {
-  if (status === "sale") {
-    return (
-      <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
-        Sin factura
-      </Badge>
-    );
-  }
-  return status === "approved" ? (
-    <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
-      Aprobada
-    </Badge>
-  ) : (
-    <Badge variant="destructive">Rechazada</Badge>
-  );
-}
-
-/** One history line, whether it came from `invoices` or `sales`. */
-interface HistoryEntry {
-  key: string;
-  createdAt: number;
-  title: string;
-  voucher?: string;
-  amountLabel: string;
-  status: InvoiceRow["status"] | "sale";
-  cae?: string;
-  actions: React.ReactNode;
-}
-
-function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
-  const { data } = useQuery(convexQuery(api.invoices.listInvoices, {}));
-  const { data: salesData } = useQuery(convexQuery(api.sales.listSales, {}));
-  const invoices = (data ?? []) as InvoiceRow[];
-  const sales = (salesData ?? []) as SaleRow[];
-  const business = businessInfo(settings);
-  const byId = new Map(invoices.map((row) => [row._id, row]));
-  // Originals already annulled by an approved NC lose their NC button. The
-  // server re-checks against the full table, so the 20-row window is only
-  // cosmetic here.
-  const annulledIds = new Set(
-    invoices
-      .filter((row) => row.status === "approved" && row.annulsId)
-      .map((row) => row.annulsId),
-  );
-
-  const [ncResult, setNcResult] = useState<CreateInvoiceResult | undefined>();
-  const [ncPrintable, setNcPrintable] = useState<
-    PrintableInvoice | undefined
-  >();
-  const ncMutation = useMutation({
-    mutationFn: (original: InvoiceRow) =>
-      createCreditNote({ data: { invoiceId: original._id } }),
-    onSuccess: (result, original) => {
-      setNcResult(result);
-      if (result.status === "approved" && result.cae) {
-        setNcPrintable({
-          createdAt: Date.now(),
-          environment: settings.environment,
-          cuit: settings.cuit,
-          pointOfSale: settings.pointOfSale,
-          voucherType: result.voucherType,
-          voucherNumber: result.voucherNumber,
-          amount: original.amount,
-          currency: "PES",
-          cae: result.cae,
-          caeExpiration: result.caeExpiration,
-          docTipo: result.docTipo,
-          docNro: result.docNro,
-          receptorCondicionIVAId: result.condicionIVAId,
-          netAmount: result.netAmount,
-          ivaAmount: result.ivaAmount,
-          asociado: asociadoRef(original),
-        });
-      }
-    },
-  });
-
-  function onCreditNote(invoice: InvoiceRow) {
-    if (ncMutation.isPending) return;
-    const ok = window.confirm(
-      `¿Emitir una nota de crédito por ${formatArs(invoice.amount)} para anular la ${invoiceClassLabel(invoice.voucherType)} ${formatVoucher(invoice.pointOfSale, invoice.voucherNumber)}?`,
-    );
-    if (!ok) return;
-    setNcResult(undefined);
-    setNcPrintable(undefined);
-    ncMutation.mutate(invoice);
-  }
-
-  const invoiceEntries: HistoryEntry[] = invoices.map((invoice) => {
-    const annulled = invoice.annulsId ? byId.get(invoice.annulsId) : undefined;
-    const printable = rowToPrintable(invoice, annulled);
-    const canCreditNote =
-      invoice.status === "approved" &&
-      invoice.voucherType in INVOICE_CLASS_BY_VOUCHER_TYPE &&
-      !annulledIds.has(invoice._id);
-    return {
-      key: invoice._id,
-      createdAt: invoice.createdAt,
-      title: invoiceClassLabel(invoice.voucherType),
-      voucher: formatVoucher(invoice.pointOfSale, invoice.voucherNumber),
-      amountLabel: formatArs(invoice.amount),
-      status: invoice.status,
-      cae: invoice.cae,
-      actions: (
-        <>
-          {canCreditNote ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={ncMutation.isPending}
-              onClick={() => onCreditNote(invoice)}
-            >
-              Crear nota de crédito
-            </Button>
-          ) : null}
-          {printable ? (
-            <PrintTicketButton
-              buildTicket={(width) =>
-                buildFacturaTicket(printable, business, width)
-              }
-              size="sm"
-            />
-          ) : null}
-        </>
-      ),
-    };
-  });
-  const saleEntries: HistoryEntry[] = sales.map((sale) => {
-    const printable: PrintableSale = {
-      createdAt: sale.createdAt,
-      amount: sale.totalCents / 100,
-    };
-    return {
-      key: sale._id,
-      createdAt: sale.createdAt,
-      title: "Ticket sin factura",
-      amountLabel: formatCents(sale.totalCents),
-      status: "sale",
-      actions: (
-        <PrintTicketButton
-          buildTicket={(width) => buildSaleTicket(printable, business, width)}
-          size="sm"
-        />
-      ),
-    };
-  });
+  const { data: sales } = useQuery(convexQuery(api.sales.listRecentSales, {}));
   // Both queries return their own latest 20, so the merged top 20 is exact.
-  const entries = [...invoiceEntries, ...saleEntries]
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .slice(0, 20);
-
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Últimos comprobantes</CardTitle>
-        <CardDescription>Los 20 más recientes.</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {entries.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            Todavía no hay comprobantes emitidos.
-          </p>
-        ) : (
-          <>
-            {/* Mobile: one card per row so the actions never hide behind a
-                horizontal scroll. */}
-            <div className="flex flex-col gap-3 md:hidden">
-              {entries.map((entry) => (
-                <div
-                  key={entry.key}
-                  className="flex flex-col gap-2 rounded-lg border p-3"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium">{entry.title}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {entry.voucher ? (
-                          <>
-                            <span className="font-mono">{entry.voucher}</span>{" "}
-                            ·{" "}
-                          </>
-                        ) : null}
-                        {formatTimestamp(entry.createdAt)}
-                      </p>
-                    </div>
-                    <StatusBadge status={entry.status} />
-                  </div>
-                  <p className="font-mono text-lg font-semibold">
-                    {entry.amountLabel}
-                  </p>
-                  {entry.cae ? (
-                    <p className="text-xs text-muted-foreground">
-                      CAE: <span className="font-mono">{entry.cae}</span>
-                    </p>
-                  ) : null}
-                  <div className="mt-1 flex flex-wrap gap-2 empty:hidden">
-                    {entry.actions}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="hidden md:block">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Fecha</TableHead>
-                    <TableHead>Comprobante</TableHead>
-                    <TableHead className="text-right">Importe</TableHead>
-                    <TableHead>Estado</TableHead>
-                    <TableHead className="hidden lg:table-cell">CAE</TableHead>
-                    <TableHead />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {entries.map((entry) => (
-                    <TableRow key={entry.key}>
-                      <TableCell className="whitespace-nowrap">
-                        {formatTimestamp(entry.createdAt)}
-                      </TableCell>
-                      <TableCell>
-                        <p className="font-medium">{entry.title}</p>
-                        {entry.voucher ? (
-                          <p className="font-mono text-xs text-muted-foreground">
-                            {entry.voucher}
-                          </p>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="text-right font-mono">
-                        {entry.amountLabel}
-                      </TableCell>
-                      <TableCell>
-                        <StatusBadge status={entry.status} />
-                      </TableCell>
-                      <TableCell className="hidden font-mono lg:table-cell">
-                        {entry.cae ?? "—"}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-col items-end gap-2">
-                          {entry.actions}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          </>
-        )}
-
-        {ncMutation.isError ? (
-          <p className="text-sm text-destructive">
-            Error: {(ncMutation.error as Error).message}
-          </p>
-        ) : null}
-
-        {ncResult ? (
-          <InvoiceResult
-            result={ncResult}
-            pointOfSale={settings.pointOfSale}
-            printable={ncPrintable}
-            business={business}
-          />
-        ) : null}
-      </CardContent>
-    </Card>
+    <ReceiptHistory
+      settings={settings}
+      invoices={invoices ?? []}
+      sales={sales ?? []}
+      limit={20}
+      title="Últimos comprobantes"
+      description={
+        <>
+          Los 20 más recientes. Los anteriores están en{" "}
+          <Link to="/history" className="underline underline-offset-4">
+            Comprobantes
+          </Link>
+          , día por día.
+        </>
+      }
+      emptyMessage="Todavía no hay comprobantes emitidos."
+    />
   );
 }

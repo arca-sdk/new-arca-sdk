@@ -10,24 +10,6 @@ import {
 import { formatCents, formatYyyymmdd } from "@arca-sdk/core/format";
 import { itemTotalCents, type Receipt } from "#/lib/receipts.ts";
 
-/** Aprobada / Rechazada / Sin factura, as on every list of tickets. */
-export function ReceiptStatusBadge({ status }: { status: Receipt["status"] }) {
-  if (status === "sale") {
-    return (
-      <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
-        Sin factura
-      </Badge>
-    );
-  }
-  return status === "approved" ? (
-    <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
-      Aprobada
-    </Badge>
-  ) : (
-    <Badge variant="destructive">Rechazada</Badge>
-  );
-}
-
 /** The ticket lines and the fiscal data behind one stored ticket. */
 export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
   return (

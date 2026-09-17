@@ -19,7 +19,7 @@ export interface ReceptorCondition {
  * takes a DNI or CUIT; any other class needs nothing (renders null).
  *
  * Prop-driven on purpose: the condition catalog and any validation come from
- * the app, so this package stays free of any dependency on @arca-sdk/core.
+ * the app, so this component stays free of @arca-sdk/core's invoice logic.
  */
 export interface ReceptorFieldsProps {
   /** "A"/"ALEY" and "B" render fields; anything else renders nothing. */
