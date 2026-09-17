@@ -3,6 +3,7 @@ import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
 import { localDayRange } from "@arca-sdk/core/format";
 import {
   chunkIntoPages,
+  DEFAULT_PRESET_KEY,
   isLabelPeriodKey,
   labelDataChanged,
   labelFilterFor,
@@ -33,6 +34,10 @@ describe("presets", () => {
       expect(width, `${p.key} width`).toBeLessThanOrEqual(210);
       expect(height, `${p.key} height`).toBeLessThanOrEqual(297);
     }
+  });
+
+  it("defaults to plain paper: three per row with no gap between the cut guides", () => {
+    expect(presetByKey(DEFAULT_PRESET_KEY)).toMatchObject({ cols: 3, gapXMm: 0, gapYMm: 0 });
   });
 
   it("falls back to the first preset for an unknown key", () => {

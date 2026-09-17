@@ -73,7 +73,11 @@ export const Route = createFileRoute("/_authed/_admin/labels")({
   component: LabelsPage,
 });
 
-const PRESET_STORAGE_KEY = "label-sheet-preset";
+/**
+ * Bumped when the plain-paper sheet became the default, so a sticker format
+ * picked before then doesn't keep overriding it on every visit.
+ */
+const PRESET_STORAGE_KEY = "label-sheet-preset-v2";
 const BORDERS_STORAGE_KEY = "label-borders";
 const PERIOD_STORAGE_KEY = "label-period";
 const FROM_STORAGE_KEY = "label-period-from";
@@ -781,7 +785,7 @@ function ProductLabel({
       </div>
       <BarcodeSvg
         value={product.barcode}
-        heightMm={small ? 5 : preset.labelHeightMm < 32 ? 7 : 10}
+        heightMm={small ? 3.5 : preset.labelHeightMm < 32 ? 4 : 6}
       />
       <div
         className={`w-full truncate font-mono leading-tight ${small ? "text-[5pt]" : "text-[6pt]"}`}

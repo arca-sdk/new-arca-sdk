@@ -31,18 +31,19 @@ export type SheetPreset = {
  */
 export const SHEET_PRESETS: SheetPreset[] = [
   {
-    /* 4 × 9 = 36 labels; the gaps leave room for the scissors between the
-       cut guides, and the 45,5 mm cells fit a full-size EAN-13. */
-    key: "a4-plain-36",
-    name: "Papel común, 36 por hoja (45,5 × 28 mm)",
-    cols: 4,
-    rows: 9,
-    labelWidthMm: 45.5,
-    labelHeightMm: 28,
-    marginXMm: 8,
-    marginYMm: 6,
-    gapXMm: 4,
-    gapYMm: 4,
+    /* 3 × 11 = 33 labels with no gap, so the cut guides form one grid and
+       each cut frees two labels at once. The 66 mm cells fit a full-size
+       EAN-13 with room to spare. */
+    key: "a4-plain-33",
+    name: "Papel común, 33 por hoja (66 × 26 mm)",
+    cols: 3,
+    rows: 11,
+    labelWidthMm: 66,
+    labelHeightMm: 26,
+    marginXMm: 6,
+    marginYMm: 5.5,
+    gapXMm: 0,
+    gapYMm: 0,
   },
   {
     key: "a4-65",
@@ -82,7 +83,7 @@ export const SHEET_PRESETS: SheetPreset[] = [
   },
 ];
 
-export const DEFAULT_PRESET_KEY = "a4-plain-36";
+export const DEFAULT_PRESET_KEY = "a4-plain-33";
 
 export function presetByKey(key: string): SheetPreset {
   return SHEET_PRESETS.find((p) => p.key === key) ?? SHEET_PRESETS[0];
