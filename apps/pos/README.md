@@ -30,7 +30,10 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    de las teclas (todo el código en milisegundos y Enter al final), así
    que una lectura entra al ticket aunque el foco esté en la búsqueda, el
    ítem manual o el descuento: lo que el lector tipeó en ese campo se
-   retira y su Enter no dispara nada más. Si el
+   retira y su Enter no dispara nada más. Con la ayuda (`F1`) o los
+   últimos tickets (`F4`) abiertos el lector no hace nada: esos diálogos
+   no son parte del ticket que se está armando, y una línea agregada
+   detrás de ellos pasaría inadvertida hasta el cobro. Si el
    código ya está en el ticket **no** se crea otra línea: se
    suma 1 a la cantidad y la línea se mueve al final, para que lo último
    escaneado quede siempre abajo, junto al total. Una cantidad adelante
