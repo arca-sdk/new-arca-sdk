@@ -53,11 +53,13 @@ export const productDiscountValidator = v.union(
 );
 
 /**
- * What a promotion applies to: every product on sale with the tag, or the
- * one product with the barcode. Mirrors `PromotionTarget` in
- * @arca-sdk/core/invoice.
+ * Legacy: what a promotion applied to before a product pointed at its
+ * promotion — every product with a tag, or the one product with the
+ * barcode. Still on rows written before the change, until
+ * promotions.migrateLegacyPromotions moves the membership onto the
+ * products and clears it.
  */
-export const promotionTargetValidator = v.union(
+export const legacyPromotionTargetValidator = v.union(
   v.object({ kind: v.literal("tag"), tag: v.string() }),
   v.object({ kind: v.literal("product"), barcode: v.string() }),
 );
@@ -223,16 +225,24 @@ export default defineSchema({
     /**
      * Legacy: a discount stored on the product from before promotions
      * existed. Still honoured by the register, never written any more;
-     * promotions.migrateProductDiscounts turns it into a promotion that
-     * targets the product and clears it.
+     * promotions.migrateLegacyPromotions turns it into a promotion of its
+     * own, points the product at it and clears it.
      */
     discount: v.optional(productDiscountValidator),
     /** Legacy: the whole-ticket opt-out that went with `discount`. */
     globalDiscountApplies: v.optional(v.boolean()),
     /**
-     * Free-text tags ("Galletitas", "Marca X"), trimmed and unique, in the
-     * order given. A promotion may target a tag; when several of a
-     * product's tags have one, the first tag wins. Absent → no tags.
+     * The promotion the product belongs to, at most one, so there is never
+     * a priority to resolve (see the promotions table). Absent → none. May
+     * point at a promotion that was since deleted while its members were
+     * being cleared: such a product sells at list price.
+     */
+    promotionId: v.optional(v.id("promotions")),
+    /**
+     * Legacy: free-text tags a promotion could target before products
+     * pointed at their promotion. Never written any more;
+     * promotions.migrateLegacyPromotions turns the first tag with a
+     * promotion into `promotionId` and clears them.
      */
     tags: v.optional(v.array(v.string())),
     /**
@@ -275,6 +285,13 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"])
+    /**
+     * A promotion's members (products with that promotionId); deletedAt
+     * last, so the ones on sale are an index range (deletedAt undefined)
+     * and a removed member is never even scanned when listing or checking
+     * them. Removing the promotion walks the whole prefix instead.
+     */
+    .index("by_user_promotion", ["userId", "promotionId", "deletedAt"])
     .index("by_user_lastSoldAt", ["userId", "lastSoldAt"])
     .index("by_user_label_changed", ["userId", "labelChangedAt"])
     /** The label queue: pending products, most recently changed first. */
@@ -297,26 +314,28 @@ export default defineSchema({
   }).index("by_user", ["userId"]),
 
   /**
-   * The only place a discount lives: a rule stored once and applied to its
-   * target — every product on sale with a tag, or one product. One
-   * promotion per tag and one per product; a product-targeted promotion
-   * beats a tag one. The register pools the units of every line the same
-   * promotion priced, so a brand's flavours combine for an NxM or a pack;
-   * see `applyPromotions` and `discountedLineTotalsCents` in
+   * The only place a discount lives: a rule stored once and applied to
+   * every product on sale that points at it (`products.promotionId`). A
+   * product belongs to at most one promotion, so the register never has to
+   * choose between two. The register pools the units of every line the
+   * same promotion priced, so a brand's flavours combine for an NxM or a
+   * pack; see `applyPromotions` and `discountedLineTotalsCents` in
    * @arca-sdk/core/invoice.
    */
   promotions: defineTable({
     userId: v.string(),
     name: v.string(),
-    target: promotionTargetValidator,
     discount: productDiscountValidator,
     /**
      * Whether a whole-ticket discount stacks on top of this promotion.
      * Only stored when opted out (false).
      */
     globalDiscountApplies: v.optional(v.boolean()),
+    /** Legacy target (see legacyPromotionTargetValidator); absent once migrated. */
+    target: v.optional(legacyPromotionTargetValidator),
   })
     .index("by_user", ["userId"])
+    /** Legacy lookups, only used by the migration. */
     .index("by_user_tag", ["userId", "target.tag"])
     .index("by_user_barcode", ["userId", "target.barcode"]),
 

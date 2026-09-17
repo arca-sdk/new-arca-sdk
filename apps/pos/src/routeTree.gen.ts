@@ -18,6 +18,7 @@ import { Route as SignUpSplatRouteImport } from './routes/sign-up.$'
 import { Route as AuthedAdminCatalogRouteImport } from './routes/_authed._admin.catalog'
 import { Route as AuthedAdminHistoryRouteImport } from './routes/_authed._admin.history'
 import { Route as AuthedAdminLabelsRouteImport } from './routes/_authed._admin.labels'
+import { Route as AuthedAdminPromotionsRouteImport } from './routes/_authed._admin.promotions'
 import { Route as AuthedAdminReportsRouteImport } from './routes/_authed._admin.reports'
 import { Route as AuthedAdminSettingsRouteImport } from './routes/_authed._admin.settings'
 
@@ -64,6 +65,11 @@ const AuthedAdminLabelsRoute = AuthedAdminLabelsRouteImport.update({
   path: '/labels',
   getParentRoute: () => AuthedAdminRoute,
 } as any)
+const AuthedAdminPromotionsRoute = AuthedAdminPromotionsRouteImport.update({
+  id: '/promotions',
+  path: '/promotions',
+  getParentRoute: () => AuthedAdminRoute,
+} as any)
 const AuthedAdminReportsRoute = AuthedAdminReportsRouteImport.update({
   id: '/reports',
   path: '/reports',
@@ -83,6 +89,7 @@ export interface FileRoutesByFullPath {
   '/catalog': typeof AuthedAdminCatalogRoute
   '/history': typeof AuthedAdminHistoryRoute
   '/labels': typeof AuthedAdminLabelsRoute
+  '/promotions': typeof AuthedAdminPromotionsRoute
   '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
 }
@@ -94,6 +101,7 @@ export interface FileRoutesByTo {
   '/catalog': typeof AuthedAdminCatalogRoute
   '/history': typeof AuthedAdminHistoryRoute
   '/labels': typeof AuthedAdminLabelsRoute
+  '/promotions': typeof AuthedAdminPromotionsRoute
   '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
 }
@@ -108,6 +116,7 @@ export interface FileRoutesById {
   '/_authed/_admin/catalog': typeof AuthedAdminCatalogRoute
   '/_authed/_admin/history': typeof AuthedAdminHistoryRoute
   '/_authed/_admin/labels': typeof AuthedAdminLabelsRoute
+  '/_authed/_admin/promotions': typeof AuthedAdminPromotionsRoute
   '/_authed/_admin/reports': typeof AuthedAdminReportsRoute
   '/_authed/_admin/settings': typeof AuthedAdminSettingsRoute
 }
@@ -121,6 +130,7 @@ export interface FileRouteTypes {
     | '/catalog'
     | '/history'
     | '/labels'
+    | '/promotions'
     | '/reports'
     | '/settings'
   fileRoutesByTo: FileRoutesByTo
@@ -132,6 +142,7 @@ export interface FileRouteTypes {
     | '/catalog'
     | '/history'
     | '/labels'
+    | '/promotions'
     | '/reports'
     | '/settings'
   id:
@@ -145,6 +156,7 @@ export interface FileRouteTypes {
     | '/_authed/_admin/catalog'
     | '/_authed/_admin/history'
     | '/_authed/_admin/labels'
+    | '/_authed/_admin/promotions'
     | '/_authed/_admin/reports'
     | '/_authed/_admin/settings'
   fileRoutesById: FileRoutesById
@@ -221,6 +233,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedAdminLabelsRouteImport
       parentRoute: typeof AuthedAdminRoute
     }
+    '/_authed/_admin/promotions': {
+      id: '/_authed/_admin/promotions'
+      path: '/promotions'
+      fullPath: '/promotions'
+      preLoaderRoute: typeof AuthedAdminPromotionsRouteImport
+      parentRoute: typeof AuthedAdminRoute
+    }
     '/_authed/_admin/reports': {
       id: '/_authed/_admin/reports'
       path: '/reports'
@@ -242,6 +261,7 @@ interface AuthedAdminRouteChildren {
   AuthedAdminCatalogRoute: typeof AuthedAdminCatalogRoute
   AuthedAdminHistoryRoute: typeof AuthedAdminHistoryRoute
   AuthedAdminLabelsRoute: typeof AuthedAdminLabelsRoute
+  AuthedAdminPromotionsRoute: typeof AuthedAdminPromotionsRoute
   AuthedAdminReportsRoute: typeof AuthedAdminReportsRoute
   AuthedAdminSettingsRoute: typeof AuthedAdminSettingsRoute
 }
@@ -250,6 +270,7 @@ const AuthedAdminRouteChildren: AuthedAdminRouteChildren = {
   AuthedAdminCatalogRoute: AuthedAdminCatalogRoute,
   AuthedAdminHistoryRoute: AuthedAdminHistoryRoute,
   AuthedAdminLabelsRoute: AuthedAdminLabelsRoute,
+  AuthedAdminPromotionsRoute: AuthedAdminPromotionsRoute,
   AuthedAdminReportsRoute: AuthedAdminReportsRoute,
   AuthedAdminSettingsRoute: AuthedAdminSettingsRoute,
 }

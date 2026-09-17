@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useClerk } from "@clerk/tanstack-react-start";
 import {
+  BadgePercent,
   CircleHelp,
   LogOut,
   Menu,
@@ -71,6 +72,10 @@ export function RegisterHeader({
             <DropdownMenuLinkItem render={<Link to="/catalog" />}>
               <Package />
               Catálogo
+            </DropdownMenuLinkItem>
+            <DropdownMenuLinkItem render={<Link to="/promotions" />}>
+              <BadgePercent />
+              Promociones
             </DropdownMenuLinkItem>
             <DropdownMenuLinkItem render={<Link to="/labels" />}>
               <Tag />

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   applyPromotions,
   assertValidProductDiscount,
-  assertValidTags,
   cartTotals,
   computeInvoiceAmounts,
   discountedLineTotalCents,
@@ -14,8 +13,6 @@ import {
   isValidNForM,
   isValidPack,
   isValidProductDiscount,
-  isValidTag,
-  normalizeTags,
   type DiscountableLine,
   type ProductDiscount,
   type Promotion,
@@ -527,140 +524,81 @@ describe("isValidProductDiscount", () => {
   });
 });
 
-describe("tags", () => {
-  it("normalizeTags trims, drops blanks and repeats, keeps order", () => {
-    expect(normalizeTags([" Galletitas", "", "Marca X ", "Galletitas", "  "]))
-      .toEqual(["Galletitas", "Marca X"]);
-    expect(normalizeTags(["galletitas", "Galletitas"])).toEqual([
-      "galletitas",
-      "Galletitas",
-    ]);
-  });
-
-  it("isValidTag wants a trimmed text of 1 to 40 characters", () => {
-    expect(isValidTag("Galletitas")).toBe(true);
-    expect(isValidTag("g".repeat(40))).toBe(true);
-    expect(isValidTag("")).toBe(false);
-    expect(isValidTag(" Galletitas")).toBe(false);
-    expect(isValidTag("g".repeat(41))).toBe(false);
-  });
-
-  it("assertValidTags rejects an over-long tag or too many of them", () => {
-    expect(() => assertValidTags(["Galletitas", "Marca X"])).not.toThrow();
-    expect(() => assertValidTags(["g".repeat(41)])).toThrow(/etiqueta/);
-    expect(() =>
-      assertValidTags(Array.from({ length: 21 }, (_, i) => `t${i}`)),
-    ).toThrow(/etiquetas/);
-  });
-});
-
 describe("applyPromotions", () => {
   const cookies: Promotion = {
     id: "promo-cookies",
     name: "Galletitas 2 x $16.000",
-    target: { kind: "tag", tag: "Galletitas" },
     discount: { kind: "pack", units: 2, packPriceCents: 1_600_000 },
   };
   const brand: Promotion = {
     id: "promo-brand",
     name: "Marca X -10%",
-    target: { kind: "tag", tag: "Marca X" },
     discount: { kind: "percent", percent: 10 },
     globalDiscountApplies: false,
   };
-  const chocolateOnly: Promotion = {
-    id: "promo-chocolate",
-    name: "Chocolate -5%",
-    target: { kind: "product", barcode: "111" },
-    discount: { kind: "percent", percent: 5 },
-  };
-  const promotions = [brand, cookies, chocolateOnly];
-  const product = (
-    barcode: string,
-    tags: string[],
-    unitPriceCents = 1_000_000,
-  ) => ({ barcode, unitPriceCents, tags });
+  const promotions = [brand, cookies];
+  const product = (promotionId: string | undefined, unitPriceCents = 1_000_000) =>
+    promotionId === undefined
+      ? { unitPriceCents }
+      : { unitPriceCents, promotionId };
 
-  it("sells at list without tags or without a matching promotion", () => {
-    expect(applyPromotions(product("999", []), promotions)).toEqual({});
-    expect(applyPromotions(product("999", ["Snacks"]), promotions)).toEqual(
-      {},
-    );
+  it("sells at list without a promotion, or with one the list no longer has", () => {
+    expect(applyPromotions(product(undefined), promotions)).toEqual({});
+    expect(applyPromotions(product("promo-deleted"), promotions)).toEqual({});
   });
 
-  it("takes the promotion of the first tag that has one", () => {
-    expect(
-      applyPromotions(
-        product("999", ["Snacks", "Galletitas", "Marca X"]),
-        promotions,
-      ),
-    ).toEqual({ discount: cookies.discount, promotionId: "promo-cookies" });
-    expect(
-      applyPromotions(product("999", ["Marca X", "Galletitas"]), promotions),
-    ).toEqual({
+  it("takes the promotion the product belongs to, with its opt-out", () => {
+    expect(applyPromotions(product("promo-cookies"), promotions)).toEqual({
+      discount: cookies.discount,
+      promotionId: "promo-cookies",
+    });
+    expect(applyPromotions(product("promo-brand"), promotions)).toEqual({
       discount: brand.discount,
       promotionId: "promo-brand",
       globalDiscountApplies: false,
     });
   });
 
-  it("lets a promotion targeting the product beat its tags", () => {
-    expect(
-      applyPromotions(product("111", ["Galletitas"]), promotions),
-    ).toEqual({
-      discount: chocolateOnly.discount,
-      promotionId: "promo-chocolate",
-    });
-  });
-
-  it("honours a legacy own discount below the product promotion, above tags", () => {
+  it("honours a legacy own discount on a product without a promotion", () => {
     const own: ProductDiscount = { kind: "percent", percent: 5 };
     expect(
-      applyPromotions(
-        { ...product("999", ["Galletitas"]), discount: own },
-        promotions,
-      ),
+      applyPromotions({ ...product(undefined), discount: own }, promotions),
     ).toEqual({ discount: own });
     expect(
       applyPromotions(
-        {
-          ...product("999", []),
-          discount: own,
-          globalDiscountApplies: false,
-        },
+        { ...product(undefined), discount: own, globalDiscountApplies: false },
         promotions,
       ),
     ).toEqual({ discount: own, globalDiscountApplies: false });
+    // The promotion wins over the legacy copy once the product has one.
     expect(
-      applyPromotions(
-        { ...product("111", []), discount: own },
-        promotions,
-      ),
+      applyPromotions({ ...product("promo-brand"), discount: own }, promotions),
     ).toEqual({
-      discount: chocolateOnly.discount,
-      promotionId: "promo-chocolate",
+      discount: brand.discount,
+      promotionId: "promo-brand",
+      globalDiscountApplies: false,
     });
   });
 
   it("skips a promotion that is not a discount at this list price", () => {
-    // 2 x $16.000 on a $7.000 item would charge more than list: skipped,
-    // and the next tag gets its turn.
+    // 2 x $16.000 on a $7.000 item would charge more than list: list price.
+    expect(
+      applyPromotions(product("promo-cookies", 700_000), promotions),
+    ).toEqual({});
+    // ...and falls back to the legacy own discount if there is one.
+    const own: ProductDiscount = { kind: "percent", percent: 5 };
     expect(
       applyPromotions(
-        product("999", ["Galletitas", "Marca X"], 700_000),
+        { ...product("promo-cookies", 700_000), discount: own },
         promotions,
       ),
-    ).toEqual({
-      discount: brand.discount,
-      promotionId: "promo-brand",
-      globalDiscountApplies: false,
-    });
+    ).toEqual({ discount: own });
   });
 
   it("keeps the product's legacy opt-out when a promotion prices it", () => {
     expect(
       applyPromotions(
-        { ...product("999", ["Galletitas"]), globalDiscountApplies: false },
+        { ...product("promo-cookies"), globalDiscountApplies: false },
         promotions,
       ),
     ).toEqual({
@@ -670,7 +608,7 @@ describe("applyPromotions", () => {
     });
     expect(
       applyPromotions(
-        { ...product("999", []), globalDiscountApplies: false },
+        { ...product(undefined), globalDiscountApplies: false },
         promotions,
       ),
     ).toEqual({ globalDiscountApplies: false });

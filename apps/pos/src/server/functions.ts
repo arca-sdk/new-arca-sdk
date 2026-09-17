@@ -264,9 +264,10 @@ interface ProductRow {
   name: string;
   unitPriceCents: number;
   ivaRateId?: number;
+  promotionId?: string;
+  /** Legacy own discount, until converted (see convex/schema.ts). */
   discount?: ProductDiscount;
   globalDiscountApplies?: boolean;
-  tags?: string[];
 }
 
 const quantitySchema = z.number().int().positive().max(9_999);
@@ -335,7 +336,7 @@ interface ResolvedLine {
 /**
  * Resolves the scanned codes against the caller's catalog. Prices and
  * discounts come from Convex, never from the browser, so the total can't be
- * tampered with; a promotion is resolved again here from the product's tags
+ * tampered with; the product's promotion is resolved again here
  * (src/lib/promotions.ts), and a scale label's amount is re-read from the
  * code itself with the same templates the register used
  * (src/lib/barcodes.ts). Custom lines are the deliberate exception: their

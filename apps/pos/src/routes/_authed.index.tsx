@@ -229,7 +229,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: scaleTemplates } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
-  // Tag promotions (Catálogo → Promociones): a handful of rows, so a live
+  // Promotions (the Promociones page): a handful of rows, so a live
   // subscription. None while loading — the server prices the ticket again
   // from the live list anyway.
   const { data: promotions = EMPTY_PROMOTIONS } = useQuery(

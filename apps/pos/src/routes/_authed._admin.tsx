@@ -6,8 +6,8 @@ import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { EnvironmentBadge } from "#/components/environment-badge.tsx";
 
 /**
- * Pathless layout for the back office (comprobantes, catálogo, etiquetas,
- * configuración): the pages only the cashier or the owner opens. They share
+ * Pathless layout for the back office (comprobantes, catálogo, promociones,
+ * etiquetas, configuración): the pages only the cashier or the owner opens. They share
  * the title bar with the full navigation, which the register deliberately
  * lacks because its screen is turned to the customer.
  */
@@ -40,6 +40,9 @@ function AdminShell() {
           </Link>
           <Link to="/catalog" className={navLinkClass}>
             Catálogo
+          </Link>
+          <Link to="/promotions" className={navLinkClass}>
+            Promociones
           </Link>
           <Link to="/labels" className={navLinkClass}>
             Etiquetas
