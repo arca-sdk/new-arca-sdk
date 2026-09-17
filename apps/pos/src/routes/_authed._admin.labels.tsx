@@ -37,6 +37,7 @@ import {
 } from "@arca-sdk/core/invoice";
 import {
   formatCents,
+  formatCentsShort,
   formatNetContent,
   formatTimestamp,
   referenceUnitLabel,
@@ -748,8 +749,9 @@ function LabelSheet({
 }
 
 /**
- * One shelf label: barcode, code, final price, price without IVA and, when
- * the product has a content, the content and the price per reference unit.
+ * One shelf label: name (in capitals), barcode, code, final price (whole
+ * pesos, no ",00"), price without IVA and, when the product has a content,
+ * the content and the price per reference unit.
  */
 function ProductLabel({
   product,
@@ -773,13 +775,13 @@ function ProductLabel({
       style={{ breakInside: "avoid" }}
     >
       <div
-        className={`w-full truncate leading-tight ${small ? "text-[6pt]" : "text-[8pt]"}`}
+        className={`w-full truncate leading-tight uppercase ${small ? "text-[6pt]" : "text-[8pt]"}`}
       >
         {product.name}
       </div>
       <BarcodeSvg
         value={product.barcode}
-        heightMm={small ? 6 : preset.labelHeightMm < 32 ? 10 : 14}
+        heightMm={small ? 5 : preset.labelHeightMm < 32 ? 7 : 10}
       />
       <div
         className={`w-full truncate font-mono leading-tight ${small ? "text-[5pt]" : "text-[6pt]"}`}
@@ -788,9 +790,9 @@ function ProductLabel({
       </div>
       <div className="flex w-full items-baseline justify-center gap-[1.5mm]">
         <span
-          className={`font-bold leading-tight ${small ? "text-[9pt]" : "text-[12pt]"}`}
+          className={`font-bold leading-tight ${small ? "text-[11pt]" : "text-[16pt]"}`}
         >
-          {formatCents(product.unitPriceCents)}
+          {formatCentsShort(product.unitPriceCents)}
         </span>
         <span className={small ? "text-[5pt]" : "text-[6.5pt]"}>
           sin IVA {formatCents(net)}
