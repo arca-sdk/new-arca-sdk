@@ -7,6 +7,7 @@ import {
   DialogTitle,
 } from "@arca-sdk/ui/components/dialog";
 import { Kbd } from "@arca-sdk/ui/components/kbd";
+import { APP_VERSION } from "@arca-sdk/ui/lib/app-update";
 import {
   CART_HOTKEYS,
   EDIT_HOTKEYS,
@@ -72,10 +73,10 @@ export function RegisterHelpDialog({
               Facturar sin imprimir
             </HelpRow>
             <HelpRow hotkeys={[INVOICE_HOTKEYS.saleAndPrint]}>
-              Venta sin factura e imprimir
+              Ticket e imprimir
             </HelpRow>
             <HelpRow hotkeys={[INVOICE_HOTKEYS.sale]}>
-              Venta sin factura, sin imprimir
+              Ticket sin imprimir
             </HelpRow>
           </HelpSection>
 
@@ -107,6 +108,11 @@ export function RegisterHelpDialog({
               </p>
             </HelpSection>
           )}
+
+          <p className="text-xs text-muted-foreground">
+            Versión de la caja: {APP_VERSION}. Cuando hay una nueva, un cartel
+            arriba del ticket pide actualizar.
+          </p>
         </div>
       </DialogContent>
     </Dialog>

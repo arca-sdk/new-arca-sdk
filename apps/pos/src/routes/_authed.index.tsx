@@ -71,11 +71,14 @@ import {
   isFacturaAFamily,
   isValidDiscountPercent,
   IVA_RATES,
+  PAYMENT_METHODS,
+  paymentMethodLabel,
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
   type Promotion,
   type IssuerIvaCondition,
+  type PaymentMethod,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
@@ -84,6 +87,7 @@ import { withPromotion } from "#/lib/promotions.ts";
 import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { CartTable } from "#/components/cart-table.tsx";
+import { UpdateBanner } from "@arca-sdk/ui/components/update-banner";
 import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { RegisterHeader } from "#/components/register-header.tsx";
 import { RegisterHelpDialog } from "#/components/register-help.tsx";
@@ -94,6 +98,7 @@ import {
   formatCents,
   formatVoucher,
   formatYyyymmdd,
+  localUtcOffsetMinutes,
   parsePriceToCents,
 } from "@arca-sdk/core/format";
 import {
@@ -197,6 +202,7 @@ function RegisterScreen({
   return (
     <div className="flex h-dvh flex-col">
       <RegisterHeader onHelp={onHelp} helpLabel={helpLabel} />
+      <UpdateBanner className="m-4 mb-0 shrink-0" />
       <ConnectionBanner className="m-4 mb-0 shrink-0" />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:overflow-hidden">
         {children}
@@ -290,6 +296,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [receptorDoc, setReceptorDoc] = useState("");
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
+  /**
+   * How this ticket is paid. Only the reports use it (ARCA never sees it);
+   * cash is the default because it is what most tickets are, so the cashier
+   * only touches it for a card or a transfer.
+   */
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const inputRef = useRef<HTMLInputElement>(null);
   /**
    * The item list scrolls on its own so the total never leaves the screen.
@@ -325,7 +337,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   // Idempotency keys, one per pending request. The factura's covers the
   // fiscal fields too — class and receiver — so a retry can never replay a
-  // factura recorded for other fiscal data; the sale has none of those.
+  // factura recorded for other fiscal data; the sale has none of those. The
+  // payment method is deliberately not part of either: it is not fiscal,
+  // and changing it after a lost response must replay the recorded ticket
+  // rather than emit a second one.
   const invoiceOperation = useOperationId([
     lines,
     globalDiscountPercent,
@@ -350,7 +365,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           items,
           invoiceClass,
           globalDiscountPercent,
+          paymentMethod,
           operationId,
+          // The rollup day is the register's local day, not the server's.
+          utcOffsetMinutes: localUtcOffsetMinutes(),
           receptorCuit: isFacturaAFamily(invoiceClass)
             ? receptorCuit.trim()
             : undefined,
@@ -371,9 +389,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         cart.reset([]);
         setReceptorCuit("");
         setReceptorDoc("");
-        // The global discount is per ticket (it depends on how this customer
-        // pays), so it does not carry over to the next one.
+        // The global discount and the payment method are per ticket (they
+        // depend on how this customer pays), so neither carries over.
         setGlobalDiscount("");
+        setPaymentMethod("cash");
       }
     },
     onSettled: () => inputRef.current?.focus(),
@@ -389,12 +408,22 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: CartRequestItem[];
       print: boolean;
       operationId: string;
-    }) => createSale({ data: { items, globalDiscountPercent, operationId } }),
+    }) =>
+      createSale({
+        data: {
+          items,
+          globalDiscountPercent,
+          paymentMethod,
+          operationId,
+          utcOffsetMinutes: localUtcOffsetMinutes(),
+        },
+      }),
     onSuccess: (sale, { print }) => {
       setSaleResult(sale);
       setPrintRequested(print);
       cart.reset([]);
       setGlobalDiscount("");
+      setPaymentMethod("cash");
       saleOperation.clear();
     },
     onSettled: () => inputRef.current?.focus(),
@@ -836,6 +865,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               >
                 <Search />
                 Buscar
+                <Kbd>{searchHotkeyLabel}</Kbd>
               </Button>
               <Button
                 type="button"
@@ -847,27 +877,30 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               >
                 <PencilLine />
                 Ítem manual
+                <Kbd>{customHotkeyLabel}</Kbd>
               </Button>
               <div className="ml-auto flex items-center gap-1">
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size="sm"
                   disabled={!cart.canUndo || busy}
                   onClick={undo}
                   aria-label="Deshacer el último cambio del ticket"
                   title={`Deshacer (${undoHotkeyLabel})`}
                 >
                   <Undo2 />
+                  <Kbd>{undoHotkeyLabel}</Kbd>
                 </Button>
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size="sm"
                   disabled={!cart.canRedo || busy}
                   onClick={redo}
                   aria-label="Rehacer el cambio deshecho del ticket"
                   title={`Rehacer (${redoHotkeyLabel})`}
                 >
                   <Redo2 />
+                  <Kbd>{redoHotkeyLabel}</Kbd>
                 </Button>
               </div>
             </div>
@@ -915,6 +948,28 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 El descuento global debe ser un entero entre 1 y 99.
               </p>
             )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm text-muted-foreground">Medio de pago</span>
+              <div
+                role="radiogroup"
+                aria-label="Medio de pago"
+                className="flex flex-wrap justify-end gap-1"
+              >
+                {PAYMENT_METHODS.map((method) => (
+                  <Button
+                    key={method}
+                    type="button"
+                    role="radio"
+                    aria-checked={paymentMethod === method}
+                    size="sm"
+                    variant={paymentMethod === method ? "default" : "outline"}
+                    onClick={() => setPaymentMethod(method)}
+                  >
+                    {paymentMethodLabel(method)}
+                  </Button>
+                ))}
+              </div>
+            </div>
             {classes.length > 1 && (
               <>
                 <InvoiceClassSelector
@@ -949,6 +1004,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               {mutation.isPending
                 ? "Facturando…"
                 : `Facturar (${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])})`}
+              <Kbd>{createHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
@@ -959,6 +1015,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               title={printHotkeyLabel}
             >
               Facturar e imprimir
+              <Kbd>{printHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
@@ -968,7 +1025,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               onClick={() => handleSale(false)}
               title={saleHotkeyLabel}
             >
-              {saleMutation.isPending ? "Registrando…" : "Venta sin factura"}
+              {saleMutation.isPending ? "Registrando…" : "Ticket"}
+              <Kbd>{saleHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
@@ -978,7 +1036,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               onClick={() => handleSale(true)}
               title={salePrintHotkeyLabel}
             >
-              Venta sin factura e imprimir
+              Ticket e imprimir
+              <Kbd>{salePrintHotkeyLabel}</Kbd>
             </Button>
           </div>
 

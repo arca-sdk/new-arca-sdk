@@ -322,3 +322,184 @@ export function formatTimestamp(timestamp: number): string {
   });
   return timestampFormatter.format(new Date(timestamp));
 }
+
+/* -------------------------------------------------------------------------
+ * Calendar days. A register's day is its own local day (the browser's
+ * timezone), the same clock the ticket timestamps are shown in, so "today"
+ * matches what the cashier sees on the tickets. Days travel as `YYYY-MM-DD`
+ * strings, which sort chronologically as plain strings.
+ * ------------------------------------------------------------------------- */
+
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Whether `value` is a `YYYY-MM-DD` date that exists (no 2026-02-30). */
+export function isIsoDate(value: string): boolean {
+  if (!ISO_DATE_PATTERN.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const date = new Date(year, month - 1, day);
+  return (
+    date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day
+  );
+}
+
+/** `YYYY-MM-DD` of a timestamp in the local timezone. */
+export function toIsoDate(timestamp: number): string {
+  const date = new Date(timestamp);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/** The local timestamp range `[from, to)` covering one calendar day. */
+export function localDayRange(isoDate: string): { from: number; to: number } {
+  const [year, month, day] = isoDate.split("-").map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const from = new Date(year, month - 1, day).getTime();
+  // Built from the date parts rather than from + 24h, so a DST change
+  // inside the day still ends at the next local midnight.
+  const to = new Date(year, month - 1, day + 1).getTime();
+  return { from, to };
+}
+
+/** The `YYYY-MM-DD` `days` after (or, negative, before) `isoDate`. */
+export function shiftIsoDate(isoDate: string, days: number): string {
+  const [year, month, day] = isoDate.split("-").map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  return toIsoDate(new Date(year, month - 1, day + days).getTime());
+}
+
+/**
+ * The offset the browser reports for its timezone, in minutes to ADD to UTC
+ * to get local time (Buenos Aires → -180). The sign is the opposite of
+ * `Date.prototype.getTimezoneOffset`, which is what this wraps, so the
+ * value reads like the "-03:00" in an ISO timestamp.
+ */
+export function localUtcOffsetMinutes(now = new Date()): number {
+  return -now.getTimezoneOffset();
+}
+
+/** The widest offset any timezone uses (UTC+14 / UTC-12), in minutes. */
+export const MAX_UTC_OFFSET_MINUTES = 14 * 60;
+
+/** Whether `offset` is a whole number of minutes some timezone could report. */
+export function isValidUtcOffset(offset: number): boolean {
+  return (
+    Number.isInteger(offset) &&
+    offset >= -MAX_UTC_OFFSET_MINUTES &&
+    offset <= MAX_UTC_OFFSET_MINUTES
+  );
+}
+
+/**
+ * The `YYYY-MM-DD` a timestamp falls on in the timezone `utcOffsetMinutes`
+ * describes (see localUtcOffsetMinutes), computed without the runtime's
+ * own timezone: a server or a Convex function can key a ticket by the
+ * register's day, not by UTC.
+ */
+export function isoDateAtOffset(timestamp: number, utcOffsetMinutes: number): string {
+  return new Date(timestamp + utcOffsetMinutes * 60_000)
+    .toISOString()
+    .slice(0, 10);
+}
+
+/** The hour of day (0–23) of a timestamp in the timezone `utcOffsetMinutes` describes. */
+export function hourAtOffset(timestamp: number, utcOffsetMinutes: number): number {
+  return new Date(timestamp + utcOffsetMinutes * 60_000).getUTCHours();
+}
+
+/** "2026-09" — the calendar month a `YYYY-MM-DD` day belongs to. */
+export function monthOf(isoDate: string): string {
+  return isoDate.slice(0, 7);
+}
+
+/** The first and last `YYYY-MM-DD` of a `YYYY-MM` month. */
+export function monthDayRange(month: string): { first: string; last: string } {
+  const [year, monthNumber] = month.split("-").map(Number) as [number, number];
+  // Day 0 of the next month is this month's last day.
+  const lastDay = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  return {
+    first: `${month}-01`,
+    last: `${month}-${String(lastDay).padStart(2, "0")}`,
+  };
+}
+
+/** The UTC midnight of a `YYYY-MM-DD` day, as a timestamp. */
+function utcMidnight(isoDate: string): number {
+  const [year, month, day] = isoDate.split("-").map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  return Date.UTC(year, month - 1, day);
+}
+
+/** Every `YYYY-MM-DD` from `fromDay` to `toDay`, both included, in order. */
+export function isoDatesBetween(fromDay: string, toDay: string): string[] {
+  const days: string[] = [];
+  // Walk in UTC so the loop never depends on the runtime's timezone.
+  let cursor = utcMidnight(fromDay);
+  const end = utcMidnight(toDay);
+  while (cursor <= end) {
+    days.push(new Date(cursor).toISOString().slice(0, 10));
+    cursor += 86_400_000;
+  }
+  return days;
+}
+
+/** Monday = 0 … Sunday = 6 of a `YYYY-MM-DD` day, independent of the runtime's timezone. */
+export function weekdayOf(isoDate: string): number {
+  // getUTCDay is Sunday = 0; shift so the week starts on Monday.
+  return (new Date(utcMidnight(isoDate)).getUTCDay() + 6) % 7;
+}
+
+let dayFormatter: Intl.DateTimeFormat | undefined;
+let monthFormatter: Intl.DateTimeFormat | undefined;
+let shortMonthFormatter: Intl.DateTimeFormat | undefined;
+
+/** "13/09/2026" for a `YYYY-MM-DD` day, independent of the viewer's timezone. */
+export function formatIsoDate(isoDate: string): string {
+  const [year, month, day] = isoDate.split("-");
+  return `${day}/${month}/${year}`;
+}
+
+/** "13 sep" for a `YYYY-MM-DD` day, for chart axes and short lists. */
+export function formatIsoDateShort(isoDate: string): string {
+  dayFormatter ??= new Intl.DateTimeFormat("es-AR", {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "short",
+  });
+  return dayFormatter.format(new Date(`${isoDate}T00:00:00Z`));
+}
+
+/** "septiembre 2026" for a `YYYY-MM` month. */
+export function formatMonth(month: string): string {
+  monthFormatter ??= new Intl.DateTimeFormat("es-AR", {
+    timeZone: "UTC",
+    month: "long",
+    year: "numeric",
+  });
+  return monthFormatter.format(new Date(`${month}-01T00:00:00Z`));
+}
+
+/** "sep 2026" for a `YYYY-MM` month, for chart axes. */
+export function formatMonthShort(month: string): string {
+  shortMonthFormatter ??= new Intl.DateTimeFormat("es-AR", {
+    timeZone: "UTC",
+    month: "short",
+    year: "numeric",
+  });
+  return shortMonthFormatter.format(new Date(`${month}-01T00:00:00Z`));
+}

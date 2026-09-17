@@ -46,7 +46,7 @@ import {
   barcodeModules,
   quietZoneModules,
 } from "#/lib/barcode.ts";
-import { isIsoDate } from "#/lib/day.ts";
+import { isIsoDate } from "@arca-sdk/core/format";
 import {
   chunkIntoPages,
   DEFAULT_PERIOD_KEY,
@@ -165,9 +165,14 @@ function Labels() {
   const today = useToday();
   const [periodKey, setPeriodKey] = useState(storedPeriodKey);
   const [fromDate, setFromDate] = useState(storedFromDate);
-  // Null while "desde una fecha" has no date yet: nothing is queried, so
-  // the page never lists the whole catalog under a period that says a date.
-  const labelFilter = labelFilterFor(periodKey, { today, from: fromDate });
+  // Null while "desde una fecha" has no date yet, and until the browser has
+  // resolved its day: nothing is queried, so the page never lists the whole
+  // catalog under a period that says a date, nor a period cut at the
+  // server's day.
+  const labelFilter =
+    today === undefined
+      ? null
+      : labelFilterFor(periodKey, { today, from: fromDate });
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";

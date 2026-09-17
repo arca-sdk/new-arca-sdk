@@ -36,6 +36,10 @@
       "types": "./dist/search.d.ts",
       "import": "./dist/search.js"
     },
+    "./analytics": {
+      "types": "./dist/analytics.d.ts",
+      "import": "./dist/analytics.js"
+    },
     "./package.json": "./package.json"
   },
   "main": "./dist/index.js",
