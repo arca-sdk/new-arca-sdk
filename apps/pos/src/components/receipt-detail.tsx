@@ -1,0 +1,81 @@
+import { Badge } from "@arca-sdk/ui/components/badge";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@arca-sdk/ui/components/table";
+import { formatCents, formatYyyymmdd } from "@arca-sdk/core/format";
+import { itemTotalCents, type Receipt } from "#/lib/receipts.ts";
+
+/** The ticket lines and the fiscal data behind one stored ticket. */
+export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
+  return (
+    <div className="flex flex-col gap-3 text-sm">
+      {receipt.items.length === 0 ? (
+        <p className="text-muted-foreground">
+          Este comprobante se registró sin el detalle de ítems.
+        </p>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Producto</TableHead>
+              <TableHead>Código</TableHead>
+              <TableHead className="text-right">Precio unit.</TableHead>
+              <TableHead className="text-right">Cantidad</TableHead>
+              <TableHead className="text-right">Total</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {receipt.items.map((item, index) => (
+              <TableRow key={index}>
+                <TableCell className="font-medium">{item.name}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {item.custom ? (
+                    <Badge variant="outline">Manual</Badge>
+                  ) : (
+                    item.barcode
+                  )}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {formatCents(item.unitPriceCents)}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {item.quantity}
+                </TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {formatCents(itemTotalCents(item))}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+      <div className="flex flex-col gap-1 text-muted-foreground">
+        {receipt.globalDiscountPercent !== undefined && (
+          <p>Descuento global {receipt.globalDiscountPercent}%</p>
+        )}
+        {receipt.receptor && <p>Receptor: {receipt.receptor}</p>}
+        {receipt.cae && (
+          <p>
+            CAE <span className="font-mono">{receipt.cae}</span>
+            {receipt.caeExpiration &&
+              ` · vence ${formatYyyymmdd(receipt.caeExpiration)}`}
+          </p>
+        )}
+        {receipt.errors.length > 0 && (
+          <ul className="list-inside list-disc text-destructive">
+            {receipt.errors.map((error) => (
+              <li key={error.code}>
+                [{error.code}] {error.msg}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}

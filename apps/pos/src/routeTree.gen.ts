@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthedRouteImport } from './routes/_authed'
+import { Route as VersionRouteImport } from './routes/version'
 import { Route as AuthedIndexRouteImport } from './routes/_authed.index'
 import { Route as AuthedAdminRouteImport } from './routes/_authed._admin'
 import { Route as SignInSplatRouteImport } from './routes/sign-in.$'
@@ -17,10 +18,17 @@ import { Route as SignUpSplatRouteImport } from './routes/sign-up.$'
 import { Route as AuthedAdminCatalogRouteImport } from './routes/_authed._admin.catalog'
 import { Route as AuthedAdminHistoryRouteImport } from './routes/_authed._admin.history'
 import { Route as AuthedAdminLabelsRouteImport } from './routes/_authed._admin.labels'
+import { Route as AuthedAdminPromotionsRouteImport } from './routes/_authed._admin.promotions'
+import { Route as AuthedAdminReportsRouteImport } from './routes/_authed._admin.reports'
 import { Route as AuthedAdminSettingsRouteImport } from './routes/_authed._admin.settings'
 
 const AuthedRoute = AuthedRouteImport.update({
   id: '/_authed',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const VersionRoute = VersionRouteImport.update({
+  id: '/version',
+  path: '/version',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthedIndexRoute = AuthedIndexRouteImport.update({
@@ -57,6 +65,16 @@ const AuthedAdminLabelsRoute = AuthedAdminLabelsRouteImport.update({
   path: '/labels',
   getParentRoute: () => AuthedAdminRoute,
 } as any)
+const AuthedAdminPromotionsRoute = AuthedAdminPromotionsRouteImport.update({
+  id: '/promotions',
+  path: '/promotions',
+  getParentRoute: () => AuthedAdminRoute,
+} as any)
+const AuthedAdminReportsRoute = AuthedAdminReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
+  getParentRoute: () => AuthedAdminRoute,
+} as any)
 const AuthedAdminSettingsRoute = AuthedAdminSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -65,25 +83,32 @@ const AuthedAdminSettingsRoute = AuthedAdminSettingsRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
+  '/version': typeof VersionRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
   '/catalog': typeof AuthedAdminCatalogRoute
   '/history': typeof AuthedAdminHistoryRoute
   '/labels': typeof AuthedAdminLabelsRoute
+  '/promotions': typeof AuthedAdminPromotionsRoute
+  '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
 }
 export interface FileRoutesByTo {
+  '/version': typeof VersionRoute
   '/': typeof AuthedIndexRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
   '/catalog': typeof AuthedAdminCatalogRoute
   '/history': typeof AuthedAdminHistoryRoute
   '/labels': typeof AuthedAdminLabelsRoute
+  '/promotions': typeof AuthedAdminPromotionsRoute
+  '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authed': typeof AuthedRouteWithChildren
+  '/version': typeof VersionRoute
   '/_authed/_admin': typeof AuthedAdminRouteWithChildren
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
@@ -91,30 +116,39 @@ export interface FileRoutesById {
   '/_authed/_admin/catalog': typeof AuthedAdminCatalogRoute
   '/_authed/_admin/history': typeof AuthedAdminHistoryRoute
   '/_authed/_admin/labels': typeof AuthedAdminLabelsRoute
+  '/_authed/_admin/promotions': typeof AuthedAdminPromotionsRoute
+  '/_authed/_admin/reports': typeof AuthedAdminReportsRoute
   '/_authed/_admin/settings': typeof AuthedAdminSettingsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/version'
     | '/sign-in/$'
     | '/sign-up/$'
     | '/catalog'
     | '/history'
     | '/labels'
+    | '/promotions'
+    | '/reports'
     | '/settings'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/version'
     | '/'
     | '/sign-in/$'
     | '/sign-up/$'
     | '/catalog'
     | '/history'
     | '/labels'
+    | '/promotions'
+    | '/reports'
     | '/settings'
   id:
     | '__root__'
     | '/_authed'
+    | '/version'
     | '/_authed/_admin'
     | '/sign-in/$'
     | '/sign-up/$'
@@ -122,11 +156,14 @@ export interface FileRouteTypes {
     | '/_authed/_admin/catalog'
     | '/_authed/_admin/history'
     | '/_authed/_admin/labels'
+    | '/_authed/_admin/promotions'
+    | '/_authed/_admin/reports'
     | '/_authed/_admin/settings'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   AuthedRoute: typeof AuthedRouteWithChildren
+  VersionRoute: typeof VersionRoute
   SignInSplatRoute: typeof SignInSplatRoute
   SignUpSplatRoute: typeof SignUpSplatRoute
 }
@@ -138,6 +175,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AuthedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/version': {
+      id: '/version'
+      path: '/version'
+      fullPath: '/version'
+      preLoaderRoute: typeof VersionRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authed/': {
@@ -189,6 +233,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedAdminLabelsRouteImport
       parentRoute: typeof AuthedAdminRoute
     }
+    '/_authed/_admin/promotions': {
+      id: '/_authed/_admin/promotions'
+      path: '/promotions'
+      fullPath: '/promotions'
+      preLoaderRoute: typeof AuthedAdminPromotionsRouteImport
+      parentRoute: typeof AuthedAdminRoute
+    }
+    '/_authed/_admin/reports': {
+      id: '/_authed/_admin/reports'
+      path: '/reports'
+      fullPath: '/reports'
+      preLoaderRoute: typeof AuthedAdminReportsRouteImport
+      parentRoute: typeof AuthedAdminRoute
+    }
     '/_authed/_admin/settings': {
       id: '/_authed/_admin/settings'
       path: '/settings'
@@ -203,6 +261,8 @@ interface AuthedAdminRouteChildren {
   AuthedAdminCatalogRoute: typeof AuthedAdminCatalogRoute
   AuthedAdminHistoryRoute: typeof AuthedAdminHistoryRoute
   AuthedAdminLabelsRoute: typeof AuthedAdminLabelsRoute
+  AuthedAdminPromotionsRoute: typeof AuthedAdminPromotionsRoute
+  AuthedAdminReportsRoute: typeof AuthedAdminReportsRoute
   AuthedAdminSettingsRoute: typeof AuthedAdminSettingsRoute
 }
 
@@ -210,6 +270,8 @@ const AuthedAdminRouteChildren: AuthedAdminRouteChildren = {
   AuthedAdminCatalogRoute: AuthedAdminCatalogRoute,
   AuthedAdminHistoryRoute: AuthedAdminHistoryRoute,
   AuthedAdminLabelsRoute: AuthedAdminLabelsRoute,
+  AuthedAdminPromotionsRoute: AuthedAdminPromotionsRoute,
+  AuthedAdminReportsRoute: AuthedAdminReportsRoute,
   AuthedAdminSettingsRoute: AuthedAdminSettingsRoute,
 }
 
@@ -232,6 +294,7 @@ const AuthedRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   AuthedRoute: AuthedRouteWithChildren,
+  VersionRoute: VersionRoute,
   SignInSplatRoute: SignInSplatRoute,
   SignUpSplatRoute: SignUpSplatRoute,
 }

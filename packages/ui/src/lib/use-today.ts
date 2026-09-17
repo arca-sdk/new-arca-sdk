@@ -1,21 +1,27 @@
 import { useEffect, useState } from "react";
-import { localDayRange, toIsoDate } from "./day.ts";
+import { localDayRange, toIsoDate } from "@arca-sdk/core/format";
 
 /**
- * The viewer's current local day. Resolved on the client — the server's
- * day may differ from the operator's — and refreshed at local midnight and
- * whenever the tab comes back into focus, so a screen left open overnight
- * can still step onto the new day without a reload.
+ * The viewer's current local day, or undefined until the browser has
+ * resolved it. Pages render server-side too, and the server's calendar day
+ * is not the viewer's (a Vercel function runs in UTC, three hours ahead
+ * of Argentina), so the day is only ever taken from the client, after
+ * hydration: until then a page shows a loading state instead of a day the
+ * server guessed. Refreshed at local midnight and whenever the tab comes
+ * back into focus, so a screen left open overnight steps onto the new day
+ * without a reload.
  */
-export function useToday(): string {
-  const [today, setToday] = useState(() => toIsoDate(Date.now()));
+export function useToday(): string | undefined {
+  const [today, setToday] = useState<string | undefined>();
   useEffect(() => {
     const refresh = () => setToday(toIsoDate(Date.now()));
-    const { to: nextMidnight } = localDayRange(today);
-    const timer = setTimeout(
-      refresh,
-      Math.max(nextMidnight - Date.now(), 0) + 1000,
-    );
+    // One clock reading for the day stored and the midnight waited for, so
+    // an effect that runs exactly at midnight never keeps yesterday until
+    // the following midnight.
+    const now = Date.now();
+    setToday(toIsoDate(now));
+    const { to: nextMidnight } = localDayRange(toIsoDate(now));
+    const timer = setTimeout(refresh, Math.max(nextMidnight - now, 0) + 1000);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {

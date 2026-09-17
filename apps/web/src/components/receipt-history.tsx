@@ -24,6 +24,7 @@ import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-butto
 import {
   buildFacturaTicket,
   buildSaleTicket,
+  businessInfo,
   type PrintableInvoice,
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
@@ -41,7 +42,6 @@ import {
 import { InvoiceResult } from "#/components/invoice-result";
 import {
   asociadoRef,
-  businessInfo,
   rowToPrintable,
   type ConfiguredSettings,
 } from "#/lib/receipts";

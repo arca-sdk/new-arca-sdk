@@ -12,10 +12,9 @@ import {
 } from "@arca-sdk/ui/components/card";
 import { DayPicker } from "@arca-sdk/ui/components/day-picker";
 import { StatCard } from "@arca-sdk/ui/components/stat-card";
-import { isIsoDate, localDayRange } from "@arca-sdk/ui/lib/day";
 import { useToday } from "@arca-sdk/ui/lib/use-today";
 import { isCreditNoteType } from "@arca-sdk/core/invoice";
-import { formatCents } from "@arca-sdk/core/format";
+import { formatCents, isIsoDate, localDayRange } from "@arca-sdk/core/format";
 import { NotConfiguredCard } from "#/components/not-configured-card";
 import { ReceiptHistory } from "#/components/receipt-history";
 import { settingsQueryOptions } from "#/lib/queries";
@@ -43,17 +42,19 @@ function HistoryPage() {
   const { date } = Route.useSearch();
   const navigate = Route.useNavigate();
   const today = useToday();
-  const day = date ?? today;
   const { data: settings } = useQuery(settingsQueryOptions);
-
-  if (!settings) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
-  }
-  if (!settings.configured) return <NotConfiguredCard />;
 
   function goTo(next: string) {
     navigate({ search: next === today ? {} : { date: next } });
   }
+
+  // The day comes from the browser's clock, which the server render does
+  // not have; nothing date-dependent renders until it is known.
+  if (!settings || today === undefined) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+  if (!settings.configured) return <NotConfiguredCard />;
+  const day = date ?? today;
 
   return (
     <div className="flex flex-col gap-6">

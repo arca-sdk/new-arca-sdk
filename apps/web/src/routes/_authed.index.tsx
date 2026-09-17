@@ -34,6 +34,7 @@ import {
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import {
   buildSaleTicket,
+  businessInfo,
   type BusinessInfo,
   type PrintableInvoice,
   type PrintableSale,
@@ -48,7 +49,7 @@ import { InvoiceResult } from "#/components/invoice-result";
 import { NotConfiguredCard } from "#/components/not-configured-card";
 import { ReceiptHistory } from "#/components/receipt-history";
 import { settingsQueryOptions } from "#/lib/queries";
-import { businessInfo, type ConfiguredSettings } from "#/lib/receipts";
+import type { ConfiguredSettings } from "#/lib/receipts";
 import {
   createInvoice,
   createSale,

@@ -24,7 +24,7 @@ import type { FEDetRequest } from "./wsfe/types.generated";
  * ------------------------------------------------------------------------- */
 
 /**
- * A product-level discount, stored on the catalog product:
+ * A discount rule:
  * - `percent`: a percentage off the line total (e.g. 20%).
  * - `price`: a lower sale price per unit (e.g. $129 → $99).
  * - `nForM`: "lleva N, paga M" — every full group of `buy` units charges only
@@ -34,8 +34,8 @@ import type { FEDetRequest } from "./wsfe/types.generated";
  *   `packPriceCents` in total (a $10.000 item at 2 x $16.000 sells the pair
  *   for $16.000, i.e. $8.000 each); leftover units pay full price, like NxM.
  *
- * The rule of a {@link Promotion}, stored once and applied to whatever the
- * promotion targets.
+ * The rule of a {@link Promotion}, stored once and applied to every product
+ * that belongs to it.
  */
 export type ProductDiscount =
   | { kind: "percent"; percent: number }
@@ -47,78 +47,26 @@ export type ProductDiscount =
 type PoolableDiscount = Extract<ProductDiscount, { kind: "nForM" | "pack" }>;
 
 /* -------------------------------------------------------------------------
- * Tags and promotions. A product carries free-text tags ("Galletitas",
- * "Marca X"); a promotion is a discount rule stored once and targeted at a
- * tag or at one product, so a brand's four cookie flavours share one
+ * Promotions. A promotion is a discount rule stored once and applied to the
+ * products that belong to it, so a brand's four cookie flavours share one
  * 2 x $16.000 without each product repeating the rule — and the register
- * pools their units.
+ * pools their units. A product belongs to at most one promotion, so there
+ * is never a priority to resolve: the product editor shows one, the ticket
+ * names one, the shelf label can print one.
  * ------------------------------------------------------------------------- */
 
-/** Longest tag the catalog accepts, in characters. */
-export const TAG_MAX_LENGTH = 40;
-/** Most tags one product may carry. */
-export const MAX_TAGS_PER_PRODUCT = 20;
 /** Longest promotion name the catalog accepts, in characters. */
 export const PROMOTION_NAME_MAX_LENGTH = 60;
 
-/** A tag is a trimmed, non-empty text of at most {@link TAG_MAX_LENGTH}. */
-export function isValidTag(tag: string): boolean {
-  return tag.length > 0 && tag.length <= TAG_MAX_LENGTH && tag === tag.trim();
-}
-
 /**
- * Tags as the catalog stores them: trimmed, without blanks, without repeats
- * (exact text — "Galletitas" and "galletitas" are two tags), in the order
- * given. The order matters: when several of a product's tags carry a
- * promotion, the first one wins (see {@link applyPromotions}).
- */
-export function normalizeTags(tags: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const raw of tags) {
-    const tag = raw.trim();
-    if (tag === "" || seen.has(tag)) continue;
-    seen.add(tag);
-    result.push(tag);
-  }
-  return result;
-}
-
-/**
- * Validates a product's tags, throwing the user-facing reason. Call on the
- * output of {@link normalizeTags}.
- */
-export function assertValidTags(tags: readonly string[]): void {
-  if (tags.length > MAX_TAGS_PER_PRODUCT) {
-    throw new Error(
-      `Un producto admite hasta ${MAX_TAGS_PER_PRODUCT} etiquetas.`,
-    );
-  }
-  for (const tag of tags) {
-    if (!isValidTag(tag)) {
-      throw new Error(
-        `La etiqueta "${tag}" debe tener entre 1 y ${TAG_MAX_LENGTH} caracteres.`,
-      );
-    }
-  }
-}
-
-/** What a promotion applies to: every product with a tag, or one product. */
-export type PromotionTarget =
-  | { kind: "tag"; tag: string }
-  | { kind: "product"; barcode: string };
-
-/**
- * A discount rule stored once and applied to whatever its target names:
- * every product on sale with a tag ("Galletitas") or a single product by
- * barcode. The only place a discount lives. `id` is whatever identifies it
- * in the store (a Convex id): the ticket pools NxM and pack units across
- * the lines that share it.
+ * A discount rule stored once and applied to every product on sale that
+ * belongs to it. The only place a discount lives. `id` is whatever
+ * identifies it in the store (a Convex id): a product points at it, and the
+ * ticket pools NxM and pack units across the lines that share it.
  */
 export interface Promotion {
   id: string;
   name: string;
-  target: PromotionTarget;
   discount: ProductDiscount;
   /**
    * Whether the whole-ticket discount stacks on top of this promotion.
@@ -129,13 +77,13 @@ export interface Promotion {
 
 /** What {@link applyPromotions} needs to know about a product. */
 export interface PromotableProduct {
-  barcode: string;
   unitPriceCents: number;
-  tags?: readonly string[];
+  /** The promotion the product belongs to, if any. */
+  promotionId?: string;
   /**
    * A discount stored on the product itself, from before promotions
-   * existed. Honoured until the catalog converts it into a promotion
-   * targeting the product (the POS offers that conversion); never edited.
+   * existed. Honoured until the catalog converts it into a promotion of
+   * its own (the POS offers that conversion); never edited.
    */
   discount?: ProductDiscount;
   /** The legacy opt-out that went with `discount`. */
@@ -151,51 +99,41 @@ export interface AppliedDiscount {
 }
 
 /**
- * Decides the discount a product sells with. The most specific promotion
- * wins: one targeting the product itself, else (for a product not yet
- * converted) its legacy own discount, else its tags walked in order, the
- * first with a promotion applying. A promotion that is not a real discount
- * at this list price (a sale price or a pack above list) is skipped, like
- * the catalog import drops a stale discount. The whole-ticket discount is
- * off for the line if either the product's legacy flag or the promotion
- * opted out.
+ * Decides the discount a product sells with: the promotion it belongs to,
+ * else (for a product not yet converted) its legacy own discount. A
+ * promotion that is not a real discount at this list price (a sale price
+ * or a pack above list, after the price moved) is skipped, like the
+ * catalog import drops a stale discount; so is a promotion the list no
+ * longer has (deleted while the product still pointed at it). The
+ * whole-ticket discount is off for the line if either the product's legacy
+ * flag or the promotion opted out.
  */
 export function applyPromotions(
   product: PromotableProduct,
   promotions: readonly Promotion[],
 ): AppliedDiscount {
   const optedOut = product.globalDiscountApplies === false;
-  const applicable = (promotion: Promotion) =>
-    isValidProductDiscount(promotion.discount, product.unitPriceCents);
-  const apply = (promotion: Promotion): AppliedDiscount => ({
-    discount: promotion.discount,
-    promotionId: promotion.id,
-    ...(optedOut || promotion.globalDiscountApplies === false
-      ? { globalDiscountApplies: false }
-      : {}),
-  });
-
-  const own = promotions.find(
-    (candidate) =>
-      candidate.target.kind === "product" &&
-      candidate.target.barcode === product.barcode &&
-      applicable(candidate),
-  );
-  if (own) return apply(own);
+  const promotion =
+    product.promotionId === undefined
+      ? undefined
+      : promotions.find((candidate) => candidate.id === product.promotionId);
+  if (
+    promotion &&
+    isValidProductDiscount(promotion.discount, product.unitPriceCents)
+  ) {
+    return {
+      discount: promotion.discount,
+      promotionId: promotion.id,
+      ...(optedOut || promotion.globalDiscountApplies === false
+        ? { globalDiscountApplies: false }
+        : {}),
+    };
+  }
   if (product.discount) {
     return {
       discount: product.discount,
       ...(optedOut ? { globalDiscountApplies: false } : {}),
     };
-  }
-  for (const tag of product.tags ?? []) {
-    const promotion = promotions.find(
-      (candidate) =>
-        candidate.target.kind === "tag" &&
-        candidate.target.tag === tag &&
-        applicable(candidate),
-    );
-    if (promotion) return apply(promotion);
   }
   return optedOut ? { globalDiscountApplies: false } : {};
 }
@@ -1042,4 +980,37 @@ export function resolveReceptor(
     docNro: 0,
     condicionIVAId: CONSUMIDOR_FINAL,
   };
+}
+
+/* -------------------------------------------------------------------------
+ * Payment methods. ARCA never sees how a ticket was paid; the register
+ * records it so the reports can split the day by cash, cards and transfers
+ * (and so a cash-count at closing time has a figure to match against).
+ * ------------------------------------------------------------------------- */
+
+export const PAYMENT_METHODS = [
+  "cash",
+  "debit",
+  "credit",
+  "transfer",
+  "other",
+] as const;
+
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  cash: "Efectivo",
+  debit: "Débito",
+  credit: "Crédito",
+  transfer: "Transferencia / QR",
+  other: "Otro",
+};
+
+/** The Spanish label of a payment method; "Sin registrar" for a ticket recorded without one. */
+export function paymentMethodLabel(method: PaymentMethod | undefined): string {
+  return method === undefined ? "Sin registrar" : PAYMENT_METHOD_LABELS[method];
+}
+
+export function isPaymentMethod(value: unknown): value is PaymentMethod {
+  return (PAYMENT_METHODS as readonly unknown[]).includes(value);
 }

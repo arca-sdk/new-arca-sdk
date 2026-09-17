@@ -6,7 +6,6 @@ import { withPromotion } from "./promotions.ts";
 const cookies: Promotion = {
   id: "promo-cookies",
   name: "Galletitas 2 x $4.500",
-  target: { kind: "tag", tag: "Galletitas" },
   discount: { kind: "pack", units: 2, packPriceCents: 450_000 },
 };
 
@@ -15,26 +14,32 @@ const chocolate = {
   barcode: "7790001000109",
   name: "Galletitas de chocolate 300g",
   unitPriceCents: 265_000,
-  tags: ["Galletitas"],
+  promotionId: "promo-cookies",
 };
 
 describe("withPromotion", () => {
-  it("prices a tagged product by its promotion and keeps the other fields", () => {
+  it("prices a member by its promotion and keeps the other fields", () => {
     expect(withPromotion(chocolate, [cookies])).toEqual({
       _id: "p1",
       barcode: "7790001000109",
       name: "Galletitas de chocolate 300g",
       unitPriceCents: 265_000,
-      tags: ["Galletitas"],
       discount: cookies.discount,
       promotionId: "promo-cookies",
     });
   });
 
-  it("leaves an untagged product at list price, without a stale promotion", () => {
-    expect(withPromotion({ ...chocolate, tags: [] }, [cookies])).toEqual({
-      ...chocolate,
-      tags: [],
+  it("leaves a product without a promotion at list price", () => {
+    const { promotionId: _promotionId, ...loose } = chocolate;
+    expect(withPromotion(loose, [cookies])).toEqual(loose);
+  });
+
+  it("drops a promotion the list no longer has, id included", () => {
+    expect(withPromotion(chocolate, [])).toEqual({
+      _id: "p1",
+      barcode: "7790001000109",
+      name: "Galletitas de chocolate 300g",
+      unitPriceCents: 265_000,
     });
   });
 

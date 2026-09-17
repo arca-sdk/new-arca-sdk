@@ -4,8 +4,8 @@ import { Button } from "./button.tsx"
  * Button-group picker for the invoice class (Factura A/B/C) of a ticket.
  *
  * Prop-driven on purpose: the available classes come from the app (derived
- * from the issuer's IVA condition), so this package stays free of any
- * dependency on @arca-sdk/core. Renders nothing when there is no real choice
+ * from the issuer's IVA condition), so this component stays free of
+ * @arca-sdk/core's invoice logic. Renders nothing when there is no real choice
  * (fewer than two classes).
  */
 export interface InvoiceClassSelectorProps<C extends string = string> {

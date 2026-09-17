@@ -1,12 +1,12 @@
 import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
 import type { NetContent } from "@arca-sdk/core/format";
-import { isIsoDate, localDayRange, shiftIsoDate } from "@arca-sdk/ui/lib/day";
+import { isIsoDate, localDayRange, shiftIsoDate } from "@arca-sdk/core/format";
 import { netContentOf } from "./net-content";
 
 /**
- * A4 adhesive label sheet layout. Label cells are absolute millimetres so the
- * printed grid lands on the stickers — the print dialog must be at 100% scale
- * ("sin ajustar a página").
+ * A4 label sheet layout, for plain paper cut by hand or adhesive sheets.
+ * Label cells are absolute millimetres so the printed grid lands on the
+ * stickers — the print dialog must be at 100% scale ("sin ajustar a página").
  */
 export type SheetPreset = {
   key: string;
@@ -25,8 +25,25 @@ export type SheetPreset = {
   gapYMm: number;
 };
 
-/** Common A4 sticker-sheet formats sold locally (65/40/24 etiquetas). */
+/**
+ * Plain A4 paper cut by hand first (the common case), then the A4
+ * sticker-sheet formats sold locally (65/40/24 etiquetas).
+ */
 export const SHEET_PRESETS: SheetPreset[] = [
+  {
+    /* 4 × 9 = 36 labels; the gaps leave room for the scissors between the
+       cut guides, and the 45,5 mm cells fit a full-size EAN-13. */
+    key: "a4-plain-36",
+    name: "Papel común, 36 por hoja (45,5 × 28 mm)",
+    cols: 4,
+    rows: 9,
+    labelWidthMm: 45.5,
+    labelHeightMm: 28,
+    marginXMm: 8,
+    marginYMm: 6,
+    gapXMm: 4,
+    gapYMm: 4,
+  },
   {
     key: "a4-65",
     name: "65 por hoja (38 × 21,2 mm)",
@@ -65,7 +82,7 @@ export const SHEET_PRESETS: SheetPreset[] = [
   },
 ];
 
-export const DEFAULT_PRESET_KEY = "a4-65";
+export const DEFAULT_PRESET_KEY = "a4-plain-36";
 
 export function presetByKey(key: string): SheetPreset {
   return SHEET_PRESETS.find((p) => p.key === key) ?? SHEET_PRESETS[0];

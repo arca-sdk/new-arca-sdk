@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { isIsoDate, shiftIsoDate } from "../lib/day.ts";
+import { isIsoDate, shiftIsoDate } from "@arca-sdk/core/format";
 import { Button } from "./button.tsx";
 import { Input } from "./input.tsx";
 
