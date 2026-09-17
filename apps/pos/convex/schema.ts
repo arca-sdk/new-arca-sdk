@@ -265,8 +265,13 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"])
-    /** A promotion's members (products with that promotionId). */
-    .index("by_user_promotion", ["userId", "promotionId"])
+    /**
+     * A promotion's members (products with that promotionId); deletedAt
+     * last, so the ones on sale are an index range (deletedAt undefined)
+     * and a removed member is never even scanned when listing or checking
+     * them. Removing the promotion walks the whole prefix instead.
+     */
+    .index("by_user_promotion", ["userId", "promotionId", "deletedAt"])
     .index("by_user_label_changed", ["userId", "labelChangedAt"])
     /** The label queue: pending products, most recently changed first. */
     .index("by_user_label_pending", ["userId", "labelPending", "labelChangedAt"])

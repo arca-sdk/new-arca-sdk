@@ -103,18 +103,18 @@ const MEMBER_WRITE_BATCH = 1000;
  */
 const MAX_VALIDATED_MEMBERS = 20_000;
 
-/** The members of a promotion still on sale, as a query to page or take. */
+/**
+ * The members of a promotion still on sale, as a query to page or take: an
+ * index range, so removed members cost nothing to skip.
+ */
 function memberQuery(
   ctx: QueryCtx,
   userId: string,
   promotionId: Id<"promotions">,
 ) {
-  return ctx.db
-    .query("products")
-    .withIndex("by_user_promotion", (q) =>
-      q.eq("userId", userId).eq("promotionId", promotionId),
-    )
-    .filter((q) => q.eq(q.field("deletedAt"), undefined));
+  return ctx.db.query("products").withIndex("by_user_promotion", (q) =>
+    q.eq("userId", userId).eq("promotionId", promotionId).eq("deletedAt", undefined),
+  );
 }
 
 /**
