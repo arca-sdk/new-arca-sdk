@@ -110,6 +110,11 @@ import {
   type SettingsView,
 } from "#/server/functions";
 
+// The action buttons share half the register panel each, and the label plus
+// its shortcut chip do not fit on one line there, so they stack vertically.
+const ACTION_BUTTON_CLASS =
+  "h-auto min-h-11 min-w-0 flex-col gap-0.5 py-1.5 whitespace-normal text-center leading-tight";
+
 export const Route = createFileRoute("/_authed/")({ component: Home });
 
 /**
@@ -854,7 +859,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                     )}
               </p>
             )}
-            <div className="flex items-center gap-1">
+            {/* The row does not fit narrow panels on one line, so the undo
+                and redo pair wraps onto its own line instead of getting cut
+                off past the edge. */}
+            <div className="flex flex-wrap items-center gap-1">
               <Button
                 type="button"
                 variant="outline"
@@ -996,7 +1004,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           <div className="grid grid-cols-2 gap-2">
             <Button
               size="lg"
-              className="h-11"
+              className={ACTION_BUTTON_CLASS}
               disabled={!canInvoice}
               onClick={() => handleInvoice(false)}
               title={createHotkeyLabel}
@@ -1009,7 +1017,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Button
               size="lg"
               variant="outline"
-              className="h-11"
+              className={ACTION_BUTTON_CLASS}
               disabled={!canInvoice}
               onClick={() => handleInvoice(true)}
               title={printHotkeyLabel}
@@ -1020,7 +1028,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Button
               size="lg"
               variant="secondary"
-              className="h-11"
+              className={ACTION_BUTTON_CLASS}
               disabled={!canSell}
               onClick={() => handleSale(false)}
               title={saleHotkeyLabel}
@@ -1031,7 +1039,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Button
               size="lg"
               variant="secondary"
-              className="h-11"
+              className={ACTION_BUTTON_CLASS}
               disabled={!canSell}
               onClick={() => handleSale(true)}
               title={salePrintHotkeyLabel}
