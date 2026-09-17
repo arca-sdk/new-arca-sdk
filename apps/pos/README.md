@@ -98,6 +98,31 @@ Argentina puede durar varios minutos:
   muestra la pantalla, porque al facturar o registrar la venta el servidor
   vuelve a fijar el precio de cada línea contra el catálogo real.
 
+## Actualizaciones
+
+Una caja abierta durante días sigue corriendo el código con el que se cargó,
+aunque el servidor (y las funciones de Convex) ya cambiaron; ese desfase es
+lo que produce errores raros hasta que alguien recarga. Para que no dependa
+de acordarse:
+
+- Cada build queda marcado con el commit del que salió (`APP_VERSION`, vía
+  `define` en `@arca-sdk/config/vite`; en Vercel se toma de
+  `VERCEL_GIT_COMMIT_SHA`). `GET /version` devuelve el del servidor, con
+  `Cache-Control: no-store`.
+- Mientras la pestaña está visible, la página pregunta cada 60 segundos (y
+  al volver al frente o al recuperar la red) si el servidor corre otro build
+  (`useAppUpdate` en `@arca-sdk/ui/lib/app-update`). Si es así, un cartel
+  arriba del ticket y en las páginas de administración ofrece **Actualizar**.
+  Nunca recarga solo: un ticket a medio armar vive en el navegador y se
+  perdería. La versión que corre se ve en la ayuda (`F1`) y al pie de las
+  páginas de administración, para comparar con lo que se acaba de subir.
+- Las páginas y las rutas del servidor salen con `Cache-Control: no-store`
+  (middleware en `src/start.ts`), así ningún proxy ni el navegador vuelven
+  a servir un HTML viejo después de un deploy; los assets con hash en
+  `/assets` siguen siendo inmutables. Si un chunk ya no existe en el servidor
+  (deploy en el medio de una navegación), TanStack Router recarga la página
+  una vez por su cuenta.
+
 ## Ítems fuera del catálogo
 
 El camino corto es una **tecla de departamento** en el campo de código,

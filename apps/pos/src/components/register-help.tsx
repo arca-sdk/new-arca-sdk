@@ -7,6 +7,7 @@ import {
   DialogTitle,
 } from "@arca-sdk/ui/components/dialog";
 import { Kbd } from "@arca-sdk/ui/components/kbd";
+import { APP_VERSION } from "@arca-sdk/ui/lib/app-update";
 import {
   CART_HOTKEYS,
   EDIT_HOTKEYS,
@@ -107,6 +108,11 @@ export function RegisterHelpDialog({
               </p>
             </HelpSection>
           )}
+
+          <p className="text-xs text-muted-foreground">
+            Versión de la caja: {APP_VERSION}. Cuando hay una nueva, un cartel
+            arriba del ticket pide actualizar.
+          </p>
         </div>
       </DialogContent>
     </Dialog>

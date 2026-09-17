@@ -87,6 +87,7 @@ import { withPromotion } from "#/lib/promotions.ts";
 import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { CartTable } from "#/components/cart-table.tsx";
+import { UpdateBanner } from "@arca-sdk/ui/components/update-banner";
 import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { RegisterHeader } from "#/components/register-header.tsx";
 import { RegisterHelpDialog } from "#/components/register-help.tsx";
@@ -201,6 +202,7 @@ function RegisterScreen({
   return (
     <div className="flex h-dvh flex-col">
       <RegisterHeader onHelp={onHelp} helpLabel={helpLabel} />
+      <UpdateBanner className="m-4 mb-0 shrink-0" />
       <ConnectionBanner className="m-4 mb-0 shrink-0" />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:overflow-hidden">
         {children}
