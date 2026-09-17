@@ -95,6 +95,14 @@ export const listPromotions = query({
  */
 const MEMBER_WRITE_BATCH = 1000;
 
+/**
+ * Most members a rule change checks in one mutation: a whole 17k catalog
+ * stays under Convex's per-transaction read budget (32k documents, 16 MiB)
+ * and no promotion comes near it. Past the bound the edit is refused with
+ * the reason rather than let a member through unchecked.
+ */
+const MAX_VALIDATED_MEMBERS = 20_000;
+
 /** The members of a promotion still on sale, as a query to page or take. */
 function memberQuery(
   ctx: QueryCtx,
@@ -146,10 +154,8 @@ export const listPromotionProducts = query({
  * for shape and, on an update, against the list price of every member, so
  * a sale price or a pack raised above what a member sells for is refused
  * with the product's name instead of silently skipped at the register.
- * Every member is read for that (only a sale price or a pack needs it): a
- * promotion is a handful of products to a few hundred, well within what one
- * mutation may read, and one that somehow covered more than the read limit
- * would fail loudly rather than let a member through unchecked.
+ * Every member is read for that (only a sale price or a pack needs it), up
+ * to MAX_VALIDATED_MEMBERS.
  */
 export const upsertPromotion = mutation({
   args: {
@@ -179,7 +185,15 @@ export const upsertPromotion = mutation({
       await requirePromotion(ctx, userId, args.id);
       // Only a sale price or a pack depends on the list price.
       if (args.discount.kind === "price" || args.discount.kind === "pack") {
-        for (const member of await memberQuery(ctx, userId, args.id).collect()) {
+        const members = await memberQuery(ctx, userId, args.id).take(
+          MAX_VALIDATED_MEMBERS + 1,
+        );
+        if (members.length > MAX_VALIDATED_MEMBERS) {
+          throw new Error(
+            `La promo tiene más de ${MAX_VALIDATED_MEMBERS} productos y la regla no se puede verificar contra todos; repartilos en varias promos.`,
+          );
+        }
+        for (const member of members) {
           assertDiscountFitsProduct(args.discount, member);
         }
       }
