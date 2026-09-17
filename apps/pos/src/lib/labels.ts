@@ -1,6 +1,6 @@
 import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
 import type { NetContent } from "@arca-sdk/core/format";
-import { isIsoDate, localDayRange, shiftIsoDate } from "./day";
+import { isIsoDate, localDayRange, shiftIsoDate } from "@arca-sdk/ui/lib/day";
 import { netContentOf } from "./net-content";
 
 /**

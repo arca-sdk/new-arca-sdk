@@ -12,6 +12,7 @@ import {
   receptorDocLabel,
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
+  isCreditNoteType,
   isFacturaAFamily,
   isValidIvaRateId,
   netFromGrossCents,
@@ -46,6 +47,15 @@ describe("VOUCHER_TYPE_BY_CLASS", () => {
 
   it("notas de crédito map to the CbteTipo of their class", () => {
     expect(CREDIT_NOTE_TYPE_BY_CLASS).toEqual({ A: 3, ALEY: 53, B: 8, C: 13 });
+  });
+
+  it("tells notas de crédito apart from facturas", () => {
+    for (const type of Object.values(CREDIT_NOTE_TYPE_BY_CLASS)) {
+      expect(isCreditNoteType(type)).toBe(true);
+    }
+    for (const type of Object.values(VOUCHER_TYPE_BY_CLASS)) {
+      expect(isCreditNoteType(type)).toBe(false);
+    }
   });
 
   it("inverts back to the invoice class", () => {

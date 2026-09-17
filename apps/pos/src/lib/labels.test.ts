@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
-import { localDayRange } from "./day.ts";
+import { localDayRange } from "@arca-sdk/ui/lib/day";
 import {
   chunkIntoPages,
   isLabelPeriodKey,

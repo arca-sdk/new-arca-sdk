@@ -1,41 +1,13 @@
-/** Client-safe view of an invoice row stored in Convex. */
-export interface InvoiceRow {
-  _id: string;
-  _creationTime: number;
-  createdAt: number;
-  environment: "production" | "homologacion";
-  cuit: number;
-  pointOfSale: number;
-  voucherType: number;
-  voucherNumber: number;
-  amount: number;
-  currency: string;
-  status: "approved" | "rejected";
-  cae?: string;
-  caeExpiration?: string;
-  /** ImpNeto in pesos; only set for A/B (C has no IVA breakdown). */
-  netAmount?: number;
-  /** ImpIVA in pesos; only set for A/B. */
-  ivaAmount?: number;
-  /** DocTipo of the identified receptor; absent = 99 (sin identificar). */
-  receptorDocTipo?: number;
-  /** DocNro of the identified receptor; absent = 0. */
-  receptorDocNro?: number;
-  /** CondicionIVAReceptorId as sent to WSFE; absent = 5 (consumidor final). */
-  receptorCondicionIVAId?: number;
-  observations?: { code: number; msg: string }[];
-  errors?: { code: number; msg: string }[];
-  /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
-  annulsId?: string;
-}
+import type { FunctionReturnType } from "convex/server";
+import type { api } from "../../convex/_generated/api";
 
-/** Client-safe view of a sale recorded without an ARCA invoice. */
-export interface SaleRow {
-  _id: string;
-  _creationTime: number;
-  createdAt: number;
-  /** Final amount in integer ARS cents. */
-  totalCents: number;
-  /** Idempotency key of the createSale call; absent on older rows. */
-  operationId?: string;
-}
+/**
+ * An invoice as `listInvoices` / `listRecentInvoices` return it: the stored
+ * row plus the credit-note links the query resolved against the whole table.
+ */
+export type InvoiceListRow = FunctionReturnType<
+  typeof api.invoices.listInvoices
+>[number];
+
+/** A sale recorded without an ARCA invoice, as `listSales` returns it. */
+export type SaleRow = FunctionReturnType<typeof api.sales.listSales>[number];

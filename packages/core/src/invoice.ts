@@ -675,6 +675,11 @@ export const CREDIT_NOTE_TYPE_BY_CLASS: Record<InvoiceClass, number> = {
   C: 13,
 };
 
+/** True for a nota de crédito CbteTipo (3, 53, 8 or 13); see {@link CREDIT_NOTE_TYPE_BY_CLASS}. */
+export function isCreditNoteType(voucherType: number): boolean {
+  return Object.values(CREDIT_NOTE_TYPE_BY_CLASS).includes(voucherType);
+}
+
 /** Inverse of {@link VOUCHER_TYPE_BY_CLASS}; an NC keeps its original's class. */
 export const INVOICE_CLASS_BY_VOUCHER_TYPE: Record<number, InvoiceClass> = {
   1: "A",

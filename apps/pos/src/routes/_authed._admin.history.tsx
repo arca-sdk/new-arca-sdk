@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { Badge } from "@arca-sdk/ui/components/badge";
@@ -15,7 +15,9 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
-import { Input } from "@arca-sdk/ui/components/input";
+import { DayPicker } from "@arca-sdk/ui/components/day-picker";
+import { ReceiptStatusBadge } from "@arca-sdk/ui/components/receipt-status-badge";
+import { StatCard } from "@arca-sdk/ui/components/stat-card";
 import {
   Table,
   TableBody,
@@ -44,9 +46,9 @@ import {
   formatVoucher,
   formatYyyymmdd,
 } from "@arca-sdk/core/format";
+import { isIsoDate, localDayRange } from "@arca-sdk/ui/lib/day";
+import { useToday } from "@arca-sdk/ui/lib/use-today";
 import { settingsQueryOptions } from "#/lib/queries";
-import { isIsoDate, localDayRange, shiftIsoDate } from "#/lib/day";
-import { useToday } from "#/lib/use-today";
 
 /**
  * The day shown lives in the URL (`/history?date=2026-09-13`), so a reload
@@ -91,42 +93,7 @@ function HistoryPage() {
           </CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="Día anterior"
-              onClick={() => goTo(shiftIsoDate(day, -1))}
-            >
-              <ChevronLeft />
-            </Button>
-            <Input
-              type="date"
-              aria-label="Día"
-              className="w-auto"
-              value={day}
-              max={today}
-              onChange={(event) => {
-                if (isIsoDate(event.target.value)) goTo(event.target.value);
-              }}
-            />
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="Día siguiente"
-              disabled={day >= today}
-              onClick={() => goTo(shiftIsoDate(day, 1))}
-            >
-              <ChevronRight />
-            </Button>
-            <Button
-              variant="outline"
-              disabled={day === today}
-              onClick={() => goTo(today)}
-            >
-              Hoy
-            </Button>
-          </div>
+          <DayPicker day={day} today={today} onChange={goTo} />
         </CardContent>
       </Card>
 
@@ -207,19 +174,19 @@ function DayReceipts({ day }: { day: string }) {
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-3">
-        <Summary
+        <StatCard
           label={`Facturado${partial}`}
           value={formatCents(invoicedCents)}
           detail={`${approved.length} factura(s)${
             rejectedCount > 0 ? ` · ${rejectedCount} rechazada(s)` : ""
           }`}
         />
-        <Summary
+        <StatCard
           label={`Sin factura${partial}`}
           value={formatCents(salesCents)}
           detail={`${sales.length} venta(s)`}
         />
-        <Summary
+        <StatCard
           label={`Total del día${partial}`}
           value={formatCents(invoicedCents + salesCents)}
           detail={`${approved.length + sales.length} ticket(s)`}
@@ -251,45 +218,6 @@ function DayReceipts({ day }: { day: string }) {
   );
 }
 
-function Summary({
-  label,
-  value,
-  detail,
-}: {
-  label: string;
-  value: string;
-  detail: string;
-}) {
-  return (
-    <Card className="gap-1 py-4">
-      <CardHeader className="px-4">
-        <CardDescription>{label}</CardDescription>
-        <CardTitle className="text-2xl tabular-nums">{value}</CardTitle>
-      </CardHeader>
-      <CardContent className="px-4 text-xs text-muted-foreground">
-        {detail}
-      </CardContent>
-    </Card>
-  );
-}
-
-function StatusBadge({ status }: { status: Receipt["status"] }) {
-  if (status === "sale") {
-    return (
-      <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
-        Sin factura
-      </Badge>
-    );
-  }
-  return status === "approved" ? (
-    <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
-      Aprobada
-    </Badge>
-  ) : (
-    <Badge variant="destructive">Rechazada</Badge>
-  );
-}
-
 function ReceiptList({ receipts }: { receipts: Receipt[] }) {
   const [openKey, setOpenKey] = useState<string | undefined>();
   const toggle = (key: string) =>
@@ -317,7 +245,7 @@ function ReceiptList({ receipts }: { receipts: Receipt[] }) {
                   {formatTime(receipt.createdAt)}
                 </p>
               </div>
-              <StatusBadge status={receipt.status} />
+              <ReceiptStatusBadge status={receipt.status} />
             </div>
             <p className="text-lg font-semibold tabular-nums">
               {formatCents(receipt.totalCents)}
@@ -391,7 +319,7 @@ function ReceiptRows({
           {formatCents(receipt.totalCents)}
         </TableCell>
         <TableCell>
-          <StatusBadge status={receipt.status} />
+          <ReceiptStatusBadge status={receipt.status} />
         </TableCell>
         <TableCell className="text-right tabular-nums text-muted-foreground">
           {units}

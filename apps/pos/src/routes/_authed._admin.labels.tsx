@@ -46,7 +46,7 @@ import {
   barcodeModules,
   quietZoneModules,
 } from "#/lib/barcode.ts";
-import { isIsoDate } from "#/lib/day.ts";
+import { isIsoDate } from "@arca-sdk/ui/lib/day";
 import {
   chunkIntoPages,
   DEFAULT_PERIOD_KEY,
@@ -65,7 +65,7 @@ import {
 } from "#/lib/labels.ts";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
-import { useToday } from "#/lib/use-today.ts";
+import { useToday } from "@arca-sdk/ui/lib/use-today";
 
 export const Route = createFileRoute("/_authed/_admin/labels")({
   component: LabelsPage,

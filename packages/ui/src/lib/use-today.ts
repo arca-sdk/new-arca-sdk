@@ -2,10 +2,10 @@ import { useEffect, useState } from "react";
 import { localDayRange, toIsoDate } from "./day.ts";
 
 /**
- * The register's current local day. Resolved on the client — the server's
- * day may differ from the register's — and refreshed at local midnight and
- * whenever the tab comes back into focus, so a POS left open overnight can
- * still step onto the new day without a reload.
+ * The viewer's current local day. Resolved on the client — the server's
+ * day may differ from the operator's — and refreshed at local midnight and
+ * whenever the tab comes back into focus, so a screen left open overnight
+ * can still step onto the new day without a reload.
  */
 export function useToday(): string {
   const [today, setToday] = useState(() => toIsoDate(Date.now()));
