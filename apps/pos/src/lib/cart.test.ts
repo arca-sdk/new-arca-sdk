@@ -3,6 +3,7 @@ import {
   addCustomLine,
   addScan,
   removeLine,
+  repriceLines,
   setQuantity,
   type CartLine,
   type ScannedProduct,
@@ -17,6 +18,19 @@ describe("addScan", () => {
     expect(lines).toEqual([
       { barcode: "1234", name: "Leche", unitPriceCents: 1850, quantity: 1 },
     ]);
+  });
+
+  it("re-scanning takes the promotion the scan resolved now", () => {
+    const promo = { kind: "nForM", buy: 2, pay: 1 } as const;
+    let lines = addScan([], milk);
+    lines = addScan(lines, { ...milk, discount: promo, promotionId: "promo-milk" });
+    expect(lines).toEqual([
+      { ...lines[0], quantity: 2, discount: promo, promotionId: "promo-milk" },
+    ]);
+    lines = addScan(lines, milk);
+    expect(lines[0]).toMatchObject({ quantity: 3 });
+    expect(lines[0]!.discount).toBeUndefined();
+    expect(lines[0]!.promotionId).toBeUndefined();
   });
 
   it("re-scanning does not duplicate: it bumps the quantity and moves the line to the end", () => {
@@ -137,5 +151,82 @@ describe("addCustomLine", () => {
     const lines = setQuantity(addCustomLine([], bag), "manual:1", 4);
     expect(lines[0]).toMatchObject({ custom: true, quantity: 4 });
     expect(removeLine(lines, "manual:1")).toEqual([]);
+  });
+});
+
+describe("repriceLines", () => {
+  const twoForOne = { kind: "nForM", buy: 2, pay: 1 } as const;
+  const cookies = addScan([], { barcode: "111", name: "Chocolate", unitPriceCents: 2650 });
+  const withPromo = addScan([], {
+    barcode: "111",
+    name: "Chocolate",
+    unitPriceCents: 2650,
+    discount: twoForOne,
+    promotionId: "promo-cookies",
+  });
+
+  it("applies a promotion that arrived after the scan", () => {
+    const repriced = repriceLines(cookies, () => ({
+      discount: twoForOne,
+      promotionId: "promo-cookies",
+    }));
+    expect(repriced).toEqual(withPromo);
+  });
+
+  it("drops a promotion that no longer applies", () => {
+    expect(repriceLines(withPromo, () => ({}))).toEqual(cookies);
+    expect(
+      repriceLines(withPromo, () => ({ globalDiscountApplies: false })),
+    ).toEqual([{ ...cookies[0], globalDiscountApplies: false }]);
+  });
+
+  it("keeps lines and the array by reference when nothing changes", () => {
+    const same = repriceLines(withPromo, () => ({
+      discount: { kind: "nForM", buy: 2, pay: 1 },
+      promotionId: "promo-cookies",
+    }));
+    expect(same).toBe(withPromo);
+  });
+
+  it("resolves a scale label through its catalog barcode and keeps only a percentage", () => {
+    const label = addScan([], {
+      barcode: "2000123004500",
+      productBarcode: "111",
+      name: "Queso · 0,450 kg",
+      unitPriceCents: 4500,
+    });
+    const seen: string[] = [];
+    const tenOff = { kind: "percent", percent: 10 } as const;
+    const withPercent = repriceLines(label, (barcode) => {
+      seen.push(barcode);
+      return { discount: tenOff, promotionId: "promo-cheese" };
+    });
+    expect(seen).toEqual(["111"]);
+    expect(withPercent[0]).toMatchObject({
+      barcode: "2000123004500",
+      productBarcode: "111",
+      discount: tenOff,
+      promotionId: "promo-cheese",
+    });
+    // An NxM has no meaning for a weighed price: the label sells at list.
+    const withPair = repriceLines(withPercent, () => ({
+      discount: twoForOne,
+      promotionId: "promo-cheese",
+      globalDiscountApplies: false,
+    }));
+    expect(withPair[0]!.discount).toBeUndefined();
+    expect(withPair[0]!.promotionId).toBeUndefined();
+    expect(withPair[0]!.globalDiscountApplies).toBe(false);
+  });
+
+  it("leaves custom lines and codes the catalog does not know alone", () => {
+    const lines = addCustomLine(cookies, { name: "Bolsa", unitPriceCents: 100, quantity: 1 });
+    const seen: string[] = [];
+    const repriced = repriceLines(lines, (barcode) => {
+      seen.push(barcode);
+      return undefined;
+    });
+    expect(repriced).toBe(lines);
+    expect(seen).toEqual(["111"]);
   });
 });

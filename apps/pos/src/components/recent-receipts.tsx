@@ -18,9 +18,9 @@ import {
   formatCents,
   formatTime,
   formatTimestamp,
+  toIsoDate,
 } from "@arca-sdk/core/format";
 import { mergeReceipts } from "#/lib/receipts.ts";
-import { toIsoDate } from "#/lib/day.ts";
 import {
   ReceiptDetail,
   ReceiptStatusBadge,

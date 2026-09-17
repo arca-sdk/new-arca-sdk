@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  amendHistory,
   createHistory,
   HISTORY_LIMIT,
   pushHistory,
@@ -65,5 +66,23 @@ describe("undoHistory / redoHistory", () => {
     history = pushHistory(history, 3);
     expect(history).toEqual({ past: [0, 1], present: 3, future: [] });
     expect(redoHistory(history)).toBe(history);
+  });
+});
+
+describe("amendHistory", () => {
+  it("rewrites present, past and future without adding a step", () => {
+    const history = { past: [1, 2], present: 3, future: [5, 4] };
+    expect(amendHistory(history, (n) => n * 10)).toEqual({
+      past: [10, 20],
+      present: 30,
+      future: [50, 40],
+    });
+  });
+
+  it("returns the same history when every state comes back unchanged", () => {
+    const a = { n: 1 };
+    const history = { past: [a], present: a, future: [] };
+    expect(amendHistory(history, (state) => state)).toBe(history);
+    expect(amendHistory(history, () => ({ n: 1 }))).not.toBe(history);
   });
 });

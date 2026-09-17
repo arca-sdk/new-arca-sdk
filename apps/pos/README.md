@@ -22,7 +22,8 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    tipeo, palabras en cualquier orden y espacios de menos ("cocacola");
    ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. La caja
    arma en el navegador una copia compacta de todo el catálogo (id, código,
-   nombre, precio y descuento; ~1,3 MB para 17k productos), cargada una vez
+   nombre, precio y etiquetas, más el descuento anterior si lo tiene; ~1,3 MB
+   para 17k productos) y se suscribe a la lista de promociones, cargada una vez
    y renovada cuando el catálogo cambia, y tanto la búsqueda por nombre
    como cada lectura del lector se resuelven contra esa copia, sin ir al
    servidor. El lector se reconoce por el ritmo
@@ -45,6 +46,22 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    con el total, los ítems y el botón de reimprimir de cada uno, sin pasar
    por **Comprobantes**: ese diálogo no suma nada, así que lo vendido en el
    día no queda a la vista del cliente.
+   Cada línea se cobra con la **promoción** que le toca: la que apunta al
+   producto o, si no tiene, la de la primera de sus etiquetas que tenga una
+   (ver "Etiquetas y promociones"). Las líneas cobradas por la misma promoción
+   suman sus unidades entre sí, así el cliente arma el 2x1 o el pack
+   mezclando sabores (cuatro sabores de una galletita con la etiqueta de la
+   promo hacen dos packs). Las unidades se ordenan de la más cara a la más
+   barata y se agrupan en ese orden, así que el sobrante que paga lista son
+   las más baratas: en un NxM, en cada grupo las gratis son las más baratas
+   del grupo ("se bonifica la unidad de menor valor"); en un pack, el pack
+   lo forman las más caras y su precio se reparte entre las líneas en
+   proporción a lo que pusieron. Es el agrupamiento que menos cobra, así que
+   combinar nunca sale más caro que cobrar cada línea por separado. La caja
+   resuelve la promoción con su copia del catálogo al escanear y vuelve a
+   aplicarla a las líneas del ticket si la lista de promociones llega o
+   cambia después (sin sumar un paso de deshacer); el servidor la resuelve
+   otra vez contra el catálogo vivo al facturar.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
@@ -84,6 +101,31 @@ Argentina puede durar varios minutos:
   precio cambiado desde otra terminal, por ejemplo): eso solo afecta lo que
   muestra la pantalla, porque al facturar o registrar la venta el servidor
   vuelve a fijar el precio de cada línea contra el catálogo real.
+
+## Actualizaciones
+
+Una caja abierta durante días sigue corriendo el código con el que se cargó,
+aunque el servidor (y las funciones de Convex) ya cambiaron; ese desfase es
+lo que produce errores raros hasta que alguien recarga. Para que no dependa
+de acordarse:
+
+- Cada build queda marcado con el commit del que salió (`APP_VERSION`, vía
+  `define` en `@arca-sdk/config/vite`; en Vercel se toma de
+  `VERCEL_GIT_COMMIT_SHA`). `GET /version` devuelve el del servidor, con
+  `Cache-Control: no-store`.
+- Mientras la pestaña está visible, la página pregunta cada 60 segundos (y
+  al volver al frente o al recuperar la red) si el servidor corre otro build
+  (`useAppUpdate` en `@arca-sdk/ui/lib/app-update`). Si es así, un cartel
+  arriba del ticket y en las páginas de administración ofrece **Actualizar**.
+  Nunca recarga solo: un ticket a medio armar vive en el navegador y se
+  perdería. La versión que corre se ve en la ayuda (`F1`) y al pie de las
+  páginas de administración, para comparar con lo que se acaba de subir.
+- Las páginas y las rutas del servidor salen con `Cache-Control: no-store`
+  (middleware en `src/start.ts`), así ningún proxy ni el navegador vuelven
+  a servir un HTML viejo después de un deploy; los assets con hash en
+  `/assets` siguen siendo inmutables. Si un chunk ya no existe en el servidor
+  (deploy en el medio de una navegación), TanStack Router recarga la página
+  una vez por su cuenta.
 
 ## Ítems fuera del catálogo
 
@@ -129,6 +171,47 @@ venta, CAE, importes, ítems) salen de la fila guardada; el encabezado del
 negocio (nombre, domicilio, ingresos brutos) se toma de la configuración
 actual, no de una copia tomada al emitir.
 
+## Informes
+
+**Informes** muestra, para un período (hoy, ayer, 7 o 30 días, este mes, el
+anterior, el año, o dos fechas a mano; el rango va en la URL,
+`/reports?from=2026-09-01&to=2026-09-30`): ventas cobradas (facturado y sin
+factura), tickets, ticket promedio, unidades y descuentos, cada uno con la
+variación contra el período anterior de igual duración; las ventas por día
+(por mes si el rango pasa los tres meses), por hora y por día de la semana;
+el reparto por medio de pago; el ranking de productos por importe o por
+unidades, con el stock y los días de stock al ritmo del período; y los
+productos con stock que no se vendieron en 30 días. Para un solo día hay
+además un **cierre de caja** para la impresora térmica, con los totales por
+medio de pago para contar la caja.
+
+Para eso la caja pregunta el **medio de pago** de cada ticket (efectivo por
+defecto; débito, crédito, transferencia/QR u otro) y lo guarda junto a la
+factura o la venta. ARCA no lo ve.
+
+Los informes no leen los comprobantes uno por uno: una consulta a Convex no
+puede recorrer más que unos miles de documentos, y un mes de supermercado
+los supera. Cada factura aprobada y cada venta sin factura, en la misma
+transacción que la registra, suma sus números a dos tablas de acumulados
+(`dailyTotals`, una fila por día de la caja, y `productSales`, una fila por
+producto y por día y por mes), y los informes leen esas filas. El día se
+calcula con el huso horario de la caja, que el navegador manda con cada
+ticket (`utcOffsetMinutes`), no con el del servidor. La lógica pura está en
+`@arca-sdk/core/analytics` y la escritura en `convex/analytics.ts`; los
+comprobantes siguen siendo la fuente de verdad.
+
+Los comprobantes anteriores a que existieran los acumulados se cargan desde
+la CLI, con el huso de la caja (-180 para Argentina):
+
+```sh
+npx convex run analytics:backfill '{"utcOffsetMinutes": -180}'
+```
+
+Recorre facturas y ventas de a unos pocos tickets por transacción, que se
+reprograma sola hasta terminar. Cada fila se cuenta una sola vez: la caja marca con `rolledUpAt` cada comprobante que
+registra, y el backfill solo visita las filas sin la marca y las marca al
+sumarlas, así que correrlo de nuevo no duplica nada.
+
 ## Importar el catálogo de otro sistema
 
 **Catálogo → Importar del sistema anterior** acepta el `ARTICULOS.DBF` de un
@@ -143,6 +226,33 @@ duplica; un precio de oferta o un pack que ya no queda por debajo del precio
 de lista nuevo (el pack se compara con sus unidades a ese precio) se quita, y
 la importación lo informa. El contenido neto se lee del nombre largo (ver
 abajo) en los productos nuevos y en los que todavía no lo tienen.
+
+## Etiquetas y promociones
+
+Todos los descuentos se cargan en **Promociones** (Catálogo → Promociones);
+el producto no lleva descuento propio. Una promoción es un descuento
+—porcentaje, precio de oferta, NxM o precio por cantidad— que apunta a **un
+producto** (por su código) o a **una etiqueta**. Un producto puede llevar
+etiquetas ("Galletitas", "Marca X"), texto libre separado por coma en el
+formulario y en el editor de la fila; la promoción de una etiqueta vale para
+todos los productos en venta que la llevan, sin repetir la regla en cada uno:
+cambiar el pack de $16.000 a $17.000 es editar una sola promoción. Cada
+producto y cada etiqueta admiten una sola promoción; la del producto le gana
+a la de sus etiquetas y, entre etiquetas, vale la primera en el orden en que
+están cargadas. Un precio de oferta o un pack de una etiqueta que no quede
+por debajo del precio de lista de un producto no se le aplica; en una
+promoción de un producto ese caso se rechaza al guardarla, y la importación
+de un catálogo no la toca (la caja la saltea sola mientras no sea un
+descuento). La importación conserva las etiquetas, igual que el stock. Las
+líneas grabadas en cada factura o venta copian el descuento tal como se cobró
+y el id de la promoción, así el historial no cambia si la promoción se edita
+o se elimina.
+
+La versión anterior guardaba el descuento en el producto (`discount` y
+`globalDiscountApplies` en `products`). Esas filas siguen cobrándose así en
+la caja hasta que el botón "Convertir descuentos de productos en
+promociones" las convierta en promociones de un producto y limpie los
+campos; la conversión recorre el catálogo de a 500 y se puede repetir.
 
 ## Contenido neto y precio por unidad
 
@@ -236,5 +346,5 @@ discriminación queda solo en el ticket.
 pnpm dev    # http://localhost:4001
 pnpm build
 pnpm check
-pnpm test   # unit tests del carrito, códigos de barras, catálogo legado y fechas (src/lib/*.test.ts)
+pnpm test   # unit tests del carrito, códigos de barras y catálogo legado (src/lib/*.test.ts)
 ```

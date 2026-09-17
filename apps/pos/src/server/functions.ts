@@ -11,17 +11,24 @@ import {
   fecaeAmountFields,
   CONSUMIDOR_FINAL,
   DOC_TIPO_OTRO,
-  finalLineTotalCents,
+  finalLineTotalsCents,
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
   isValidIvaRateId,
   listLineTotalCents,
+  PAYMENT_METHODS,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
+  type PaymentMethod,
   type ProductDiscount,
+  type Promotion,
 } from "@arca-sdk/core/invoice";
-import { MAX_AMOUNT_CENTS, todayInBuenosAires } from "@arca-sdk/core/format";
+import {
+  MAX_AMOUNT_CENTS,
+  MAX_UTC_OFFSET_MINUTES,
+  todayInBuenosAires,
+} from "@arca-sdk/core/format";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
@@ -37,6 +44,7 @@ import {
   scannedLine,
   type ScaleTemplate,
 } from "#/lib/barcodes";
+import { withPromotion } from "#/lib/promotions";
 
 /**
  * Server functions only forward `Error.message` to the browser, and native
@@ -258,6 +266,7 @@ interface ProductRow {
   ivaRateId?: number;
   discount?: ProductDiscount;
   globalDiscountApplies?: boolean;
+  tags?: string[];
 }
 
 const quantitySchema = z.number().int().positive().max(9_999);
@@ -294,6 +303,21 @@ export type CartRequestItem = z.infer<typeof itemSchema>;
 /** Whole-ticket discount (e.g. cash payment), integer percent 1–99. */
 const globalDiscountPercentSchema = z.number().int().min(1).max(99).optional();
 
+/** How the customer paid; only the reports care, ARCA never sees it. */
+const paymentMethodSchema = z.enum(PAYMENT_METHODS).optional();
+
+/**
+ * The register's timezone as minutes to add to UTC (see
+ * localUtcOffsetMinutes). Decides which day and hour the ticket counts
+ * toward in the sales rollups, so it comes from the browser, whose clock the
+ * cashier lives by, not from the server's.
+ */
+const utcOffsetMinutesSchema = z
+  .number()
+  .int()
+  .min(-MAX_UTC_OFFSET_MINUTES)
+  .max(MAX_UTC_OFFSET_MINUTES);
+
 /** A priced ticket line, in the shape `invoiceItemValidator` stores. */
 interface ResolvedLine {
   barcode: string;
@@ -304,24 +328,32 @@ interface ResolvedLine {
   quantity: number;
   ivaRateId?: number;
   discount?: ProductDiscount;
+  promotionId?: string;
   globalDiscountApplies?: boolean;
 }
 
 /**
  * Resolves the scanned codes against the caller's catalog. Prices and
  * discounts come from Convex, never from the browser, so the total can't be
- * tampered with; a scale label's amount is re-read here from the code
- * itself with the same templates the register used (src/lib/barcodes.ts).
- * Custom lines are the deliberate exception: their price is the cashier's
- * input, already bounded by the schema, and they carry no discount.
+ * tampered with; a promotion is resolved again here from the product's tags
+ * (src/lib/promotions.ts), and a scale label's amount is re-read from the
+ * code itself with the same templates the register used
+ * (src/lib/barcodes.ts). Custom lines are the deliberate exception: their
+ * price is the cashier's input, already bounded by the schema, and they
+ * carry no discount.
  */
 async function resolveLines(
   session: Awaited<ReturnType<typeof requireSession>>,
   items: z.infer<typeof itemsSchema>,
 ): Promise<ResolvedLine[]> {
-  const templates = (await callConvex(session.convex, (convex) =>
-    convex.query(api.settings.getScaleTemplates, {}),
-  )) as ScaleTemplate[];
+  const [templates, promotions] = await Promise.all([
+    callConvex(session.convex, (convex) =>
+      convex.query(api.settings.getScaleTemplates, {}),
+    ) as Promise<ScaleTemplate[]>,
+    callConvex(session.convex, (convex) =>
+      convex.query(api.promotions.listPromotions, {}),
+    ) as Promise<Promotion[]>,
+  ]);
   const barcodes = [
     ...new Set(
       items.flatMap((item) =>
@@ -353,7 +385,11 @@ async function resolveLines(
     if (!resolved) {
       throw new Error(`El código ${item.barcode} ya no está en el catálogo.`);
     }
-    const line = scannedLine(item.barcode, resolved.product, resolved.scale);
+    const line = scannedLine(
+      item.barcode,
+      withPromotion(resolved.product, promotions),
+      resolved.scale,
+    );
     return {
       barcode: line.barcode,
       productBarcode: line.productBarcode,
@@ -362,6 +398,7 @@ async function resolveLines(
       quantity: item.quantity,
       ivaRateId: line.ivaRateId,
       discount: line.discount,
+      promotionId: line.promotionId,
       globalDiscountApplies: line.globalDiscountApplies,
     };
   });
@@ -372,6 +409,7 @@ interface SaleRow {
   createdAt: number;
   totalCents: number;
   globalDiscountPercent?: number;
+  paymentMethod?: PaymentMethod;
   items: {
     name: string;
     unitPriceCents: number;
@@ -389,6 +427,7 @@ export interface CreateSaleResult {
   /** List-price total minus every discount; 0 when nothing was discounted. */
   discountCents: number;
   globalDiscountPercent?: number;
+  paymentMethod?: PaymentMethod;
 }
 
 /**
@@ -402,8 +441,10 @@ export const createSale = createServerFn({ method: "POST" })
     z.object({
       items: itemsSchema,
       globalDiscountPercent: globalDiscountPercentSchema,
+      paymentMethod: paymentMethodSchema,
       /** Per-cart idempotency key; a retry with the same key is a no-op. */
       operationId: z.string().uuid(),
+      utcOffsetMinutes: utcOffsetMinutesSchema,
     }),
   )
   .handler(({ data }): Promise<CreateSaleResult> =>
@@ -414,9 +455,10 @@ export const createSale = createServerFn({ method: "POST" })
       if (totals.totalCents <= 0) {
         throw new Error("El total con descuentos debe ser mayor a cero.");
       }
-      const recordedItems = lines.map((line) => ({
+      const lineTotals = finalLineTotalsCents(lines, data.globalDiscountPercent);
+      const recordedItems = lines.map((line, index) => ({
         ...line,
-        totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
+        totalCents: lineTotals[index]!,
       }));
 
       // On a replay this is the sale recorded by the first attempt, so the
@@ -426,8 +468,10 @@ export const createSale = createServerFn({ method: "POST" })
           createdAt: Date.now(),
           totalCents: totals.totalCents,
           globalDiscountPercent: data.globalDiscountPercent,
+          paymentMethod: data.paymentMethod,
           items: recordedItems,
           operationId: data.operationId,
+          utcOffsetMinutes: data.utcOffsetMinutes,
         }),
       )) as SaleRow;
 
@@ -445,6 +489,7 @@ export const createSale = createServerFn({ method: "POST" })
         totalCents: sale.totalCents,
         discountCents: listCents - sale.totalCents,
         globalDiscountPercent: sale.globalDiscountPercent,
+        paymentMethod: sale.paymentMethod,
       };
     }),
   );
@@ -453,8 +498,10 @@ const createInvoiceSchema = z.object({
   items: itemsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
   globalDiscountPercent: globalDiscountPercentSchema,
+  paymentMethod: paymentMethodSchema,
   /** Per-cart idempotency key; a retry with the same key replays the result. */
   operationId: z.string().uuid(),
+  utcOffsetMinutes: utcOffsetMinutesSchema,
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
   /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
@@ -640,9 +687,13 @@ export const createInvoice = createServerFn({ method: "POST" })
         const cae = detail?.CAE ? detail.CAE : undefined;
         const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
         const createdAt = Date.now();
-        const recordedItems = lines.map((line) => ({
+        const lineTotals = finalLineTotalsCents(
+          lines,
+          data.globalDiscountPercent,
+        );
+        const recordedItems = lines.map((line, index) => ({
           ...line,
-          totalCents: finalLineTotalCents(line, data.globalDiscountPercent),
+          totalCents: lineTotals[index]!,
         }));
 
         await callConvex(session.convex, (convex) =>
@@ -666,10 +717,12 @@ export const createInvoice = createServerFn({ method: "POST" })
               receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
             receptorCondicionIVAId: receptor.condicionIVAId,
             globalDiscountPercent: data.globalDiscountPercent,
+            paymentMethod: data.paymentMethod,
             items: recordedItems,
             observations: observations.length > 0 ? observations : undefined,
             errors: errors.length > 0 ? errors : undefined,
             operationId: data.operationId,
+            utcOffsetMinutes: data.utcOffsetMinutes,
           }),
         );
 

@@ -10,8 +10,8 @@ import { useDebounced } from "./use-debounced.ts";
 
 /**
  * What the register holds about a product: enough to search it by name, to
- * ring it up from a scan (price and discount, see `ScannedProduct` in
- * cart.ts) and nothing more.
+ * ring it up from a scan (price, discount and tags, see `ScannedProduct` in
+ * cart.ts and `withPromotion` in promotions.ts) and nothing more.
  */
 export interface CatalogEntry {
   _id: Id<"products">;
@@ -20,6 +20,7 @@ export interface CatalogEntry {
   unitPriceCents: number;
   discount?: ProductDiscount;
   globalDiscountApplies?: boolean;
+  tags?: string[];
 }
 
 /** Products per one-shot page while the index loads. */
@@ -52,7 +53,7 @@ export interface CatalogIndexState {
 /**
  * The register's copy of the catalog: a typo-tolerant name search plus a
  * barcode map, built in the browser from a compact projection (id, barcode,
- * name, price, discount) loaded once with one-shot queries: 17k products
+ * name, price, discount, tags) loaded once with one-shot queries: 17k products
  * are about 1.3 MB and build in well under a second. Nothing here is a live
  * subscription except the catalogVersion counter, which triggers a
  * background reload after a catalog edit or import, so the register never

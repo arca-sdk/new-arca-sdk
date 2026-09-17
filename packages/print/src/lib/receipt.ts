@@ -411,3 +411,69 @@ export function buildSaleTicket(
 
   return p.feed(2).cut().build();
 }
+
+/** What the end-of-day ticket prints (see buildDailyCloseTicket). */
+export interface PrintableDailyClose {
+  /** "13/09/2026" */
+  day: string;
+  tickets: number;
+  revenueCents: number;
+  invoicedCents: number;
+  salesCents: number;
+  discountCents: number;
+  units: number;
+  /** One line per payment method, already labelled ("Efectivo"). */
+  payments: { label: string; tickets: number; cents: number }[];
+}
+
+/**
+ * Renders the "cierre de caja": the day's totals for the owner's records,
+ * split by invoiced / non-invoiced and by payment method so the cash in the
+ * drawer can be counted against the Efectivo line. Non-fiscal; nothing on
+ * it goes to ARCA.
+ */
+export function buildDailyCloseTicket(
+  close: PrintableDailyClose,
+  business: BusinessInfo,
+  paperWidth: PaperWidth,
+): Uint8Array {
+  const cols = paperWidth === 80 ? 48 : 32;
+  const separator = "-".repeat(cols);
+  const money = (cents: number) => `$ ${(cents / 100).toFixed(2)}`;
+  const p = new EscPosBuilder().init();
+
+  p.align(1).bold(true).size(2, 2).line("CIERRE DE CAJA");
+  p.size(1, 1).bold(false);
+  p.line(separator);
+
+  p.align(0);
+  if (business.name) p.bold(true).line(business.name.toUpperCase()).bold(false);
+  p.line(`DIA: ${close.day}`);
+  p.line(`IMPRESO: ${displayDateTime(Date.now())}`);
+  p.line(separator);
+
+  for (const line of pair("Tickets:", String(close.tickets), cols)) p.line(line);
+  for (const line of pair("Unidades:", String(close.units), cols)) p.line(line);
+  for (const line of pair("Facturado:", money(close.invoicedCents), cols)) p.line(line);
+  for (const line of pair("Sin factura:", money(close.salesCents), cols)) p.line(line);
+  for (const line of pair("Descuentos:", money(close.discountCents), cols)) p.line(line);
+  p.line(separator);
+
+  if (close.payments.length > 0) {
+    p.bold(true).line("MEDIOS DE PAGO").bold(false);
+    for (const payment of close.payments) {
+      for (const line of pair(
+        `${payment.label} (${payment.tickets})`,
+        money(payment.cents),
+        cols,
+      )) {
+        p.line(line);
+      }
+    }
+    p.line(separator);
+  }
+
+  totalLine(p, close.revenueCents / 100, cols, paperWidth);
+
+  return p.feed(2).cut().build();
+}

@@ -24,9 +24,14 @@ import {
 } from "@arca-sdk/ui/components/table";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import { businessInfo } from "@arca-sdk/print/lib/receipt";
-import { formatCents, formatTime } from "@arca-sdk/core/format";
+import {
+  formatCents,
+  formatTime,
+  isIsoDate,
+  localDayRange,
+  shiftIsoDate,
+} from "@arca-sdk/core/format";
 import { settingsQueryOptions } from "#/lib/queries";
-import { isIsoDate, localDayRange, shiftIsoDate } from "#/lib/day";
 import { mergeReceipts, type Receipt } from "#/lib/receipts.ts";
 import { useToday } from "#/lib/use-today";
 import {
@@ -56,11 +61,17 @@ function HistoryPage() {
   const { date } = Route.useSearch();
   const navigate = Route.useNavigate();
   const today = useToday();
-  const day = date ?? today;
 
   function goTo(next: string) {
     navigate({ search: next === today ? {} : { date: next } });
   }
+
+  // The day comes from the browser's clock, which the server render does
+  // not have; nothing date-dependent renders until it is known.
+  if (today === undefined) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+  const day = date ?? today;
 
   return (
     <div className="flex flex-col gap-6">

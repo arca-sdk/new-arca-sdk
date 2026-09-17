@@ -1,9 +1,10 @@
 import { v } from "convex/values";
 import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
+import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireUserId } from "./auth";
 import { consumeStock, HISTORY_DAY_LIMIT, RECENT_LIMIT } from "./invoices";
 import { mutation, query } from "./_generated/server";
-import { invoiceItemValidator } from "./schema";
+import { invoiceItemValidator, paymentMethodValidator } from "./schema";
 
 /**
  * Persists a sale that was not invoiced through ARCA and consumes its stock.
@@ -21,11 +22,15 @@ export const recordSale = mutation({
     /** Final amount in integer ARS cents. */
     totalCents: v.number(),
     globalDiscountPercent: v.optional(v.number()),
+    paymentMethod: v.optional(paymentMethodValidator),
     items: v.array(invoiceItemValidator),
     operationId: v.string(),
+    /** The register's timezone offset, which decides the rollup day (see localUtcOffsetMinutes). */
+    utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
+    assertValidUtcOffset(args.utcOffsetMinutes);
     const existing = await ctx.db
       .query("sales")
       .withIndex("by_user_operation", (q) =>
@@ -47,8 +52,21 @@ export const recordSale = mutation({
       throw new Error("La venta no tiene productos.");
     }
 
-    const saleId = await ctx.db.insert("sales", { userId, ...args });
-    await consumeStock(ctx, userId, args.items, { saleId });
+    const { utcOffsetMinutes, ...row } = args;
+    const saleId = await ctx.db.insert("sales", {
+      userId,
+      ...row,
+      rolledUpAt: Date.now(),
+    });
+    await consumeStock(ctx, userId, args.items, { saleId }, args.createdAt);
+    await applyRollups(ctx, userId, {
+      createdAt: args.createdAt,
+      utcOffsetMinutes,
+      items: args.items,
+      totalCents: args.totalCents,
+      invoiced: false,
+      paymentMethod: args.paymentMethod,
+    });
     return (await ctx.db.get(saleId))!;
   },
 });

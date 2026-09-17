@@ -1,3 +1,4 @@
+import { PAYMENT_METHODS } from "@arca-sdk/core/invoice";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
@@ -32,12 +33,13 @@ export const issuerIvaConditionValidator = v.union(
 );
 
 /**
- * A product-level discount: a percentage off (integer 1–99), a lower sale
- * price per unit, an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1,
- * 3x2 is buy 3 / pay 2; leftover units pay full price) or a pack price
- * ("2 x $16.000": every full group of `units` is charged `packPriceCents`;
- * leftover units pay full price). Mirrors `ProductDiscount` in
- * @arca-sdk/core/invoice.
+ * A discount rule: a percentage off (integer 1–99), a lower sale price per
+ * unit, an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1, 3x2 is buy 3
+ * / pay 2; leftover units pay full price) or a pack price ("2 x $16.000":
+ * every full group of `units` is charged `packPriceCents`; leftover units
+ * pay full price). The rule of a promotion; also found on products written
+ * before promotions existed (see `products.discount`). Mirrors
+ * `ProductDiscount` in @arca-sdk/core/invoice.
  */
 export const productDiscountValidator = v.union(
   v.object({ kind: v.literal("percent"), percent: v.number() }),
@@ -48,6 +50,16 @@ export const productDiscountValidator = v.union(
     units: v.number(),
     packPriceCents: v.number(),
   }),
+);
+
+/**
+ * What a promotion applies to: every product on sale with the tag, or the
+ * one product with the barcode. Mirrors `PromotionTarget` in
+ * @arca-sdk/core/invoice.
+ */
+export const promotionTargetValidator = v.union(
+  v.object({ kind: v.literal("tag"), tag: v.string() }),
+  v.object({ kind: v.literal("product"), barcode: v.string() }),
 );
 
 /**
@@ -96,6 +108,18 @@ export const departmentValidator = v.object({
   ivaRateId: v.optional(v.number()),
 });
 
+/**
+ * How a ticket was paid, one of PAYMENT_METHODS (@arca-sdk/core/invoice),
+ * derived from that list so the two can never drift. ARCA never sees it;
+ * the reports split the day by it.
+ */
+export const paymentMethodValidator = v.union(
+  ...PAYMENT_METHODS.map((method) => v.literal(method)),
+);
+
+/** Tickets and money in one slot of a rollup (an hour, a payment method). */
+const slotValidator = v.object({ tickets: v.number(), cents: v.number() });
+
 /** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
 export const invoiceItemValidator = v.object({
   /** The scanned code; empty for a custom line (see `custom`). */
@@ -117,8 +141,10 @@ export const invoiceItemValidator = v.object({
   quantity: v.number(),
   /** AlicIva Id (5 = 21%, …); absent on rows recorded before A/B support. */
   ivaRateId: v.optional(v.number()),
-  /** The product discount in force when invoiced; absent → none. */
+  /** The discount in force when invoiced (own or from a promotion); absent → none. */
   discount: v.optional(productDiscountValidator),
+  /** The promotion `discount` came from, when it did; informational. */
+  promotionId: v.optional(v.string()),
   /** Whether the ticket's global discount reached this line; absent → yes. */
   globalDiscountApplies: v.optional(v.boolean()),
   /**
@@ -194,13 +220,21 @@ export default defineSchema({
      * src/lib/net-content.ts); every save moves the row to netContent.
      */
     weightGrams: v.optional(v.number()),
-    /** Product-level discount; absent → sells at list price. */
-    discount: v.optional(productDiscountValidator),
     /**
-     * Whether a whole-ticket discount (e.g. cash payment) stacks on top of
-     * this product's own discount. Only stored when opted out (false).
+     * Legacy: a discount stored on the product from before promotions
+     * existed. Still honoured by the register, never written any more;
+     * promotions.migrateProductDiscounts turns it into a promotion that
+     * targets the product and clears it.
      */
+    discount: v.optional(productDiscountValidator),
+    /** Legacy: the whole-ticket opt-out that went with `discount`. */
     globalDiscountApplies: v.optional(v.boolean()),
+    /**
+     * Free-text tags ("Galletitas", "Marca X"), trimmed and unique, in the
+     * order given. A promotion may target a tag; when several of a
+     * product's tags have one, the first tag wins. Absent → no tags.
+     */
+    tags: v.optional(v.array(v.string())),
     /**
      * Units on hand; absent → stock is not tracked for this product. Approved
      * invoices and non-invoiced sales subtract the sold quantity, so an
@@ -216,6 +250,13 @@ export default defineSchema({
      * catalog page or the labels skips removed rows.
      */
     deletedAt: v.optional(v.number()),
+    /**
+     * When the product last went through the register (ms since epoch);
+     * absent → never sold since this field exists. Set by every approved
+     * invoice and non-invoiced sale; the reports use it to list stock that
+     * has stopped selling.
+     */
+    lastSoldAt: v.optional(v.number()),
     /**
      * When the data a shelf label prints (name, price, IVA rate, weight)
      * last changed, or the product was created (ms since epoch). The labels
@@ -234,6 +275,7 @@ export default defineSchema({
   })
     .index("by_user", ["userId"])
     .index("by_user_barcode", ["userId", "barcode"])
+    .index("by_user_lastSoldAt", ["userId", "lastSoldAt"])
     .index("by_user_label_changed", ["userId", "labelChangedAt"])
     /** The label queue: pending products, most recently changed first. */
     .index("by_user_label_pending", ["userId", "labelPending", "labelChangedAt"])
@@ -253,6 +295,30 @@ export default defineSchema({
     userId: v.string(),
     version: v.number(),
   }).index("by_user", ["userId"]),
+
+  /**
+   * The only place a discount lives: a rule stored once and applied to its
+   * target — every product on sale with a tag, or one product. One
+   * promotion per tag and one per product; a product-targeted promotion
+   * beats a tag one. The register pools the units of every line the same
+   * promotion priced, so a brand's flavours combine for an NxM or a pack;
+   * see `applyPromotions` and `discountedLineTotalsCents` in
+   * @arca-sdk/core/invoice.
+   */
+  promotions: defineTable({
+    userId: v.string(),
+    name: v.string(),
+    target: promotionTargetValidator,
+    discount: productDiscountValidator,
+    /**
+     * Whether a whole-ticket discount stacks on top of this promotion.
+     * Only stored when opted out (false).
+     */
+    globalDiscountApplies: v.optional(v.boolean()),
+  })
+    .index("by_user", ["userId"])
+    .index("by_user_tag", ["userId", "target.tag"])
+    .index("by_user_barcode", ["userId", "target.barcode"]),
 
   /** Per-user POS preferences that are not ARCA credentials. */
   posSettings: defineTable({
@@ -307,6 +373,8 @@ export default defineSchema({
     receptorCondicionIVAId: v.optional(v.number()),
     /** Whole-ticket percentage discount (integer 1–99); absent → none. */
     globalDiscountPercent: v.optional(v.number()),
+    /** How the customer paid; absent on rows recorded before it was asked. */
+    paymentMethod: v.optional(paymentMethodValidator),
     /** The ticket lines behind the total (WSFE itself only sees the sum). */
     items: v.optional(v.array(invoiceItemValidator)),
     observations: v.optional(
@@ -322,9 +390,18 @@ export default defineSchema({
      * recorded before the key existed.
      */
     operationId: v.optional(v.string()),
+    /**
+     * When the row was folded into the sales rollups (ms since epoch): set
+     * on insert by recordInvoice, and by the backfill for rows recorded
+     * before the rollups existed. Absent → not counted yet, which is what
+     * the backfill looks for, so running it again never double-counts.
+     */
+    rolledUpAt: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
-    .index("by_user_operation", ["userId", "operationId"]),
+    .index("by_user_operation", ["userId", "operationId"])
+    /** The backfill's queue: rows without the stamp, across users. */
+    .index("by_rolledUpAt", ["rolledUpAt"]),
 
   /**
    * One row per createInvoice operation id, claimed atomically BEFORE the
@@ -356,6 +433,8 @@ export default defineSchema({
     totalCents: v.number(),
     /** Whole-ticket percentage discount (integer 1–99); absent → none. */
     globalDiscountPercent: v.optional(v.number()),
+    /** How the customer paid; absent on rows recorded before it was asked. */
+    paymentMethod: v.optional(paymentMethodValidator),
     items: v.array(invoiceItemValidator),
     /**
      * Client-generated idempotency key (one per cart). A retry after a lost
@@ -363,7 +442,69 @@ export default defineSchema({
      * second one; absent only on rows recorded before the key existed.
      */
     operationId: v.optional(v.string()),
+    /** When the row was folded into the sales rollups (see invoices.rolledUpAt). */
+    rolledUpAt: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
-    .index("by_user_operation", ["userId", "operationId"]),
+    .index("by_user_operation", ["userId", "operationId"])
+    .index("by_rolledUpAt", ["rolledUpAt"]),
+
+  /**
+   * Sales rollup, one row per user and register day, kept in the same
+   * transaction that records each ticket (see convex/analytics.ts). The
+   * reports page reads a date range of these instead of the tickets
+   * themselves, which a Convex query could not scan past a few busy days.
+   * Every field is a signed running total, so undoing a ticket is the same
+   * write with the opposite sign.
+   */
+  dailyTotals: defineTable({
+    userId: v.string(),
+    /** `YYYY-MM-DD` in the register's timezone, not the server's. */
+    day: v.string(),
+    tickets: v.number(),
+    /** What customers paid, in integer cents: invoiced + non-invoiced. */
+    revenueCents: v.number(),
+    /** The part of revenueCents behind approved ARCA invoices. */
+    invoicedCents: v.number(),
+    /** The part of revenueCents behind sales without an invoice. */
+    salesCents: v.number(),
+    /** List price minus what was charged, across every discount. */
+    discountCents: v.number(),
+    units: v.number(),
+    /** 24 slots, one per hour of the register's day. */
+    hours: v.array(slotValidator),
+    /** One slot per payment method seen that day. */
+    payments: v.array(
+      v.object({
+        method: paymentMethodValidator,
+        tickets: v.number(),
+        cents: v.number(),
+      }),
+    ),
+  }).index("by_user_day", ["userId", "day"]),
+
+  /**
+   * Per-product sales rollup, one row per user, period and product, where
+   * the period is a register day (`YYYY-MM-DD`) or a whole month
+   * (`YYYY-MM`); every ticket updates both. A report covers its date range
+   * with month rows for the whole months and day rows for the rest, so a
+   * year's ranking reads ~12 periods rather than 365 (see
+   * periodKeysForRange in @arca-sdk/core/analytics). Periods are always
+   * looked up by exact key: the two formats interleave under a range scan.
+   */
+  productSales: defineTable({
+    userId: v.string(),
+    period: v.string(),
+    /** The catalog barcode, or `custom:<description>` for a hand-typed line. */
+    key: v.string(),
+    /** Catalog barcode; absent for a hand-typed line. */
+    barcode: v.optional(v.string()),
+    /** The product name as last sold, for display without a catalog lookup. */
+    name: v.string(),
+    units: v.number(),
+    revenueCents: v.number(),
+    tickets: v.number(),
+  })
+    .index("by_user_period_key", ["userId", "period", "key"])
+    .index("by_user_period", ["userId", "period"]),
 });
