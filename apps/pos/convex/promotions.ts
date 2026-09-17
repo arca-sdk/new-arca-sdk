@@ -89,26 +89,24 @@ export const listPromotions = query({
 });
 
 /**
- * Members read or written per mutation: far below the per-mutation limits,
- * so removing a promotion with thousands of products takes a few calls
- * instead of failing (an update checks its rule against this many).
+ * Members written per mutation: far below the per-mutation write limit, so
+ * removing a promotion with thousands of products takes a few calls
+ * instead of failing.
  */
 const MEMBER_WRITE_BATCH = 1000;
 
-/** The members of a promotion still on sale, up to `limit` rows. */
-async function memberRows(
+/** The members of a promotion still on sale, as a query to page or take. */
+function memberQuery(
   ctx: QueryCtx,
   userId: string,
   promotionId: Id<"promotions">,
-  limit: number,
 ) {
-  return await ctx.db
+  return ctx.db
     .query("products")
     .withIndex("by_user_promotion", (q) =>
       q.eq("userId", userId).eq("promotionId", promotionId),
     )
-    .filter((q) => q.eq(q.field("deletedAt"), undefined))
-    .take(limit);
+    .filter((q) => q.eq(q.field("deletedAt"), undefined));
 }
 
 /**
@@ -125,7 +123,7 @@ export const promotionProductCounts = query({
       rows.map(async (row) => ({
         id: row._id,
         count: (
-          await memberRows(ctx, userId, row._id, COUNTED_PRODUCTS_LIMIT + 1)
+          await memberQuery(ctx, userId, row._id).take(COUNTED_PRODUCTS_LIMIT + 1)
         ).length,
       })),
     );
@@ -137,13 +135,9 @@ export const listPromotionProducts = query({
   args: { promotionId: v.id("promotions"), paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    return await ctx.db
-      .query("products")
-      .withIndex("by_user_promotion", (q) =>
-        q.eq("userId", userId).eq("promotionId", args.promotionId),
-      )
-      .filter((q) => q.eq(q.field("deletedAt"), undefined))
-      .paginate(args.paginationOpts);
+    return await memberQuery(ctx, userId, args.promotionId).paginate(
+      args.paginationOpts,
+    );
   },
 });
 
@@ -152,6 +146,10 @@ export const listPromotionProducts = query({
  * for shape and, on an update, against the list price of every member, so
  * a sale price or a pack raised above what a member sells for is refused
  * with the product's name instead of silently skipped at the register.
+ * Every member is read for that (only a sale price or a pack needs it): a
+ * promotion is a handful of products to a few hundred, well within what one
+ * mutation may read, and one that somehow covered more than the read limit
+ * would fail loudly rather than let a member through unchecked.
  */
 export const upsertPromotion = mutation({
   args: {
@@ -181,12 +179,7 @@ export const upsertPromotion = mutation({
       await requirePromotion(ctx, userId, args.id);
       // Only a sale price or a pack depends on the list price.
       if (args.discount.kind === "price" || args.discount.kind === "pack") {
-        for (const member of await memberRows(
-          ctx,
-          userId,
-          args.id,
-          MEMBER_WRITE_BATCH,
-        )) {
+        for (const member of await memberQuery(ctx, userId, args.id).collect()) {
           assertDiscountFitsProduct(args.discount, member);
         }
       }
