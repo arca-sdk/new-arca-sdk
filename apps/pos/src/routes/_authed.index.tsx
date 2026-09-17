@@ -714,7 +714,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // Reading a past ticket touches nothing on the cart, so it stays open to
   // the cashier while a scan or a request is in flight.
   useHotkey(CART_HOTKEYS.recentReceipts, () => setRecentOpen(true), !modalOpen);
-  // A scan reaches the cart from anywhere on the page: the search, the
+  // A scan reaches the cart from anywhere on the ticket: the search, the
   // manual item form, the discount field. addByCode queues it behind any
   // lookup in flight and drops it while a ticket is being billed. A scan
   // that landed in the scan field is read as if the cashier had typed the
@@ -723,6 +723,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // register's × key, or a typo) goes in front of the code and the whole
   // is submitted through the same parser as a typed entry. Anywhere else,
   // what is around the scan is a query, not part of the entry.
+  //
+  // Not while the help (F1) or the latest tickets (F4) are open, though:
+  // those dialogs are about something other than the ticket being built,
+  // and a line added behind them would go unnoticed until the charge. The
+  // scanner's keystrokes then land in the dialog like any typing and do
+  // nothing (its focused control is a button, not a field).
+  const scannerEnabled = !helpOpen && !recentOpen;
   useScanner((code, target) => {
     const scanField = inputRef.current;
     if (scanField === null || target !== scanField) {
@@ -732,7 +739,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     const text = scanField.value + code;
     clearQuery();
     void submitEntry(text);
-  });
+  }, scannerEnabled);
 
   const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
   const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
