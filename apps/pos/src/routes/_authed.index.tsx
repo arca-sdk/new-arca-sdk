@@ -863,6 +863,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               >
                 <Search />
                 Buscar
+                <Kbd>{searchHotkeyLabel}</Kbd>
               </Button>
               <Button
                 type="button"
@@ -874,27 +875,30 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               >
                 <PencilLine />
                 Ítem manual
+                <Kbd>{customHotkeyLabel}</Kbd>
               </Button>
               <div className="ml-auto flex items-center gap-1">
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size="sm"
                   disabled={!cart.canUndo || busy}
                   onClick={undo}
                   aria-label="Deshacer el último cambio del ticket"
                   title={`Deshacer (${undoHotkeyLabel})`}
                 >
                   <Undo2 />
+                  <Kbd>{undoHotkeyLabel}</Kbd>
                 </Button>
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size="sm"
                   disabled={!cart.canRedo || busy}
                   onClick={redo}
                   aria-label="Rehacer el cambio deshecho del ticket"
                   title={`Rehacer (${redoHotkeyLabel})`}
                 >
                   <Redo2 />
+                  <Kbd>{redoHotkeyLabel}</Kbd>
                 </Button>
               </div>
             </div>
@@ -998,6 +1002,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               {mutation.isPending
                 ? "Facturando…"
                 : `Facturar (${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])})`}
+              <Kbd>{createHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
@@ -1008,6 +1013,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               title={printHotkeyLabel}
             >
               Facturar e imprimir
+              <Kbd>{printHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
@@ -1017,7 +1023,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               onClick={() => handleSale(false)}
               title={saleHotkeyLabel}
             >
-              {saleMutation.isPending ? "Registrando…" : "Venta sin factura"}
+              {saleMutation.isPending ? "Registrando…" : "Ticket"}
+              <Kbd>{saleHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
@@ -1027,7 +1034,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               onClick={() => handleSale(true)}
               title={salePrintHotkeyLabel}
             >
-              Venta sin factura e imprimir
+              Ticket e imprimir
+              <Kbd>{salePrintHotkeyLabel}</Kbd>
             </Button>
           </div>
 
