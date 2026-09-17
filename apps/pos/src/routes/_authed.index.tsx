@@ -3,7 +3,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated, useConvex } from "convex/react";
-import { PencilLine, Redo2, Search, Undo2 } from "lucide-react";
+import { History, PencilLine, Redo2, Search, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -47,6 +47,7 @@ import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-butto
 import {
   buildFacturaTicket,
   buildSaleTicket,
+  businessInfo,
   type BusinessInfo,
   type PrintableInvoice,
   type PrintableSale,
@@ -91,6 +92,7 @@ import { UpdateBanner } from "@arca-sdk/ui/components/update-banner";
 import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { RegisterHeader } from "#/components/register-header.tsx";
 import { RegisterHelpDialog } from "#/components/register-help.tsx";
+import { RecentReceiptsDialog } from "#/components/recent-receipts.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
@@ -253,6 +255,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [searchOpen, setSearchOpen] = useState(false);
   /** Whether the cheat sheet (F1) is open. */
   const [helpOpen, setHelpOpen] = useState(false);
+  /** Whether the list of the latest tickets (F4) is open. */
+  const [recentOpen, setRecentOpen] = useState(false);
   /** Loaded on mount so the search answers at once when F3 is pressed. */
   const catalog = useCatalogIndex();
   // A line is scanned with the promotions known at that moment. When the
@@ -325,6 +329,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const customHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.customItem);
   const searchHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.search);
   const helpHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.help);
+  const recentHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.recentReceipts);
 
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
@@ -667,10 +672,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     });
   }
 
-  // The search, the manual item form and the help are modals; a chord
-  // meant for one of them must not act on the ticket behind it, and no
-  // second modal opens on top of the first.
-  const modalOpen = searchOpen || customOpen || helpOpen;
+  // The search, the manual item form, the help and the latest tickets are
+  // modals; a chord meant for one of them must not act on the ticket behind
+  // it, and no second modal opens on top of the first.
+  const modalOpen = searchOpen || customOpen || helpOpen || recentOpen;
   // Enter belongs to the scanner, so every billing action lives on a chord.
   const billingHotkeys = !modalOpen;
   useHotkey(
@@ -706,7 +711,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useHotkey(CART_HOTKEYS.customItem, openCustomItem, !busy && !modalOpen);
   useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy && !modalOpen);
   useHotkey(CART_HOTKEYS.help, () => setHelpOpen(true), !modalOpen);
-  // A scan reaches the cart from anywhere on the page: the search, the
+  // Reading a past ticket touches nothing on the cart, so it stays open to
+  // the cashier while a scan or a request is in flight.
+  useHotkey(CART_HOTKEYS.recentReceipts, () => setRecentOpen(true), !modalOpen);
+  // A scan reaches the cart from anywhere on the ticket: the search, the
   // manual item form, the discount field. addByCode queues it behind any
   // lookup in flight and drops it while a ticket is being billed. A scan
   // that landed in the scan field is read as if the cashier had typed the
@@ -715,6 +723,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // register's × key, or a typo) goes in front of the code and the whole
   // is submitted through the same parser as a typed entry. Anywhere else,
   // what is around the scan is a query, not part of the entry.
+  //
+  // Not while the help (F1) or the latest tickets (F4) are open, though:
+  // those dialogs are about something other than the ticket being built,
+  // and a line added behind them would go unnoticed until the charge. The
+  // scanner's keystrokes then land in the dialog like any typing and do
+  // nothing (its focused control is a button, not a field).
+  const scannerEnabled = !helpOpen && !recentOpen;
   useScanner((code, target) => {
     const scanField = inputRef.current;
     if (scanField === null || target !== scanField) {
@@ -724,7 +739,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     const text = scanField.value + code;
     clearQuery();
     void submitEntry(text);
-  });
+  }, scannerEnabled);
 
   const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
   const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
@@ -878,6 +893,16 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 <PencilLine />
                 Ítem manual
                 <Kbd>{customHotkeyLabel}</Kbd>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setRecentOpen(true)}
+                title={`Últimos tickets: reimprimir o ver el total (${recentHotkeyLabel})`}
+              >
+                <History />
+                Últimos tickets
               </Button>
               <div className="ml-auto flex items-center gap-1">
                 <Button
@@ -1111,6 +1136,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         departments={departments}
         returnFocusTo={inputRef}
       />
+
+      <RecentReceiptsDialog
+        open={recentOpen}
+        onOpenChange={setRecentOpen}
+        business={businessInfo(settings)}
+        returnFocusTo={inputRef}
+      />
     </RegisterScreen>
   );
 }
@@ -1170,8 +1202,9 @@ function SaleResult({
 }
 
 /**
- * Where the ticket lives once this card is gone (a reload, the next sale).
- * A rejected attempt is recorded too, but there is nothing to reprint.
+ * Where the ticket lives once this card is gone (a reload, the next sale):
+ * the latest tickets dialog (F4) and the history page. A rejected attempt
+ * is recorded too, but there is nothing to reprint.
  */
 function HistoryHint({ reprintable }: { reprintable: boolean }) {
   return (
@@ -1180,7 +1213,7 @@ function HistoryHint({ reprintable }: { reprintable: boolean }) {
       {reprintable
         ? "el comprobante queda guardado"
         : "el intento queda registrado"}{" "}
-      en{" "}
+      en <span className="font-medium">Últimos tickets</span> y en{" "}
       <Link to="/history" className="underline underline-offset-4">
         Comprobantes
       </Link>
@@ -1379,16 +1412,6 @@ function toPrintable(
       quantity: item.quantity,
       totalAmount: item.totalCents / 100,
     })),
-  };
-}
-
-function businessInfo(settings: ConfiguredSettings): BusinessInfo {
-  return {
-    name: settings.businessName,
-    address: settings.businessAddress,
-    grossIncome: settings.grossIncome,
-    activityStart: settings.activityStart,
-    ivaCondition: settings.issuerIvaCondition,
   };
 }
 

@@ -30,6 +30,29 @@ export function formatCents(cents: number): string {
   return ars().format(cents / 100);
 }
 
+let wholeArsFormatter: Intl.NumberFormat | undefined;
+
+/** The ARS formatter with no decimals, built lazily like `ars()`. */
+function wholeArs(): Intl.NumberFormat {
+  wholeArsFormatter ??= new Intl.NumberFormat("es-AR", {
+    style: "currency",
+    currency: "ARS",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  });
+  return wholeArsFormatter;
+}
+
+/**
+ * formatCents without the ",00" when the amount is whole pesos: 123400 →
+ * "$ 1.234", 123450 → "$ 1.234,50". For prices set in whole pesos (shelf
+ * labels), where the decimals are noise; a price with cents keeps them
+ * rather than being rounded.
+ */
+export function formatCentsShort(cents: number): string {
+  return cents % 100 === 0 ? wholeArs().format(cents / 100) : formatCents(cents);
+}
+
 /* -------------------------------------------------------------------------
  * Net content: the weight, volume or count a pack holds ("500 g", "1,5 kg",
  * "900 ml", "2,25 L", "12 u"), stored normalized to a base unit so shelf

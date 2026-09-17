@@ -46,6 +46,7 @@ import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-butto
 import {
   buildFacturaTicket,
   buildSaleTicket,
+  businessInfo,
   type BusinessInfo,
   type PrintableInvoice,
   type PrintableSale,
@@ -74,16 +75,6 @@ import {
 export const Route = createFileRoute("/_authed/")({ component: Home });
 
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
-
-function businessInfo(settings: ConfiguredSettings): BusinessInfo {
-  return {
-    name: settings.businessName,
-    address: settings.businessAddress,
-    grossIncome: settings.grossIncome,
-    activityStart: settings.activityStart,
-    ivaCondition: settings.issuerIvaCondition,
-  };
-}
 
 function Home() {
   const { data: settings } = useQuery(settingsQueryOptions);

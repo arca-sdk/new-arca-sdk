@@ -3,6 +3,7 @@ import {
   centsToPriceInput,
   formatArs,
   formatCents,
+  formatCentsShort,
   detectNetContent,
   formatCuit,
   formatNetContent,
@@ -40,6 +41,12 @@ describe("formatArs / formatCents", () => {
     expect(plain(formatArs(1234.5))).toBe("$ 1.234,50");
     expect(plain(formatCents(123_450))).toBe("$ 1.234,50");
     expect(plain(formatCents(0))).toBe("$ 0,00");
+  });
+
+  it("formatCentsShort drops the decimals only when the amount is whole pesos", () => {
+    expect(plain(formatCentsShort(123_400))).toBe("$ 1.234");
+    expect(plain(formatCentsShort(123_450))).toBe("$ 1.234,50");
+    expect(plain(formatCentsShort(0))).toBe("$ 0");
   });
 });
 

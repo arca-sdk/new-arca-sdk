@@ -30,7 +30,10 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    de las teclas (todo el código en milisegundos y Enter al final), así
    que una lectura entra al ticket aunque el foco esté en la búsqueda, el
    ítem manual o el descuento: lo que el lector tipeó en ese campo se
-   retira y su Enter no dispara nada más. Si el
+   retira y su Enter no dispara nada más. Con la ayuda (`F1`) o los
+   últimos tickets (`F4`) abiertos el lector no hace nada: esos diálogos
+   no son parte del ticket que se está armando, y una línea agregada
+   detrás de ellos pasaría inadvertida hasta el cobro. Si el
    código ya está en el ticket **no** se crea otra línea: se
    suma 1 a la cantidad y la línea se mueve al final, para que lo último
    escaneado quede siempre abajo, junto al total. Una cantidad adelante
@@ -42,7 +45,11 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    **Configuración**) y el
    cierre de sesión están detrás del botón de menú de la esquina, y las
    instrucciones (teclas, sintaxis del campo, teclas de departamento) en la
-   ayuda (`F1`).
+   ayuda (`F1`). Si un cliente vuelve por el ticket o pregunta cuánto pagó,
+   **Últimos tickets** (o `F4`) abre los últimos 10 comprobantes emitidos,
+   con el total, los ítems y el botón de reimprimir de cada uno, sin pasar
+   por **Comprobantes**: ese diálogo no suma nada, así que lo vendido en el
+   día no queda a la vista del cliente.
    Cada línea se cobra con la **promoción** del producto, que es una sola
    (ver "Promociones"). Las líneas cobradas por la misma promoción
    suman sus unidades entre sí, así el cliente arma el 2x1 o el pack
@@ -162,7 +169,7 @@ defecto; el día va en la URL, `/history?date=2026-09-13`), con el total
 facturado, el total sin factura y el detalle de ítems de cada ticket, y
 permite reimprimirlos. El resultado que muestra la caja después de facturar
 es solo de pantalla; todo lo emitido queda en Convex (`invoices` y `sales`)
-y se consulta desde acá. Al reimprimir, los datos fiscales (CUIT, punto de
+y se consulta desde acá (los últimos 10, también desde la caja con `F4`). Al reimprimir, los datos fiscales (CUIT, punto de
 venta, CAE, importes, ítems) salen de la fila guardada; el encabezado del
 negocio (nombre, domicilio, ingresos brutos) se toma de la configuración
 actual, no de una copia tomada al emitir.

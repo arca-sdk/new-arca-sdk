@@ -47,6 +47,13 @@ export const CART_HOTKEYS = {
    * the screen; F1 is the browser's own help key and is taken over here.
    */
   help: { key: "F1" } satisfies Hotkey,
+  /**
+   * Open the list of the latest tickets emitted, to reprint one or read its
+   * total to a customer who came back, without leaving the register for
+   * the history page (which also shows the day's takings). The next
+   * function key over from the search; the browser has no use for F4.
+   */
+  recentReceipts: { key: "F4" } satisfies Hotkey,
 };
 
 /** The editor chords, for screens whose working state can be walked back. */
