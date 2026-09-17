@@ -23,10 +23,11 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
+import { businessInfo } from "@arca-sdk/print/lib/receipt";
 import { formatCents, formatTime } from "@arca-sdk/core/format";
 import { settingsQueryOptions } from "#/lib/queries";
 import { isIsoDate, localDayRange, shiftIsoDate } from "#/lib/day";
-import { businessInfo, mergeReceipts, type Receipt } from "#/lib/receipts.ts";
+import { mergeReceipts, type Receipt } from "#/lib/receipts.ts";
 import { useToday } from "#/lib/use-today";
 import {
   ReceiptDetail,

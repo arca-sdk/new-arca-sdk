@@ -14,7 +14,6 @@ import {
   receptorDocLabel,
 } from "@arca-sdk/core/invoice";
 import { formatVoucher } from "@arca-sdk/core/format";
-import type { SettingsView } from "#/server/functions";
 
 /**
  * A stored ticket as the screens list it, whether it came from `invoices`
@@ -42,22 +41,6 @@ export interface Receipt {
   errors: { code: number; msg: string }[];
   /** Undefined when there is nothing to print (a rejected attempt). */
   buildTicket?: (width: PaperWidth) => Uint8Array;
-}
-
-/**
- * The issuer header a reprint carries: as configured now, not a snapshot
- * taken when the ticket was emitted. The fiscal fields (CUIT, point of
- * sale, CAE, amounts, items) do come from the stored row.
- */
-export function businessInfo(settings: SettingsView): BusinessInfo {
-  if (!settings.configured) return {};
-  return {
-    name: settings.businessName,
-    address: settings.businessAddress,
-    grossIncome: settings.grossIncome,
-    activityStart: settings.activityStart,
-    ivaCondition: settings.issuerIvaCondition,
-  };
 }
 
 /** Rows recorded before discounts existed have no totalCents. */

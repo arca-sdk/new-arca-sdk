@@ -51,7 +51,7 @@ export function RecentReceiptsDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The issuer header a reprint carries (see `businessInfo`). */
+  /** The issuer header a reprint carries (`businessInfo` of the settings). */
   business: BusinessInfo;
   returnFocusTo: React.RefObject<HTMLElement | null>;
 }) {
@@ -78,14 +78,25 @@ export function RecentReceiptsDialog({
 }
 
 function RecentReceiptsList({ business }: { business: BusinessInfo }) {
-  const { data: invoices } = useQuery(
+  const { data: invoices, isError: invoicesError } = useQuery(
     convexQuery(api.invoices.listRecentInvoices, {}),
   );
-  const { data: sales } = useQuery(
+  const { data: sales, isError: salesError } = useQuery(
     convexQuery(api.sales.listRecentSales, {}),
   );
   const [openKey, setOpenKey] = useState<string | undefined>();
 
+  // A failed query leaves its data undefined for good, so it is told apart
+  // from one still loading; otherwise the dialog would say "Cargando…"
+  // forever.
+  if (invoicesError || salesError) {
+    return (
+      <p className="text-sm text-destructive">
+        No se pudieron cargar los comprobantes. Cerrá y volvé a abrir para
+        reintentar.
+      </p>
+    );
+  }
   if (!invoices || !sales) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }

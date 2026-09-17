@@ -54,6 +54,38 @@ export interface BusinessInfo {
   ivaCondition?: "monotributo" | "responsable_inscripto";
 }
 
+/**
+ * The part of an app's public settings view the ticket header is built
+ * from; `configured: false` while ARCA is not set up yet.
+ */
+export type BusinessSettings =
+  | { configured: false }
+  | {
+      configured: true;
+      businessName?: string;
+      businessAddress?: string;
+      grossIncome?: string;
+      activityStart?: string;
+      issuerIvaCondition: BusinessInfo["ivaCondition"];
+    };
+
+/**
+ * The issuer header a ticket carries, as configured now, not a snapshot
+ * taken when the ticket was emitted (the fiscal fields — CUIT, point of
+ * sale, CAE, amounts, items — come from the stored row). Empty while ARCA
+ * is not configured, so a reprint still goes out, just without a header.
+ */
+export function businessInfo(settings: BusinessSettings): BusinessInfo {
+  if (!settings.configured) return {};
+  return {
+    name: settings.businessName,
+    address: settings.businessAddress,
+    grossIncome: settings.grossIncome,
+    activityStart: settings.activityStart,
+    ivaCondition: settings.issuerIvaCondition,
+  };
+}
+
 export type PaperWidth = 58 | 80;
 
 /**
