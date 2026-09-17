@@ -34,7 +34,10 @@ export function DayPicker({
         value={day}
         max={today}
         onChange={(event) => {
-          if (isIsoDate(event.target.value)) onChange(event.target.value);
+          // `max` only flags a typed future date as invalid; the change event
+          // still fires, so the guard keeps such a day out of the URL.
+          const value = event.target.value;
+          if (isIsoDate(value) && value <= today) onChange(value);
         }}
       />
       <Button
