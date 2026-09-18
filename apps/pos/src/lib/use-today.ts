@@ -2,13 +2,13 @@ import { useEffect, useState } from "react";
 import { localDayRange, toIsoDate } from "@arca-sdk/core/format";
 
 /**
- * The viewer's current local day, or undefined until the browser has
+ * The register's current local day, or undefined until the browser has
  * resolved it. Pages render server-side too, and the server's calendar day
- * is not the viewer's (a Vercel function runs in UTC, three hours ahead
+ * is not the register's (a Vercel function runs in UTC, three hours ahead
  * of Argentina), so the day is only ever taken from the client, after
  * hydration: until then a page shows a loading state instead of a day the
  * server guessed. Refreshed at local midnight and whenever the tab comes
- * back into focus, so a screen left open overnight steps onto the new day
+ * back into focus, so a POS left open overnight steps onto the new day
  * without a reload.
  */
 export function useToday(): string | undefined {

@@ -1,6 +1,5 @@
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
-import { HISTORY_DAY_LIMIT } from "./invoices";
 import { mutation, query } from "./_generated/server";
 
 /**
@@ -38,26 +37,8 @@ export const recordSale = mutation({
   },
 });
 
-/**
- * The calling user's non-invoiced sales with `from <= createdAt < to`,
- * newest first; the sales half of the history page (see `listInvoices`).
- */
-export const listSales = query({
-  args: { from: v.number(), to: v.number() },
-  handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    return await ctx.db
-      .query("sales")
-      .withIndex("by_user_createdAt", (q) =>
-        q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
-      )
-      .order("desc")
-      .take(HISTORY_DAY_LIMIT + 1);
-  },
-});
-
 /** The calling user's latest 20 non-invoiced sales, newest first. */
-export const listRecentSales = query({
+export const listSales = query({
   args: {},
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);

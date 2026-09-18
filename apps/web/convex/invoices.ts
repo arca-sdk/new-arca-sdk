@@ -1,12 +1,6 @@
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
-import {
-  mutation,
-  query,
-  type MutationCtx,
-  type QueryCtx,
-} from "./_generated/server";
-import type { Doc, Id } from "./_generated/dataModel";
+import { mutation, query, type MutationCtx } from "./_generated/server";
 import { environmentValidator } from "./schema";
 
 const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }));
@@ -133,24 +127,6 @@ export const releaseOperation = mutation({
 });
 
 /**
- * The approved nota de crédito that annuls `invoiceId`, if any. Rejected NC
- * attempts don't annul anything and must not block a retry.
- */
-function approvedCreditNoteFor(
-  ctx: QueryCtx,
-  userId: string,
-  invoiceId: Id<"invoices">,
-) {
-  return ctx.db
-    .query("invoices")
-    .withIndex("by_user_annuls", (q) =>
-      q.eq("userId", userId).eq("annulsId", invoiceId),
-    )
-    .filter((q) => q.eq(q.field("status"), "approved"))
-    .first();
-}
-
-/**
  * One invoice row (scoped to the caller) plus, when an approved nota de
  * crédito already annuls it, that credit note's id.
  */
@@ -160,88 +136,27 @@ export const getInvoice = query({
     const userId = await requireUserId(ctx);
     const invoice = await ctx.db.get(args.id);
     if (!invoice || invoice.userId !== userId) return null;
-    const creditNote = await approvedCreditNoteFor(ctx, userId, args.id);
+    const creditNote = await ctx.db
+      .query("invoices")
+      .withIndex("by_user_annuls", (q) =>
+        q.eq("userId", userId).eq("annulsId", args.id),
+      )
+      // Rejected NC attempts don't annul anything and must not block a retry.
+      .filter((q) => q.eq(q.field("status"), "approved"))
+      .first();
     return { invoice, creditNoteId: creditNote?._id ?? null };
   },
 });
 
-/** An invoice as the lists return it: the row plus its credit-note links. */
-export interface InvoiceListRow extends Doc<"invoices"> {
-  /** Notas de crédito: the annulled voucher, for the "Asociado" ticket line. */
-  annuls?: { voucherType: number; pointOfSale: number; voucherNumber: number };
-  /** Facturas: the approved nota de crédito that already annuls this row. */
-  annulledById?: Id<"invoices">;
-}
-
-/**
- * Resolves each row's credit-note links against the whole table, so a
- * factura shows as annulled even when its NC was emitted another day (or
- * falls outside the loaded window) and an NC can print its "Asociado" line.
- */
-async function withCreditNoteLinks(
-  ctx: QueryCtx,
-  userId: string,
-  rows: Doc<"invoices">[],
-): Promise<InvoiceListRow[]> {
-  return Promise.all(
-    rows.map(async (row) => {
-      const link: InvoiceListRow = { ...row };
-      if (row.annulsId) {
-        const annulled = await ctx.db.get(row.annulsId);
-        if (annulled && annulled.userId === userId) {
-          link.annuls = {
-            voucherType: annulled.voucherType,
-            pointOfSale: annulled.pointOfSale,
-            voucherNumber: annulled.voucherNumber,
-          };
-        }
-      } else if (row.status === "approved") {
-        const creditNote = await approvedCreditNoteFor(ctx, userId, row._id);
-        if (creditNote) link.annulledById = creditNote._id;
-      }
-      return link;
-    }),
-  );
-}
-
-/**
- * How many rows the day lists return at most, per table. A day with more
- * comprobantes than this is cut: the queries return one extra row so the
- * page can say so.
- */
-export const HISTORY_DAY_LIMIT = 1000;
-
-/**
- * The calling user's invoices with `from <= createdAt < to`, newest first,
- * with their credit-note links. The history page asks for one calendar day
- * at a time (see src/routes/_authed.history.tsx), which keeps the result
- * bounded without paginating two tables that are merged on the client.
- */
+/** The calling user's latest 20 invoices, newest first. */
 export const listInvoices = query({
-  args: { from: v.number(), to: v.number() },
-  handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const rows = await ctx.db
-      .query("invoices")
-      .withIndex("by_user_createdAt", (q) =>
-        q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
-      )
-      .order("desc")
-      .take(HISTORY_DAY_LIMIT + 1);
-    return withCreditNoteLinks(ctx, userId, rows);
-  },
-});
-
-/** The calling user's latest 20 invoices, newest first, with their credit-note links. */
-export const listRecentInvoices = query({
   args: {},
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
-    const rows = await ctx.db
+    return await ctx.db
       .query("invoices")
       .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
       .order("desc")
       .take(20);
-    return withCreditNoteLinks(ctx, userId, rows);
   },
 });

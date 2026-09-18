@@ -53,7 +53,7 @@ import {
 } from "@arca-sdk/core/format";
 import { requestErrorMessage } from "#/lib/connection.ts";
 import { settingsQueryOptions } from "#/lib/queries";
-import { useToday } from "@arca-sdk/ui/lib/use-today";
+import { useToday } from "#/lib/use-today";
 
 /**
  * The range lives in the URL (`/reports?from=2026-09-01&to=2026-09-30`) so
