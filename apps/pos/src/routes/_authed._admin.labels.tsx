@@ -67,7 +67,7 @@ import {
 } from "#/lib/labels.ts";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
-import { useToday } from "@arca-sdk/ui/lib/use-today";
+import { useToday } from "#/lib/use-today.ts";
 
 export const Route = createFileRoute("/_authed/_admin/labels")({
   component: LabelsPage,

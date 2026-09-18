@@ -91,12 +91,6 @@ function AppShell() {
               Facturar
             </Link>
             <Link
-              to="/history"
-              className="rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground"
-            >
-              Comprobantes
-            </Link>
-            <Link
               to="/settings"
               className="rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground"
             >
