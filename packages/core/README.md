@@ -189,6 +189,25 @@ All operations from the WSFEv1 WSDL, with official ARCA names: `FECAESolicitar`,
 
 Convenience aliases: `client.wsfe.dummy()`, `client.wsfe.requestCAE(...)`, `client.wsfe.getLastVoucher(...)`, `client.wsfe.consultVoucher(...)`.
 
+## Emitting a voucher safely
+
+`FECAESolicitar` can authorize a voucher and still fail to tell you: the response gets lost, arrives unreadable, or comes back without a result. Treating that as a rejection and asking again takes the next number and authorizes the same sale twice. `emitVoucher` follows the manual's "operatoria con errores de comunicación" instead:
+
+```ts
+import { ArcaAmbiguousEmissionError, emitVoucher } from "@arca-sdk/core";
+
+const emission = await emitVoucher(client.wsfe, {
+  pointOfSale: 3,
+  voucherType: 11,
+  detail: { Concepto: 1, DocTipo: 99, DocNro: 0, ImpTotal: 1210, /* … everything but CbteDesde/CbteHasta */ },
+});
+// emission.status: "approved" | "rejected"; emission.voucher, cae, caeExpiration, errors, observations
+```
+
+It numbers the voucher after `FECompUltimoAutorizado`, requests the CAE, and when the answer is missing looks the voucher up with `FECompConsultar` (matching receiver, total and credited voucher, since another terminal may own the number). If ARCA holds it, it is returned as approved (`reconciled: true`). If the outcome cannot be established it throws `ArcaAmbiguousEmissionError` carrying the `voucher` that was requested: persist it (the `onAttempt` hook hands it over before anything is sent) and pass it back as `priorAttempt` on the retry, which reconciles it before asking for another number.
+
+`underEmissionClaim(store, onRecorded, run)` wraps that in an idempotency claim kept wherever you like (`EmissionClaimStore`: `claim`, `noteAttempt`, `release`): concurrent requests for the same operation id are refused (`ArcaEmissionPendingError`), recorded vouchers are replayed, and unresolved attempts are handed to `emitVoucher` as `priorAttempt`.
+
 ## Errors
 
 - `ArcaSdkError` — base class.
@@ -196,6 +215,8 @@ Convenience aliases: `client.wsfe.dummy()`, `client.wsfe.requestCAE(...)`, `clie
 - `ArcaAuthError` — WSAA failures, including SOAP faults from `loginCms`.
 - `ArcaSoapFaultError` — SOAP fault from WSFE; carries `faultCode` / `faultString`.
 - `ArcaUnexpectedResponseError` — non-XML or malformed responses; carries `status` and a `responseSnippet` of the raw body.
+- `ArcaAmbiguousEmissionError` — `emitVoucher` could not establish whether ARCA authorized the `voucher` it carries.
+- `ArcaEmissionPendingError` — `underEmissionClaim` found the operation id claimed by a request that may still be running.
 
 **Business-level errors are not thrown**: `Errors.Err`, `Observaciones` and `Events` come back in the typed responses so callers can inspect the complete service response. Dates such as `CbteFch` and `CAEFchVto` are kept as the `yyyymmdd` strings ARCA returns.
 

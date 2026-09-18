@@ -130,6 +130,23 @@ export class ArcaUnexpectedResponseError extends ArcaSdkError {}
 Business-level errors (`Errors.Err` in WSFE responses) are NOT thrown; callers inspect
 the typed response. `FEDummy` performs no auth.
 
+## Voucher emission
+
+```ts
+export function emitVoucher(wsfe, { pointOfSale, voucherType, detail }, { priorAttempt?, onAttempt? }): Promise<VoucherEmission>
+export function findAuthorizedVoucher(wsfe, voucher: VoucherIdentity, detail): Promise<VoucherEmission | undefined>
+export function lastAuthorizedVoucherNumber(wsfe, pointOfSale, voucherType): Promise<number>
+export function underEmissionClaim<Row, T>(store: EmissionClaimStore<Row>, onRecorded, run: (emit: ClaimedEmit) => Promise<T>): Promise<T>
+export class ArcaAmbiguousEmissionError extends ArcaSdkError { voucher: VoucherIdentity }
+export class ArcaEmissionPendingError extends ArcaSdkError {}
+```
+
+The apps never call `FECAESolicitar` directly: `emitVoucher` numbers the voucher and,
+when ARCA's answer is missing, reconciles it with `FECompConsultar` instead of
+reporting a rejection (a retry would otherwise authorize the sale twice).
+`underEmissionClaim` adds the idempotency claim the apps keep in Convex's
+`invoiceOperations`, which remembers the requested voucher across retries.
+
 ## Subpath exports (browser- and Convex-safe)
 
 Neither subpath imports Node-only modules, and neither does any work at import
