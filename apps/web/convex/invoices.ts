@@ -47,6 +47,18 @@ export const recordInvoice = mutation({
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
+    // A claim taken over for reconciliation can be resolved twice: the
+    // stalled request may still land after the retry recorded the voucher.
+    // The approved voucher stands — nothing is written for the latecomer,
+    // whether it brings the same voucher again or a rejection.
+    if (args.operationId) {
+      const operation = await operationByKey(ctx, userId, args.operationId);
+      const recorded =
+        operation?.status === "recorded" && operation.invoiceId
+          ? await ctx.db.get(operation.invoiceId)
+          : null;
+      if (recorded?.status === "approved") return recorded._id;
+    }
     const invoiceId = await ctx.db.insert("invoices", { userId, ...args });
 
     // Same transaction as the insert, so the claim can never say "recorded"
@@ -54,16 +66,7 @@ export const recordInvoice = mutation({
     if (args.operationId) {
       const operation = await operationByKey(ctx, userId, args.operationId);
       if (operation) {
-        // A claim taken over for reconciliation can be resolved twice (the
-        // stalled request may still land): the approved voucher is the one
-        // a replay must find, never a rejection recorded after it.
-        const recorded =
-          operation.status === "recorded" && operation.invoiceId
-            ? await ctx.db.get(operation.invoiceId)
-            : null;
-        if (recorded?.status !== "approved") {
-          await ctx.db.patch(operation._id, { status: "recorded", invoiceId });
-        }
+        await ctx.db.patch(operation._id, { status: "recorded", invoiceId });
       } else {
         await ctx.db.insert("invoiceOperations", {
           userId,
