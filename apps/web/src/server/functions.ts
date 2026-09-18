@@ -7,6 +7,7 @@ import {
   underEmissionClaim,
   type ClaimedEmit,
   type EmissionClaimStore,
+  type VoucherIdentity,
   type PadronPersonaResult,
 } from "@arca-sdk/core";
 import {
@@ -308,8 +309,20 @@ async function underOperationClaim<T>(
       });
     },
   };
+  // A voucher found at ARCA is only this operation's if no other one holds
+  // it: a sale of the same amount, emitted while this one was unresolved,
+  // took the number it had asked for.
+  const isRecordedElsewhere = (voucher: VoucherIdentity) =>
+    callConvex(session.convex, (convex) =>
+      convex.query(api.invoices.isVoucherRecordedElsewhere, {
+        operationId,
+        ...voucher,
+      }),
+    );
   try {
-    return await underEmissionClaim(store, onRecorded, run);
+    return await underEmissionClaim(store, onRecorded, (emit) =>
+      run((wsfe, request) => emit(wsfe, request, { isRecordedElsewhere })),
+    );
   } catch (error) {
     if (error instanceof ArcaEmissionPendingError) {
       throw new Error(

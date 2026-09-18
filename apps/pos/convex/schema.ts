@@ -452,6 +452,8 @@ export default defineSchema({
     rolledUpAt: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
+    /** One voucher by its number (see isVoucherRecordedElsewhere). */
+    .index("by_user_voucher", ["userId", "voucherType", "voucherNumber"])
     .index("by_user_operation", ["userId", "operationId"])
     /** The notas de crédito issued against one invoice. */
     .index("by_user_annuls", ["userId", "annulsId"])

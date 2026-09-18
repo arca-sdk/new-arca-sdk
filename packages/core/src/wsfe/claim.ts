@@ -1,6 +1,12 @@
 import { ArcaSdkError } from "../errors";
 import type { WsfeClient } from "./client";
-import { emitVoucher, type EmitVoucherRequest, type VoucherEmission, type VoucherIdentity } from "./emission";
+import {
+  emitVoucher,
+  type EmitVoucherOptions,
+  type EmitVoucherRequest,
+  type VoucherEmission,
+  type VoucherIdentity,
+} from "./emission";
 
 /** What the store decided about an operation id when asked to claim it. */
 export type EmissionClaim<Row> =
@@ -31,7 +37,11 @@ export interface EmissionClaimStore<Row> {
 export class ArcaEmissionPendingError extends ArcaSdkError {}
 
 /** Asks ARCA for one voucher on behalf of the claim `underEmissionClaim` holds. */
-export type ClaimedEmit = (wsfe: WsfeClient, request: EmitVoucherRequest) => Promise<VoucherEmission>;
+export type ClaimedEmit = (
+  wsfe: WsfeClient,
+  request: EmitVoucherRequest,
+  options?: Pick<EmitVoucherOptions, "isRecordedElsewhere">,
+) => Promise<VoucherEmission>;
 
 /**
  * Runs an emission under its idempotency claim, so one operation id never
@@ -59,8 +69,9 @@ export async function underEmissionClaim<Row, T>(
   }
 
   let answered = false;
-  const emit: ClaimedEmit = async (wsfe, request) => {
+  const emit: ClaimedEmit = async (wsfe, request, options) => {
     const emission = await emitVoucher(wsfe, request, {
+      ...options,
       ...(claim.priorAttempt ? { priorAttempt: claim.priorAttempt } : {}),
       onAttempt: (attempt) => store.noteAttempt(attempt),
     });

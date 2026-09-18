@@ -276,6 +276,19 @@ describe("emitVoucher", () => {
       expect(wsfe.FECAESolicitar).toHaveBeenCalledTimes(1);
     });
 
+    it("emits the next number when the prior one is recorded as another operation's", async () => {
+      // Same receiver and total: ARCA's data alone cannot tell the two sales apart.
+      const { wsfe, client } = fakeWsfe({ last: 43, consultar: async () => consulted() });
+      const isRecordedElsewhere = vi.fn(async () => true);
+
+      const emission = await emitVoucher(client, REQUEST, { priorAttempt: VOUCHER_43, isRecordedElsewhere });
+
+      expect(isRecordedElsewhere).toHaveBeenCalledWith(VOUCHER_43);
+      expect(emission).toMatchObject({ status: "approved", reconciled: false });
+      expect(emission.voucher.voucherNumber).toBe(44);
+      expect(wsfe.FECAESolicitar).toHaveBeenCalledTimes(1);
+    });
+
     it("refuses to emit while the prior attempt cannot be looked up", async () => {
       const { wsfe, client } = fakeWsfe({
         last: 43,

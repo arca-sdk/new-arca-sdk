@@ -114,6 +114,8 @@ export default defineSchema({
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_annuls", ["userId", "annulsId"])
+    /** One voucher by its number (see isVoucherRecordedElsewhere). */
+    .index("by_user_voucher", ["userId", "voucherType", "voucherNumber"])
     .index("by_user_operation", ["userId", "operationId"]),
 
   /**
