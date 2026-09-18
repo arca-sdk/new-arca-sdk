@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
+import { configForUser } from "./config";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 import { environmentValidator } from "./schema";
 
@@ -148,6 +149,47 @@ export const claimOperation = mutation({
       attempt: undefined,
     });
     return { state: "claimed" as const };
+  },
+});
+
+/**
+ * Whether an approved voucher with this number is already recorded for
+ * another operation. A retry asks before taking a voucher it found at ARCA
+ * for its own: ARCA only tells the receiver and the total, and a sale of
+ * the same amount emitted while this one was unresolved took that number.
+ * The operation's own row does not count (a stalled request of the same
+ * operation may have recorded it meanwhile; recordInvoice settles that).
+ */
+export const isVoucherRecordedElsewhere = query({
+  args: {
+    operationId: v.string(),
+    pointOfSale: v.number(),
+    voucherType: v.number(),
+    voucherNumber: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    // Numbers restart per issuer and environment; the voucher in question
+    // is one of the configured issuer's, which is who is emitting.
+    const config = await configForUser(ctx, userId);
+    if (!config) return false;
+    const rows = await ctx.db
+      .query("invoices")
+      .withIndex("by_user_voucher", (q) =>
+        q
+          .eq("userId", userId)
+          .eq("voucherType", args.voucherType)
+          .eq("voucherNumber", args.voucherNumber),
+      )
+      .collect();
+    return rows.some(
+      (row) =>
+        row.status === "approved" &&
+        row.pointOfSale === args.pointOfSale &&
+        row.environment === config.environment &&
+        row.cuit === config.cuit &&
+        row.operationId !== args.operationId,
+    );
   },
 });
 

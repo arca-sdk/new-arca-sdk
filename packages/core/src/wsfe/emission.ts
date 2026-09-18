@@ -42,6 +42,14 @@ export interface EmitVoucherOptions {
    * `priorAttempt`. If it throws, nothing is sent.
    */
   onAttempt?: (voucher: VoucherIdentity) => Promise<void> | void;
+  /**
+   * Asked before a voucher found at ARCA is taken for this request's: whether
+   * the caller already holds it as another operation's. ARCA only tells the
+   * receiver and the total, and two sales of the same amount to a consumidor
+   * final look alike — the second one, emitted while the first was still
+   * unresolved, takes the number the first one asked for.
+   */
+  isRecordedElsewhere?: (voucher: VoucherIdentity) => Promise<boolean>;
 }
 
 export interface VoucherEmission {
@@ -160,7 +168,7 @@ export async function emitVoucher(
     // series already reached it; otherwise there is nothing to look up.
     const sameSeries = prior.pointOfSale === pointOfSale && prior.voucherType === voucherType;
     if (!sameSeries || last >= prior.voucherNumber) {
-      const found = await lookUp(wsfe, prior, detail, undefined);
+      const found = await lookUp(wsfe, prior, detail, undefined, options);
       if (found) return found;
     }
   }
@@ -181,7 +189,7 @@ export async function emitVoucher(
   } catch (error) {
     // Failed before anything was sent (WSAA login, configuration).
     if (error instanceof ArcaAuthError || error instanceof ArcaConfigurationError) throw error;
-    const found = await lookUp(wsfe, voucher, detail, error);
+    const found = await lookUp(wsfe, voucher, detail, error, options);
     if (found) return found;
     // ARCA answered with a fault and holds no such voucher: nothing was
     // authorized. Without an answer the request may still be in process.
@@ -210,21 +218,27 @@ export async function emitVoucher(
   // way, which ARCA reports as a rejection (10016, not the next number).
   const rejected = result?.Resultado === "R" || errors.length > 0;
   if (!rejected || prior?.voucherNumber === voucher.voucherNumber) {
-    const found = await lookUp(wsfe, voucher, detail, undefined);
+    const found = await lookUp(wsfe, voucher, detail, undefined, options);
     if (found) return found;
   }
   return { voucher, status: "rejected", errors, observations, reconciled: false };
 }
 
-/** `findAuthorizedVoucher`, with a failed lookup reported as the ambiguity it leaves. */
+/**
+ * `findAuthorizedVoucher`, minus a voucher the caller holds as another
+ * operation's, and with a failed lookup reported as the ambiguity it leaves.
+ */
 async function lookUp(
   wsfe: WsfeClient,
   voucher: VoucherIdentity,
   detail: VoucherDetail,
   cause: unknown,
+  options: EmitVoucherOptions,
 ): Promise<VoucherEmission | undefined> {
   try {
-    return await findAuthorizedVoucher(wsfe, voucher, detail);
+    const found = await findAuthorizedVoucher(wsfe, voucher, detail);
+    if (found && (await options.isRecordedElsewhere?.(voucher))) return undefined;
+    return found;
   } catch (lookupError) {
     throw new ArcaAmbiguousEmissionError(voucher, cause ?? lookupError);
   }
