@@ -3,6 +3,7 @@ import {
   invoiceClassOfVoucherType,
   isCreditNoteType,
   priceReturn,
+  recordsVoucherOfAnotherOperation,
   returnedItems,
   returnedQuantities,
 } from "@arca-sdk/core/invoice";
@@ -447,6 +448,16 @@ export const recordInvoice = mutation({
  */
 const IN_FLIGHT_MS = 2 * 60 * 1000;
 
+/**
+ * The token of a claim that replaces another: its `claimedAt`, which every
+ * claim re-stamps, kept strictly increasing so two claims of one operation
+ * never share it. A request holds its claim only while the row still carries
+ * its token; one that stalled past a takeover is refused when it wakes up.
+ */
+function nextClaimToken(previous: number): number {
+  return Math.max(Date.now(), previous + 1);
+}
+
 const attemptValidator = v.object({
   pointOfSale: v.number(),
   voucherType: v.number(),
@@ -473,13 +484,14 @@ export const claimOperation = mutation({
     const userId = await requireUserId(ctx);
     const existing = await operationByKey(ctx, userId, args.operationId);
     if (!existing) {
+      const token = Date.now();
       await ctx.db.insert("invoiceOperations", {
         userId,
         operationId: args.operationId,
         status: "pending",
-        claimedAt: Date.now(),
+        claimedAt: token,
       });
-      return { state: "claimed" as const };
+      return { state: "claimed" as const, token };
     }
     if (existing.status === "pending" || existing.status === "ambiguous") {
       const abandoned =
@@ -488,10 +500,11 @@ export const claimOperation = mutation({
       if (!abandoned) return { state: "pending" as const };
       // Taken over. The attempt is noted before FECAESolicitar is sent, so
       // a claim without one never reached ARCA and the retry runs fresh.
-      await ctx.db.patch(existing._id, { status: "pending", claimedAt: Date.now() });
+      const token = nextClaimToken(existing.claimedAt);
+      await ctx.db.patch(existing._id, { status: "pending", claimedAt: token });
       return existing.attempt
-        ? { state: "claimed" as const, priorAttempt: existing.attempt }
-        : { state: "claimed" as const };
+        ? { state: "claimed" as const, token, priorAttempt: existing.attempt }
+        : { state: "claimed" as const, token };
     }
     const invoice = existing.invoiceId
       ? await ctx.db.get(existing.invoiceId)
@@ -500,12 +513,13 @@ export const claimOperation = mutation({
       return { state: "recorded" as const, invoice };
     }
     // The recorded attempt was rejected: re-claim so the retry is fresh.
+    const token = nextClaimToken(existing.claimedAt);
     await ctx.db.patch(existing._id, {
       status: "pending",
-      claimedAt: Date.now(),
+      claimedAt: token,
       attempt: undefined,
     });
-    return { state: "claimed" as const };
+    return { state: "claimed" as const, token };
   },
 });
 
@@ -539,13 +553,13 @@ export const isVoucherRecordedElsewhere = query({
           .eq("voucherNumber", args.voucherNumber),
       )
       .collect();
-    return rows.some(
-      (row) =>
-        row.status === "approved" &&
-        row.pointOfSale === args.pointOfSale &&
-        row.environment === config.environment &&
-        row.cuit === config.cuit &&
-        row.operationId !== args.operationId,
+    const { operationId, ...voucher } = args;
+    return rows.some((row) =>
+      recordsVoucherOfAnotherOperation(
+        row,
+        { ...voucher, environment: config.environment, cuit: config.cuit },
+        operationId,
+      ),
     );
   },
 });
@@ -556,11 +570,20 @@ export const isVoucherRecordedElsewhere = query({
  * claim knows which voucher to look up at ARCA.
  */
 export const noteOperationAttempt = mutation({
-  args: { operationId: v.string(), attempt: attemptValidator },
+  args: {
+    operationId: v.string(),
+    /** The claim the caller holds (see nextClaimToken). */
+    token: v.number(),
+    attempt: attemptValidator,
+  },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     const existing = await operationByKey(ctx, userId, args.operationId);
-    if (!existing || existing.status !== "pending") {
+    if (
+      !existing ||
+      existing.status !== "pending" ||
+      existing.claimedAt !== args.token
+    ) {
       throw new Error("La operación ya no está en curso.");
     }
     await ctx.db.patch(existing._id, { attempt: args.attempt });
@@ -577,11 +600,18 @@ export const noteOperationAttempt = mutation({
  * resolve the claim.
  */
 export const releaseOperation = mutation({
-  args: { operationId: v.string() },
+  args: { operationId: v.string(), token: v.number() },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     const existing = await operationByKey(ctx, userId, args.operationId);
-    if (!existing || existing.status !== "pending") return;
+    // A claim taken over meanwhile is its new holder's to let go.
+    if (
+      !existing ||
+      existing.status !== "pending" ||
+      existing.claimedAt !== args.token
+    ) {
+      return;
+    }
     if (existing.attempt) {
       await ctx.db.patch(existing._id, { status: "ambiguous" });
     } else {

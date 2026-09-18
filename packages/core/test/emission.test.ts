@@ -367,19 +367,19 @@ describe("underEmissionClaim", () => {
   });
 
   it("notes the attempt before emitting and hands a prior attempt to emitVoucher", async () => {
-    const store = fakeStore({ state: "claimed", priorAttempt: VOUCHER_43 });
+    const store = fakeStore({ state: "claimed", token: 7, priorAttempt: VOUCHER_43 });
     const { wsfe, client } = fakeWsfe({ last: 43, consultar: async () => consulted({ ImpTotal: 99 }) });
 
     const emission = await underEmissionClaim(store, fail, (emit) => emit(client, REQUEST));
 
     expect(wsfe.FECompConsultar).toHaveBeenCalledTimes(1);
-    expect(store.noteAttempt).toHaveBeenCalledWith({ ...VOUCHER_43, voucherNumber: 44 });
+    expect(store.noteAttempt).toHaveBeenCalledWith({ ...VOUCHER_43, voucherNumber: 44 }, 7);
     expect(emission).toMatchObject({ status: "approved" });
     expect(store.release).not.toHaveBeenCalled();
   });
 
   it("releases the claim when the run fails before ARCA answered", async () => {
-    const store = fakeStore({ state: "claimed" });
+    const store = fakeStore({ state: "claimed", token: 7 });
 
     await expect(
       underEmissionClaim(store, String, async () => {
@@ -390,7 +390,7 @@ describe("underEmissionClaim", () => {
   });
 
   it("releases the claim on an ambiguous emission, so the store keeps the attempt", async () => {
-    const store = fakeStore({ state: "claimed" });
+    const store = fakeStore({ state: "claimed", token: 7 });
     const { client } = fakeWsfe({
       solicitar: async () => {
         throw networkError();
@@ -400,12 +400,58 @@ describe("underEmissionClaim", () => {
     await expect(underEmissionClaim(store, fail, (emit) => emit(client, REQUEST))).rejects.toBeInstanceOf(
       ArcaAmbiguousEmissionError,
     );
-    expect(store.noteAttempt).toHaveBeenCalledWith(VOUCHER_43);
-    expect(store.release).toHaveBeenCalledTimes(1);
+    expect(store.noteAttempt).toHaveBeenCalledWith(VOUCHER_43, 7);
+    expect(store.release).toHaveBeenCalledWith(7);
+  });
+
+  it("sends nothing once its claim was taken over", async () => {
+    // The store refuses the attempt of a request whose token is stale.
+    const store = fakeStore({ state: "claimed", token: 7 });
+    store.noteAttempt.mockRejectedValue(new Error("claim taken over"));
+    const { wsfe, client } = fakeWsfe({});
+
+    await expect(underEmissionClaim(store, fail, (emit) => emit(client, REQUEST))).rejects.toThrow(
+      "claim taken over",
+    );
+    expect(wsfe.FECAESolicitar).not.toHaveBeenCalled();
+  });
+
+  it("asks the store whether a voucher found at ARCA is another operation's", async () => {
+    const store = {
+      ...fakeStore({ state: "claimed", token: 7, priorAttempt: VOUCHER_43 }),
+      isRecordedElsewhere: vi.fn(async () => true),
+    };
+    const { client } = fakeWsfe({ last: 43, consultar: async () => consulted() });
+
+    const emission = await underEmissionClaim(store, fail, (emit) => emit(client, REQUEST));
+
+    expect(store.isRecordedElsewhere).toHaveBeenCalledWith(VOUCHER_43);
+    expect(emission.voucher.voucherNumber).toBe(44);
+  });
+
+  it("reports the two recoverable failures in the caller's words", async () => {
+    const messages = { pending: "en curso", ambiguous: "sin confirmar" };
+    const { client } = fakeWsfe({
+      solicitar: async () => {
+        throw networkError();
+      },
+    });
+
+    await expect(underEmissionClaim(fakeStore({ state: "pending" }), fail, vi.fn(), messages)).rejects.toThrow(
+      "en curso",
+    );
+    const error = await underEmissionClaim(
+      fakeStore({ state: "claimed", token: 7 }),
+      fail,
+      (emit) => emit(client, REQUEST),
+      messages,
+    ).catch((e: unknown) => e);
+    expect(error).toMatchObject({ message: "sin confirmar" });
+    expect((error as Error).cause).toBeInstanceOf(ArcaAmbiguousEmissionError);
   });
 
   it("leaves the claim alone when recording fails after ARCA answered", async () => {
-    const store = fakeStore({ state: "claimed" });
+    const store = fakeStore({ state: "claimed", token: 7 });
     const { client } = fakeWsfe({});
 
     await expect(

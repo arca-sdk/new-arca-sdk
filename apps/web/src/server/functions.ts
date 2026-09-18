@@ -1,13 +1,10 @@
 import {
-  ArcaAmbiguousEmissionError,
   ArcaAuthError,
-  ArcaEmissionPendingError,
   describeErrorChain,
   normalizeCuit,
   underEmissionClaim,
   type ClaimedEmit,
   type EmissionClaimStore,
-  type VoucherIdentity,
   type PadronPersonaResult,
 } from "@arca-sdk/core";
 import {
@@ -282,7 +279,7 @@ export type CreateInvoiceInput = z.input<typeof createInvoiceSchema>;
  * frees the claim; once ARCA answered, only recordInvoice may resolve it —
  * if persisting fails, the claim stays pending until a retry reconciles it.
  */
-async function underOperationClaim<T>(
+function underOperationClaim<T>(
   session: Awaited<ReturnType<typeof requireSession>>,
   operationId: string,
   onRecorded: (row: Doc<"invoices">) => T,
@@ -293,54 +290,40 @@ async function underOperationClaim<T>(
       callConvex(session.convex, (convex) =>
         convex.mutation(api.invoices.claimOperation, { operationId }),
       ),
-    noteAttempt: async (attempt) => {
+    noteAttempt: async (attempt, token) => {
       await callConvex(session.convex, (convex) =>
         convex.mutation(api.invoices.noteOperationAttempt, {
           operationId,
+          token,
           attempt,
         }),
       );
     },
-    release: async () => {
+    release: async (token) => {
       await callConvex(session.convex, (convex) =>
-        convex.mutation(api.invoices.releaseOperation, { operationId }),
+        convex.mutation(api.invoices.releaseOperation, { operationId, token }),
       ).catch((releaseError: unknown) => {
         console.error("[Liberación de operación]", releaseError);
       });
     },
+    isRecordedElsewhere: (voucher) =>
+      callConvex(session.convex, (convex) =>
+        convex.query(api.invoices.isVoucherRecordedElsewhere, {
+          operationId,
+          ...voucher,
+        }),
+      ),
   };
-  // A voucher found at ARCA is only this operation's if no other one holds
-  // it: a sale of the same amount, emitted while this one was unresolved,
-  // took the number it had asked for.
-  const isRecordedElsewhere = (voucher: VoucherIdentity) =>
-    callConvex(session.convex, (convex) =>
-      convex.query(api.invoices.isVoucherRecordedElsewhere, {
-        operationId,
-        ...voucher,
-      }),
-    );
-  try {
-    return await underEmissionClaim(store, onRecorded, (emit) =>
-      run((wsfe, request) => emit(wsfe, request, { isRecordedElsewhere })),
-    );
-  } catch (error) {
-    if (error instanceof ArcaEmissionPendingError) {
-      throw new Error(
-        "Ya hay una emisión en curso o sin resultado registrado para este " +
-          "comprobante. Esperá unos minutos y reintentá sin cambiar los " +
-          "datos: se consulta a ARCA antes de emitir de nuevo.",
-      );
-    }
-    if (error instanceof ArcaAmbiguousEmissionError) {
-      throw new Error(
-        "No se pudo confirmar si ARCA autorizó el comprobante. Reintentá " +
-          "sin cambiar los datos: se consulta a ARCA antes de emitir de " +
-          "nuevo, así no se duplica.",
-        { cause: error },
-      );
-    }
-    throw error;
-  }
+  return underEmissionClaim(store, onRecorded, run, {
+    pending:
+      "Ya hay una emisión en curso o sin resultado registrado para este " +
+      "comprobante. Esperá unos minutos y reintentá sin cambiar los datos: se consulta a ARCA " +
+      "antes de emitir de nuevo.",
+    ambiguous:
+      "No se pudo confirmar si ARCA autorizó el comprobante. Reintentá " +
+      "sin cambiar los datos: se consulta a ARCA antes de emitir de nuevo, así no se " +
+      "duplica.",
+  });
 }
 
 /**
