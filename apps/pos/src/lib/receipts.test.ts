@@ -121,7 +121,30 @@ describe("saleReceipt", () => {
     expect(receipt.status).toBe("sale");
     expect(receipt.kind).toBe("sale");
     expect(receipt.returnable).toBe(true);
+    expect(receipt.invoiceable).toBe(true);
+    expect(receipt.pendingInvoice).toBeUndefined();
     expect(receipt.buildTicket).toBeDefined();
+  });
+
+  it("flags a ticket waiting on a factura whose outcome was never learned", () => {
+    const receipt = saleReceipt(
+      sale({
+        pendingInvoice: {
+          operationId: "op1",
+          invoiceClass: "A",
+          receptorCuit: "30-71234567-8",
+          receptorCondicionIVAId: 1,
+        },
+      }),
+      {},
+    );
+    expect(receipt.kind).toBe("sale");
+    expect(receipt.status).toBe("pendingInvoice");
+    expect(receipt.invoiceable).toBe(true);
+    expect(receipt.pendingInvoice).toEqual({
+      invoiceClass: "A",
+      receptor: "30-71234567-8",
+    });
   });
 
   it("lists a devolución with the ticket it gives back and prints it as one", () => {

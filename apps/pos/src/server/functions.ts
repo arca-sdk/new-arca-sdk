@@ -412,20 +412,6 @@ async function resolveLines(
   });
 }
 
-/** The `sales` row as returned by `recordSale`. */
-interface SaleRow {
-  createdAt: number;
-  totalCents: number;
-  globalDiscountPercent?: number;
-  paymentMethod?: PaymentMethod;
-  items: {
-    name: string;
-    unitPriceCents: number;
-    quantity: number;
-    totalCents?: number;
-  }[];
-}
-
 export interface CreateSaleResult {
   /** Timestamp (ms) recorded in Convex; the ticket prints this date. */
   createdAt: number;
@@ -481,26 +467,30 @@ export const createSale = createServerFn({ method: "POST" })
           operationId: data.operationId,
           utcOffsetMinutes: data.utcOffsetMinutes,
         }),
-      )) as SaleRow;
-
-      const listCents = sale.items.reduce(
-        (sum, item) => sum + listLineTotalCents(item),
-        0,
-      );
-      return {
-        createdAt: sale.createdAt,
-        items: sale.items.map((item) => ({
-          name: item.name,
-          quantity: item.quantity,
-          totalCents: item.totalCents ?? listLineTotalCents(item),
-        })),
-        totalCents: sale.totalCents,
-        discountCents: listCents - sale.totalCents,
-        globalDiscountPercent: sale.globalDiscountPercent,
-        paymentMethod: sale.paymentMethod,
-      };
+      )) as Doc<"sales">;
+      return saleResult(sale);
     }),
   );
+
+/** A recorded sale as the register shows and prints it. */
+function saleResult(sale: Doc<"sales">): CreateSaleResult {
+  const listCents = sale.items.reduce(
+    (sum, item) => sum + listLineTotalCents(item),
+    0,
+  );
+  return {
+    createdAt: sale.createdAt,
+    items: sale.items.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      totalCents: item.totalCents ?? listLineTotalCents(item),
+    })),
+    totalCents: sale.totalCents,
+    discountCents: listCents - sale.totalCents,
+    globalDiscountPercent: sale.globalDiscountPercent,
+    paymentMethod: sale.paymentMethod,
+  };
+}
 
 const createInvoiceSchema = z.object({
   items: itemsSchema,
@@ -690,140 +680,387 @@ function requestCae(
   });
 }
 
+/** The class and receiver of a factura as the cashier entered them. */
+type InvoiceChoice = Omit<
+  NonNullable<Doc<"sales">["pendingInvoice"]>,
+  "operationId"
+>;
+
 /**
- * Issues a Factura C (voucher type 11) to an unidentified final consumer for
- * the ticket total. For catalog products the client only sends barcode +
- * quantity and the price comes from Convex, so the browser can't tamper with
- * the total; a custom line (not in the catalog) is the cashier's own price.
+ * createInvoice's outcome when the emission ended without ARCA's answer:
+ * the cart was recorded as a ticket without invoice, waiting on the factura
+ * (see sales.pendingInvoice). The customer has paid and leaves with that
+ * ticket; the factura is retried from the latest tickets, where the retry
+ * asks ARCA about the voucher already requested before emitting another.
+ */
+export interface PendingInvoiceResult {
+  status: "pending";
+  sale: CreateSaleResult;
+}
+
+/** Carries a PendingInvoiceResult out of the claim, which must see a failure to keep the attempt. */
+class InvoiceLeftPending extends Error {
+  constructor(
+    readonly result: PendingInvoiceResult,
+    cause: unknown,
+  ) {
+    super("La factura quedó pendiente de confirmar.", { cause });
+  }
+}
+
+/** A factura about to be emitted: the ticket's lines as charged, and who it is for. */
+interface FacturaDraft {
+  choice: InvoiceChoice;
+  /** The lines with their final charged totals. */
+  items: Doc<"sales">["items"];
+  globalDiscountPercent?: number;
+  paymentMethod?: PaymentMethod;
+  /** The ticket without invoice this factura is issued for, when it was recorded first. */
+  saleId?: Id<"sales">;
+}
+
+/**
+ * Emits the factura of one ticket under the claim `emit` belongs to and
+ * records ARCA's answer. The amounts come from the lines' charged totals,
+ * one gross line per ticket line at its IVA rate — the same totals per rate
+ * a cart yields, so a factura issued for a recorded sale repeats the
+ * request its cart would have sent.
  *
  * WSFEv1 authorizes voucher totals, not line items — the item detail is
  * recorded alongside the invoice in Convex and belongs on the printed ticket.
  *
- * Idempotent on `operationId` (see underOperationClaim).
+ * `onAmbiguous` runs when the emission ends without ARCA's answer, before
+ * the error goes on to the claim (which keeps the requested voucher).
+ */
+async function emitFactura(
+  session: Awaited<ReturnType<typeof requireSession>>,
+  draft: FacturaDraft,
+  operation: { operationId: string; utcOffsetMinutes: number },
+  emit: ClaimedEmit,
+  onAmbiguous: (error: ArcaAmbiguousEmissionError) => Promise<void>,
+): Promise<CreateInvoiceResult> {
+  const config = await loadArcaConfig(session);
+  const client = getArcaClient(session, config);
+  const { invoiceClass } = draft.choice;
+
+  const allowedClasses = availableInvoiceClasses(
+    config.issuerIvaCondition,
+    config.facturaALeyenda,
+  );
+  if (!allowedClasses.includes(invoiceClass)) {
+    throw new Error(
+      config.issuerIvaCondition === "monotributo"
+        ? "Un Monotributista solo puede emitir Factura C."
+        : `Según la configuración del emisor solo se puede emitir ${allowedClasses
+            .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
+            .join(" o ")}.`,
+    );
+  }
+  const receptor = resolveReceptor(draft.choice, config.cuit);
+
+  const items = draft.items.map((item) => ({
+    ...item,
+    totalCents: item.totalCents ?? listLineTotalCents(item),
+  }));
+  const amounts = computeInvoiceAmounts(
+    items.map((item) => ({
+      unitPriceCents: item.totalCents,
+      quantity: 1,
+      ivaRateId: item.ivaRateId,
+    })),
+  );
+  if (amounts.totalCents <= 0) {
+    throw new Error("El total con descuentos debe ser mayor a cero.");
+  }
+  const listCents = items.reduce((sum, item) => sum + listLineTotalCents(item), 0);
+
+  const outcome = await requestCae(
+    client,
+    config,
+    {
+      voucherType: VOUCHER_TYPE_BY_CLASS[invoiceClass],
+      invoiceClass,
+      receptor,
+      amounts,
+    },
+    emit,
+  ).catch(async (error: unknown) => {
+    if (error instanceof ArcaAmbiguousEmissionError) await onAmbiguous(error);
+    throw error;
+  });
+  // The voucher ARCA answered about: a reconciled retry gets back the one
+  // its first attempt requested.
+  const { pointOfSale, voucherType, voucherNumber } = outcome.voucher;
+
+  const createdAt = Date.now();
+  await callConvex(session.convex, (convex) =>
+    convex.mutation(api.invoices.recordInvoice, {
+      createdAt,
+      environment: config.environment,
+      cuit: config.cuit,
+      pointOfSale,
+      voucherType,
+      voucherNumber,
+      amount: amounts.totalCents / 100,
+      currency: "PES",
+      status: outcome.status,
+      cae: outcome.cae,
+      caeExpiration: outcome.caeExpiration,
+      netAmount: amounts.netCents / 100,
+      ivaAmount: amounts.ivaCents / 100,
+      receptorDocTipo:
+        receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
+      receptorDocNro:
+        receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
+      receptorCondicionIVAId: receptor.condicionIVAId,
+      globalDiscountPercent: draft.globalDiscountPercent,
+      paymentMethod: draft.paymentMethod,
+      items,
+      observations:
+        outcome.observations.length > 0 ? outcome.observations : undefined,
+      errors: outcome.errors.length > 0 ? outcome.errors : undefined,
+      operationId: operation.operationId,
+      saleId: draft.saleId,
+      utcOffsetMinutes: operation.utcOffsetMinutes,
+    }),
+  );
+
+  return {
+    status: outcome.status,
+    invoiceClass,
+    voucherType,
+    voucherNumber,
+    pointOfSale,
+    createdAt,
+    receptorDocTipo: receptor.docTipo,
+    receptorDocNro: receptor.docNro,
+    receptorCondicionIVAId: receptor.condicionIVAId,
+    items: items.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      totalCents: item.totalCents,
+    })),
+    totalCents: amounts.totalCents,
+    netCents: amounts.netCents,
+    ivaCents: amounts.ivaCents,
+    discountCents: listCents - amounts.totalCents,
+    globalDiscountPercent: draft.globalDiscountPercent,
+    cae: outcome.cae,
+    caeExpiration: outcome.caeExpiration,
+    errors: outcome.errors,
+    observations: outcome.observations,
+  };
+}
+
+/**
+ * Emits the factura of a ticket already recorded without one, under the
+ * claim `emit` belongs to. A sale waiting on a factura repeats exactly that
+ * one (class and receiver), whatever the caller asks for: only the same
+ * request can be matched to the voucher the claim remembers. If ARCA's
+ * answer is lost (again), the sale is left waiting on this factura.
+ */
+function emitSaleFactura(
+  session: Awaited<ReturnType<typeof requireSession>>,
+  sale: Doc<"sales">,
+  choice: InvoiceChoice,
+  operation: { operationId: string; utcOffsetMinutes: number },
+  emit: ClaimedEmit,
+): Promise<CreateInvoiceResult> {
+  const { operationId: _, ...pendingChoice } = sale.pendingInvoice ?? {
+    operationId: operation.operationId,
+    ...choice,
+  };
+  return emitFactura(
+    session,
+    {
+      choice: pendingChoice,
+      items: sale.items,
+      globalDiscountPercent: sale.globalDiscountPercent,
+      paymentMethod: sale.paymentMethod,
+      saleId: sale._id,
+    },
+    operation,
+    emit,
+    async () => {
+      await callConvex(session.convex, (convex) =>
+        convex.mutation(api.sales.markPendingInvoice, {
+          saleId: sale._id,
+          pendingInvoice: {
+            operationId: operation.operationId,
+            ...pendingChoice,
+          },
+        }),
+      ).catch((markError: unknown) => {
+        // The claim still remembers the voucher; only the flag on the
+        // ticket is missing.
+        console.error("[Factura pendiente]", markError);
+      });
+    },
+  );
+}
+
+/**
+ * Issues the factura (A, B or C) of the cart. For catalog products the
+ * client only sends barcode + quantity and the price comes from Convex, so
+ * the browser can't tamper with the total; a custom line (not in the
+ * catalog) is the cashier's own price.
+ *
+ * Idempotent on `operationId` (see underOperationClaim). When the emission
+ * ends without ARCA's answer the cart is recorded as a ticket without
+ * invoice waiting on its factura (see PendingInvoiceResult): the sale
+ * happened either way, and a ticket that can no longer be edited is what
+ * the retry needs to be matched against the voucher already requested.
  */
 export const createInvoice = createServerFn({ method: "POST" })
   .validator(createInvoiceSchema)
-  .handler(({ data }): Promise<CreateInvoiceResult> =>
+  .handler(({ data }): Promise<CreateInvoiceResult | PendingInvoiceResult> =>
     withErrorDetail("Creación de factura", async () => {
       const session = await requireSession();
+      const operation = {
+        operationId: data.operationId,
+        utcOffsetMinutes: data.utcOffsetMinutes,
+      };
+      const { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc } = data;
+      const choice = { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc };
+      try {
+        return await underOperationClaim(
+          session,
+          data.operationId,
+          resultFromRecorded,
+          async (emit) => {
+            // A replay of a cart already left pending: the factura is the
+            // recorded sale's, not a second ticket.
+            const saved = await callConvex(session.convex, (convex) =>
+              convex.query(api.sales.getSaleByOperation, {
+                operationId: data.operationId,
+              }),
+            );
+            if (saved) {
+              const sale = await callConvex(session.convex, (convex) =>
+                convex.query(api.sales.getInvoiceable, { saleId: saved._id }),
+              );
+              if (!sale) {
+                throw new Error(
+                  "Esta venta ya quedó guardada como ticket y no admite otra " +
+                    "factura: ya fue facturada o tiene devoluciones.",
+                );
+              }
+              return await emitSaleFactura(session, sale, choice, operation, emit);
+            }
+
+            const lines = await resolveLines(session, data.items);
+            const lineTotals = finalLineTotalsCents(
+              lines,
+              data.globalDiscountPercent,
+            );
+            const items = lines.map((line, index) => ({
+              ...line,
+              totalCents: lineTotals[index]!,
+            }));
+            const totalCents = lineTotals.reduce((sum, cents) => sum + cents, 0);
+            return await emitFactura(
+              session,
+              {
+                choice,
+                items,
+                globalDiscountPercent: data.globalDiscountPercent,
+                paymentMethod: data.paymentMethod,
+              },
+              operation,
+              emit,
+              async (error) => {
+                const sale = (await callConvex(session.convex, (convex) =>
+                  convex.mutation(api.sales.recordSale, {
+                    createdAt: Date.now(),
+                    totalCents,
+                    globalDiscountPercent: data.globalDiscountPercent,
+                    paymentMethod: data.paymentMethod,
+                    items,
+                    operationId: data.operationId,
+                    pendingInvoice: { operationId: data.operationId, ...choice },
+                    utcOffsetMinutes: data.utcOffsetMinutes,
+                  }),
+                ).catch((saleError: unknown) => {
+                  // Nothing was saved: the cart stays, and the ambiguity
+                  // error tells the cashier to retry it untouched.
+                  console.error("[Venta con factura pendiente]", saleError);
+                  return undefined;
+                })) as Doc<"sales"> | undefined;
+                if (sale) {
+                  throw new InvoiceLeftPending(
+                    { status: "pending", sale: saleResult(sale) },
+                    error,
+                  );
+                }
+              },
+            );
+          },
+        );
+      } catch (error) {
+        if (error instanceof InvoiceLeftPending) {
+          console.error("[Factura pendiente]", error.cause);
+          return error.result;
+        }
+        throw error;
+      }
+    }),
+  );
+
+const invoiceSaleSchema = z.object({
+  saleId: z.string().min(1),
+  invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
+  utcOffsetMinutes: utcOffsetMinutesSchema,
+  /** Class-A family (A/ALEY): receiver CUIT (required). */
+  receptorCuit: z.string().trim().optional(),
+  /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
+  receptorCondicionIVAId: z.number().int().optional(),
+  /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
+  receptorDoc: z.string().trim().optional(),
+});
+
+/**
+ * Issues the factura of a ticket recorded without one: the cashier used
+ * the wrong shortcut, the customer asked for it afterwards, ARCA was down,
+ * or a factura's emission was left pending (then this is its retry, and
+ * the class and receiver are the pending ones). The sale keeps its stock
+ * movement; its place in the lists and rollups goes to the factura (see
+ * recordInvoice).
+ *
+ * Idempotent per sale: the claim is the pending factura's, or else keyed
+ * by the sale, so a second request never emits a second factura.
+ */
+export const invoiceSale = createServerFn({ method: "POST" })
+  .validator(invoiceSaleSchema)
+  .handler(({ data }): Promise<CreateInvoiceResult> =>
+    withErrorDetail("Facturación de venta", async () => {
+      const session = await requireSession();
+      const sale = await callConvex(session.convex, (convex) =>
+        convex.query(api.sales.getInvoiceable, {
+          saleId: data.saleId as Id<"sales">,
+        }),
+      );
+      if (!sale) {
+        throw new Error(
+          "Ese ticket no admite una factura: ya fue facturado o tiene devoluciones.",
+        );
+      }
+      const operation = {
+        operationId: sale.pendingInvoice?.operationId ?? `invoice-sale:${sale._id}`,
+        utcOffsetMinutes: data.utcOffsetMinutes,
+      };
+      const { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc } = data;
       return await underOperationClaim(
         session,
-        data.operationId,
+        operation.operationId,
         resultFromRecorded,
-        async (emit) => {
-          const config = await loadArcaConfig(session);
-          const client = getArcaClient(session, config);
-
-          const allowedClasses = availableInvoiceClasses(
-            config.issuerIvaCondition,
-            config.facturaALeyenda,
-          );
-          if (!allowedClasses.includes(data.invoiceClass)) {
-            throw new Error(
-              config.issuerIvaCondition === "monotributo"
-                ? "Un Monotributista solo puede emitir Factura C."
-                : `Según la configuración del emisor solo se puede emitir ${allowedClasses
-                    .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
-                    .join(" o ")}.`,
-            );
-          }
-          const receptor = resolveReceptor(data, config.cuit);
-
-          const lines = await resolveLines(session, data.items);
-          const amounts = computeInvoiceAmounts(
-            lines,
-            data.globalDiscountPercent,
-          );
-          if (amounts.totalCents <= 0) {
-            throw new Error("El total con descuentos debe ser mayor a cero.");
-          }
-          const listCents = lines.reduce(
-            (sum, line) => sum + listLineTotalCents(line),
-            0,
-          );
-
-          const outcome = await requestCae(
-            client,
-            config,
-            {
-              voucherType: VOUCHER_TYPE_BY_CLASS[data.invoiceClass],
-              invoiceClass: data.invoiceClass,
-              receptor,
-              amounts,
-            },
+        (emit) =>
+          emitSaleFactura(
+            session,
+            sale,
+            { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc },
+            operation,
             emit,
-          );
-          // The voucher ARCA answered about: a reconciled retry gets back
-          // the one its first attempt requested.
-          const { pointOfSale, voucherType, voucherNumber } = outcome.voucher;
-
-          const createdAt = Date.now();
-          const lineTotals = finalLineTotalsCents(
-            lines,
-            data.globalDiscountPercent,
-          );
-          const recordedItems = lines.map((line, index) => ({
-            ...line,
-            totalCents: lineTotals[index]!,
-          }));
-
-          await callConvex(session.convex, (convex) =>
-            convex.mutation(api.invoices.recordInvoice, {
-              createdAt,
-              environment: config.environment,
-              cuit: config.cuit,
-              pointOfSale,
-              voucherType,
-              voucherNumber,
-              amount: amounts.totalCents / 100,
-              currency: "PES",
-              status: outcome.status,
-              cae: outcome.cae,
-              caeExpiration: outcome.caeExpiration,
-              netAmount: amounts.netCents / 100,
-              ivaAmount: amounts.ivaCents / 100,
-              receptorDocTipo:
-                receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
-              receptorDocNro:
-                receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
-              receptorCondicionIVAId: receptor.condicionIVAId,
-              globalDiscountPercent: data.globalDiscountPercent,
-              paymentMethod: data.paymentMethod,
-              items: recordedItems,
-              observations:
-                outcome.observations.length > 0 ? outcome.observations : undefined,
-              errors: outcome.errors.length > 0 ? outcome.errors : undefined,
-              operationId: data.operationId,
-              utcOffsetMinutes: data.utcOffsetMinutes,
-            }),
-          );
-
-          return {
-            status: outcome.status,
-            invoiceClass: data.invoiceClass,
-            voucherType,
-            voucherNumber,
-            pointOfSale,
-            createdAt,
-            receptorDocTipo: receptor.docTipo,
-            receptorDocNro: receptor.docNro,
-            receptorCondicionIVAId: receptor.condicionIVAId,
-            items: recordedItems.map((item) => ({
-              name: item.name,
-              quantity: item.quantity,
-              totalCents: item.totalCents,
-            })),
-            totalCents: amounts.totalCents,
-            netCents: amounts.netCents,
-            ivaCents: amounts.ivaCents,
-            discountCents: listCents - amounts.totalCents,
-            globalDiscountPercent: data.globalDiscountPercent,
-            cae: outcome.cae,
-            caeExpiration: outcome.caeExpiration,
-            errors: outcome.errors,
-            observations: outcome.observations,
-          };
-        },
+          ),
       );
     }),
   );

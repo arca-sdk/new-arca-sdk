@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { ChevronDown, ChevronUp, History, Undo2 } from "lucide-react";
+import { ChevronDown, ChevronUp, FileText, History, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -25,6 +25,7 @@ import {
   ReceiptDetail,
   ReceiptStatusBadge,
 } from "#/components/receipt-detail.tsx";
+import { InvoiceSaleDialog } from "#/components/invoice-sale-dialog.tsx";
 import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
 
 /**
@@ -35,8 +36,9 @@ const RECENT_LIMIT = 10;
 
 /**
  * The register's "Últimos tickets" (F4): the latest few tickets emitted,
- * newest first, each with its total, its items, a reprint button and, for
- * a ticket a customer brings back, the return (see ReturnDialog). It is
+ * newest first, each with its total, its items, a reprint button, for a
+ * ticket a customer brings back the return (see ReturnDialog), and for a
+ * ticket without invoice its factura (see InvoiceSaleDialog). It is
  * what the cashier opens when a customer comes back for the ticket, asks
  * what they paid or returns something, and it deliberately has no sums:
  * the screen faces the customer, and the day's takings stay on the history
@@ -101,6 +103,8 @@ function RecentReceiptsList({
   const [openKey, setOpenKey] = useState<string | undefined>();
   /** The ticket whose return dialog is open. */
   const [returning, setReturning] = useState<Receipt | undefined>();
+  /** The ticket without invoice whose factura dialog is open. */
+  const [invoicing, setInvoicing] = useState<Receipt | undefined>();
 
   // A failed query leaves its data undefined for good, so it is told apart
   // from one still loading; otherwise the dialog would say "Cargando…"
@@ -173,6 +177,17 @@ function RecentReceiptsList({
               {receipt.buildTicket && (
                 <PrintTicketButton buildTicket={receipt.buildTicket} size="sm" />
               )}
+              {receipt.invoiceable && (
+                <Button
+                  variant={receipt.pendingInvoice ? "default" : "outline"}
+                  size="sm"
+                  onClick={() => setInvoicing(receipt)}
+                  title="Emitir la factura de este ticket"
+                >
+                  <FileText />
+                  {receipt.pendingInvoice ? "Reintentar factura" : "Facturar"}
+                </Button>
+              )}
               {receipt.returnable && (
                 <Button
                   variant="outline"
@@ -190,6 +205,14 @@ function RecentReceiptsList({
         );
       })}
     </ul>
+    <InvoiceSaleDialog
+      receipt={invoicing}
+      business={business}
+      issuer={issuer}
+      onOpenChange={(open) => {
+        if (!open) setInvoicing(undefined);
+      }}
+    />
     <ReturnDialog
       receipt={returning}
       business={business}

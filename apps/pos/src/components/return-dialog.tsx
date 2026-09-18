@@ -33,6 +33,7 @@ import {
 } from "@arca-sdk/print/lib/receipt";
 import {
   invoiceClassLabel,
+  type InvoiceClass,
   PAYMENT_METHODS,
   paymentMethodLabel,
   refundCents,
@@ -56,6 +57,8 @@ import {
 export interface Issuer {
   environment: "production" | "homologacion";
   cuit: number;
+  /** The factura classes the issuer may emit (see availableInvoiceClasses). */
+  invoiceClasses: InvoiceClass[];
 }
 
 /**

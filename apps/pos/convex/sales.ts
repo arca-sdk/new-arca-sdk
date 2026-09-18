@@ -2,10 +2,29 @@ import { v } from "convex/values";
 import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireUserId } from "./auth";
-import { consumeStock, HISTORY_DAY_LIMIT, RECENT_LIMIT } from "./invoices";
+import {
+  consumeStock,
+  HISTORY_DAY_LIMIT,
+  invoiceableSale,
+  RECENT_LIMIT,
+} from "./invoices";
 import { mutation, query, type QueryCtx } from "./_generated/server";
-import { invoiceItemValidator, paymentMethodValidator } from "./schema";
+import {
+  invoiceItemValidator,
+  paymentMethodValidator,
+  pendingInvoiceValidator,
+} from "./schema";
 import type { Doc } from "./_generated/dataModel";
+
+/** The sale (or devolución) recorded under one idempotency key, if any. */
+function saleByOperationId(ctx: QueryCtx, userId: string, operationId: string) {
+  return ctx.db
+    .query("sales")
+    .withIndex("by_user_operation", (q) =>
+      q.eq("userId", userId).eq("operationId", operationId),
+    )
+    .first();
+}
 
 /** The sale a devolución gives back, as its title line and printed ticket need it. */
 export interface ReturnedRef {
@@ -48,18 +67,15 @@ export const recordSale = mutation({
     paymentMethod: v.optional(paymentMethodValidator),
     items: v.array(invoiceItemValidator),
     operationId: v.string(),
+    /** The factura whose emission ended without ARCA's answer (see the schema). */
+    pendingInvoice: v.optional(pendingInvoiceValidator),
     /** The register's timezone offset, which decides the rollup day (see localUtcOffsetMinutes). */
     utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
-    const existing = await ctx.db
-      .query("sales")
-      .withIndex("by_user_operation", (q) =>
-        q.eq("userId", userId).eq("operationId", args.operationId),
-      )
-      .first();
+    const existing = await saleByOperationId(ctx, userId, args.operationId);
     if (existing) return existing;
 
     if (!Number.isInteger(args.totalCents) || args.totalCents <= 0) {
@@ -95,6 +111,47 @@ export const recordSale = mutation({
 });
 
 /**
+ * The sale recorded under one operation id, if any. createInvoice asks
+ * before emitting: a cart whose factura was left pending was saved as a
+ * sale under the cart's key, and a replay must invoice that sale rather
+ * than record the cart a second time.
+ */
+export const getSaleByOperation = query({
+  args: { operationId: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    return await saleByOperationId(ctx, userId, args.operationId);
+  },
+});
+
+/** A sale as the factura issued for it afterwards needs it; null when it admits none (see invoiceableSale). */
+export const getInvoiceable = query({
+  args: { saleId: v.id("sales") },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    return await invoiceableSale(ctx, userId, args.saleId);
+  },
+});
+
+/**
+ * Marks a sale as waiting on a factura whose emission ended without ARCA's
+ * answer, when the sale was there first (the cashier was invoicing it from
+ * the list). Never replaces a pending one: that would forget the claim
+ * that knows which voucher to look up.
+ */
+export const markPendingInvoice = mutation({
+  args: { saleId: v.id("sales"), pendingInvoice: pendingInvoiceValidator },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const sale = await invoiceableSale(ctx, userId, args.saleId);
+    if (!sale) throw new Error("Esa venta no admite una factura.");
+    if (!sale.pendingInvoice) {
+      await ctx.db.patch(sale._id, { pendingInvoice: args.pendingInvoice });
+    }
+  },
+});
+
+/**
  * The calling user's latest RECENT_LIMIT non-invoiced sales (devoluciones
  * included), newest first; the sales half of the register's dialog (see
  * `listRecentInvoices`).
@@ -107,6 +164,8 @@ export const listRecentSales = query({
       .query("sales")
       .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
       .order("desc")
+      // A sale that got its factura afterwards is listed as that factura.
+      .filter((q) => q.eq(q.field("invoiceId"), undefined))
       .take(RECENT_LIMIT);
     return await withReturned(ctx, rows);
   },
@@ -127,6 +186,7 @@ export const listSales = query({
         q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
       )
       .order("desc")
+      .filter((q) => q.eq(q.field("invoiceId"), undefined))
       .take(HISTORY_DAY_LIMIT + 1);
     return await withReturned(ctx, rows);
   },

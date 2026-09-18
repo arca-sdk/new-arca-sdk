@@ -214,6 +214,29 @@ caja con comprobantes fiscales (la nota de crédito no puede llevar líneas
 positivas). La devolución lleva su clave de idempotencia como la venta, así
 que reintentar tras un corte no la registra dos veces.
 
+## Facturar un ticket sin factura
+
+Un **ticket sin factura** todavía puede facturarse: desde **Últimos tickets**
+(`F4`) o **Comprobantes**, **Facturar** pide la clase y el receptor y emite la
+factura por el ticket tal como se cobró (sus líneas y su total no se tocan).
+Sirve cuando se apretó el atajo equivocado, cuando el cliente pide la factura
+después de pagar o cuando ARCA estaba caído. La venta ya descontó el stock,
+así que la factura no lo mueve; en los listados y los informes ocupa el lugar
+del ticket (que sale de "sin factura" y entra en "facturado", en el día de la
+factura) y sus devoluciones pasan a ser notas de crédito. Un ticket con una
+devolución ya registrada no se factura.
+
+Es también lo que pasa cuando una factura **queda sin respuesta de ARCA** (se
+cortó la conexión después de pedir el CAE y ni siquiera `FECompConsultar` pudo
+decir si se autorizó): el carrito se guarda como ticket con la marca
+**Factura pendiente**, el cliente se va con ese ticket y la caja queda libre.
+**Reintentar factura** repite exactamente ese pedido (misma clase y receptor)
+bajo la misma operación, que recuerda el número de comprobante solicitado:
+primero se consulta a ARCA por ese comprobante y solo si no existe se emite uno
+nuevo, así una venta nunca termina con dos facturas. Como el ticket guardado no
+se puede editar y sobrevive a una recarga, el reintento siempre coincide con lo
+que ARCA pudo haber autorizado.
+
 ## Informes
 
 **Informes** muestra, para un período (hoy, ayer, 7 o 30 días, este mes, el

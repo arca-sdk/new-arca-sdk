@@ -76,7 +76,8 @@ async function returnableInvoice(
 /**
  * A non-invoiced ticket as a return needs it: its lines with how many
  * units of each were already given back. Null when the sale is not the
- * caller's, is itself a devolución or has no lines.
+ * caller's, is itself a devolución, has no lines, or got a factura
+ * afterwards (then the return is that factura's nota de crédito).
  */
 async function returnableSale(ctx: QueryCtx, userId: string, id: Id<"sales">) {
   const row = await ctx.db.get(id);
@@ -84,6 +85,7 @@ async function returnableSale(ctx: QueryCtx, userId: string, id: Id<"sales">) {
     !row ||
     row.userId !== userId ||
     row.returnedSaleId !== undefined ||
+    row.invoiceId !== undefined ||
     row.items.length === 0
   ) {
     return null;

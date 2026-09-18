@@ -289,6 +289,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [customInitialPrice, setCustomInitialPrice] = useState("");
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
+  /** Whether `saleResult` is a cart saved because its factura was left pending. */
+  const [invoicePending, setInvoicePending] = useState(false);
   /** Whether the approved invoice or recorded sale goes straight to print. */
   const [printRequested, setPrintRequested] = useState(false);
   /* classes[0] is the issuer's default: C for Monotributo, B for RI. */
@@ -387,9 +389,17 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         },
       }),
     onSuccess: (invoice, { print }) => {
-      setResult(invoice);
       setPrintRequested(print);
-      if (invoice.status === "approved") {
+      if (invoice.status === "pending") {
+        // ARCA's answer never came: the cart was saved as a ticket waiting
+        // on its factura, so it leaves the register like any recorded sale
+        // and the retry happens from the latest tickets (F4).
+        setSaleResult(invoice.sale);
+        setInvoicePending(true);
+      } else {
+        setResult(invoice);
+      }
+      if (invoice.status !== "rejected") {
         invoiceOperation.clear();
         cart.reset([]);
         setReceptorCuit("");
@@ -425,6 +435,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       }),
     onSuccess: (sale, { print }) => {
       setSaleResult(sale);
+      setInvoicePending(false);
       setPrintRequested(print);
       cart.reset([]);
       setGlobalDiscount("");
@@ -529,6 +540,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   function startNewTicketView() {
     setResult(undefined);
     setSaleResult(undefined);
+    setInvoicePending(false);
     mutation.reset();
     saleMutation.reset();
   }
@@ -647,6 +659,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     if (!canInvoice) return;
     setResult(undefined);
     setSaleResult(undefined);
+    setInvoicePending(false);
     saleMutation.reset();
     // Same key on a retry, so a factura already authorized for this cart is
     // returned rather than emitted twice.
@@ -661,6 +674,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     if (!canSell) return;
     setResult(undefined);
     setSaleResult(undefined);
+    setInvoicePending(false);
     mutation.reset();
     // One key per cart: a retry after a lost response reuses it, so the
     // server can hand back the sale it already recorded instead of a second
@@ -1088,6 +1102,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           {saleResult && (
             <SaleResult
               sale={saleResult}
+              invoicePending={invoicePending}
               business={businessInfo(settings)}
               printOnMount={printRequested}
             />
@@ -1141,7 +1156,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         open={recentOpen}
         onOpenChange={setRecentOpen}
         business={businessInfo(settings)}
-        issuer={{ environment: settings.environment, cuit: settings.cuit }}
+        issuer={{
+          environment: settings.environment,
+          cuit: settings.cuit,
+          invoiceClasses: classes,
+        }}
         returnFocusTo={inputRef}
       />
     </RegisterScreen>
@@ -1154,10 +1173,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
  */
 function SaleResult({
   sale,
+  invoicePending = false,
   business,
   printOnMount = false,
 }: {
   sale: CreateSaleResult;
+  /** The sale is a cart whose factura ended without ARCA's answer. */
+  invoicePending?: boolean;
   business: BusinessInfo;
   printOnMount?: boolean;
 }) {
@@ -1175,13 +1197,28 @@ function SaleResult({
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           Resultado
-          <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
-            Sin factura
-          </Badge>
+          {invoicePending ? (
+            <Badge className="bg-orange-600/15 text-orange-700 dark:bg-orange-400/15 dark:text-orange-400">
+              Factura pendiente
+            </Badge>
+          ) : (
+            <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
+              Sin factura
+            </Badge>
+          )}
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-2 text-sm">
         <p>Venta registrada · {formatCents(sale.totalCents)}</p>
+        {invoicePending && (
+          <p className="text-orange-700 dark:text-orange-400">
+            No se pudo confirmar si ARCA autorizó la factura, así que la
+            venta quedó guardada como ticket. Abrí{" "}
+            <span className="font-medium">Últimos tickets</span> y tocá{" "}
+            <span className="font-medium">Reintentar factura</span>: primero
+            se consulta a ARCA, así no se duplica.
+          </p>
+        )}
         {sale.discountCents > 0 && (
           <p className="text-muted-foreground">
             Descuento −{formatCents(sale.discountCents)}
