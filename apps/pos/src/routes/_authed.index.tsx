@@ -869,7 +869,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                     )}
               </p>
             )}
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <Button
                 type="button"
                 variant="outline"
@@ -1021,7 +1021,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           <div className="grid grid-cols-2 gap-2">
             <Button
               size="lg"
-              className="h-11"
+              className="h-auto min-h-11 min-w-0 flex-col gap-1 py-1.5 text-center whitespace-normal"
               disabled={!canInvoice}
               onClick={() => handleInvoice(false)}
               title={createHotkeyLabel}
@@ -1034,7 +1034,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Button
               size="lg"
               variant="outline"
-              className="h-11"
+              className="h-auto min-h-11 min-w-0 flex-col gap-1 py-1.5 text-center whitespace-normal"
               disabled={!canInvoice}
               onClick={() => handleInvoice(true)}
               title={printHotkeyLabel}
@@ -1045,7 +1045,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Button
               size="lg"
               variant="secondary"
-              className="h-11"
+              className="h-auto min-h-11 min-w-0 flex-col gap-1 py-1.5 text-center whitespace-normal"
               disabled={!canSell}
               onClick={() => handleSale(false)}
               title={saleHotkeyLabel}
@@ -1056,7 +1056,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <Button
               size="lg"
               variant="secondary"
-              className="h-11"
+              className="h-auto min-h-11 min-w-0 flex-col gap-1 py-1.5 text-center whitespace-normal"
               disabled={!canSell}
               onClick={() => handleSale(true)}
               title={salePrintHotkeyLabel}
