@@ -43,7 +43,7 @@ export const startInstance = createStart(() => ({
     noStoreMiddleware,
     csrfMiddleware,
     clerkMiddleware({
-      authorizedParties: ["https://pos.sur.uno", "http://localhost:4001"],
+      authorizedParties: ["https://pos.sur.uno", "http://localhost:4001", "https://new-arca-sdk-pos-git-dev-alejandros-projects-4a0394d3.vercel.app"],
     }),
   ],
 }));
