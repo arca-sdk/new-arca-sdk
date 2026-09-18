@@ -190,7 +190,9 @@ export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
     errors: [],
     returnOf: row.returned && `Ticket del ${formatTimestamp(row.returned.createdAt)}`,
     restocked: isReturn ? (row.restocked ?? false) : undefined,
-    returnable: !isReturn && row.items.length > 0,
+    // A ticket waiting on its factura is settled first: a devolución now
+    // would close it to the factura ARCA may already hold.
+    returnable: !isReturn && !pending && row.items.length > 0,
     invoiceable: !isReturn && row.items.length > 0,
     pendingInvoice: pending && {
       invoiceClass: pending.invoiceClass,

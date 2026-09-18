@@ -141,6 +141,8 @@ describe("saleReceipt", () => {
     expect(receipt.kind).toBe("sale");
     expect(receipt.status).toBe("pendingInvoice");
     expect(receipt.invoiceable).toBe(true);
+    // The factura is settled before anything is given back.
+    expect(receipt.returnable).toBe(false);
     expect(receipt.pendingInvoice).toEqual({
       invoiceClass: "A",
       receptor: "30-71234567-8",

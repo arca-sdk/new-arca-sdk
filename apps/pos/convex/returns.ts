@@ -76,8 +76,10 @@ async function returnableInvoice(
 /**
  * A non-invoiced ticket as a return needs it: its lines with how many
  * units of each were already given back. Null when the sale is not the
- * caller's, is itself a devolución, has no lines, or got a factura
- * afterwards (then the return is that factura's nota de crédito).
+ * caller's, is itself a devolución, has no lines, got a factura afterwards
+ * (then the return is that factura's nota de crédito), or is still waiting
+ * on one: a devolución would close it to the factura (see invoiceableSale)
+ * that ARCA may already hold, so the factura is settled first.
  */
 async function returnableSale(ctx: QueryCtx, userId: string, id: Id<"sales">) {
   const row = await ctx.db.get(id);
@@ -86,6 +88,7 @@ async function returnableSale(ctx: QueryCtx, userId: string, id: Id<"sales">) {
     row.userId !== userId ||
     row.returnedSaleId !== undefined ||
     row.invoiceId !== undefined ||
+    row.pendingInvoice !== undefined ||
     row.items.length === 0
   ) {
     return null;

@@ -730,8 +730,13 @@ interface FacturaDraft {
   items: Doc<"sales">["items"];
   globalDiscountPercent?: number;
   paymentMethod?: PaymentMethod;
-  /** The ticket without invoice this factura is issued for, when it was recorded first. */
-  saleId?: Id<"sales">;
+  /**
+   * The ticket without invoice this factura is issued for, when it was
+   * recorded first, with the total it charged: the factura must be for
+   * exactly that (recordInvoice checks it again, but by then ARCA has
+   * already authorized the voucher).
+   */
+  sale?: { id: Id<"sales">; totalCents: number };
 }
 
 /**
@@ -788,6 +793,14 @@ async function emitFactura(
   if (amounts.totalCents <= 0) {
     throw new Error("El total con descuentos debe ser mayor a cero.");
   }
+  // A sale recorded before lines kept their charged total falls back to
+  // list prices, which a discounted ticket did not pay.
+  if (draft.sale && amounts.totalCents !== draft.sale.totalCents) {
+    throw new Error(
+      "El ticket no guarda el importe cobrado por línea, así que no se " +
+        "puede facturar desde acá.",
+    );
+  }
   const listCents = items.reduce((sum, item) => sum + listLineTotalCents(item), 0);
 
   const outcome = await requestCae(
@@ -836,7 +849,7 @@ async function emitFactura(
         outcome.observations.length > 0 ? outcome.observations : undefined,
       errors: outcome.errors.length > 0 ? outcome.errors : undefined,
       operationId: operation.operationId,
-      saleId: draft.saleId,
+      saleId: draft.sale?.id,
       utcOffsetMinutes: operation.utcOffsetMinutes,
     }),
   );
@@ -893,7 +906,7 @@ function emitSaleFactura(
       items: sale.items,
       globalDiscountPercent: sale.globalDiscountPercent,
       paymentMethod: sale.paymentMethod,
-      saleId: sale._id,
+      sale: { id: sale._id, totalCents: sale.totalCents },
     },
     operation,
     emit,
