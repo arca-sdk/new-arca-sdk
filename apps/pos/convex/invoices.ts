@@ -267,15 +267,19 @@ export const recordInvoice = mutation({
         throw new Error("No se encontró la factura a devolver.");
       }
       // Only an approved factura of a class the register emits can be
-      // credited: not a rejected attempt, not another nota de crédito.
+      // credited (not a rejected attempt, not another nota de crédito),
+      // and only by the nota de crédito of its own class (obs 806).
+      const originalClass = invoiceClassOfVoucherType(original.voucherType);
       if (
         args.status === "approved" &&
         (original.status !== "approved" ||
           original.annulsId !== undefined ||
           isCreditNoteType(original.voucherType) ||
-          invoiceClassOfVoucherType(original.voucherType) === undefined)
+          originalClass === undefined ||
+          !isCreditNoteType(args.voucherType) ||
+          invoiceClassOfVoucherType(args.voucherType) !== originalClass)
       ) {
-        throw new Error("Esa factura no admite una nota de crédito.");
+        throw new Error("Esa factura no admite esta nota de crédito.");
       }
       if (args.status === "approved") {
         items = await creditNoteItems(
