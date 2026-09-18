@@ -1,5 +1,9 @@
 import { v, type Infer } from "convex/values";
-import { returnedQuantities } from "@arca-sdk/core/invoice";
+import {
+  priceReturn,
+  returnedItems,
+  returnedQuantities,
+} from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireUserId } from "./auth";
 import { productForBarcode } from "./products";
@@ -134,37 +138,43 @@ export async function creditNotesOf(
 }
 
 /**
- * Throws when a nota de crédito's lines give back more than the invoice
- * still has to give back, counting every NC approved before it. Run inside
- * the mutation that records the NC, so two returns of the same invoice
- * racing each other cannot both take the last unit, and a caller of the
- * public mutation cannot restock what was never sold. A line without
- * `originalLine` cannot be checked and is refused.
+ * The lines of an approved nota de crédito as they are stored, rebuilt
+ * from the invoice itself: the caller only says which lines (by
+ * `originalLine`) and how many units; the identity of each line, its
+ * refund and the total come from the invoice and every NC approved before
+ * this one, priced as the server function did before asking ARCA. So two
+ * returns of the same invoice racing each other cannot both take the last
+ * unit, and a caller of this public mutation cannot restock a product the
+ * invoice never sold or refund more than a line charged. The rebuilt total
+ * must be the amount ARCA authorized, or the row would disagree with the
+ * voucher; a mismatch is refused.
  */
-async function assertWithinRemaining(
+async function creditNoteItems(
   ctx: MutationCtx,
   userId: string,
   original: Doc<"invoices">,
-  items: Infer<typeof invoiceItemValidator>[],
-): Promise<void> {
+  requested: Infer<typeof invoiceItemValidator>[],
+  amountCents: number,
+) {
   const sold = original.items ?? [];
   const previous = await creditNotesOf(ctx, userId, original._id);
   const returned = returnedQuantities(
     sold.length,
     previous.map((nc) => ({ items: nc.items ?? [] })),
   );
-  const requested = returnedQuantities(sold.length, [{ items }]);
-  for (const item of items) {
-    const line = item.originalLine;
-    if (line === undefined || !sold[line]) {
+  const lines = requested.map((item) => {
+    if (item.originalLine === undefined) {
       throw new Error("La devolución apunta a una línea que la factura no tiene.");
     }
-    if (returned[line]! + requested[line]! > sold[line]!.quantity) {
-      throw new Error(
-        `La factura ya no tiene ${item.quantity} unidad(es) de ${item.name} por devolver.`,
-      );
-    }
+    return { line: item.originalLine, quantity: item.quantity };
+  });
+  const priced = priceReturn(sold, returned, lines);
+  if (priced.totalCents !== amountCents) {
+    throw new Error(
+      "El importe de la nota de crédito no coincide con las líneas devueltas.",
+    );
   }
+  return returnedItems(sold, priced.lines);
 }
 
 /**
@@ -244,20 +254,27 @@ export const recordInvoice = mutation({
     assertValidUtcOffset(args.utcOffsetMinutes);
     // The credited invoice must be the caller's own (a nota de crédito
     // pointing at someone else's row would let it read that row later),
-    // and an approved NC must fit in what it still has to give back. The
-    // check comes after ARCA answered, so failing it leaves the NC
-    // authorized but unrecorded and the operation claim pending (see
+    // and an approved NC stores lines rebuilt from that invoice, not the
+    // caller's. The check comes after ARCA answered, so failing it leaves
+    // the NC authorized but unrecorded and the operation claim pending (see
     // claimOperation): loud, and never a double refund.
+    let items = args.items;
     if (args.annulsId !== undefined) {
       const original = await ctx.db.get(args.annulsId);
       if (!original || original.userId !== userId) {
         throw new Error("No se encontró la factura a devolver.");
       }
       if (args.status === "approved") {
-        await assertWithinRemaining(ctx, userId, original, args.items ?? []);
+        items = await creditNoteItems(
+          ctx,
+          userId,
+          original,
+          args.items ?? [],
+          Math.round(args.amount * 100),
+        );
       }
     }
-    const { utcOffsetMinutes, ...row } = args;
+    const { utcOffsetMinutes, ...row } = { ...args, items };
     // rolledUpAt marks the row as counted whether or not it adds anything
     // (a rejected attempt adds nothing), so the backfill skips it.
     const invoiceId = await ctx.db.insert("invoices", {
@@ -274,11 +291,11 @@ export const recordInvoice = mutation({
     // untouched.
     if (args.status === "approved") {
       const creditNote = args.annulsId !== undefined;
-      if (args.items) {
+      if (items) {
         if (!creditNote) {
-          await consumeStock(ctx, userId, args.items, { invoiceId }, args.createdAt);
+          await consumeStock(ctx, userId, items, { invoiceId }, args.createdAt);
         } else if (args.restocked) {
-          await restoreStock(ctx, userId, args.items, { invoiceId });
+          await restoreStock(ctx, userId, items, { invoiceId });
         }
       }
       await applyRollups(
@@ -287,7 +304,7 @@ export const recordInvoice = mutation({
         {
           createdAt: args.createdAt,
           utcOffsetMinutes,
-          items: args.items ?? [],
+          items: items ?? [],
           totalCents: Math.round(args.amount * 100),
           invoiced: true,
           paymentMethod: args.paymentMethod,
