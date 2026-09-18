@@ -1,4 +1,5 @@
 import { v, type Infer } from "convex/values";
+import { returnedQuantities } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireUserId } from "./auth";
 import { productForBarcode } from "./products";
@@ -118,6 +119,54 @@ export async function restoreStock(
   }
 }
 
+/** Every approved nota de crédito issued against one invoice. */
+export async function creditNotesOf(
+  ctx: QueryCtx,
+  userId: string,
+  id: Id<"invoices">,
+) {
+  return await ctx.db
+    .query("invoices")
+    .withIndex("by_user_annuls", (q) => q.eq("userId", userId).eq("annulsId", id))
+    // Rejected NC attempts gave nothing back and must not block a retry.
+    .filter((q) => q.eq(q.field("status"), "approved"))
+    .collect();
+}
+
+/**
+ * Throws when a nota de crédito's lines give back more than the invoice
+ * still has to give back, counting every NC approved before it. Run inside
+ * the mutation that records the NC, so two returns of the same invoice
+ * racing each other cannot both take the last unit, and a caller of the
+ * public mutation cannot restock what was never sold. A line without
+ * `originalLine` cannot be checked and is refused.
+ */
+async function assertWithinRemaining(
+  ctx: MutationCtx,
+  userId: string,
+  original: Doc<"invoices">,
+  items: Infer<typeof invoiceItemValidator>[],
+): Promise<void> {
+  const sold = original.items ?? [];
+  const previous = await creditNotesOf(ctx, userId, original._id);
+  const returned = returnedQuantities(
+    sold.length,
+    previous.map((nc) => ({ items: nc.items ?? [] })),
+  );
+  const requested = returnedQuantities(sold.length, [{ items }]);
+  for (const item of items) {
+    const line = item.originalLine;
+    if (line === undefined || !sold[line]) {
+      throw new Error("La devolución apunta a una línea que la factura no tiene.");
+    }
+    if (returned[line]! + requested[line]! > sold[line]!.quantity) {
+      throw new Error(
+        `La factura ya no tiene ${item.quantity} unidad(es) de ${item.name} por devolver.`,
+      );
+    }
+  }
+}
+
 /**
  * The voucher a nota de crédito is issued against, as its title line and
  * its printed "Asociado:" reference need it.
@@ -193,12 +242,19 @@ export const recordInvoice = mutation({
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
-    // The credited invoice must be the caller's own: a nota de crédito
-    // pointing at someone else's row would let it read that row later.
+    // The credited invoice must be the caller's own (a nota de crédito
+    // pointing at someone else's row would let it read that row later),
+    // and an approved NC must fit in what it still has to give back. The
+    // check comes after ARCA answered, so failing it leaves the NC
+    // authorized but unrecorded and the operation claim pending (see
+    // claimOperation): loud, and never a double refund.
     if (args.annulsId !== undefined) {
       const original = await ctx.db.get(args.annulsId);
       if (!original || original.userId !== userId) {
         throw new Error("No se encontró la factura a devolver.");
+      }
+      if (args.status === "approved") {
+        await assertWithinRemaining(ctx, userId, original, args.items ?? []);
       }
     }
     const { utcOffsetMinutes, ...row } = args;

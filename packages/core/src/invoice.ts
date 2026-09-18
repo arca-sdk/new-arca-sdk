@@ -1075,6 +1075,57 @@ export interface PricedReturnLine extends ReturnRequestLine {
 }
 
 /**
+ * A stored ticket line with its identity, as the apps record it on an
+ * invoice or a sale (a subset of their item validator).
+ */
+export interface ReturnableItem extends ReturnableLine {
+  barcode: string;
+  custom?: boolean | undefined;
+  productBarcode?: string | undefined;
+  name: string;
+  ivaRateId?: number | undefined;
+}
+
+/** A line of a recorded return, in the shape the apps store ticket lines. */
+export interface ReturnedItem extends ReturnableItem {
+  /** The money given back for these units. */
+  totalCents: number;
+  /** The line on the returned ticket these units come from. */
+  originalLine: number;
+}
+
+/**
+ * The lines of a return as they are stored: the identity of each returned
+ * line (code, name, unit price, IVA rate), the units given back, the
+ * refund as the line's total and the line on the ticket it came from. The
+ * pricing rules of the sale (discount, promotion, global-discount opt-out)
+ * are left out on purpose: the refund is a share of what was charged, not
+ * a rule applied again.
+ */
+export function returnedItems(
+  items: readonly ReturnableItem[],
+  priced: readonly PricedReturnLine[],
+): ReturnedItem[] {
+  return priced.map((entry) => {
+    const item = items[entry.line];
+    if (!item) {
+      throw new Error("La devolución apunta a una línea que el ticket no tiene.");
+    }
+    return {
+      barcode: item.barcode,
+      custom: item.custom,
+      productBarcode: item.productBarcode,
+      name: item.name,
+      unitPriceCents: item.unitPriceCents,
+      quantity: entry.quantity,
+      ivaRateId: item.ivaRateId,
+      totalCents: entry.refundCents,
+      originalLine: entry.line,
+    };
+  });
+}
+
+/**
  * How many units of each line of a ticket its previous returns already gave
  * back, by line index. A returned line without `originalLine` (there are
  * none today; the field exists from the first return) is ignored.

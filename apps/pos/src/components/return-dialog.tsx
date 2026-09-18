@@ -263,7 +263,11 @@ function ReturnForm({
     );
   }
   const submitLabel = fiscal ? "Emitir nota de crédito" : "Registrar devolución";
-  const canSubmit = chosen.length > 0 && !mutation.isPending && !result;
+  // A rejected nota de crédito recorded nothing, so the same form may be
+  // sent again (under a new key) without reopening the dialog.
+  const locked =
+    result !== undefined && result.creditNote?.status !== "rejected";
+  const canSubmit = chosen.length > 0 && !mutation.isPending && !locked;
 
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -306,7 +310,7 @@ function ReturnForm({
                       variant="outline"
                       size="icon-xs"
                       aria-label={`Una unidad menos de ${item.name}`}
-                      disabled={quantity <= 0 || !!result}
+                      disabled={quantity <= 0 || locked}
                       onClick={() => setQuantity(index, remaining, quantity - 1)}
                     >
                       <Minus />
@@ -318,7 +322,7 @@ function ReturnForm({
                       variant="outline"
                       size="icon-xs"
                       aria-label={`Una unidad más de ${item.name}`}
-                      disabled={quantity >= remaining || !!result}
+                      disabled={quantity >= remaining || locked}
                       onClick={() => setQuantity(index, remaining, quantity + 1)}
                     >
                       <Plus />
@@ -343,7 +347,7 @@ function ReturnForm({
           <Button
             variant="outline"
             size="sm"
-            disabled={!!result || mutation.isPending}
+            disabled={locked || mutation.isPending}
             onClick={returnEverything}
           >
             Devolver todo
@@ -361,7 +365,7 @@ function ReturnForm({
               type="checkbox"
               className="size-4 accent-primary"
               checked={restock}
-              disabled={!!result || mutation.isPending}
+              disabled={locked || mutation.isPending}
               onChange={(event) => setRestock(event.target.checked)}
             />
             <span>
@@ -385,7 +389,7 @@ function ReturnForm({
                   role="radio"
                   aria-checked={method === option}
                   size="sm"
-                  disabled={!!result || mutation.isPending}
+                  disabled={locked || mutation.isPending}
                   variant={method === option ? "default" : "outline"}
                   onClick={() => setPaymentMethod(option)}
                 >

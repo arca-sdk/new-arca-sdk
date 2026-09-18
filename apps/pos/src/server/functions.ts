@@ -21,6 +21,7 @@ import {
   PAYMENT_METHODS,
   priceReturn,
   resolveReceptor,
+  returnedItems,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceAmounts,
   type InvoiceClass,
@@ -50,7 +51,6 @@ import {
   type ScaleTemplate,
 } from "#/lib/barcodes";
 import { withPromotion } from "#/lib/promotions";
-import { returnedItems } from "#/lib/returns";
 
 /**
  * Server functions only forward `Error.message` to the browser, and native
@@ -1056,7 +1056,7 @@ export const createReturn = createServerFn({ method: "POST" })
           // per returned line, at that line's rate.
           const amounts = computeInvoiceAmounts(
             items.map((item) => ({
-              unitPriceCents: item.totalCents!,
+              unitPriceCents: item.totalCents,
               quantity: 1,
               ivaRateId: item.ivaRateId,
             })),
@@ -1122,7 +1122,8 @@ export const createReturn = createServerFn({ method: "POST" })
               errors: outcome.errors.length > 0 ? outcome.errors : undefined,
               operationId: data.operationId,
               annulsId: ref.id,
-              restocked: data.restock,
+              // A rejected NC restored nothing, and the row says so.
+              restocked: outcome.status === "approved" && data.restock,
               utcOffsetMinutes: data.utcOffsetMinutes,
             }),
           );
@@ -1130,7 +1131,7 @@ export const createReturn = createServerFn({ method: "POST" })
           const printableItems = items.map((item) => ({
             name: item.name,
             quantity: item.quantity,
-            totalCents: item.totalCents!,
+            totalCents: item.totalCents,
           }));
           return {
             createdAt,

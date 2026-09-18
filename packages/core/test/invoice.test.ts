@@ -17,6 +17,7 @@ import {
   isCreditNoteType,
   priceReturn,
   refundCents,
+  returnedItems,
   returnedQuantities,
   isFacturaAFamily,
   isValidIvaRateId,
@@ -117,6 +118,38 @@ describe("refundCents", () => {
 
   it("falls back to the list price for lines recorded without a total", () => {
     expect(refundCents({ quantity: 2, unitPriceCents: 1500 }, 0, 1)).toBe(1500);
+  });
+});
+
+describe("returnedItems", () => {
+  it("keeps the line's identity, drops its pricing rules and points back at it", () => {
+    const items = [
+      {
+        barcode: "779",
+        name: "Yerba",
+        unitPriceCents: 1500,
+        quantity: 2,
+        totalCents: 2700,
+        ivaRateId: 5,
+        discount: { kind: "percent" as const, percent: 10 },
+      },
+    ];
+    expect(returnedItems(items, [{ line: 0, quantity: 1, refundCents: 1350 }])).toEqual([
+      {
+        barcode: "779",
+        custom: undefined,
+        productBarcode: undefined,
+        name: "Yerba",
+        unitPriceCents: 1500,
+        quantity: 1,
+        ivaRateId: 5,
+        totalCents: 1350,
+        originalLine: 0,
+      },
+    ]);
+    expect(() => returnedItems(items, [{ line: 3, quantity: 1, refundCents: 1 }])).toThrow(
+      /no tiene/,
+    );
   });
 });
 

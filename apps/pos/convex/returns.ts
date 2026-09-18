@@ -3,14 +3,14 @@ import {
   invoiceClassOfVoucherType,
   isCreditNoteType,
   priceReturn,
+  returnedItems,
   returnedQuantities,
 } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireUserId } from "./auth";
-import { restoreStock } from "./invoices";
+import { creditNotesOf, restoreStock } from "./invoices";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { paymentMethodValidator } from "./schema";
-import { returnedItems } from "../src/lib/returns";
 import type { Id } from "./_generated/dataModel";
 
 /**
@@ -28,16 +28,6 @@ export const returnableRefValidator = v.union(
   v.object({ kind: v.literal("invoice"), id: v.id("invoices") }),
   v.object({ kind: v.literal("sale"), id: v.id("sales") }),
 );
-
-/** Every approved nota de crédito issued against one invoice. */
-async function creditNotesOf(ctx: QueryCtx, userId: string, id: Id<"invoices">) {
-  return await ctx.db
-    .query("invoices")
-    .withIndex("by_user_annuls", (q) => q.eq("userId", userId).eq("annulsId", id))
-    // Rejected NC attempts gave nothing back and must not block a retry.
-    .filter((q) => q.eq(q.field("status"), "approved"))
-    .collect();
-}
 
 /** Every devolución recorded against one sale. */
 async function returnsOf(ctx: QueryCtx, userId: string, id: Id<"sales">) {
