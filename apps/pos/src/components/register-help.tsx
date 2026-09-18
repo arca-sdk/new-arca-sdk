@@ -59,7 +59,8 @@ export function RegisterHelpDialog({
               Ítem manual (fuera del catálogo)
             </HelpRow>
             <HelpRow hotkeys={[CART_HOTKEYS.recentReceipts]}>
-              Últimos tickets: reimprimir o ver el total de uno
+              Últimos tickets: reimprimir, ver el total o devolver productos
+              (un cambio es una devolución y un ticket nuevo)
             </HelpRow>
             <HelpRow hotkeys={[EDIT_HOTKEYS.undo]}>Deshacer el último cambio</HelpRow>
             <HelpRow hotkeys={[EDIT_HOTKEYS.redo, EDIT_HOTKEYS.redoAlt]}>

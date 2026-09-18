@@ -98,6 +98,12 @@ export interface PrintableSale {
   amount: number;
   /** Ticket lines (amounts in pesos); when present they print above the total. */
   items?: Array<{ description: string; quantity: number; totalAmount: number }>;
+  /**
+   * Devoluciones: the non-invoiced ticket this one gives back (its emission
+   * timestamp). The ticket then titles "DEVOLUCION", names the original
+   * under the date and prints the amount as what was refunded.
+   */
+  returnOf?: { createdAt: number };
 }
 
 /** JSON payload of the ARCA QR, versión 1 (QRespecificaciones). */
@@ -251,18 +257,19 @@ function itemLines(
   p.line("-".repeat(cols));
 }
 
-/** The bold, double-height TOTAL line followed by a separator. */
+/** The bold, double-height TOTAL line (or another label) followed by a separator. */
 function totalLine(
   p: EscPosBuilder,
   amount: number,
   cols: number,
   paperWidth: PaperWidth,
+  label = "TOTAL:",
 ): void {
   // Double-width halves the columns available for the total line.
   const totalSize = paperWidth === 80 ? 2 : 1;
   p.bold(true).size(totalSize, 2);
   for (const line of pair(
-    "TOTAL:",
+    label,
     `$ ${amount.toFixed(2)}`,
     Math.floor(cols / totalSize),
   )) {
@@ -394,7 +401,7 @@ export function buildSaleTicket(
   const separator = "-".repeat(cols);
   const p = new EscPosBuilder().init();
 
-  p.align(1).bold(true).size(2, 2).line("TICKET");
+  p.align(1).bold(true).size(2, 2).line(sale.returnOf ? "DEVOLUCION" : "TICKET");
   p.size(1, 1).line("NO VALIDO COMO FACTURA").bold(false);
   p.line(separator);
 
@@ -404,10 +411,13 @@ export function buildSaleTicket(
   p.line(separator);
 
   p.line(`FECHA: ${displayDateTime(sale.createdAt)}`);
+  if (sale.returnOf) {
+    p.line(`Ticket original: ${displayDateTime(sale.returnOf.createdAt)}`);
+  }
   p.line(separator);
 
   itemLines(p, sale.items, cols);
-  totalLine(p, sale.amount, cols, paperWidth);
+  totalLine(p, sale.amount, cols, paperWidth, sale.returnOf ? "REINTEGRO:" : "TOTAL:");
 
   return p.feed(2).cut().build();
 }

@@ -621,6 +621,32 @@ export const INVOICE_CLASS_BY_VOUCHER_TYPE: Record<number, InvoiceClass> = {
   51: "ALEY",
 };
 
+/** Inverse of {@link CREDIT_NOTE_TYPE_BY_CLASS}: the class an NC belongs to. */
+export const INVOICE_CLASS_BY_CREDIT_NOTE_TYPE: Record<number, InvoiceClass> = {
+  3: "A",
+  8: "B",
+  13: "C",
+  53: "ALEY",
+};
+
+/** True for the CbteTipo of a nota de crédito (3, 8, 13 or 53). */
+export function isCreditNoteType(voucherType: number): boolean {
+  return voucherType in INVOICE_CLASS_BY_CREDIT_NOTE_TYPE;
+}
+
+/**
+ * The class of any voucher the apps emit, factura or nota de crédito;
+ * undefined for a CbteTipo they never emit.
+ */
+export function invoiceClassOfVoucherType(
+  voucherType: number,
+): InvoiceClass | undefined {
+  return (
+    INVOICE_CLASS_BY_VOUCHER_TYPE[voucherType] ??
+    INVOICE_CLASS_BY_CREDIT_NOTE_TYPE[voucherType]
+  );
+}
+
 const VOUCHER_LABELS: Record<number, string> = {
   1: "Factura A",
   2: "Nota de Débito A",
@@ -1008,4 +1034,131 @@ export function paymentMethodLabel(method: PaymentMethod | undefined): string {
 
 export function isPaymentMethod(value: unknown): value is PaymentMethod {
   return (PAYMENT_METHODS as readonly unknown[]).includes(value);
+}
+
+/* -------------------------------------------------------------------------
+ * Returns. A customer brings back some or all of what a ticket sold: the
+ * shop gives the money back and, when the goods are fit for sale, puts them
+ * back on the shelf. An invoiced ticket is credited with a nota de crédito
+ * that references it (CbtesAsoc); a ticket without invoice gets a
+ * non-fiscal devolución. Either way the return is a row of its own that
+ * points at the ticket it gives back, line by line, so a ticket can be
+ * returned in several visits and never past what it sold.
+ * ------------------------------------------------------------------------- */
+
+/** A stored ticket line, as far as a return cares (see the apps' invoice items). */
+export interface ReturnableLine {
+  quantity: number;
+  unitPriceCents: number;
+  /** What the line actually charged; absent → list price. */
+  totalCents?: number;
+}
+
+/** A line of a recorded return: which line of the ticket it gives back, and how many units. */
+export interface ReturnedLine {
+  /** 0-based index of the line on the returned ticket. */
+  originalLine?: number;
+  quantity: number;
+}
+
+/** What the cashier asks to take back: units per line of the ticket. */
+export interface ReturnRequestLine {
+  /** 0-based index of the line on the ticket. */
+  line: number;
+  quantity: number;
+}
+
+/** A priced line of a return, ready to be recorded. */
+export interface PricedReturnLine extends ReturnRequestLine {
+  /** The money given back for these units. */
+  refundCents: number;
+}
+
+/**
+ * How many units of each line of a ticket its previous returns already gave
+ * back, by line index. A returned line without `originalLine` (there are
+ * none today; the field exists from the first return) is ignored.
+ */
+export function returnedQuantities(
+  lineCount: number,
+  returns: readonly { items: readonly ReturnedLine[] }[],
+): number[] {
+  const returned = Array.from({ length: lineCount }, () => 0);
+  for (const previous of returns) {
+    for (const item of previous.items) {
+      if (item.originalLine === undefined) continue;
+      if (item.originalLine < 0 || item.originalLine >= lineCount) continue;
+      returned[item.originalLine]! += item.quantity;
+    }
+  }
+  return returned;
+}
+
+/**
+ * What giving back `quantity` more units of a line refunds, once `returned`
+ * of its units were refunded before. The refund is the line's charged total
+ * shared out per unit, but cumulatively — the share of `returned + quantity`
+ * units minus the share of `returned` — so the roundings of several partial
+ * returns never drift: returning a line in any number of visits refunds
+ * exactly what it charged, and no unit is worth a cent more or less than
+ * the ones returned before it would make it.
+ */
+export function refundCents(
+  line: ReturnableLine,
+  returned: number,
+  quantity: number,
+): number {
+  const charged = line.totalCents ?? listLineTotalCents(line);
+  const share = (units: number) =>
+    divideHalfEven(charged * units, line.quantity);
+  return share(returned + quantity) - share(returned);
+}
+
+/**
+ * Validates a return request against the ticket's lines and what was already
+ * returned, and prices it. Throws (in the register's words) on a line that
+ * does not exist, a repeated line, a non-positive count, or more units than
+ * the line still has to give back; an empty request is refused too.
+ */
+export function priceReturn(
+  lines: readonly ReturnableLine[],
+  returned: readonly number[],
+  request: readonly ReturnRequestLine[],
+): { lines: PricedReturnLine[]; totalCents: number } {
+  if (request.length === 0) {
+    throw new Error("Elegí al menos un producto para devolver.");
+  }
+  const seen = new Set<number>();
+  const priced = request.map((entry): PricedReturnLine => {
+    const line = lines[entry.line];
+    if (!Number.isInteger(entry.line) || !line) {
+      throw new Error("La devolución apunta a una línea que el ticket no tiene.");
+    }
+    if (seen.has(entry.line)) {
+      throw new Error("La devolución repite una línea del ticket.");
+    }
+    seen.add(entry.line);
+    if (!Number.isInteger(entry.quantity) || entry.quantity <= 0) {
+      throw new Error("La cantidad a devolver debe ser un entero positivo.");
+    }
+    const already = returned[entry.line] ?? 0;
+    const remaining = line.quantity - already;
+    if (entry.quantity > remaining) {
+      throw new Error(
+        remaining <= 0
+          ? "Esa línea ya se devolvió por completo."
+          : `Solo quedan ${remaining} unidad(es) por devolver en esa línea.`,
+      );
+    }
+    return {
+      line: entry.line,
+      quantity: entry.quantity,
+      refundCents: refundCents(line, already, entry.quantity),
+    };
+  });
+  const totalCents = priced.reduce((sum, entry) => sum + entry.refundCents, 0);
+  if (totalCents <= 0) {
+    throw new Error("La devolución no tiene importe a reintegrar.");
+  }
+  return { lines: priced, totalCents };
 }

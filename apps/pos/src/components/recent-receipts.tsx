@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { ChevronDown, ChevronUp, History } from "lucide-react";
+import { ChevronDown, ChevronUp, History, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -15,16 +15,17 @@ import { Kbd } from "@arca-sdk/ui/components/kbd";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import type { BusinessInfo } from "@arca-sdk/print/lib/receipt";
 import {
-  formatCents,
   formatTime,
   formatTimestamp,
   toIsoDate,
 } from "@arca-sdk/core/format";
-import { mergeReceipts } from "#/lib/receipts.ts";
+import { mergeReceipts, type Receipt } from "#/lib/receipts.ts";
 import {
+  ReceiptAmount,
   ReceiptDetail,
   ReceiptStatusBadge,
 } from "#/components/receipt-detail.tsx";
+import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
 
 /**
  * Mirrors RECENT_LIMIT in convex/invoices.ts (the browser can't import it):
@@ -34,10 +35,12 @@ const RECENT_LIMIT = 10;
 
 /**
  * The register's "Últimos tickets" (F4): the latest few tickets emitted,
- * newest first, each with its total, its items and a reprint button. It is
- * what the cashier opens when a customer comes back for the ticket or asks
- * what they paid, and it deliberately has no sums: the screen faces the
- * customer, and the day's takings stay on the history page.
+ * newest first, each with its total, its items, a reprint button and, for
+ * a ticket a customer brings back, the return (see ReturnDialog). It is
+ * what the cashier opens when a customer comes back for the ticket, asks
+ * what they paid or returns something, and it deliberately has no sums:
+ * the screen faces the customer, and the day's takings stay on the history
+ * page.
  *
  * The list is mounted with the dialog, so the register keeps no live
  * subscription to the tables between uses, and every opening starts with
@@ -47,12 +50,15 @@ export function RecentReceiptsDialog({
   open,
   onOpenChange,
   business,
+  issuer,
   returnFocusTo,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** The issuer header a reprint carries (`businessInfo` of the settings). */
   business: BusinessInfo;
+  /** The issuer's environment and CUIT, for a nota de crédito's ticket. */
+  issuer: Issuer;
   returnFocusTo: React.RefObject<HTMLElement | null>;
 }) {
   return (
@@ -68,16 +74,23 @@ export function RecentReceiptsDialog({
           </DialogTitle>
           <DialogDescription>
             Los últimos {RECENT_LIMIT} comprobantes emitidos en esta caja,
-            para reimprimir o ver el total. <Kbd>Esc</Kbd> para volver.
+            para reimprimir, ver el total o devolver productos.{" "}
+            <Kbd>Esc</Kbd> para volver.
           </DialogDescription>
         </DialogHeader>
-        <RecentReceiptsList business={business} />
+        <RecentReceiptsList business={business} issuer={issuer} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function RecentReceiptsList({ business }: { business: BusinessInfo }) {
+function RecentReceiptsList({
+  business,
+  issuer,
+}: {
+  business: BusinessInfo;
+  issuer: Issuer;
+}) {
   const { data: invoices, isError: invoicesError } = useQuery(
     convexQuery(api.invoices.listRecentInvoices, {}),
   );
@@ -85,6 +98,8 @@ function RecentReceiptsList({ business }: { business: BusinessInfo }) {
     convexQuery(api.sales.listRecentSales, {}),
   );
   const [openKey, setOpenKey] = useState<string | undefined>();
+  /** The ticket whose return dialog is open. */
+  const [returning, setReturning] = useState<Receipt | undefined>();
 
   // A failed query leaves its data undefined for good, so it is told apart
   // from one still loading; otherwise the dialog would say "Cargando…"
@@ -111,6 +126,7 @@ function RecentReceiptsList({ business }: { business: BusinessInfo }) {
   const today = toIsoDate(Date.now());
 
   return (
+    <>
     <ul className="flex flex-col gap-2">
       {receipts.map((receipt) => {
         const expanded = openKey === receipt.key;
@@ -134,9 +150,10 @@ function RecentReceiptsList({ business }: { business: BusinessInfo }) {
                 </p>
               </div>
               <ReceiptStatusBadge status={receipt.status} />
-              <p className="text-lg font-semibold tabular-nums">
-                {formatCents(receipt.totalCents)}
-              </p>
+              <ReceiptAmount
+                receipt={receipt}
+                className="text-lg font-semibold tabular-nums"
+              />
             </div>
             <div className="flex flex-wrap gap-2">
               <Button
@@ -155,12 +172,32 @@ function RecentReceiptsList({ business }: { business: BusinessInfo }) {
               {receipt.buildTicket && (
                 <PrintTicketButton buildTicket={receipt.buildTicket} size="sm" />
               )}
+              {receipt.returnable && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setReturning(receipt)}
+                  title="Devolver productos de este ticket"
+                >
+                  <Undo2 />
+                  Devolver
+                </Button>
+              )}
             </div>
             {expanded && <ReceiptDetail receipt={receipt} />}
           </li>
         );
       })}
     </ul>
+    <ReturnDialog
+      receipt={returning}
+      business={business}
+      issuer={issuer}
+      onOpenChange={(open) => {
+        if (!open) setReturning(undefined);
+      }}
+    />
+    </>
   );
 }
 

@@ -1,0 +1,587 @@
+import { useState } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { convexQuery } from "@convex-dev/react-query";
+import { Minus, Plus, Undo2 } from "lucide-react";
+import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
+import { Badge } from "@arca-sdk/ui/components/badge";
+import { Button } from "@arca-sdk/ui/components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@arca-sdk/ui/components/dialog";
+import { Kbd } from "@arca-sdk/ui/components/kbd";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@arca-sdk/ui/components/table";
+import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
+import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
+import {
+  buildFacturaTicket,
+  buildSaleTicket,
+  type BusinessInfo,
+  type PrintableInvoice,
+  type PrintableSale,
+} from "@arca-sdk/print/lib/receipt";
+import {
+  invoiceClassLabel,
+  PAYMENT_METHODS,
+  paymentMethodLabel,
+  refundCents,
+  type PaymentMethod,
+} from "@arca-sdk/core/invoice";
+import {
+  formatCents,
+  formatVoucher,
+  formatYyyymmdd,
+  localUtcOffsetMinutes,
+} from "@arca-sdk/core/format";
+import { requestErrorMessage } from "#/lib/connection.ts";
+import type { Receipt } from "#/lib/receipts.ts";
+import {
+  createReturn,
+  type CreateReturnResult,
+  type ReturnRef,
+} from "#/server/functions";
+
+/**
+ * The return of some (or all) of what one ticket sold, opened from a row of
+ * the latest tickets (F4) or of the history page. The cashier picks how
+ * many units of each line come back, whether they go back on the shelf and
+ * how the money goes back; the dialog prices the refund the same way the
+ * server will (each line's charged total shared out per unit) and shows it
+ * before anything is sent.
+ *
+ * An invoiced ticket gets a nota de crédito through ARCA, printed with the
+ * CAE and the reference to the factura; a ticket without invoice gets a
+ * non-fiscal devolución. Either way the units are given back line by line,
+ * so a second visit can return what the first left and never more.
+ *
+ * An exchange is this plus a new ticket: once the return is recorded the
+ * cashier scans what the customer takes instead.
+ */
+/** The issuer as configured, for the printed nota de crédito's header and QR. */
+export interface Issuer {
+  environment: "production" | "homologacion";
+  cuit: number;
+}
+
+export function ReturnDialog({
+  receipt,
+  business,
+  issuer,
+  onOpenChange,
+}: {
+  /** The ticket being given back; undefined keeps the dialog closed. */
+  receipt: Receipt | undefined;
+  business: BusinessInfo;
+  /** Undefined while ARCA is not configured: no nota de crédito can be emitted. */
+  issuer: Issuer | undefined;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Dialog open={receipt !== undefined} onOpenChange={onOpenChange}>
+      <DialogContent className="top-[10%] max-h-[80dvh] -translate-y-0 gap-3 overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Undo2 className="size-4" />
+            Devolución
+          </DialogTitle>
+          <DialogDescription>
+            {receipt && (
+              <>
+                {receipt.title}
+                {receipt.voucher && (
+                  <span className="ml-1 font-mono">{receipt.voucher}</span>
+                )}{" "}
+                · {formatCents(receipt.totalCents)}.{" "}
+              </>
+            )}
+            Elegí cuántas unidades vuelven de cada línea. Para un cambio,
+            registrá la devolución y después cobrá los productos nuevos en un
+            ticket nuevo.
+          </DialogDescription>
+        </DialogHeader>
+        {receipt && (
+          // Keyed by ticket so a second return starts from a clean form.
+          <ReturnForm
+            key={receipt.key}
+            receipt={receipt}
+            business={business}
+            issuer={issuer}
+            onClose={() => onOpenChange(false)}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function returnRef(receipt: Receipt): ReturnRef {
+  return receipt.kind === "invoice"
+    ? { kind: "invoice", id: receipt.key }
+    : { kind: "sale", id: receipt.key };
+}
+
+function ReturnForm({
+  receipt,
+  business,
+  issuer,
+  onClose,
+}: {
+  receipt: Receipt;
+  business: BusinessInfo;
+  issuer: Issuer | undefined;
+  onClose: () => void;
+}) {
+  const ref = returnRef(receipt);
+  // The authoritative state of the ticket: which units its earlier returns
+  // already gave back. The row in the list only knows the ticket as sold.
+  const { data: ticket, isError } = useQuery(
+    convexQuery(api.returns.getReturnable, {
+      ref:
+        ref.kind === "invoice"
+          ? { kind: "invoice", id: ref.id as Id<"invoices"> }
+          : { kind: "sale", id: ref.id as Id<"sales"> },
+    }),
+  );
+  /** Units to give back, by line index; absent → 0. */
+  const [quantities, setQuantities] = useState<Record<number, number>>({});
+  const [restock, setRestock] = useState(true);
+  /** How the money goes back; starts as how the ticket was paid. */
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | undefined>();
+  const [result, setResult] = useState<CreateReturnResult | undefined>();
+  const [printRequested, setPrintRequested] = useState(false);
+
+  const lines = (ticket?.items ?? []).map((item, index) => {
+    const remaining = item.quantity - item.returnedQuantity;
+    const quantity = Math.min(quantities[index] ?? 0, remaining);
+    return {
+      index,
+      item,
+      remaining,
+      quantity,
+      refundCents:
+        quantity > 0 ? refundCents(item, item.returnedQuantity, quantity) : 0,
+    };
+  });
+  const chosen = lines.filter((line) => line.quantity > 0);
+  const totalCents = chosen.reduce((sum, line) => sum + line.refundCents, 0);
+  const nothingLeft = lines.length > 0 && lines.every((line) => line.remaining <= 0);
+  const method = paymentMethod ?? ticket?.paymentMethod ?? "cash";
+
+  // One key per return as it will be sent: the same on a retry after a lost
+  // response, a fresh one when the lines or the restock choice change. The
+  // refund method is not fiscal, so changing it keeps the key.
+  const operation = useOperationId([receipt.key, quantities, restock]);
+
+  const mutation = useMutation({
+    mutationFn: ({
+      operationId,
+    }: {
+      operationId: string;
+      print: boolean;
+    }) =>
+      createReturn({
+        data: {
+          ref,
+          lines: chosen.map((line) => ({
+            line: line.index,
+            quantity: line.quantity,
+          })),
+          restock,
+          paymentMethod: method,
+          operationId,
+          utcOffsetMinutes: localUtcOffsetMinutes(),
+        },
+      }),
+    onSuccess: (recorded, { print }) => {
+      setResult(recorded);
+      setPrintRequested(print);
+      // A rejected nota de crédito recorded nothing: the same request may
+      // be sent again once the cause is fixed, under a new key.
+      if (!recorded.creditNote || recorded.creditNote.status === "approved") {
+        setQuantities({});
+      }
+      operation.clear();
+    },
+  });
+
+  function setQuantity(index: number, remaining: number, next: number) {
+    setResult(undefined);
+    setQuantities((current) => ({
+      ...current,
+      [index]: Math.max(0, Math.min(remaining, next)),
+    }));
+  }
+
+  function returnEverything() {
+    setResult(undefined);
+    setQuantities(
+      Object.fromEntries(lines.map((line) => [line.index, line.remaining])),
+    );
+  }
+
+  function submit(print: boolean) {
+    if (chosen.length === 0 || mutation.isPending) return;
+    setResult(undefined);
+    mutation.mutate({ operationId: operation.acquire(), print });
+  }
+
+  if (isError) {
+    return (
+      <p className="text-sm text-destructive">
+        No se pudo cargar el ticket. Cerrá y volvé a abrir para reintentar.
+      </p>
+    );
+  }
+  if (ticket === undefined) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+  if (ticket === null) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        Este comprobante no admite devoluciones.
+      </p>
+    );
+  }
+
+  const fiscal = receipt.kind === "invoice";
+  if (fiscal && !issuer) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        Configurá ARCA antes de emitir una nota de crédito.
+      </p>
+    );
+  }
+  const submitLabel = fiscal ? "Emitir nota de crédito" : "Registrar devolución";
+  const canSubmit = chosen.length > 0 && !mutation.isPending && !result;
+
+  return (
+    <div className="flex flex-col gap-4 text-sm">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Producto</TableHead>
+            <TableHead className="text-right">Vendido</TableHead>
+            <TableHead className="text-center">Devolver</TableHead>
+            <TableHead className="text-right">Reintegro</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {lines.map(({ index, item, remaining, quantity, refundCents }) => (
+            <TableRow key={index}>
+              <TableCell className="font-medium whitespace-normal break-words">
+                {item.name}
+                {item.custom && (
+                  <Badge variant="outline" className="ml-2">
+                    Manual
+                  </Badge>
+                )}
+              </TableCell>
+              <TableCell className="text-right tabular-nums text-muted-foreground">
+                {item.quantity}
+                {item.returnedQuantity > 0 && (
+                  <span className="block text-xs">
+                    ya devueltos {item.returnedQuantity}
+                  </span>
+                )}
+              </TableCell>
+              <TableCell>
+                {remaining <= 0 ? (
+                  <p className="text-center text-xs text-muted-foreground">
+                    Devuelto
+                  </p>
+                ) : (
+                  <div className="flex items-center justify-center gap-1">
+                    <Button
+                      variant="outline"
+                      size="icon-xs"
+                      aria-label={`Una unidad menos de ${item.name}`}
+                      disabled={quantity <= 0 || !!result}
+                      onClick={() => setQuantity(index, remaining, quantity - 1)}
+                    >
+                      <Minus />
+                    </Button>
+                    <span className="w-8 text-center tabular-nums">
+                      {quantity}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="icon-xs"
+                      aria-label={`Una unidad más de ${item.name}`}
+                      disabled={quantity >= remaining || !!result}
+                      onClick={() => setQuantity(index, remaining, quantity + 1)}
+                    >
+                      <Plus />
+                    </Button>
+                  </div>
+                )}
+              </TableCell>
+              <TableCell className="text-right tabular-nums">
+                {quantity > 0 ? formatCents(refundCents) : "—"}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+
+      {nothingLeft ? (
+        <p className="text-muted-foreground">
+          Este ticket ya se devolvió por completo.
+        </p>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!!result || mutation.isPending}
+            onClick={returnEverything}
+          >
+            Devolver todo
+          </Button>
+          <p className="text-lg font-semibold tabular-nums">
+            Reintegro −{formatCents(totalCents)}
+          </p>
+        </div>
+      )}
+
+      {!nothingLeft && (
+        <>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              className="size-4 accent-primary"
+              checked={restock}
+              disabled={!!result || mutation.isPending}
+              onChange={(event) => setRestock(event.target.checked)}
+            />
+            <span>
+              Los productos vuelven al stock
+              <span className="block text-xs text-muted-foreground">
+                Desmarcalo si volvieron dañados o vencidos.
+              </span>
+            </span>
+          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-muted-foreground">Se devuelve el dinero en</span>
+            <div
+              role="radiogroup"
+              aria-label="Medio de reintegro"
+              className="flex flex-wrap justify-end gap-1"
+            >
+              {PAYMENT_METHODS.map((option) => (
+                <Button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={method === option}
+                  size="sm"
+                  disabled={!!result || mutation.isPending}
+                  variant={method === option ? "default" : "outline"}
+                  onClick={() => setPaymentMethod(option)}
+                >
+                  {paymentMethodLabel(option)}
+                </Button>
+              ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              size="lg"
+              className="h-11"
+              disabled={!canSubmit}
+              onClick={() => submit(false)}
+            >
+              {mutation.isPending
+                ? fiscal
+                  ? "Emitiendo…"
+                  : "Registrando…"
+                : submitLabel}
+            </Button>
+            <Button
+              size="lg"
+              variant="outline"
+              className="h-11"
+              disabled={!canSubmit}
+              onClick={() => submit(true)}
+            >
+              {fiscal ? "Emitir e imprimir" : "Registrar e imprimir"}
+            </Button>
+          </div>
+        </>
+      )}
+
+      {mutation.isError && (
+        <p className="break-words text-destructive">
+          {requestErrorMessage(mutation.error)}
+        </p>
+      )}
+
+      {result && (
+        <ReturnResult
+          result={result}
+          receipt={receipt}
+          business={business}
+          issuer={issuer}
+          printOnMount={printRequested}
+          onClose={onClose}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * The return just recorded: the refund, the nota de crédito's number and
+ * CAE (or ARCA's errors when it was rejected), and the ticket to print.
+ */
+function ReturnResult({
+  result,
+  receipt,
+  business,
+  issuer,
+  printOnMount,
+  onClose,
+}: {
+  result: CreateReturnResult;
+  receipt: Receipt;
+  business: BusinessInfo;
+  issuer: Issuer | undefined;
+  printOnMount: boolean;
+  onClose: () => void;
+}) {
+  const creditNote = result.creditNote;
+  const rejected = creditNote?.status === "rejected";
+  const items = result.items.map((item) => ({
+    description: item.name,
+    quantity: item.quantity,
+    totalAmount: item.totalCents / 100,
+  }));
+  let buildTicket: ((width: 58 | 80) => Uint8Array) | undefined;
+  if (creditNote) {
+    if (creditNote.status === "approved" && creditNote.cae && issuer) {
+      const printable: PrintableInvoice = {
+        createdAt: creditNote.createdAt,
+        environment: issuer.environment,
+        cuit: issuer.cuit,
+        pointOfSale: creditNote.pointOfSale,
+        voucherType: creditNote.voucherType,
+        voucherNumber: creditNote.voucherNumber,
+        amount: creditNote.totalCents / 100,
+        currency: "PES",
+        cae: creditNote.cae,
+        caeExpiration: creditNote.caeExpiration,
+        docTipo: creditNote.receptorDocTipo,
+        docNro: creditNote.receptorDocNro,
+        receptorCondicionIVAId: creditNote.receptorCondicionIVAId,
+        netAmount: creditNote.netCents / 100,
+        ivaAmount: creditNote.ivaCents / 100,
+        items,
+        asociado: receipt.voucher
+          ? { label: receipt.title, voucher: receipt.voucher }
+          : undefined,
+      };
+      buildTicket = (width) => buildFacturaTicket(printable, business, width);
+    }
+  } else {
+    const printable: PrintableSale = {
+      createdAt: result.createdAt,
+      amount: result.totalCents / 100,
+      items,
+      returnOf: { createdAt: receipt.createdAt },
+    };
+    buildTicket = (width) => buildSaleTicket(printable, business, width);
+  }
+
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border p-3">
+      <p className="flex items-center gap-2 font-medium">
+        {rejected ? (
+          <>
+            Nota de crédito rechazada
+            <Badge variant="destructive">Rechazada</Badge>
+          </>
+        ) : creditNote ? (
+          <>
+            {invoiceClassLabel(creditNote.voucherType)}{" "}
+            <span className="font-mono">
+              {formatVoucher(creditNote.pointOfSale, creditNote.voucherNumber)}
+            </span>
+            <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
+              Aprobada
+            </Badge>
+          </>
+        ) : (
+          <>
+            Devolución registrada
+            <Badge className="bg-sky-600/15 text-sky-700 dark:bg-sky-400/15 dark:text-sky-400">
+              Sin factura
+            </Badge>
+          </>
+        )}
+      </p>
+      {!rejected && (
+        <p>
+          Reintegro −{formatCents(result.totalCents)} en{" "}
+          {paymentMethodLabel(result.paymentMethod)}
+          {result.restocked
+            ? " · los productos volvieron al stock"
+            : " · sin reponer stock"}
+        </p>
+      )}
+      {creditNote?.cae && (
+        <p className="text-muted-foreground">
+          CAE <span className="font-mono">{creditNote.cae}</span>
+          {creditNote.caeExpiration &&
+            ` · vence ${formatYyyymmdd(creditNote.caeExpiration)}`}
+        </p>
+      )}
+      {creditNote && creditNote.errors.length > 0 && (
+        <ul className="list-inside list-disc text-destructive">
+          {creditNote.errors.map((error) => (
+            <li key={error.code}>
+              [{error.code}] {error.msg}
+            </li>
+          ))}
+        </ul>
+      )}
+      {rejected && (
+        <p className="text-muted-foreground">
+          No se devolvió nada: ni el stock ni el importe cambiaron. Corregí
+          la causa y volvé a intentar.
+        </p>
+      )}
+      {creditNote && creditNote.observations.length > 0 && (
+        <ul className="list-inside list-disc text-muted-foreground">
+          {creditNote.observations.map((obs) => (
+            <li key={obs.code}>
+              [{obs.code}] {obs.msg}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        {buildTicket && (
+          <PrintTicketButton
+            buildTicket={buildTicket}
+            showWidthToggle
+            printOnMount={printOnMount}
+          />
+        )}
+        <Button variant="outline" onClick={onClose}>
+          Cerrar
+          <Kbd>Esc</Kbd>
+        </Button>
+      </div>
+    </div>
+  );
+}

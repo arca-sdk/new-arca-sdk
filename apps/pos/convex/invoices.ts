@@ -2,13 +2,18 @@ import { v, type Infer } from "convex/values";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireUserId } from "./auth";
 import { productForBarcode } from "./products";
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import {
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import {
   environmentValidator,
   invoiceItemValidator,
   paymentMethodValidator,
 } from "./schema";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 
 /** The invoiceOperations row for one (user, operationId), if any. */
 function operationByKey(ctx: MutationCtx, userId: string, operationId: string) {
@@ -73,7 +78,87 @@ export async function consumeStock(
   }
 }
 
-/** Persists the outcome of a FECAESolicitar call for the calling user. */
+/**
+ * The stock counterpart of a return: adds every returned line back to its
+ * tracked product and appends the matching "return" movements, in the same
+ * transaction as the insert of the nota de crédito or devolución it
+ * references. `lastSoldAt` is left alone: a return is not a sale. Skipped
+ * entirely when the goods did not go back on the shelf (`restocked` false
+ * on the row), which the caller decides.
+ */
+export async function restoreStock(
+  ctx: MutationCtx,
+  userId: string,
+  items: Infer<typeof invoiceItemValidator>[],
+  ref: { invoiceId: Id<"invoices"> } | { saleId: Id<"sales"> },
+): Promise<void> {
+  for (const item of items) {
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      throw new Error(
+        `La cantidad de ${item.name} debe ser un entero positivo.`,
+      );
+    }
+    if (item.custom) continue;
+    const product = await productForBarcode(
+      ctx,
+      userId,
+      item.productBarcode ?? item.barcode,
+    );
+    if (!product || product.stockQuantity === undefined) continue;
+    await ctx.db.patch(product._id, {
+      stockQuantity: product.stockQuantity + item.quantity,
+    });
+    await ctx.db.insert("stockMovements", {
+      userId,
+      productId: product._id,
+      delta: item.quantity,
+      reason: "return",
+      ...ref,
+    });
+  }
+}
+
+/**
+ * The voucher a nota de crédito is issued against, as its title line and
+ * its printed "Asociado:" reference need it.
+ */
+export interface AnnulledRef {
+  voucherType: number;
+  pointOfSale: number;
+  voucherNumber: number;
+}
+
+/**
+ * Attaches to every nota de crédito the voucher it annuls. One read per NC
+ * row, and those are rare on any list; the invoice rows are never edited,
+ * so a stale reference cannot happen.
+ */
+export async function withAnnulled(
+  ctx: QueryCtx,
+  rows: Doc<"invoices">[],
+): Promise<(Doc<"invoices"> & { annulled?: AnnulledRef })[]> {
+  return await Promise.all(
+    rows.map(async (row) => {
+      if (row.annulsId === undefined) return row;
+      const original = await ctx.db.get(row.annulsId);
+      if (!original) return row;
+      return {
+        ...row,
+        annulled: {
+          voucherType: original.voucherType,
+          pointOfSale: original.pointOfSale,
+          voucherNumber: original.voucherNumber,
+        },
+      };
+    }),
+  );
+}
+
+/**
+ * Persists the outcome of a FECAESolicitar call for the calling user: a
+ * factura, or with `annulsId` a nota de crédito against one of the caller's
+ * invoices.
+ */
 export const recordInvoice = mutation({
   args: {
     createdAt: v.number(),
@@ -98,12 +183,24 @@ export const recordInvoice = mutation({
     observations: v.optional(detailValidator),
     errors: v.optional(detailValidator),
     operationId: v.optional(v.string()),
+    /** Notas de crédito: the invoice credited (see the schema). */
+    annulsId: v.optional(v.id("invoices")),
+    /** Notas de crédito: whether the returned units go back to stock. */
+    restocked: v.optional(v.boolean()),
     /** The register's timezone offset, which decides the rollup day (see localUtcOffsetMinutes). */
     utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
+    // The credited invoice must be the caller's own: a nota de crédito
+    // pointing at someone else's row would let it read that row later.
+    if (args.annulsId !== undefined) {
+      const original = await ctx.db.get(args.annulsId);
+      if (!original || original.userId !== userId) {
+        throw new Error("No se encontró la factura a devolver.");
+      }
+    }
     const { utcOffsetMinutes, ...row } = args;
     // rolledUpAt marks the row as counted whether or not it adds anything
     // (a rejected attempt adds nothing), so the backfill skips it.
@@ -115,19 +212,33 @@ export const recordInvoice = mutation({
 
     // An approved invoice consumes stock from every tracked product it sold
     // and counts toward the sales rollups (its total counts even when the
-    // caller sent no lines); rejected attempts leave both untouched.
+    // caller sent no lines); an approved nota de crédito does the reverse,
+    // restoring the stock (when the goods came back fit for sale) and
+    // taking its amount out of the rollups; rejected attempts leave both
+    // untouched.
     if (args.status === "approved") {
+      const creditNote = args.annulsId !== undefined;
       if (args.items) {
-        await consumeStock(ctx, userId, args.items, { invoiceId }, args.createdAt);
+        if (!creditNote) {
+          await consumeStock(ctx, userId, args.items, { invoiceId }, args.createdAt);
+        } else if (args.restocked) {
+          await restoreStock(ctx, userId, args.items, { invoiceId });
+        }
       }
-      await applyRollups(ctx, userId, {
-        createdAt: args.createdAt,
-        utcOffsetMinutes,
-        items: args.items ?? [],
-        totalCents: Math.round(args.amount * 100),
-        invoiced: true,
-        paymentMethod: args.paymentMethod,
-      });
+      await applyRollups(
+        ctx,
+        userId,
+        {
+          createdAt: args.createdAt,
+          utcOffsetMinutes,
+          items: args.items ?? [],
+          totalCents: Math.round(args.amount * 100),
+          invoiced: true,
+          paymentMethod: args.paymentMethod,
+        },
+        creditNote ? -1 : 1,
+        { countTicket: !creditNote },
+      );
     }
 
     // Same transaction as the insert, so the claim can never say "recorded"
@@ -232,11 +343,12 @@ export const listRecentInvoices = query({
   args: {},
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
-    return await ctx.db
+    const rows = await ctx.db
       .query("invoices")
       .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
       .order("desc")
       .take(RECENT_LIMIT);
+    return await withAnnulled(ctx, rows);
   },
 });
 
@@ -250,12 +362,13 @@ export const listInvoices = query({
   args: { from: v.number(), to: v.number() },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    return await ctx.db
+    const rows = await ctx.db
       .query("invoices")
       .withIndex("by_user_createdAt", (q) =>
         q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
       )
       .order("desc")
       .take(HISTORY_DAY_LIMIT + 1);
+    return await withAnnulled(ctx, rows);
   },
 });

@@ -164,15 +164,55 @@ el ticket impreso la línea aparece con su descripción.
 
 ## Comprobantes
 
-**Comprobantes** lista las facturas y las ventas sin factura de un día (hoy por
-defecto; el día va en la URL, `/history?date=2026-09-13`), con el total
-facturado, el total sin factura y el detalle de ítems de cada ticket, y
-permite reimprimirlos. El resultado que muestra la caja después de facturar
+**Comprobantes** lista las facturas, las ventas sin factura y las
+devoluciones de un día (hoy por defecto; el día va en la URL,
+`/history?date=2026-09-13`), con el total facturado, el total sin factura
+(ambos netos de notas de crédito y devoluciones) y el detalle de ítems de
+cada ticket, y permite reimprimirlos o devolver productos. El resultado que muestra la caja después de facturar
 es solo de pantalla; todo lo emitido queda en Convex (`invoices` y `sales`)
 y se consulta desde acá (los últimos 10, también desde la caja con `F4`). Al reimprimir, los datos fiscales (CUIT, punto de
 venta, CAE, importes, ítems) salen de la fila guardada; el encabezado del
 negocio (nombre, domicilio, ingresos brutos) se toma de la configuración
 actual, no de una copia tomada al emitir.
+
+## Devoluciones
+
+Cuando un cliente trae algo de vuelta, el ticket que lo vendió se busca en
+**Últimos tickets** (`F4`) o en **Comprobantes**, y **Devolver** abre la
+devolución: cuántas unidades vuelven de cada línea (una parte o todo), si
+los productos **vuelven al stock** (se desmarca cuando volvieron dañados o
+vencidos) y en qué medio se **devuelve el dinero** (por defecto, el mismo con
+el que se pagó). El reintegro de cada línea es una parte proporcional de lo
+que esa línea cobró de verdad, con los descuentos y promociones ya aplicados:
+se calcula de forma acumulada, así que devolver una línea en varias visitas
+reintegra exactamente lo que cobró y nunca más.
+
+- Un **ticket con factura** se devuelve con una **nota de crédito** de la
+  misma clase (13 para una Factura C, 8 para una B, 3 para una A, 53 para una
+  A con leyenda), al mismo receptor y con la factura como comprobante
+  asociado (`CbtesAsoc`, obligatorio para ND/NC según el manual §4.5). Pide
+  su propio CAE a WSFE, con el IVA del reintegro discriminado por alícuota,
+  y se imprime como cualquier comprobante, con el QR de ARCA y la línea
+  "Asociado: Factura C 0001-00000007". Si ARCA la rechaza no se devuelve
+  nada (ni stock ni importe) y se muestra el motivo.
+- Un **ticket sin factura** se devuelve con una **devolución** no fiscal, un
+  ticket "DEVOLUCION · NO VALIDO COMO FACTURA" con la referencia al ticket
+  original y el reintegro.
+
+En ambos casos la devolución es una fila propia (`invoices` con `annulsId`,
+`sales` con `returnedSaleId`) que apunta línea por línea al ticket devuelto
+(`originalLine` en cada ítem), así el ticket original no cambia y lo que le
+queda por devolver es siempre lo vendido menos la suma de sus devoluciones;
+un cliente puede volver dos veces por el mismo ticket. Cada unidad repuesta
+suma al stock con un movimiento "Devolución", los informes restan el
+reintegro (facturado o sin factura, medio de pago, unidades y ventas por
+producto del día en que se devolvió, sin descontar un ticket) y los totales
+de **Comprobantes** ya lo tienen restado. Un **cambio** de producto es una
+devolución y un ticket nuevo: se registra la devolución y se cobran los
+productos nuevos como una venta más, que es como lo resuelven los sistemas de
+caja con comprobantes fiscales (la nota de crédito no puede llevar líneas
+positivas). La devolución lleva su clave de idempotencia como la venta, así
+que reintentar tras un corte no la registra dos veces.
 
 ## Informes
 

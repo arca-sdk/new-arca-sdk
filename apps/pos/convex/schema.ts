@@ -77,13 +77,16 @@ export const netContentValidator = v.object({
 /**
  * Why a stock movement happened: the opening count ("initial", also when a
  * removed product comes back to the catalog), units received
- * or removed by hand ("received"), an approved invoice ("sale"), or an
- * explicit set-to-counted-total after a recount ("correction").
+ * or removed by hand ("received"), an approved invoice or a non-invoiced
+ * sale ("sale"), units a customer brought back and the shop put back on the
+ * shelf ("return"), or an explicit set-to-counted-total after a recount
+ * ("correction").
  */
 export const stockMovementReasonValidator = v.union(
   v.literal("initial"),
   v.literal("received"),
   v.literal("sale"),
+  v.literal("return"),
   v.literal("correction"),
 );
 
@@ -152,8 +155,17 @@ export const invoiceItemValidator = v.object({
   /**
    * What the line actually charged after every discount; absent on rows
    * recorded before discounts existed (then it equals unitPrice × quantity).
+   * On a return (a nota de crédito or a devolución) it is the money given
+   * back for these units.
    */
   totalCents: v.optional(v.number()),
+  /**
+   * On a return, the 0-based index of the line of the returned ticket these
+   * units come from, so a ticket returned in several visits never gives
+   * back more than it sold (see returnedQuantities in @arca-sdk/core/invoice).
+   * Absent on the lines of a sale.
+   */
+  originalLine: v.optional(v.number()),
 });
 
 export default defineSchema({
@@ -363,9 +375,15 @@ export default defineSchema({
     /** Signed units applied to stockQuantity; corrections store counted − previous. */
     delta: v.number(),
     reason: stockMovementReasonValidator,
-    /** The approved invoice behind a "sale" row (when it was invoiced). */
+    /**
+     * The approved invoice behind a "sale" row (when it was invoiced), or
+     * the approved nota de crédito behind a "return" row.
+     */
     invoiceId: v.optional(v.id("invoices")),
-    /** The non-invoiced sale behind a "sale" row (when it was not). */
+    /**
+     * The non-invoiced sale behind a "sale" row (when it was not), or the
+     * devolución behind a "return" row.
+     */
     saleId: v.optional(v.id("sales")),
   }).index("by_product", ["productId"]),
 
@@ -394,8 +412,24 @@ export default defineSchema({
     globalDiscountPercent: v.optional(v.number()),
     /** How the customer paid; absent on rows recorded before it was asked. */
     paymentMethod: v.optional(paymentMethodValidator),
-    /** The ticket lines behind the total (WSFE itself only sees the sum). */
+    /**
+     * The ticket lines behind the total (WSFE itself only sees the sum). On
+     * a nota de crédito, the lines given back, each pointing at its line
+     * on the annulled invoice (`originalLine`).
+     */
     items: v.optional(v.array(invoiceItemValidator)),
+    /**
+     * Notas de crédito: the invoice this row is issued against (the
+     * CbtesAsoc reference). A return may credit only some of its lines; a
+     * second NC against the same invoice covers what the first left. Absent
+     * on facturas.
+     */
+    annulsId: v.optional(v.id("invoices")),
+    /**
+     * Notas de crédito: whether the returned units went back to stock
+     * (false when the goods came back damaged). Absent on facturas.
+     */
+    restocked: v.optional(v.boolean()),
     observations: v.optional(
       v.array(v.object({ code: v.number(), msg: v.string() })),
     ),
@@ -419,6 +453,8 @@ export default defineSchema({
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_operation", ["userId", "operationId"])
+    /** The notas de crédito issued against one invoice. */
+    .index("by_user_annuls", ["userId", "annulsId"])
     /** The backfill's queue: rows without the stamp, across users. */
     .index("by_rolledUpAt", ["rolledUpAt"]),
 
@@ -441,20 +477,33 @@ export default defineSchema({
   }).index("by_user_operation", ["userId", "operationId"]),
 
   /**
-   * Sales recorded without an ARCA invoice (e.g. while WSFE is down). They
-   * only get a non-fiscal ticket; nothing here is ever sent to ARCA. Like an
-   * approved invoice, a sale consumes stock.
+   * Sales recorded without an ARCA invoice (e.g. while WSFE is down) and
+   * the devoluciones that give some of them back. They only get a
+   * non-fiscal ticket; nothing here is ever sent to ARCA. Like an approved
+   * invoice, a sale consumes stock; a devolución restores it.
    */
   sales: defineTable({
     userId: v.string(),
     createdAt: v.number(),
-    /** Final amount in integer ARS cents. */
+    /** Final amount in integer ARS cents; on a devolución, what was refunded. */
     totalCents: v.number(),
     /** Whole-ticket percentage discount (integer 1–99); absent → none. */
     globalDiscountPercent: v.optional(v.number()),
-    /** How the customer paid; absent on rows recorded before it was asked. */
+    /**
+     * How the customer paid, or on a devolución how the money went back;
+     * absent on rows recorded before it was asked.
+     */
     paymentMethod: v.optional(paymentMethodValidator),
+    /** The ticket lines; on a devolución, the lines given back (`originalLine`). */
     items: v.array(invoiceItemValidator),
+    /**
+     * Devoluciones: the sale this row gives back (some of its lines, or
+     * all). A sale may be returned in several visits, never past what it
+     * sold. Absent on sales.
+     */
+    returnedSaleId: v.optional(v.id("sales")),
+    /** Devoluciones: whether the units went back to stock. Absent on sales. */
+    restocked: v.optional(v.boolean()),
     /**
      * Client-generated idempotency key (one per cart). A retry after a lost
      * response finds the sale it already recorded instead of inserting a
@@ -466,6 +515,8 @@ export default defineSchema({
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_operation", ["userId", "operationId"])
+    /** The devoluciones recorded against one sale. */
+    .index("by_user_returned", ["userId", "returnedSaleId"])
     .index("by_rolledUpAt", ["rolledUpAt"]),
 
   /**

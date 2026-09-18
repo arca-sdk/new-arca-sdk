@@ -3,8 +3,31 @@ import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireUserId } from "./auth";
 import { consumeStock, HISTORY_DAY_LIMIT, RECENT_LIMIT } from "./invoices";
-import { mutation, query } from "./_generated/server";
+import { mutation, query, type QueryCtx } from "./_generated/server";
 import { invoiceItemValidator, paymentMethodValidator } from "./schema";
+import type { Doc } from "./_generated/dataModel";
+
+/** The sale a devolución gives back, as its title line and printed ticket need it. */
+export interface ReturnedRef {
+  createdAt: number;
+}
+
+/**
+ * Attaches to every devolución the sale it gives back (one read per return
+ * row, rare on any list; sale rows are never edited).
+ */
+async function withReturned(
+  ctx: QueryCtx,
+  rows: Doc<"sales">[],
+): Promise<(Doc<"sales"> & { returned?: ReturnedRef })[]> {
+  return await Promise.all(
+    rows.map(async (row) => {
+      if (row.returnedSaleId === undefined) return row;
+      const original = await ctx.db.get(row.returnedSaleId);
+      return original ? { ...row, returned: { createdAt: original.createdAt } } : row;
+    }),
+  );
+}
 
 /**
  * Persists a sale that was not invoiced through ARCA and consumes its stock.
@@ -72,35 +95,39 @@ export const recordSale = mutation({
 });
 
 /**
- * The calling user's latest RECENT_LIMIT non-invoiced sales, newest first;
- * the sales half of the register's dialog (see `listRecentInvoices`).
+ * The calling user's latest RECENT_LIMIT non-invoiced sales (devoluciones
+ * included), newest first; the sales half of the register's dialog (see
+ * `listRecentInvoices`).
  */
 export const listRecentSales = query({
   args: {},
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
-    return await ctx.db
+    const rows = await ctx.db
       .query("sales")
       .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
       .order("desc")
       .take(RECENT_LIMIT);
+    return await withReturned(ctx, rows);
   },
 });
 
 /**
- * The calling user's non-invoiced sales with `from <= createdAt < to`,
- * newest first; the sales half of the history page (see `listInvoices`).
+ * The calling user's non-invoiced sales (devoluciones included) with
+ * `from <= createdAt < to`, newest first; the sales half of the history
+ * page (see `listInvoices`).
  */
 export const listSales = query({
   args: { from: v.number(), to: v.number() },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    return await ctx.db
+    const rows = await ctx.db
       .query("sales")
       .withIndex("by_user_createdAt", (q) =>
         q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
       )
       .order("desc")
       .take(HISTORY_DAY_LIMIT + 1);
+    return await withReturned(ctx, rows);
   },
 });

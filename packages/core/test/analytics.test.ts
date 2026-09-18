@@ -92,6 +92,14 @@ describe("rollupDelta", () => {
     expect(delta.units).toBe(-3);
     expect(delta.products[0]?.units).toBe(-2);
   });
+
+  it("takes a return out without un-counting the ticket it came from", () => {
+    const delta = rollupDelta(ticket, -1, { countTicket: false });
+    expect(delta.tickets).toBe(0);
+    expect(delta.revenueCents).toBe(-590_000);
+    expect(delta.invoicedCents).toBe(-590_000);
+    expect(delta.units).toBe(-3);
+  });
 });
 
 describe("periodKeysForRange", () => {
