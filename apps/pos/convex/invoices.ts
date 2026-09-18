@@ -1,8 +1,13 @@
 import { v, type Infer } from "convex/values";
+import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireUserId } from "./auth";
 import { productForBarcode } from "./products";
 import { mutation, query, type MutationCtx } from "./_generated/server";
-import { environmentValidator, invoiceItemValidator } from "./schema";
+import {
+  environmentValidator,
+  invoiceItemValidator,
+  paymentMethodValidator,
+} from "./schema";
 import type { Id } from "./_generated/dataModel";
 
 /** The invoiceOperations row for one (user, operationId), if any. */
@@ -18,10 +23,11 @@ function operationByKey(ctx: MutationCtx, userId: string, operationId: string) {
 const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }));
 
 /**
- * Subtracts every sold line from its tracked product and appends the matching
- * stockMovements rows. Must run in the same Convex transaction as the insert
- * of the invoice/sale it references, so the sale, the stock counter and the
- * movement ledger never diverge.
+ * Subtracts every sold line from its tracked product, appends the matching
+ * stockMovements rows and stamps `lastSoldAt` on every catalog product sold.
+ * Must run in the same Convex transaction as the insert of the invoice/sale
+ * it references, so the sale, the stock counter and the movement ledger
+ * never diverge.
  *
  * Quantities are checked here rather than trusted: the mutations that call
  * this are public, and a zero or negative quantity would add stock.
@@ -31,6 +37,7 @@ export async function consumeStock(
   userId: string,
   items: Infer<typeof invoiceItemValidator>[],
   ref: { invoiceId: Id<"invoices"> } | { saleId: Id<"sales"> },
+  soldAt: number,
 ): Promise<void> {
   for (const item of items) {
     if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
@@ -45,8 +52,14 @@ export async function consumeStock(
       userId,
       item.productBarcode ?? item.barcode,
     );
-    if (product && product.stockQuantity !== undefined) {
+    if (!product) continue;
+    // A backdated ticket must not move the stamp backwards.
+    const lastSoldAt = Math.max(product.lastSoldAt ?? 0, soldAt);
+    if (product.stockQuantity === undefined) {
+      await ctx.db.patch(product._id, { lastSoldAt });
+    } else {
       await ctx.db.patch(product._id, {
+        lastSoldAt,
         stockQuantity: product.stockQuantity - item.quantity,
       });
       await ctx.db.insert("stockMovements", {
@@ -80,19 +93,41 @@ export const recordInvoice = mutation({
     receptorDocNro: v.optional(v.number()),
     receptorCondicionIVAId: v.optional(v.number()),
     globalDiscountPercent: v.optional(v.number()),
+    paymentMethod: v.optional(paymentMethodValidator),
     items: v.optional(v.array(invoiceItemValidator)),
     observations: v.optional(detailValidator),
     errors: v.optional(detailValidator),
     operationId: v.optional(v.string()),
+    /** The register's timezone offset, which decides the rollup day (see localUtcOffsetMinutes). */
+    utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    const invoiceId = await ctx.db.insert("invoices", { userId, ...args });
+    assertValidUtcOffset(args.utcOffsetMinutes);
+    const { utcOffsetMinutes, ...row } = args;
+    // rolledUpAt marks the row as counted whether or not it adds anything
+    // (a rejected attempt adds nothing), so the backfill skips it.
+    const invoiceId = await ctx.db.insert("invoices", {
+      userId,
+      ...row,
+      rolledUpAt: Date.now(),
+    });
 
-    // An approved invoice consumes stock from every tracked product it sold;
-    // rejected attempts leave the catalog untouched.
-    if (args.status === "approved" && args.items) {
-      await consumeStock(ctx, userId, args.items, { invoiceId });
+    // An approved invoice consumes stock from every tracked product it sold
+    // and counts toward the sales rollups (its total counts even when the
+    // caller sent no lines); rejected attempts leave both untouched.
+    if (args.status === "approved") {
+      if (args.items) {
+        await consumeStock(ctx, userId, args.items, { invoiceId }, args.createdAt);
+      }
+      await applyRollups(ctx, userId, {
+        createdAt: args.createdAt,
+        utcOffsetMinutes,
+        items: args.items ?? [],
+        totalCents: Math.round(args.amount * 100),
+        invoiced: true,
+        paymentMethod: args.paymentMethod,
+      });
     }
 
     // Same transaction as the insert, so the claim can never say "recorded"
@@ -179,6 +214,31 @@ export const releaseOperation = mutation({
  * the limit" from "cut" without a second query.
  */
 export const HISTORY_DAY_LIMIT = 1000;
+
+/**
+ * How many of the latest tickets the register's "Últimos tickets" dialog
+ * shows, per table. Enough to find the customer who just left and came
+ * back, few enough that the list (on a screen the customer sees too) never
+ * amounts to the day's takings; those stay on the history page.
+ */
+export const RECENT_LIMIT = 10;
+
+/**
+ * The calling user's latest RECENT_LIMIT invoices, newest first, for the
+ * register's dialog; no date range, so the last ticket shows up even right
+ * after midnight or after a slow day.
+ */
+export const listRecentInvoices = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await requireUserId(ctx);
+    return await ctx.db
+      .query("invoices")
+      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+      .order("desc")
+      .take(RECENT_LIMIT);
+  },
+});
 
 /**
  * The calling user's invoices with `from <= createdAt < to`, newest first.

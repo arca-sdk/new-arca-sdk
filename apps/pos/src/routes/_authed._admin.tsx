@@ -1,11 +1,13 @@
 import { Link, Outlet, createFileRoute } from "@tanstack/react-router";
 import { UserButton } from "@clerk/tanstack-react-start";
+import { UpdateBanner } from "@arca-sdk/ui/components/update-banner";
+import { APP_VERSION } from "@arca-sdk/ui/lib/app-update";
 import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { EnvironmentBadge } from "#/components/environment-badge.tsx";
 
 /**
- * Pathless layout for the back office (comprobantes, catálogo, etiquetas,
- * configuración): the pages only the cashier or the owner opens. They share
+ * Pathless layout for the back office (comprobantes, catálogo, promociones,
+ * etiquetas, configuración): the pages only the cashier or the owner opens. They share
  * the title bar with the full navigation, which the register deliberately
  * lacks because its screen is turned to the customer.
  */
@@ -33,8 +35,14 @@ function AdminShell() {
           <Link to="/history" className={navLinkClass}>
             Comprobantes
           </Link>
+          <Link to="/reports" className={navLinkClass}>
+            Informes
+          </Link>
           <Link to="/catalog" className={navLinkClass}>
             Catálogo
+          </Link>
+          <Link to="/promotions" className={navLinkClass}>
+            Promociones
           </Link>
           <Link to="/labels" className={navLinkClass}>
             Etiquetas
@@ -48,11 +56,13 @@ function AdminShell() {
         </nav>
       </header>
       <main className="flex flex-1 flex-col gap-6 py-8 print:py-0">
+        <UpdateBanner className="print:hidden" />
         <ConnectionBanner className="print:hidden" />
         <Outlet />
       </main>
-      <footer className="border-t py-4 text-xs text-muted-foreground print:hidden">
-        Facturación electrónica · WSFEv1 · ARCA
+      <footer className="flex justify-between gap-4 border-t py-4 text-xs text-muted-foreground print:hidden">
+        <span>Facturación electrónica · WSFEv1 · ARCA</span>
+        <span title="Versión de la caja">{APP_VERSION}</span>
       </footer>
     </div>
   );

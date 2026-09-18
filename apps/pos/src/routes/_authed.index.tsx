@@ -3,7 +3,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated, useConvex } from "convex/react";
-import { PencilLine, Redo2, Search, Undo2 } from "lucide-react";
+import { History, PencilLine, Redo2, Search, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -47,6 +47,7 @@ import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-butto
 import {
   buildFacturaTicket,
   buildSaleTicket,
+  businessInfo,
   type BusinessInfo,
   type PrintableInvoice,
   type PrintableSale,
@@ -71,11 +72,14 @@ import {
   isFacturaAFamily,
   isValidDiscountPercent,
   IVA_RATES,
+  PAYMENT_METHODS,
+  paymentMethodLabel,
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
   type Promotion,
   type IssuerIvaCondition,
+  type PaymentMethod,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
@@ -84,9 +88,11 @@ import { withPromotion } from "#/lib/promotions.ts";
 import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { CartTable } from "#/components/cart-table.tsx";
+import { UpdateBanner } from "@arca-sdk/ui/components/update-banner";
 import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { RegisterHeader } from "#/components/register-header.tsx";
 import { RegisterHelpDialog } from "#/components/register-help.tsx";
+import { RecentReceiptsDialog } from "#/components/recent-receipts.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
@@ -94,6 +100,7 @@ import {
   formatCents,
   formatVoucher,
   formatYyyymmdd,
+  localUtcOffsetMinutes,
   parsePriceToCents,
 } from "@arca-sdk/core/format";
 import {
@@ -197,6 +204,7 @@ function RegisterScreen({
   return (
     <div className="flex h-dvh flex-col">
       <RegisterHeader onHelp={onHelp} helpLabel={helpLabel} />
+      <UpdateBanner className="m-4 mb-0 shrink-0" />
       <ConnectionBanner className="m-4 mb-0 shrink-0" />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:overflow-hidden">
         {children}
@@ -221,7 +229,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: scaleTemplates } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
-  // Tag promotions (Catálogo → Promociones): a handful of rows, so a live
+  // Promotions (the Promociones page): a handful of rows, so a live
   // subscription. None while loading — the server prices the ticket again
   // from the live list anyway.
   const { data: promotions = EMPTY_PROMOTIONS } = useQuery(
@@ -247,6 +255,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [searchOpen, setSearchOpen] = useState(false);
   /** Whether the cheat sheet (F1) is open. */
   const [helpOpen, setHelpOpen] = useState(false);
+  /** Whether the list of the latest tickets (F4) is open. */
+  const [recentOpen, setRecentOpen] = useState(false);
   /** Loaded on mount so the search answers at once when F3 is pressed. */
   const catalog = useCatalogIndex();
   // A line is scanned with the promotions known at that moment. When the
@@ -290,6 +300,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [receptorDoc, setReceptorDoc] = useState("");
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
+  /**
+   * How this ticket is paid. Only the reports use it (ARCA never sees it);
+   * cash is the default because it is what most tickets are, so the cashier
+   * only touches it for a card or a transfer.
+   */
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const inputRef = useRef<HTMLInputElement>(null);
   /**
    * The item list scrolls on its own so the total never leaves the screen.
@@ -313,6 +329,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const customHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.customItem);
   const searchHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.search);
   const helpHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.help);
+  const recentHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.recentReceipts);
 
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
@@ -325,7 +342,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   // Idempotency keys, one per pending request. The factura's covers the
   // fiscal fields too — class and receiver — so a retry can never replay a
-  // factura recorded for other fiscal data; the sale has none of those.
+  // factura recorded for other fiscal data; the sale has none of those. The
+  // payment method is deliberately not part of either: it is not fiscal,
+  // and changing it after a lost response must replay the recorded ticket
+  // rather than emit a second one.
   const invoiceOperation = useOperationId([
     lines,
     globalDiscountPercent,
@@ -350,7 +370,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           items,
           invoiceClass,
           globalDiscountPercent,
+          paymentMethod,
           operationId,
+          // The rollup day is the register's local day, not the server's.
+          utcOffsetMinutes: localUtcOffsetMinutes(),
           receptorCuit: isFacturaAFamily(invoiceClass)
             ? receptorCuit.trim()
             : undefined,
@@ -371,9 +394,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         cart.reset([]);
         setReceptorCuit("");
         setReceptorDoc("");
-        // The global discount is per ticket (it depends on how this customer
-        // pays), so it does not carry over to the next one.
+        // The global discount and the payment method are per ticket (they
+        // depend on how this customer pays), so neither carries over.
         setGlobalDiscount("");
+        setPaymentMethod("cash");
       }
     },
     onSettled: () => inputRef.current?.focus(),
@@ -389,12 +413,22 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: CartRequestItem[];
       print: boolean;
       operationId: string;
-    }) => createSale({ data: { items, globalDiscountPercent, operationId } }),
+    }) =>
+      createSale({
+        data: {
+          items,
+          globalDiscountPercent,
+          paymentMethod,
+          operationId,
+          utcOffsetMinutes: localUtcOffsetMinutes(),
+        },
+      }),
     onSuccess: (sale, { print }) => {
       setSaleResult(sale);
       setPrintRequested(print);
       cart.reset([]);
       setGlobalDiscount("");
+      setPaymentMethod("cash");
       saleOperation.clear();
     },
     onSettled: () => inputRef.current?.focus(),
@@ -638,10 +672,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     });
   }
 
-  // The search, the manual item form and the help are modals; a chord
-  // meant for one of them must not act on the ticket behind it, and no
-  // second modal opens on top of the first.
-  const modalOpen = searchOpen || customOpen || helpOpen;
+  // The search, the manual item form, the help and the latest tickets are
+  // modals; a chord meant for one of them must not act on the ticket behind
+  // it, and no second modal opens on top of the first.
+  const modalOpen = searchOpen || customOpen || helpOpen || recentOpen;
   // Enter belongs to the scanner, so every billing action lives on a chord.
   const billingHotkeys = !modalOpen;
   useHotkey(
@@ -677,7 +711,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   useHotkey(CART_HOTKEYS.customItem, openCustomItem, !busy && !modalOpen);
   useHotkey(CART_HOTKEYS.search, () => setSearchOpen(true), !busy && !modalOpen);
   useHotkey(CART_HOTKEYS.help, () => setHelpOpen(true), !modalOpen);
-  // A scan reaches the cart from anywhere on the page: the search, the
+  // Reading a past ticket touches nothing on the cart, so it stays open to
+  // the cashier while a scan or a request is in flight.
+  useHotkey(CART_HOTKEYS.recentReceipts, () => setRecentOpen(true), !modalOpen);
+  // A scan reaches the cart from anywhere on the ticket: the search, the
   // manual item form, the discount field. addByCode queues it behind any
   // lookup in flight and drops it while a ticket is being billed. A scan
   // that landed in the scan field is read as if the cashier had typed the
@@ -686,6 +723,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // register's × key, or a typo) goes in front of the code and the whole
   // is submitted through the same parser as a typed entry. Anywhere else,
   // what is around the scan is a query, not part of the entry.
+  //
+  // Not while the help (F1) or the latest tickets (F4) are open, though:
+  // those dialogs are about something other than the ticket being built,
+  // and a line added behind them would go unnoticed until the charge. The
+  // scanner's keystrokes then land in the dialog like any typing and do
+  // nothing (its focused control is a button, not a field).
+  const scannerEnabled = !helpOpen && !recentOpen;
   useScanner((code, target) => {
     const scanField = inputRef.current;
     if (scanField === null || target !== scanField) {
@@ -695,7 +739,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     const text = scanField.value + code;
     clearQuery();
     void submitEntry(text);
-  });
+  }, scannerEnabled);
 
   const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
   const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
@@ -836,6 +880,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               >
                 <Search />
                 Buscar
+                <Kbd>{searchHotkeyLabel}</Kbd>
               </Button>
               <Button
                 type="button"
@@ -847,27 +892,40 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               >
                 <PencilLine />
                 Ítem manual
+                <Kbd>{customHotkeyLabel}</Kbd>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setRecentOpen(true)}
+                title={`Últimos tickets: reimprimir o ver el total (${recentHotkeyLabel})`}
+              >
+                <History />
+                Últimos tickets
               </Button>
               <div className="ml-auto flex items-center gap-1">
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size="sm"
                   disabled={!cart.canUndo || busy}
                   onClick={undo}
                   aria-label="Deshacer el último cambio del ticket"
                   title={`Deshacer (${undoHotkeyLabel})`}
                 >
                   <Undo2 />
+                  <Kbd>{undoHotkeyLabel}</Kbd>
                 </Button>
                 <Button
                   variant="ghost"
-                  size="icon-sm"
+                  size="sm"
                   disabled={!cart.canRedo || busy}
                   onClick={redo}
                   aria-label="Rehacer el cambio deshecho del ticket"
                   title={`Rehacer (${redoHotkeyLabel})`}
                 >
                   <Redo2 />
+                  <Kbd>{redoHotkeyLabel}</Kbd>
                 </Button>
               </div>
             </div>
@@ -915,6 +973,28 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 El descuento global debe ser un entero entre 1 y 99.
               </p>
             )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm text-muted-foreground">Medio de pago</span>
+              <div
+                role="radiogroup"
+                aria-label="Medio de pago"
+                className="flex flex-wrap justify-end gap-1"
+              >
+                {PAYMENT_METHODS.map((method) => (
+                  <Button
+                    key={method}
+                    type="button"
+                    role="radio"
+                    aria-checked={paymentMethod === method}
+                    size="sm"
+                    variant={paymentMethod === method ? "default" : "outline"}
+                    onClick={() => setPaymentMethod(method)}
+                  >
+                    {paymentMethodLabel(method)}
+                  </Button>
+                ))}
+              </div>
+            </div>
             {classes.length > 1 && (
               <>
                 <InvoiceClassSelector
@@ -949,6 +1029,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               {mutation.isPending
                 ? "Facturando…"
                 : `Facturar (${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])})`}
+              <Kbd>{createHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
@@ -959,6 +1040,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               title={printHotkeyLabel}
             >
               Facturar e imprimir
+              <Kbd>{printHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
@@ -968,7 +1050,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               onClick={() => handleSale(false)}
               title={saleHotkeyLabel}
             >
-              {saleMutation.isPending ? "Registrando…" : "Venta sin factura"}
+              {saleMutation.isPending ? "Registrando…" : "Ticket"}
+              <Kbd>{saleHotkeyLabel}</Kbd>
             </Button>
             <Button
               size="lg"
@@ -978,7 +1061,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               onClick={() => handleSale(true)}
               title={salePrintHotkeyLabel}
             >
-              Venta sin factura e imprimir
+              Ticket e imprimir
+              <Kbd>{salePrintHotkeyLabel}</Kbd>
             </Button>
           </div>
 
@@ -1052,6 +1136,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         departments={departments}
         returnFocusTo={inputRef}
       />
+
+      <RecentReceiptsDialog
+        open={recentOpen}
+        onOpenChange={setRecentOpen}
+        business={businessInfo(settings)}
+        returnFocusTo={inputRef}
+      />
     </RegisterScreen>
   );
 }
@@ -1111,8 +1202,9 @@ function SaleResult({
 }
 
 /**
- * Where the ticket lives once this card is gone (a reload, the next sale).
- * A rejected attempt is recorded too, but there is nothing to reprint.
+ * Where the ticket lives once this card is gone (a reload, the next sale):
+ * the latest tickets dialog (F4) and the history page. A rejected attempt
+ * is recorded too, but there is nothing to reprint.
  */
 function HistoryHint({ reprintable }: { reprintable: boolean }) {
   return (
@@ -1121,7 +1213,7 @@ function HistoryHint({ reprintable }: { reprintable: boolean }) {
       {reprintable
         ? "el comprobante queda guardado"
         : "el intento queda registrado"}{" "}
-      en{" "}
+      en <span className="font-medium">Últimos tickets</span> y en{" "}
       <Link to="/history" className="underline underline-offset-4">
         Comprobantes
       </Link>
@@ -1320,16 +1412,6 @@ function toPrintable(
       quantity: item.quantity,
       totalAmount: item.totalCents / 100,
     })),
-  };
-}
-
-function businessInfo(settings: ConfiguredSettings): BusinessInfo {
-  return {
-    name: settings.businessName,
-    address: settings.businessAddress,
-    grossIncome: settings.grossIncome,
-    activityStart: settings.activityStart,
-    ivaCondition: settings.issuerIvaCondition,
   };
 }
 
