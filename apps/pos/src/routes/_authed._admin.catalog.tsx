@@ -173,6 +173,7 @@ const MOVEMENT_LABELS: Record<Doc<"stockMovements">["reason"], string> = {
   initial: "Stock inicial",
   received: "Recepción",
   sale: "Venta",
+  return: "Devolución",
   correction: "Corrección",
 };
 

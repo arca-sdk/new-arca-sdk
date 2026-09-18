@@ -8,14 +8,40 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 import { formatCents, formatYyyymmdd } from "@arca-sdk/core/format";
-import { itemTotalCents, type Receipt } from "#/lib/receipts.ts";
+import { isRefund, itemTotalCents, type Receipt } from "#/lib/receipts.ts";
 
-/** Aprobada / Rechazada / Sin factura, as on every list of tickets. */
+/**
+ * The money a receipt moved, as every list shows it: what was charged, or
+ * with a minus in front what a return gave back.
+ */
+export function ReceiptAmount({
+  receipt,
+  className,
+}: {
+  receipt: Pick<Receipt, "kind" | "totalCents">;
+  className?: string;
+}) {
+  return (
+    <span className={className}>
+      {isRefund(receipt) && "−"}
+      {formatCents(receipt.totalCents)}
+    </span>
+  );
+}
+
+/** Aprobada / Rechazada / Sin factura / Devolución, as on every list of tickets. */
 export function ReceiptStatusBadge({ status }: { status: Receipt["status"] }) {
   if (status === "sale") {
     return (
       <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
         Sin factura
+      </Badge>
+    );
+  }
+  if (status === "return") {
+    return (
+      <Badge className="bg-sky-600/15 text-sky-700 dark:bg-sky-400/15 dark:text-sky-400">
+        Devolución
       </Badge>
     );
   }
@@ -73,6 +99,14 @@ export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
         </Table>
       )}
       <div className="flex flex-col gap-1 text-muted-foreground">
+        {receipt.returnOf && <p>Devuelve: {receipt.returnOf}</p>}
+        {receipt.restocked !== undefined && (
+          <p>
+            {receipt.restocked
+              ? "Los productos volvieron al stock."
+              : "Los productos no volvieron al stock."}
+          </p>
+        )}
         {receipt.globalDiscountPercent !== undefined && (
           <p>Descuento global {receipt.globalDiscountPercent}%</p>
         )}

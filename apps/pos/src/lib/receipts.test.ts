@@ -3,6 +3,7 @@ import {
   invoiceReceipt,
   mergeReceipts,
   saleReceipt,
+  sumReceipts,
   type InvoiceRow,
   type SaleRow,
 } from "./receipts.ts";
@@ -77,6 +78,39 @@ describe("invoiceReceipt", () => {
     // Only the mapped ticket knows the total; the row keeps the raw line.
     expect(receipt.totalCents).toBe(3000);
   });
+
+  it("can be given back while it has line detail", () => {
+    expect(invoiceReceipt(invoice(), {}).returnable).toBe(true);
+    expect(invoiceReceipt(invoice({ items: undefined }), {}).returnable).toBe(false);
+    expect(
+      invoiceReceipt(invoice({ status: "rejected", cae: undefined }), {})
+        .returnable,
+    ).toBe(false);
+  });
+
+  it("lists a nota de crédito with the factura it credits and prints the reference", () => {
+    const receipt = invoiceReceipt(
+      invoice({
+        _id: "nc1" as never,
+        voucherType: 13,
+        voucherNumber: 2,
+        amount: 15,
+        items: [{ ...item, quantity: 1, totalCents: 1500, originalLine: 0 }],
+        annulsId: "inv1" as never,
+        restocked: true,
+        annulled: { voucherType: 11, pointOfSale: 1, voucherNumber: 7 },
+      }),
+      {},
+    );
+    expect(receipt.kind).toBe("creditNote");
+    expect(receipt.title).toBe("Nota de Crédito C");
+    expect(receipt.returnOf).toBe("Factura C 0001-00000007");
+    expect(receipt.restocked).toBe(true);
+    expect(receipt.returnable).toBe(false);
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    expect(text).toContain("NOTA DE CREDITO C");
+    expect(text).toContain("Asociado: Factura C 0001-00000007");
+  });
 });
 
 describe("saleReceipt", () => {
@@ -85,7 +119,64 @@ describe("saleReceipt", () => {
     expect(receipt.title).toBe("Ticket sin factura");
     expect(receipt.voucher).toBeUndefined();
     expect(receipt.status).toBe("sale");
+    expect(receipt.kind).toBe("sale");
+    expect(receipt.returnable).toBe(true);
     expect(receipt.buildTicket).toBeDefined();
+  });
+
+  it("lists a devolución with the ticket it gives back and prints it as one", () => {
+    const receipt = saleReceipt(
+      sale({
+        _id: "ret1" as never,
+        createdAt: 5_000,
+        totalCents: 1500,
+        items: [{ ...item, quantity: 1, totalCents: 1500, originalLine: 0 }],
+        returnedSaleId: "sale1" as never,
+        restocked: false,
+        returned: { createdAt: 2_000 },
+      }),
+      {},
+    );
+    expect(receipt.kind).toBe("return");
+    expect(receipt.status).toBe("return");
+    expect(receipt.title).toBe("Devolución sin factura");
+    expect(receipt.returnOf).toMatch(/^Ticket del /);
+    expect(receipt.restocked).toBe(false);
+    expect(receipt.returnable).toBe(false);
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    expect(text).toContain("DEVOLUCION");
+    expect(text).toContain("REINTEGRO:");
+  });
+});
+
+describe("sumReceipts", () => {
+  it("nets returns out of their side and counts each kind", () => {
+    const receipts = mergeReceipts(
+      [
+        invoice(),
+        invoice({ _id: "inv2" as never, status: "rejected", cae: undefined }),
+        invoice({
+          _id: "nc1" as never,
+          voucherType: 13,
+          amount: 10,
+          annulsId: "inv1" as never,
+        }),
+      ],
+      [
+        sale(),
+        sale({ _id: "ret1" as never, totalCents: 500, returnedSaleId: "sale1" as never }),
+      ],
+      {},
+    );
+    expect(sumReceipts(receipts)).toEqual({
+      invoicedCents: 2000,
+      salesCents: 2500,
+      invoices: 1,
+      rejected: 1,
+      creditNotes: 1,
+      sales: 1,
+      returns: 1,
+    });
   });
 });
 

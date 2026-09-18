@@ -3,7 +3,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Undo2,
+} from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -23,7 +29,7 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
-import { businessInfo } from "@arca-sdk/print/lib/receipt";
+import { businessInfo, type BusinessInfo } from "@arca-sdk/print/lib/receipt";
 import {
   formatCents,
   formatTime,
@@ -32,12 +38,14 @@ import {
   shiftIsoDate,
 } from "@arca-sdk/core/format";
 import { settingsQueryOptions } from "#/lib/queries";
-import { mergeReceipts, type Receipt } from "#/lib/receipts.ts";
+import { mergeReceipts, sumReceipts, type Receipt } from "#/lib/receipts.ts";
 import { useToday } from "#/lib/use-today";
 import {
+  ReceiptAmount,
   ReceiptDetail,
   ReceiptStatusBadge,
 } from "#/components/receipt-detail.tsx";
+import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
 
 /**
  * The day shown lives in the URL (`/history?date=2026-09-13`), so a reload
@@ -57,11 +65,13 @@ export const Route = createFileRoute("/_authed/_admin/history")({
  */
 const DAY_LIMIT = 1000;
 
+/** The day picker and, under it, that day's receipts. */
 function HistoryPage() {
   const { date } = Route.useSearch();
   const navigate = Route.useNavigate();
   const today = useToday();
 
+  /** Shows another day; today is the URL without a date. */
   function goTo(next: string) {
     navigate({ search: next === today ? {} : { date: next } });
   }
@@ -79,8 +89,8 @@ function HistoryPage() {
         <CardHeader>
           <CardTitle>Comprobantes</CardTitle>
           <CardDescription>
-            Las facturas y las ventas sin factura de un día, con sus ítems,
-            para consultar o reimprimir.
+            Las facturas, las ventas sin factura y las devoluciones de un
+            día, con sus ítems, para consultar, reimprimir o devolver.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -131,6 +141,7 @@ function HistoryPage() {
   );
 }
 
+/** One day's tickets: the totals tiles and the list, both netted of returns. */
 function DayReceipts({ day }: { day: string }) {
   const { from, to } = localDayRange(day);
   const { data: settings } = useQuery(settingsQueryOptions);
@@ -152,14 +163,12 @@ function DayReceipts({ day }: { day: string }) {
   const sales = saleRows.slice(0, DAY_LIMIT);
 
   const receipts = mergeReceipts(invoices, sales, businessInfo(settings));
+  const issuer: Issuer | undefined = settings.configured
+    ? { environment: settings.environment, cuit: settings.cuit }
+    : undefined;
 
-  const approved = invoices.filter((row) => row.status === "approved");
-  const rejectedCount = invoices.length - approved.length;
-  const invoicedCents = approved.reduce(
-    (sum, row) => sum + Math.round(row.amount * 100),
-    0,
-  );
-  const salesCents = sales.reduce((sum, row) => sum + row.totalCents, 0);
+  // Notas de crédito and devoluciones come out of their side's total.
+  const sums = sumReceipts(receipts);
   // The tiles add up what was loaded, so a cut list means cut totals too.
   const partial = truncated ? " (parcial)" : "";
 
@@ -168,20 +177,22 @@ function DayReceipts({ day }: { day: string }) {
       <div className="grid gap-3 sm:grid-cols-3">
         <Summary
           label={`Facturado${partial}`}
-          value={formatCents(invoicedCents)}
-          detail={`${approved.length} factura(s)${
-            rejectedCount > 0 ? ` · ${rejectedCount} rechazada(s)` : ""
-          }`}
+          value={formatCents(sums.invoicedCents)}
+          detail={`${sums.invoices} factura(s)${
+            sums.creditNotes > 0 ? ` · ${sums.creditNotes} nota(s) de crédito` : ""
+          }${sums.rejected > 0 ? ` · ${sums.rejected} rechazada(s)` : ""}`}
         />
         <Summary
           label={`Sin factura${partial}`}
-          value={formatCents(salesCents)}
-          detail={`${sales.length} venta(s)`}
+          value={formatCents(sums.salesCents)}
+          detail={`${sums.sales} venta(s)${
+            sums.returns > 0 ? ` · ${sums.returns} devolución(es)` : ""
+          }`}
         />
         <Summary
           label={`Total del día${partial}`}
-          value={formatCents(invoicedCents + salesCents)}
-          detail={`${approved.length + sales.length} ticket(s)`}
+          value={formatCents(sums.invoicedCents + sums.salesCents)}
+          detail={`${sums.invoices + sums.sales} ticket(s)`}
         />
       </div>
 
@@ -202,7 +213,11 @@ function DayReceipts({ day }: { day: string }) {
               No hay comprobantes ese día.
             </p>
           ) : (
-            <ReceiptList receipts={receipts} />
+            <ReceiptList
+              receipts={receipts}
+              business={businessInfo(settings)}
+              issuer={issuer}
+            />
           )}
         </CardContent>
       </Card>
@@ -210,6 +225,7 @@ function DayReceipts({ day }: { day: string }) {
   );
 }
 
+/** One totals tile: a label, the amount and a line of detail. */
 function Summary({
   label,
   value,
@@ -232,13 +248,32 @@ function Summary({
   );
 }
 
-function ReceiptList({ receipts }: { receipts: Receipt[] }) {
+/** The day's receipts as cards on narrow screens and as a table on wide ones. */
+function ReceiptList({
+  receipts,
+  business,
+  issuer,
+}: {
+  receipts: Receipt[];
+  business: BusinessInfo;
+  issuer: Issuer | undefined;
+}) {
   const [openKey, setOpenKey] = useState<string | undefined>();
   const toggle = (key: string) =>
     setOpenKey((current) => (current === key ? undefined : key));
+  /** The ticket whose return dialog is open. */
+  const [returning, setReturning] = useState<Receipt | undefined>();
 
   return (
     <>
+      <ReturnDialog
+        receipt={returning}
+        business={business}
+        issuer={issuer}
+        onOpenChange={(open) => {
+          if (!open) setReturning(undefined);
+        }}
+      />
       {/* Mobile: one card per ticket so the actions never hide behind a
           horizontal scroll. */}
       <div className="flex flex-col gap-3 md:hidden">
@@ -261,13 +296,15 @@ function ReceiptList({ receipts }: { receipts: Receipt[] }) {
               </div>
               <ReceiptStatusBadge status={receipt.status} />
             </div>
-            <p className="text-lg font-semibold tabular-nums">
-              {formatCents(receipt.totalCents)}
-            </p>
+            <ReceiptAmount
+              receipt={receipt}
+              className="text-lg font-semibold tabular-nums"
+            />
             <ReceiptActions
               receipt={receipt}
               open={openKey === receipt.key}
               onToggle={() => toggle(receipt.key)}
+              onReturn={() => setReturning(receipt)}
             />
             {openKey === receipt.key && <ReceiptDetail receipt={receipt} />}
           </div>
@@ -295,6 +332,7 @@ function ReceiptList({ receipts }: { receipts: Receipt[] }) {
                   receipt={receipt}
                   open={open}
                   onToggle={() => toggle(receipt.key)}
+                  onReturn={() => setReturning(receipt)}
                 />
               );
             })}
@@ -305,14 +343,17 @@ function ReceiptList({ receipts }: { receipts: Receipt[] }) {
   );
 }
 
+/** One receipt as a table row, plus its detail row while expanded. */
 function ReceiptRows({
   receipt,
   open,
   onToggle,
+  onReturn,
 }: {
   receipt: Receipt;
   open: boolean;
   onToggle: () => void;
+  onReturn: () => void;
 }) {
   const units = receipt.items.reduce((sum, item) => sum + item.quantity, 0);
   return (
@@ -330,7 +371,7 @@ function ReceiptRows({
           )}
         </TableCell>
         <TableCell className="text-right tabular-nums">
-          {formatCents(receipt.totalCents)}
+          <ReceiptAmount receipt={receipt} />
         </TableCell>
         <TableCell>
           <ReceiptStatusBadge status={receipt.status} />
@@ -343,6 +384,7 @@ function ReceiptRows({
             receipt={receipt}
             open={open}
             onToggle={onToggle}
+            onReturn={onReturn}
             className="justify-end"
           />
         </TableCell>
@@ -358,15 +400,18 @@ function ReceiptRows({
   );
 }
 
+/** The buttons of one receipt: expand, reprint and, when it can be given back, return. */
 function ReceiptActions({
   receipt,
   open,
   onToggle,
+  onReturn,
   className,
 }: {
   receipt: Receipt;
   open: boolean;
   onToggle: () => void;
+  onReturn: () => void;
   className?: string;
 }) {
   return (
@@ -382,6 +427,17 @@ function ReceiptActions({
       </Button>
       {receipt.buildTicket && (
         <PrintTicketButton buildTicket={receipt.buildTicket} size="sm" />
+      )}
+      {receipt.returnable && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onReturn}
+          title="Devolver productos de este ticket"
+        >
+          <Undo2 />
+          Devolver
+        </Button>
       )}
     </div>
   );

@@ -125,12 +125,28 @@ export interface RollupDelta {
   products: ProductBucket[];
 }
 
+/** How a ticket folds into the rollups besides its sign. */
+export interface RollupOptions {
+  /**
+   * Whether the ticket counts as one in the ticket tallies (default true).
+   * A return is folded in with `sign` = -1 and `countTicket: false`: it
+   * takes its money and units back out, but the ticket it came from was
+   * still a sale and stays counted, so the ticket count and the average
+   * ticket keep meaning "sales made".
+   */
+  countTicket?: boolean;
+}
+
 /**
- * Folds a ticket into the numbers the rollups keep. `sign` = -1 undoes a
- * ticket (a credit note or a voided sale, once the apps record those), so
- * every counter is a signed delta and the rollup rows never need rewriting.
+ * Folds a ticket into the numbers the rollups keep. `sign` = -1 takes money
+ * and units back out (a nota de crédito, a devolución), so every counter is
+ * a signed delta and the rollup rows never need rewriting.
  */
-export function rollupDelta(ticket: RollupTicket, sign: 1 | -1 = 1): RollupDelta {
+export function rollupDelta(
+  ticket: RollupTicket,
+  sign: 1 | -1 = 1,
+  { countTicket = true }: RollupOptions = {},
+): RollupDelta {
   const listCents = ticket.items.reduce(
     (sum, line) => sum + listLineTotalCents(line),
     0,
@@ -145,7 +161,7 @@ export function rollupDelta(ticket: RollupTicket, sign: 1 | -1 = 1): RollupDelta
     day: isoDateAtOffset(ticket.createdAt, ticket.utcOffsetMinutes),
     month: monthOf(isoDateAtOffset(ticket.createdAt, ticket.utcOffsetMinutes)),
     hour: hourAtOffset(ticket.createdAt, ticket.utcOffsetMinutes),
-    tickets: sign,
+    tickets: countTicket ? sign : 0,
     revenueCents: sign * ticket.totalCents,
     invoicedCents: ticket.invoiced ? sign * ticket.totalCents : 0,
     salesCents: ticket.invoiced ? 0 : sign * ticket.totalCents,

@@ -1141,6 +1141,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         open={recentOpen}
         onOpenChange={setRecentOpen}
         business={businessInfo(settings)}
+        issuer={{ environment: settings.environment, cuit: settings.cuit }}
         returnFocusTo={inputRef}
       />
     </RegisterScreen>
@@ -1396,7 +1397,7 @@ function toPrintable(
     environment: settings.environment,
     cuit: settings.cuit,
     pointOfSale: result.pointOfSale,
-    voucherType: VOUCHER_TYPE_BY_CLASS[result.invoiceClass],
+    voucherType: result.voucherType,
     voucherNumber: result.voucherNumber,
     amount: result.totalCents / 100,
     currency: "PES",
@@ -1415,6 +1416,10 @@ function toPrintable(
   };
 }
 
+/**
+ * The factura just emitted (or the rejected attempt): its number, amounts,
+ * CAE, ARCA's messages and the print button.
+ */
 function InvoiceResult({
   result,
   settings,

@@ -10,8 +10,15 @@ import {
   DOC_TIPO_DNI,
   DOC_TIPO_OTRO,
   receptorDocLabel,
+  INVOICE_CLASS_BY_CREDIT_NOTE_TYPE,
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
+  invoiceClassOfVoucherType,
+  isCreditNoteType,
+  priceReturn,
+  refundCents,
+  returnedItems,
+  returnedQuantities,
   isFacturaAFamily,
   isValidIvaRateId,
   netFromGrossCents,
@@ -55,6 +62,139 @@ describe("VOUCHER_TYPE_BY_CLASS", () => {
       11: "C",
       51: "ALEY",
     });
+  });
+
+  it("inverts the NC types back to their class too", () => {
+    expect(INVOICE_CLASS_BY_CREDIT_NOTE_TYPE).toEqual({
+      3: "A",
+      8: "B",
+      13: "C",
+      53: "ALEY",
+    });
+    expect(isCreditNoteType(13)).toBe(true);
+    expect(isCreditNoteType(11)).toBe(false);
+    expect(invoiceClassOfVoucherType(11)).toBe("C");
+    expect(invoiceClassOfVoucherType(53)).toBe("ALEY");
+    expect(invoiceClassOfVoucherType(12)).toBeUndefined();
+  });
+});
+
+describe("returnedQuantities", () => {
+  it("adds up what every previous return gave back, per line", () => {
+    expect(
+      returnedQuantities(3, [
+        { items: [{ originalLine: 0, quantity: 1 }] },
+        {
+          items: [
+            { originalLine: 0, quantity: 1 },
+            { originalLine: 2, quantity: 2 },
+          ],
+        },
+      ]),
+    ).toEqual([2, 0, 2]);
+  });
+
+  it("ignores lines without a reference or outside the ticket", () => {
+    expect(
+      returnedQuantities(2, [
+        { items: [{ quantity: 5 }, { originalLine: 7, quantity: 1 }] },
+      ]),
+    ).toEqual([0, 0]);
+  });
+});
+
+describe("refundCents", () => {
+  // Three units charged $10.00 in total: no unit is worth exactly a third.
+  const line = { quantity: 3, unitPriceCents: 400, totalCents: 1000 };
+
+  it("shares the charged total out per unit, cumulatively", () => {
+    expect(refundCents(line, 0, 1)).toBe(333);
+    expect(refundCents(line, 1, 1)).toBe(334);
+    expect(refundCents(line, 2, 1)).toBe(333);
+    // Any way of splitting the returns adds up to what the line charged.
+    expect(refundCents(line, 0, 3)).toBe(1000);
+    expect(refundCents(line, 0, 2) + refundCents(line, 2, 1)).toBe(1000);
+  });
+
+  it("falls back to the list price for lines recorded without a total", () => {
+    expect(refundCents({ quantity: 2, unitPriceCents: 1500 }, 0, 1)).toBe(1500);
+  });
+});
+
+describe("returnedItems", () => {
+  it("keeps the line's identity, drops its pricing rules and points back at it", () => {
+    const items = [
+      {
+        barcode: "779",
+        name: "Yerba",
+        unitPriceCents: 1500,
+        quantity: 2,
+        totalCents: 2700,
+        ivaRateId: 5,
+        discount: { kind: "percent" as const, percent: 10 },
+      },
+    ];
+    expect(returnedItems(items, [{ line: 0, quantity: 1, refundCents: 1350 }])).toEqual([
+      {
+        barcode: "779",
+        custom: undefined,
+        productBarcode: undefined,
+        name: "Yerba",
+        unitPriceCents: 1500,
+        quantity: 1,
+        ivaRateId: 5,
+        totalCents: 1350,
+        originalLine: 0,
+      },
+    ]);
+    expect(() => returnedItems(items, [{ line: 3, quantity: 1, refundCents: 1 }])).toThrow(
+      /no tiene/,
+    );
+  });
+});
+
+describe("priceReturn", () => {
+  const lines = [
+    { quantity: 2, unitPriceCents: 1500, totalCents: 3000 },
+    { quantity: 3, unitPriceCents: 400, totalCents: 1000 },
+  ];
+
+  it("prices every requested line and totals the refund", () => {
+    expect(priceReturn(lines, [0, 1], [{ line: 0, quantity: 2 }, { line: 1, quantity: 1 }])).toEqual({
+      lines: [
+        { line: 0, quantity: 2, refundCents: 3000 },
+        { line: 1, quantity: 1, refundCents: 334 },
+      ],
+      totalCents: 3334,
+    });
+  });
+
+  it("refuses more units than the line still has to give back", () => {
+    expect(() => priceReturn(lines, [1, 0], [{ line: 0, quantity: 2 }])).toThrow(
+      /Solo quedan 1 unidad/,
+    );
+    expect(() => priceReturn(lines, [2, 0], [{ line: 0, quantity: 1 }])).toThrow(
+      /ya se devolvió por completo/,
+    );
+  });
+
+  it("refuses an empty request, an unknown line, a repeated line and a bad count", () => {
+    expect(() => priceReturn(lines, [0, 0], [])).toThrow(/al menos un producto/);
+    expect(() => priceReturn(lines, [0, 0], [{ line: 2, quantity: 1 }])).toThrow(
+      /no tiene/,
+    );
+    expect(() =>
+      priceReturn(lines, [0, 0], [
+        { line: 0, quantity: 1 },
+        { line: 0, quantity: 1 },
+      ]),
+    ).toThrow(/repite/);
+    expect(() => priceReturn(lines, [0, 0], [{ line: 0, quantity: 0 }])).toThrow(
+      /entero positivo/,
+    );
+    expect(() => priceReturn(lines, [0, 0], [{ line: 0, quantity: 1.5 }])).toThrow(
+      /entero positivo/,
+    );
   });
 });
 

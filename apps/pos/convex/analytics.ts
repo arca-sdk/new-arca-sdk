@@ -3,6 +3,7 @@ import { paginationOptsValidator } from "convex/server";
 import {
   emptyHours,
   rollupDelta,
+  type RollupOptions,
   type RollupTicket,
 } from "@arca-sdk/core/analytics";
 import { isIsoDate, isValidUtcOffset } from "@arca-sdk/core/format";
@@ -27,8 +28,9 @@ export async function applyRollups(
   userId: string,
   ticket: RollupTicket,
   sign: 1 | -1 = 1,
+  options: RollupOptions = {},
 ): Promise<void> {
-  const delta = rollupDelta(ticket, sign);
+  const delta = rollupDelta(ticket, sign, options);
 
   const existing = await ctx.db
     .query("dailyTotals")
@@ -261,6 +263,7 @@ function ticketOfInvoice(
   };
 }
 
+/** The rollup view of a historical sale (or devolución; the caller picks the sign). */
 function ticketOfSale(row: Doc<"sales">, utcOffsetMinutes: number): RollupTicket {
   return {
     createdAt: row.createdAt,
@@ -325,7 +328,17 @@ export const backfill = internalMutation({
         table === "invoices"
           ? ticketOfInvoice(row as Doc<"invoices">, args.utcOffsetMinutes)
           : ticketOfSale(row as Doc<"sales">, args.utcOffsetMinutes);
-      if (ticket) {
+      // A return (an NC, a devolución) comes out of the rollups instead of
+      // going in, and never sold anything. Returns are always stamped on
+      // insert, so the backfill only meets one if the stamp was cleared by
+      // hand to rebuild the rollups.
+      const isReturn =
+        table === "invoices"
+          ? (row as Doc<"invoices">).annulsId !== undefined
+          : (row as Doc<"sales">).returnedSaleId !== undefined;
+      if (ticket && isReturn) {
+        await applyRollups(ctx, row.userId, ticket, -1, { countTicket: false });
+      } else if (ticket) {
         await applyRollups(ctx, row.userId, ticket);
         await stampLastSold(ctx, row.userId, ticket);
       }
