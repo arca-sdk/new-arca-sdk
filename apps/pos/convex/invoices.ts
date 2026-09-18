@@ -1,5 +1,7 @@
 import { v, type Infer } from "convex/values";
 import {
+  invoiceClassOfVoucherType,
+  isCreditNoteType,
   priceReturn,
   returnedItems,
   returnedQuantities,
@@ -263,6 +265,17 @@ export const recordInvoice = mutation({
       const original = await ctx.db.get(args.annulsId);
       if (!original || original.userId !== userId) {
         throw new Error("No se encontró la factura a devolver.");
+      }
+      // Only an approved factura of a class the register emits can be
+      // credited: not a rejected attempt, not another nota de crédito.
+      if (
+        args.status === "approved" &&
+        (original.status !== "approved" ||
+          original.annulsId !== undefined ||
+          isCreditNoteType(original.voucherType) ||
+          invoiceClassOfVoucherType(original.voucherType) === undefined)
+      ) {
+        throw new Error("Esa factura no admite una nota de crédito.");
       }
       if (args.status === "approved") {
         items = await creditNoteItems(
