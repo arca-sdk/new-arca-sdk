@@ -48,7 +48,8 @@ import { invoiceSale, type CreateInvoiceResult } from "#/server/functions";
  * It is also the retry of a factura whose emission ended without ARCA's
  * answer ("Factura pendiente"): then nothing is asked, because the retry
  * must repeat that request to be matched against the voucher ARCA may
- * already hold.
+ * already hold. Pending tickets are independent: any of them may be
+ * retried, in any order, while the register keeps selling.
  */
 export function InvoiceSaleDialog({
   receipt,
@@ -181,9 +182,10 @@ function InvoiceSaleForm({
           <span className="font-medium">
             {invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[pending.invoiceClass])}
           </span>
-          {pending.receptor && <> para {pending.receptor}</>}: no se pudo
-          confirmar si ARCA la autorizó. Al reintentar se consulta primero a
-          ARCA por ese comprobante; solo si no existe se emite uno nuevo.
+          {pending.receptor && <> para {pending.receptor}</>}: ARCA no
+          respondió cuando se pidió. Al reintentar, si ARCA llegó a
+          autorizarla se recupera ese comprobante; solo si no existe se emite
+          uno nuevo.
         </p>
       ) : (
         !done &&

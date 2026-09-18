@@ -391,9 +391,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     onSuccess: (invoice, { print }) => {
       setPrintRequested(print);
       if (invoice.status === "pending") {
-        // ARCA's answer never came: the cart was saved as a ticket waiting
-        // on its factura, so it leaves the register like any recorded sale
-        // and the retry happens from the latest tickets (F4).
+        // ARCA's answer never came (or ARCA could not be reached): the
+        // cart was saved as a ticket waiting on its factura, so it leaves
+        // the register like any recorded sale, the next customer is not
+        // held up, and the retry happens from the latest tickets (F4).
         setSaleResult(invoice.sale);
         setInvoicePending(true);
       } else {
@@ -1212,11 +1213,11 @@ function SaleResult({
         <p>Venta registrada · {formatCents(sale.totalCents)}</p>
         {invoicePending && (
           <p className="text-orange-700 dark:text-orange-400">
-            No se pudo confirmar si ARCA autorizó la factura, así que la
-            venta quedó guardada como ticket. Abrí{" "}
+            ARCA no respondió, así que la venta quedó guardada como ticket
+            y podés seguir cobrando. Cuando vuelva la conexión, abrí{" "}
             <span className="font-medium">Últimos tickets</span> y tocá{" "}
-            <span className="font-medium">Reintentar factura</span>: primero
-            se consulta a ARCA, así no se duplica.
+            <span className="font-medium">Reintentar factura</span>: si ARCA
+            llegó a autorizarla se recupera esa, no se emite otra.
           </p>
         )}
         {sale.discountCents > 0 && (

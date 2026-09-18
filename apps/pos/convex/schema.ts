@@ -555,9 +555,10 @@ export default defineSchema({
     invoiceId: v.optional(v.id("invoices")),
     /**
      * Set when the sale was recorded because a factura's emission ended
-     * without ARCA's answer: what was being emitted, so the retry repeats
-     * exactly that request under the same operation claim, which knows the
-     * voucher to look up at ARCA first (see invoiceOperations.attempt).
+     * without ARCA's answer (lost, or ARCA unreachable): what was being
+     * emitted, so the retry repeats exactly that request under the same
+     * operation claim, which knows the voucher to look up at ARCA first if
+     * one was requested (see invoiceOperations.attempt).
      * Cleared once ARCA's answer is recorded, whichever it is.
      */
     pendingInvoice: v.optional(pendingInvoiceValidator),

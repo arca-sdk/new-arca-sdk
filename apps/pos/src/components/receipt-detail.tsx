@@ -108,8 +108,9 @@ export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
       <div className="flex flex-col gap-1 text-muted-foreground">
         {receipt.pendingInvoice && (
           <p className="text-orange-700 dark:text-orange-400">
-            No se pudo confirmar si ARCA autorizó la factura de este ticket.
-            Reintentala: primero se consulta a ARCA, así no se duplica.
+            ARCA no respondió cuando se pidió la factura de este ticket.
+            Reintentala: si ARCA llegó a autorizarla se recupera esa, no se
+            emite otra.
           </p>
         )}
         {receipt.returnOf && <p>Devuelve: {receipt.returnOf}</p>}

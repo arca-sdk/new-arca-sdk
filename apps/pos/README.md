@@ -226,10 +226,15 @@ del ticket (que sale de "sin factura" y entra en "facturado", en el día de la
 factura) y sus devoluciones pasan a ser notas de crédito. Un ticket con una
 devolución ya registrada no se factura.
 
-Es también lo que pasa cuando una factura **queda sin respuesta de ARCA** (se
-cortó la conexión después de pedir el CAE y ni siquiera `FECompConsultar` pudo
-decir si se autorizó): el carrito se guarda como ticket con la marca
-**Factura pendiente**, el cliente se va con ese ticket y la caja queda libre.
+Es también lo que pasa cuando una factura **queda sin respuesta de ARCA** (no
+se pudo llegar a ARCA, o se cortó la conexión después de pedir el CAE y ni
+siquiera `FECompConsultar` pudo decir si se autorizó): el carrito se guarda
+como ticket con la marca **Factura pendiente**, el cliente se va con ese
+ticket y la caja queda libre. Los tickets pendientes no se bloquean entre sí
+ni bloquean la venta siguiente: mientras ARCA siga caído cada factura nueva
+queda pendiente igual, y después se reintentan de a una, en cualquier orden
+(un comprobante encontrado en ARCA solo se toma como propio si ninguna otra
+venta lo tiene registrado).
 **Reintentar factura** repite exactamente ese pedido (misma clase y receptor)
 bajo la misma operación, que recuerda el número de comprobante solicitado:
 primero se consulta a ARCA por ese comprobante y solo si no existe se emite uno

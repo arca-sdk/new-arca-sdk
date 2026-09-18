@@ -2,6 +2,7 @@ import {
   ArcaAmbiguousEmissionError,
   ArcaAuthError,
   ArcaEmissionPendingError,
+  ArcaNetworkError,
   describeErrorChain,
   normalizeCuit,
   underEmissionClaim,
@@ -700,11 +701,13 @@ type InvoiceChoice = Omit<
 >;
 
 /**
- * createInvoice's outcome when the emission ended without ARCA's answer:
- * the cart was recorded as a ticket without invoice, waiting on the factura
- * (see sales.pendingInvoice). The customer has paid and leaves with that
- * ticket; the factura is retried from the latest tickets, where the retry
- * asks ARCA about the voucher already requested before emitting another.
+ * createInvoice's outcome when the emission ended without ARCA's answer
+ * (see leftUnanswered): the cart was recorded as a ticket without invoice,
+ * waiting on the factura (see sales.pendingInvoice). The customer has paid
+ * and leaves with that ticket, and the register goes on to the next one —
+ * tickets waiting on a factura never hold each other up. The factura is
+ * retried from the latest tickets, where the retry asks ARCA about the
+ * voucher already requested, if one was, before emitting another.
  */
 export interface PendingInvoiceResult {
   status: "pending";
@@ -719,6 +722,21 @@ class InvoiceLeftPending extends Error {
   ) {
     super("La factura quedó pendiente de confirmar.", { cause });
   }
+}
+
+/**
+ * Whether an emission failed for want of ARCA's answer, as opposed to ARCA
+ * (or a validation) saying no: the request went out and its outcome stayed
+ * unknown, or ARCA could not be reached at all — WSFE, or the WSAA login in
+ * front of it. Either way the sale happened and its factura is owed, so the
+ * ticket is kept waiting on it instead of holding up the register.
+ */
+function leftUnanswered(error: unknown): boolean {
+  return (
+    error instanceof ArcaAmbiguousEmissionError ||
+    error instanceof ArcaNetworkError ||
+    (error instanceof ArcaAuthError && error.cause instanceof ArcaNetworkError)
+  );
 }
 
 /** A factura about to be emitted: the ticket's lines as charged, and who it is for. */
@@ -742,15 +760,16 @@ interface FacturaDraft {
  * WSFEv1 authorizes voucher totals, not line items — the item detail is
  * recorded alongside the invoice in Convex and belongs on the printed ticket.
  *
- * `onAmbiguous` runs when the emission ends without ARCA's answer, before
- * the error goes on to the claim (which keeps the requested voucher).
+ * `onUnanswered` runs when the emission ends without ARCA's answer (see
+ * leftUnanswered), before the error goes on to the claim, which keeps the
+ * voucher if one was requested.
  */
 async function emitFactura(
   session: Awaited<ReturnType<typeof requireSession>>,
   draft: FacturaDraft,
   operation: { operationId: string; utcOffsetMinutes: number },
   emit: ClaimedEmit,
-  onAmbiguous: (error: ArcaAmbiguousEmissionError) => Promise<void>,
+  onUnanswered: (error: unknown) => Promise<void>,
 ): Promise<CreateInvoiceResult> {
   const config = await loadArcaConfig(session);
   const client = getArcaClient(session, config);
@@ -798,7 +817,7 @@ async function emitFactura(
     },
     emit,
   ).catch(async (error: unknown) => {
-    if (error instanceof ArcaAmbiguousEmissionError) await onAmbiguous(error);
+    if (leftUnanswered(error)) await onUnanswered(error);
     throw error;
   });
   // The voucher ARCA answered about: a reconciled retry gets back the one
