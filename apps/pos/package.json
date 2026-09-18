@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "concurrently -k -c blue,green pnpm:dev:convex pnpm:dev:app",
-    "dev:app": "vite dev --port 4001",
+    "dev:app": "vite dev",
     "dev:convex": "convex dev",
     "convex:reset": "rm -rf .convex/local && echo 'Estado local de Convex borrado; pnpm dev lo recrea vacío.'",
     "build": "vite build",

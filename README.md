@@ -42,6 +42,29 @@ pnpm check
 Web app first run (Convex setup, Clerk setup, environment variables, ARCA
 certificates): see `apps/web/README.md`.
 
+### Working in a git worktree
+
+Every app keeps its secrets in `apps/<app>/.env.local` and its data in a local
+Convex deployment under `apps/<app>/.convex/`, both git-ignored, so a fresh
+worktree has neither. Instead of copying them by hand, run once inside the
+worktree:
+
+```sh
+pnpm worktree:setup            # every app that has a .env.local in the main checkout
+pnpm worktree:setup pos --force  # one app, replacing what the worktree already has
+```
+
+It installs dependencies and builds the `@arca-sdk/*` packages if needed, then
+for each app copies `.env.local` from the main checkout, takes a consistent
+snapshot of the main checkout's Convex database and file storage, registers the
+copy as its own deployment (`anonymous-<app>-<worktree>`) on free ports, and
+sets `CLERK_FRONTEND_API_URL` on it from the Clerk publishable key. The dev
+server port is written as `PORT` in the app's `.env.local`; `pnpm dev` reads
+it, and the Clerk middleware trusts that `http://localhost:<PORT>` origin, so
+the main checkout and any number of worktrees run side by side without
+touching each other's ports or data. Details and flags:
+`scripts/worktree-setup.mjs`.
+
 ## Environments
 
 Homologación (testing) is the default; production is a per-config switch stored

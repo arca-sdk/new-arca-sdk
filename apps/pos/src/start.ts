@@ -10,6 +10,13 @@ const csrfMiddleware = createCsrfMiddleware({
 });
 
 /**
+ * Port the dev server listens on. `@arca-sdk/config/vite` exports it as
+ * `PORT` (a worktree's .env.local overrides the default), and Clerk must
+ * trust that exact localhost origin or it rejects every request.
+ */
+const devPort = process.env.PORT ?? "4001";
+
+/**
  * Every rendered page (and every server route, `/version` included) is
  * built for the deploy that answers it and must not be kept by any cache:
  * a page served from a cache after a deploy is an old client talking to
@@ -43,7 +50,11 @@ export const startInstance = createStart(() => ({
     noStoreMiddleware,
     csrfMiddleware,
     clerkMiddleware({
-      authorizedParties: ["https://pos.sur.uno", "http://localhost:4001", "https://new-arca-sdk-pos-git-dev-alejandros-projects-4a0394d3.vercel.app"],
+      authorizedParties: [
+        "https://pos.sur.uno",
+        `http://localhost:${devPort}`,
+        "https://new-arca-sdk-pos-git-dev-alejandros-projects-4a0394d3.vercel.app",
+      ],
     }),
   ],
 }));
