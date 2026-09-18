@@ -519,8 +519,25 @@ function readJson(file) {
   }
 }
 
+/**
+ * Runs git against the repository that contains the current directory. Git
+ * hooks and some tools export GIT_DIR / GIT_WORK_TREE, which would redirect
+ * `rev-parse` to a different checkout and make the script copy state between
+ * the wrong trees, so those overrides are dropped.
+ */
 function git(args) {
-  return execFileSync("git", args, { encoding: "utf8" }).trim();
+  const env = { ...process.env };
+  for (const key of [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  ]) {
+    delete env[key];
+  }
+  return execFileSync("git", args, { encoding: "utf8", env }).trim();
 }
 
 async function waitFor(predicate, timeoutMs, intervalMs = 500) {
