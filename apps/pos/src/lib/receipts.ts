@@ -89,6 +89,7 @@ export function itemTotalCents(item: InvoiceItem): number {
   return item.totalCents ?? listLineTotalCents(item);
 }
 
+/** The ticket lines as the thermal ticket prints them (amounts in pesos). */
 function printableItems(items: InvoiceItem[]) {
   return items.map((item) => ({
     description: item.name,
@@ -97,6 +98,7 @@ function printableItems(items: InvoiceItem[]) {
   }));
 }
 
+/** An `invoices` row on screen: a factura, or a nota de crédito with its reference. */
 export function invoiceReceipt(
   row: InvoiceRow,
   business: BusinessInfo,
@@ -153,6 +155,7 @@ export function invoiceReceipt(
   };
 }
 
+/** A `sales` row on screen: a ticket without invoice, or a devolución of one. */
 export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
   const isReturn = row.returnedSaleId !== undefined;
   const printable: PrintableSale = {

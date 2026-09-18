@@ -1416,6 +1416,10 @@ function toPrintable(
   };
 }
 
+/**
+ * The factura just emitted (or the rejected attempt): its number, amounts,
+ * CAE, ARCA's messages and the print button.
+ */
 function InvoiceResult({
   result,
   settings,

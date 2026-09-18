@@ -52,6 +52,12 @@ import {
   type ReturnRef,
 } from "#/server/functions";
 
+/** The issuer as configured, for the printed nota de crédito's header and QR. */
+export interface Issuer {
+  environment: "production" | "homologacion";
+  cuit: number;
+}
+
 /**
  * The return of some (or all) of what one ticket sold, opened from a row of
  * the latest tickets (F4) or of the history page. The cashier picks how
@@ -68,12 +74,6 @@ import {
  * An exchange is this plus a new ticket: once the return is recorded the
  * cashier scans what the customer takes instead.
  */
-/** The issuer as configured, for the printed nota de crédito's header and QR. */
-export interface Issuer {
-  environment: "production" | "homologacion";
-  cuit: number;
-}
-
 export function ReturnDialog({
   receipt,
   business,
@@ -125,12 +125,17 @@ export function ReturnDialog({
   );
 }
 
+/** Which ticket the server is asked to give back: the row's table and id. */
 function returnRef(receipt: Receipt): ReturnRef {
   return receipt.kind === "invoice"
     ? { kind: "invoice", id: receipt.key }
     : { kind: "sale", id: receipt.key };
 }
 
+/**
+ * The dialog's body for one ticket: its lines with steppers, the restock
+ * and refund-method choices, the running refund, and once sent, the result.
+ */
 function ReturnForm({
   receipt,
   business,
@@ -215,6 +220,7 @@ function ReturnForm({
     },
   });
 
+  /** Sets the units of one line to give back, clamped to what remains. */
   function setQuantity(index: number, remaining: number, next: number) {
     setResult(undefined);
     setQuantities((current) => ({
@@ -223,6 +229,7 @@ function ReturnForm({
     }));
   }
 
+  /** Every line at what it still has to give back. */
   function returnEverything() {
     setResult(undefined);
     setQuantities(
@@ -230,6 +237,7 @@ function ReturnForm({
     );
   }
 
+  /** Sends the return; with `print`, its ticket prints as soon as it lands. */
   function submit(print: boolean) {
     if (chosen.length === 0 || mutation.isPending) return;
     setResult(undefined);

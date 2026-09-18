@@ -263,6 +263,7 @@ function ticketOfInvoice(
   };
 }
 
+/** The rollup view of a historical sale (or devolución; the caller picks the sign). */
 function ticketOfSale(row: Doc<"sales">, utcOffsetMinutes: number): RollupTicket {
   return {
     createdAt: row.createdAt,

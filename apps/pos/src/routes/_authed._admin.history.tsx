@@ -65,11 +65,13 @@ export const Route = createFileRoute("/_authed/_admin/history")({
  */
 const DAY_LIMIT = 1000;
 
+/** The day picker and, under it, that day's receipts. */
 function HistoryPage() {
   const { date } = Route.useSearch();
   const navigate = Route.useNavigate();
   const today = useToday();
 
+  /** Shows another day; today is the URL without a date. */
   function goTo(next: string) {
     navigate({ search: next === today ? {} : { date: next } });
   }
@@ -139,6 +141,7 @@ function HistoryPage() {
   );
 }
 
+/** One day's tickets: the totals tiles and the list, both netted of returns. */
 function DayReceipts({ day }: { day: string }) {
   const { from, to } = localDayRange(day);
   const { data: settings } = useQuery(settingsQueryOptions);
@@ -222,6 +225,7 @@ function DayReceipts({ day }: { day: string }) {
   );
 }
 
+/** One totals tile: a label, the amount and a line of detail. */
 function Summary({
   label,
   value,
@@ -244,6 +248,7 @@ function Summary({
   );
 }
 
+/** The day's receipts as cards on narrow screens and as a table on wide ones. */
 function ReceiptList({
   receipts,
   business,
@@ -338,6 +343,7 @@ function ReceiptList({
   );
 }
 
+/** One receipt as a table row, plus its detail row while expanded. */
 function ReceiptRows({
   receipt,
   open,
@@ -394,6 +400,7 @@ function ReceiptRows({
   );
 }
 
+/** The buttons of one receipt: expand, reprint and, when it can be given back, return. */
 function ReceiptActions({
   receipt,
   open,

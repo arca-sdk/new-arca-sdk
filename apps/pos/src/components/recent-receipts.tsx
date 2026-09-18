@@ -84,6 +84,7 @@ export function RecentReceiptsDialog({
   );
 }
 
+/** The rows of the dialog, loaded while it is open, plus the return dialog over them. */
 function RecentReceiptsList({
   business,
   issuer,
