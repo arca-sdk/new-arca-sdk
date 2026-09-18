@@ -68,7 +68,7 @@ export {
   toWsfeMessages,
 } from "./wsfe/emission";
 export { ArcaEmissionPendingError, underEmissionClaim } from "./wsfe/claim";
-export type { ClaimedEmit, EmissionClaim, EmissionClaimStore } from "./wsfe/claim";
+export type { ClaimedEmit, EmissionClaim, EmissionClaimMessages, EmissionClaimStore } from "./wsfe/claim";
 export type {
   EmitVoucherOptions,
   EmitVoucherRequest,
