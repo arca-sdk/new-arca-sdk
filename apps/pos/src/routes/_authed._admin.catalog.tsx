@@ -290,6 +290,7 @@ function Catalog() {
       <ProductForm promotions={promotions} />
       <ProductList promotions={promotions} />
       <LegacyImportCard />
+      <LegacyWeightCard />
     </div>
   );
 }
@@ -1153,6 +1154,73 @@ function LegacyImportCard() {
           <p className="text-sm text-destructive">
             {importError} Los productos ya enviados quedaron guardados; volvé a
             elegir el archivo e importá de nuevo para completar el resto.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Products per migrateLegacyWeights call. */
+const WEIGHT_MIGRATION_PAGE_SIZE = 500;
+
+/**
+ * The conversion of the weight the previous version stored in grams into
+ * the current net content. A product moves over by itself when it is
+ * saved; this does it for the whole catalog at once.
+ */
+function LegacyWeightCard() {
+  const migratePage = useConvexMutation(api.products.migrateLegacyWeights);
+  const migrate = useMutation({
+    mutationFn: async () => {
+      let converted = 0;
+      let cursor: string | null = null;
+      do {
+        const page: {
+          converted: number;
+          isDone: boolean;
+          continueCursor: string;
+        } = await migratePage({
+          paginationOpts: { numItems: WEIGHT_MIGRATION_PAGE_SIZE, cursor },
+        });
+        converted += page.converted;
+        cursor = page.isDone ? null : page.continueCursor;
+      } while (cursor !== null);
+      return converted;
+    },
+  });
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Pesos de la versión anterior</CardTitle>
+        <CardDescription>
+          La versión anterior guardaba el peso de cada producto en gramos;
+          ahora el contenido lleva su unidad (g, ml o unidades). Un producto
+          pasa al esquema actual cuando se guarda; la conversión lo hace con
+          todo el catálogo de una vez, sin cambiar lo que muestran el
+          catálogo ni las etiquetas, y se puede repetir sin efecto.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col items-start gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={migrate.isPending}
+          onClick={() => migrate.mutate()}
+        >
+          {migrate.isPending ? "Convirtiendo…" : "Convertir los pesos"}
+        </Button>
+        {migrate.isSuccess && (
+          <p className="text-sm text-muted-foreground">
+            {migrate.data === 0
+              ? "No había nada que convertir."
+              : `Se convirtió el peso de ${migrate.data} productos.`}
+          </p>
+        )}
+        {migrate.isError && (
+          <p className="text-sm text-destructive">
+            {(migrate.error as Error).message}
           </p>
         )}
       </CardContent>
