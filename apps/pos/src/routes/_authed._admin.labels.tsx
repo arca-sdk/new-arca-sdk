@@ -780,12 +780,16 @@ function ProductLabel({
   const content = contentSummary(product);
   return (
     <div
-      /* border-box: the guide sits inside the mm-exact cell, so the grid
-         doesn't grow and adjacent guides meet on the cut line. */
-      className={`flex flex-col items-center overflow-hidden text-center ${border ? "border-[0.2mm] border-neutral-400" : ""}`}
+      className="flex flex-col items-center overflow-hidden text-center"
       style={{
         breakInside: "avoid",
         padding: `${LABEL_PADDING_Y_MM}mm ${LABEL_PADDING_X_MM}mm`,
+        /* An inset outline, not a border: the guide sits inside the
+           mm-exact cell, so adjacent guides meet on the cut line, and it
+           takes no room from the lines labelLayout sized to the cell. */
+        ...(border
+          ? { outline: "0.2mm solid #a3a3a3", outlineOffset: "-0.2mm" }
+          : {}),
       }}
     >
       <div
@@ -847,19 +851,19 @@ const BAR_MODULE_MM = 0.33;
  * Renders the barcode as plain SVG rects from the encoder's module string.
  * The quiet zones are part of the drawing (a white margin on each side), so
  * they scale with the bars and can't be eaten by a cut guide or the cell
- * edge. If the code can't be encoded, the label falls back to the plain
- * text so the sheet still prints.
+ * edge. If the code can't be encoded, the strip stays empty (at its height,
+ * so the layout holds) and the digits ProductLabel prints under it are the
+ * fallback, so the sheet still prints.
  */
 function BarcodeSvg({ value, heightMm }: { value: string; heightMm: number }) {
   const modules = barcodeModules(value);
   if (!modules) {
     return (
       <div
-        className="w-full truncate font-mono text-[6pt] leading-none"
+        aria-hidden="true"
+        className="w-full"
         style={{ height: `${heightMm}mm` }}
-      >
-        {value}
-      </div>
+      />
     );
   }
   const quiet = quietZoneModules(barcodeFormat(value));
