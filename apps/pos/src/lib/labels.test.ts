@@ -6,6 +6,7 @@ import {
   isLabelPeriodKey,
   labelDataChanged,
   labelFilterFor,
+  labelLayout,
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
   pickOneOfEach,
@@ -141,5 +142,45 @@ describe("picks", () => {
     // A product already picked can still change or drop its count.
     expect(setPickCount(full, product(0), "2").get("p0")?.count).toBe(2);
     expect(setPickCount(full, product(0), "").size).toBe(MAX_PICKED_PRODUCTS - 1);
+  });
+});
+
+describe("labelLayout", () => {
+  it("makes the price the largest type on every sheet", () => {
+    for (const preset of SHEET_PRESETS) {
+      const layout = labelLayout(preset, "5.900");
+      expect(layout.pricePt, preset.key).toBeGreaterThanOrEqual(2.5 * layout.namePt);
+    }
+  });
+
+  it("keeps the barcode a thin strip", () => {
+    for (const preset of SHEET_PRESETS) {
+      const layout = labelLayout(preset, "5.900");
+      expect(layout.barcodeHeightMm, preset.key).toBeLessThanOrEqual(
+        preset.labelHeightMm / 6,
+      );
+    }
+  });
+
+  it("shrinks a long price to the label's width", () => {
+    const preset = presetByKey("a4-65");
+    const short = labelLayout(preset, "5.900");
+    const long = labelLayout(preset, "1.234.567,50");
+    expect(long.pricePt).toBeLessThan(short.pricePt);
+    /* 12 characters: 9 digits and 3 separators, plus the "$". */
+    const widthEm = 9 * 0.6 + 3 * 0.3 + 0.4 * 0.6 + 0.1;
+    const widthMm = long.pricePt * widthEm * (25.4 / 72);
+    expect(widthMm).toBeLessThanOrEqual(preset.labelWidthMm - 4);
+  });
+
+  it("fits every line in the label's height", () => {
+    for (const preset of SHEET_PRESETS) {
+      const l = labelLayout(preset, "5.900");
+      const mm =
+        ((l.namePt + 2 * l.detailPt + l.codePt) * 1.25 + l.pricePt) * (25.4 / 72) +
+        l.barcodeHeightMm +
+        2;
+      expect(mm, preset.key).toBeLessThanOrEqual(preset.labelHeightMm);
+    }
   });
 });

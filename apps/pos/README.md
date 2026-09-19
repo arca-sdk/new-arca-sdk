@@ -329,8 +329,10 @@ guardar.
 ## Etiquetas de góndola
 
 **Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24) con el
-código de barras, el nombre, el precio final y sin IVA y, si hay contenido
-cargado, el contenido y el precio por kilo, litro o unidad. La lista sale ordenada del producto **modificado
+nombre, el precio final (lo más grande de la etiqueta: ocupa todo el lugar
+que dejan las demás líneas), el precio sin impuestos, un código de barras
+chico y, si hay contenido cargado, el contenido y el precio por kilo, litro o
+unidad. La lista sale ordenada del producto **modificado
 más recientemente** al más antiguo y se acota a un período: pendientes de
 imprimir (por defecto), hoy, últimos 7 o 30 días, desde una fecha o todo el
 catálogo; la búsqueda respeta el período elegido. Cuenta como modificación
