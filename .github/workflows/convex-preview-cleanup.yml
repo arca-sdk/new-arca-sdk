@@ -1,0 +1,36 @@
+name: Convex preview cleanup
+
+# Vercel claims a Convex preview deployment per app for every PR branch, and
+# Convex only expires them days later. Deleting them as soon as the PR closes
+# keeps the team under its deployment quota.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  delete-previews:
+    name: delete previews
+    runs-on: ubuntu-latest
+    # PRs from forks get no secrets (and no Convex previews either).
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      # Checks out the base branch, so the script that receives the token is
+      # never the PR's own version of it.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # The branch name goes through the environment, not into the command
+      # line, because it is attacker-controlled text.
+      - run: node scripts/delete-convex-previews.mjs "$BRANCH"
+        env:
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}

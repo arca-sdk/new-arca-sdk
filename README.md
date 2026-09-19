@@ -82,6 +82,13 @@ in Convex. Endpoints:
 package, after building `@arca-sdk/core`) and `pnpm test` (Vitest). It needs no
 secrets or env vars because the apps' `vite build` is never part of it.
 
+`.github/workflows/convex-preview-cleanup.yml` runs when a pull request closes
+and deletes the Convex preview deployments Vercel created for its branch (one
+per app), so merged branches do not sit on the team's deployment quota until
+Convex expires them. It needs the `CONVEX_TEAM_ACCESS_TOKEN` repository secret,
+a Convex team access token. The same script runs by hand with
+`pnpm convex:delete-previews <branch ...> [--dry-run]`.
+
 ## Requirements
 
 - Node.js >= 24, pnpm 11

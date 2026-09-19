@@ -8,7 +8,8 @@
     "check": "turbo run check",
     "test": "turbo run test",
     "dev": "turbo run dev",
-    "worktree:setup": "node scripts/worktree-setup.mjs"
+    "worktree:setup": "node scripts/worktree-setup.mjs",
+    "convex:delete-previews": "node scripts/delete-convex-previews.mjs"
   },
   "devDependencies": {
     "turbo": "^2.10.2"
