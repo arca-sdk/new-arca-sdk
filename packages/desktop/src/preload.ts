@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import {
   DESKTOP_BRIDGE_KEY,
+  FORGET_PRINTERS_CHANNEL,
   PRINT_TCP_CHANNEL,
   type DesktopBridge,
 } from "./bridge.ts";
@@ -14,6 +15,7 @@ const bridge: DesktopBridge = {
       port: job.port,
       data: job.data,
     }),
+  forgetPrinters: () => ipcRenderer.invoke(FORGET_PRINTERS_CHANNEL),
 };
 
 contextBridge.exposeInMainWorld(DESKTOP_BRIDGE_KEY, bridge);

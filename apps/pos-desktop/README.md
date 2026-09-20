@@ -35,8 +35,11 @@ según **Configuración → Impresora de tickets** (se guarda por computadora):
 El puente (`packages/desktop/src/bridge.ts`) es todo lo que la página puede
 pedirle al proceso principal, y está acotado a propósito, porque la página es
 contenido remoto: solo el frame principal del POS puede usarlo, solo hacia
-IPs privadas (10/8, 172.16/12, 192.168/16, 169.254/16) y hasta 1 MB. Sin eso
-sería un túnel para abrir sockets a cualquier lado.
+IPs privadas (10/8, 172.16/12, 192.168/16, 169.254/16) y hasta 1 MB. Además
+la página no decide a qué impresora se imprime: la primera vez que aparece
+una IP y puerto, la ventana le pregunta al operador en un diálogo nativo (que
+la página no puede contestar) y guarda la respuesta de su lado. Sin eso, una
+página alterada podría escribirle a cualquier equipo de la red del comercio.
 
 Para USB y serie, Electron no trae el selector de dispositivos del navegador
 ni recuerda la elección; la ventana muestra el suyo y guarda lo elegido en

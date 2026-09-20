@@ -118,7 +118,14 @@ export function PrinterSettingsCard() {
   const transportItems = (Object.keys(TRANSPORT_LABELS) as PrinterTransport[]).map(
     (transport) => ({ label: TRANSPORT_LABELS[transport], value: transport }),
   );
-  const lanError = config.transport === "lan" ? lanConfigError(config.lan) : null;
+  // The draft port counts too: with "91000" in the field, the stored port is
+  // still the previous one, and a test must not quietly print to that.
+  const lanError =
+    config.transport !== "lan"
+      ? null
+      : !isValidPort(Number(portText))
+        ? "El puerto tiene que estar entre 1 y 65535."
+        : lanConfigError(config.lan);
   const unsupported = !supported[config.transport];
 
   async function printTest(current: PrinterConfig) {
@@ -309,7 +316,7 @@ export function PrinterSettingsCard() {
           </div>
           {test.status === "error" ? (
             <p className="text-sm text-destructive">{test.message}</p>
-          ) : lanError && config.lan.host !== "" ? (
+          ) : lanError && (config.lan.host !== "" || !isValidPort(Number(portText))) ? (
             <p className="text-sm text-destructive">{lanError}</p>
           ) : null}
         </FieldGroup>

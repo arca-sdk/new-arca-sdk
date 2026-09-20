@@ -13,6 +13,12 @@ const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
  */
 export function setUpAutoUpdate(updateUrl: string): void {
   if (!app.isPackaged) return;
+  // An installer downloaded over plain HTTP is an installer anyone on the
+  // path can replace.
+  if (!URL.canParse(updateUrl) || new URL(updateUrl).protocol !== "https:") {
+    console.error(`auto-update: ${updateUrl} is not an HTTPS URL; updates are off.`);
+    return;
+  }
   const { autoUpdater } = electronUpdater;
   autoUpdater.setFeedURL({ provider: "generic", url: updateUrl });
   autoUpdater.autoDownload = true;

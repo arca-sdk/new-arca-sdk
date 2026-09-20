@@ -8,8 +8,18 @@
  * it can send bytes to a printer on the local network and nothing else.
  */
 export interface DesktopBridge {
-  /** Sends `data` as is to a printer listening on a raw TCP port (9100). */
+  /**
+   * Sends `data` as is to a printer listening on a raw TCP port (9100). The
+   * first job for a host and port asks the operator, in a native dialog the
+   * page cannot answer, whether that is their printer.
+   */
   printTcp(job: TcpPrintJob): Promise<void>;
+  /**
+   * Drops every printer the shell remembers (USB, serial and network), so
+   * the next print asks again. The page cannot do this on its own: the
+   * shell's record is what re-grants a device the page has forgotten.
+   */
+  forgetPrinters(): Promise<void>;
 }
 
 export interface TcpPrintJob {
@@ -20,6 +30,7 @@ export interface TcpPrintJob {
 
 export const DESKTOP_BRIDGE_KEY = "arcaDesktop";
 export const PRINT_TCP_CHANNEL = "arca-desktop:print-tcp";
+export const FORGET_PRINTERS_CHANNEL = "arca-desktop:forget-printers";
 
 /** The raw printing port of practically every network printer. */
 export const DEFAULT_PRINTER_PORT = 9100;

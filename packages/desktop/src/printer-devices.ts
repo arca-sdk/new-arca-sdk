@@ -13,6 +13,8 @@ import {
 interface Remembered {
   usb: RememberedUsbDevice | null;
   serial: RememberedSerialPort | null;
+  /** The network printer the operator approved (see `approveLanPrinter`). */
+  lan: { host: string; port: number } | null;
 }
 
 function text(value: unknown): string | undefined {
@@ -23,9 +25,11 @@ function parseRemembered(value: unknown): Remembered {
   const saved = (typeof value === "object" && value !== null ? value : {}) as {
     usb?: Record<string, unknown> | null;
     serial?: Record<string, unknown> | null;
+    lan?: Record<string, unknown> | null;
   };
   const usb = saved.usb;
   const serial = saved.serial;
+  const lan = saved.lan;
   return {
     usb:
       usb && typeof usb.vendorId === "number" && typeof usb.productId === "number"
@@ -46,6 +50,10 @@ function parseRemembered(value: unknown): Remembered {
             label: text(serial.label) ?? serial.portName,
           }
         : null,
+    lan:
+      lan && typeof lan.host === "string" && typeof lan.port === "number"
+        ? { host: lan.host, port: lan.port }
+        : null,
   };
 }
 
@@ -63,7 +71,13 @@ export function setUpPrinterDevices(input: {
   session: Session;
   appOrigin: string;
   getWindow: () => BrowserWindow | null;
-}): { forgetPrinter: () => Promise<void> } {
+}): {
+  /** Asks the operator before forgetting; bound to Ctrl+Shift+U. */
+  forgetPrinter: () => Promise<void>;
+  /** Forgets without asking: the operator already asked for it in the page. */
+  forgetAll: () => void;
+  approveLanPrinter: (host: string, port: number) => Promise<boolean>;
+} {
   const file = path.join(app.getPath("userData"), "printer-devices.json");
   let remembered = parseRemembered(readJsonFile(file));
   const save = () => writeJsonFile(file, remembered);
@@ -172,10 +186,54 @@ export function setUpPrinterDevices(input: {
     });
   });
 
+  function forgetAll() {
+    remembered = { usb: null, serial: null, lan: null };
+    save();
+  }
+
+  /** One question per printer, however many tickets arrive meanwhile. */
+  const asking = new Map<string, Promise<boolean>>();
+
+  function approveLanPrinter(host: string, port: number): Promise<boolean> {
+    if (remembered.lan?.host === host && remembered.lan.port === port) {
+      return Promise.resolve(true);
+    }
+    const window = input.getWindow();
+    if (!window) return Promise.resolve(false);
+    const key = `${host}:${port}`;
+    let answer = asking.get(key);
+    if (!answer) {
+      answer = dialog
+        .showMessageBox(window, {
+          type: "question",
+          message: `¿Imprimir en la impresora de red ${key}?`,
+          detail:
+            "Aceptá solo si es la dirección de tu impresora de tickets. " +
+            "La aplicación la recuerda y no vuelve a preguntar.",
+          buttons: ["Permitir", "Cancelar"],
+          cancelId: 1,
+          defaultId: 1,
+        })
+        .then(({ response }) => {
+          if (response !== 0) return false;
+          remembered.lan = { host, port };
+          save();
+          return true;
+        })
+        .finally(() => asking.delete(key));
+      asking.set(key, answer);
+    }
+    return answer;
+  }
+
   async function forgetPrinter() {
     const window = input.getWindow();
     if (!window) return;
-    const current = [remembered.usb?.label, remembered.serial?.label].filter(Boolean);
+    const current = [
+      remembered.usb?.label,
+      remembered.serial?.label,
+      remembered.lan && `${remembered.lan.host}:${remembered.lan.port}`,
+    ].filter(Boolean);
     if (current.length === 0) {
       await dialog.showMessageBox(window, {
         type: "info",
@@ -193,8 +251,7 @@ export function setUpPrinterDevices(input: {
       defaultId: 1,
     });
     if (response !== 0) return;
-    remembered = { usb: null, serial: null };
-    save();
+    forgetAll();
     // Electron also keeps the grant of a chooser answer until it quits, and
     // only the page can give that one back.
     await window.webContents
@@ -207,5 +264,5 @@ export function setUpPrinterDevices(input: {
       .catch(() => {});
   }
 
-  return { forgetPrinter };
+  return { forgetPrinter, forgetAll, approveLanPrinter };
 }

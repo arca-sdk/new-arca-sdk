@@ -22,6 +22,11 @@ if (protocol !== "https:" && !(protocol === "http:" && isLocal)) {
   throw new Error(`POS_URL must be https:// (or http:// on localhost), got ${posUrl}`);
 }
 
+const updateUrl = process.env.DESKTOP_UPDATE_URL ?? "";
+if (updateUrl !== "" && new URL(updateUrl).protocol !== "https:") {
+  throw new Error(`DESKTOP_UPDATE_URL must be https://, got ${updateUrl}`);
+}
+
 await build({
   absWorkingDir: root,
   entryPoints: ["src/main.ts", "src/preload.ts"],
@@ -35,7 +40,7 @@ await build({
   sourcemap: true,
   define: {
     __POS_URL__: JSON.stringify(posUrl),
-    __UPDATE_URL__: JSON.stringify(process.env.DESKTOP_UPDATE_URL ?? ""),
+    __UPDATE_URL__: JSON.stringify(updateUrl),
   },
   logLevel: "info",
 });

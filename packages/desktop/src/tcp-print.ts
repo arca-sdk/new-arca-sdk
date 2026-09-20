@@ -1,6 +1,10 @@
 import net from "node:net";
 import { ipcMain } from "electron";
-import { PRINT_TCP_CHANNEL, tcpPrintJobError } from "./bridge.ts";
+import {
+  FORGET_PRINTERS_CHANNEL,
+  PRINT_TCP_CHANNEL,
+  tcpPrintJobError,
+} from "./bridge.ts";
 
 const CONNECT_TIMEOUT_MS = 5_000;
 /** A printer out of paper stops reading; do not wait on it forever. */
@@ -69,19 +73,38 @@ export function sendToTcpPrinter(
 }
 
 /**
- * The main-process end of `DesktopBridge.printTcp`. Only the app's own top
- * frame may print, whatever else the window happens to be showing.
+ * The main-process end of the bridge. Only the app's own top frame may use
+ * it, whatever else the window happens to be showing, and even that frame
+ * does not get to name the printer: the page is remote content, and a
+ * tampered one could otherwise write to any device on the shop's network.
+ * `approveLanPrinter` is the operator's say, asked and kept on this side.
  */
-export function setUpTcpPrinting(appOrigin: string): void {
-  ipcMain.handle(PRINT_TCP_CHANNEL, async (event, job: unknown) => {
+export function setUpPrinterBridge(input: {
+  appOrigin: string;
+  approveLanPrinter: (host: string, port: number) => Promise<boolean>;
+  forgetPrinters: () => void;
+}): void {
+  const assertAppFrame = (event: Electron.IpcMainInvokeEvent) => {
     const frame = event.senderFrame;
-    if (!frame || frame.origin !== appOrigin || frame.parent !== null) {
-      throw new Error("Esta página no puede imprimir.");
+    if (!frame || frame.origin !== input.appOrigin || frame.parent !== null) {
+      throw new Error("Esta página no puede usar la impresora.");
     }
+  };
+
+  ipcMain.handle(PRINT_TCP_CHANNEL, async (event, job: unknown) => {
+    assertAppFrame(event);
     const { host, port, data } = (job ?? {}) as Record<string, unknown>;
     const bytes = data instanceof Uint8Array ? data : null;
     const problem = tcpPrintJobError({ host, port, byteLength: bytes?.byteLength });
     if (problem || !bytes) throw new Error(problem ?? "No hay nada para imprimir.");
+    if (!(await input.approveLanPrinter(host as string, port as number))) {
+      throw new Error("No se autorizó imprimir en esa impresora de red.");
+    }
     await sendToTcpPrinter(host as string, port as number, bytes);
+  });
+
+  ipcMain.handle(FORGET_PRINTERS_CHANNEL, (event) => {
+    assertAppFrame(event);
+    input.forgetPrinters();
   });
 }

@@ -20,7 +20,7 @@ import {
 import { offlinePageUrl } from "./offline-page.ts";
 import { setUpAutoUpdate } from "./auto-update.ts";
 import { setUpPrinterDevices } from "./printer-devices.ts";
-import { setUpTcpPrinting } from "./tcp-print.ts";
+import { setUpPrinterBridge } from "./tcp-print.ts";
 import {
   clampZoomLevel,
   isOnSomeDisplay,
@@ -63,6 +63,11 @@ const ERR_ABORTED = -3;
 
 /** Permissions the page may get without asking; everything else is refused. */
 const GRANTED_PERMISSIONS = new Set(["fullscreen", "clipboard-sanitized-write"]);
+/**
+ * What the page may additionally *have*: the device APIs, whose request side
+ * is the chooser of printer-devices.ts rather than a permission prompt.
+ */
+const CHECKED_PERMISSIONS = new Set([...GRANTED_PERMISSIONS, "usb", "serial"]);
 
 /**
  * Runs the desktop version of an app: one window showing the deployed web
@@ -311,17 +316,36 @@ export function startDesktopApp(config: DesktopAppConfig): void {
     defaultSession.setUserAgent(
       browserUserAgent(defaultSession.getUserAgent(), app.getName()),
     );
-    defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
-      callback(
-        isAppUrl(appOrigin, contents.getURL()) && GRANTED_PERMISSIONS.has(permission),
-      );
-    });
-    forgetPrinter = setUpPrinterDevices({
+    // Decided on the frame that asks, not on what the window shows: only the
+    // app's own top frame gets anything, never a frame embedded in it.
+    defaultSession.setPermissionRequestHandler(
+      (_contents, permission, callback, details) => {
+        callback(
+          details.isMainFrame &&
+            isAppUrl(appOrigin, details.requestingUrl) &&
+            GRANTED_PERMISSIONS.has(permission),
+        );
+      },
+    );
+    defaultSession.setPermissionCheckHandler(
+      (_contents, permission, requestingOrigin, details) =>
+        details.isMainFrame !== false &&
+        isAppUrl(appOrigin, requestingOrigin) &&
+        CHECKED_PERMISSIONS.has(permission),
+    );
+    const printers = setUpPrinterDevices({
       session: defaultSession,
       appOrigin,
       getWindow: () => window,
-    }).forgetPrinter;
-    if (config.preloadPath) setUpTcpPrinting(appOrigin);
+    });
+    forgetPrinter = printers.forgetPrinter;
+    if (config.preloadPath) {
+      setUpPrinterBridge({
+        appOrigin,
+        approveLanPrinter: printers.approveLanPrinter,
+        forgetPrinters: printers.forgetAll,
+      });
+    }
 
     createWindow();
     app.on("activate", () => {

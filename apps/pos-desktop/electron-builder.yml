@@ -26,5 +26,8 @@ linux:
     - deb
   category: Office
 mac:
-  target: dmg
+  # The zip is what electron-updater installs from; the dmg is for people.
+  target:
+    - dmg
+    - zip
   category: public.app-category.business
