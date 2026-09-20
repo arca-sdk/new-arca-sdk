@@ -749,16 +749,21 @@ interface FacturaDraft {
  * WSFEv1 authorizes voucher totals, not line items — the item detail is
  * recorded alongside the invoice in Convex and belongs on the printed ticket.
  *
- * `onUnanswered` runs when the emission ends without ARCA's answer (see
- * leftUnanswered), before the error goes on to the claim, which keeps the
- * voucher if one was requested.
+ * `hooks.beforeEmit` runs once the request is known to be valid and before
+ * anything is asked of ARCA; if it throws, nothing is sent. When the
+ * emission then fails, `hooks.onFailed` runs before the error goes on to
+ * the claim (which keeps the voucher if one was requested), and is told
+ * whether ARCA's answer is what is missing (see leftUnanswered).
  */
 async function emitFactura(
   session: Awaited<ReturnType<typeof requireSession>>,
   draft: FacturaDraft,
   operation: { operationId: string; utcOffsetMinutes: number },
   emit: ClaimedEmit,
-  onUnanswered: (error: unknown) => Promise<void>,
+  hooks: {
+    beforeEmit?: () => Promise<void>;
+    onFailed?: (error: unknown, unanswered: boolean) => Promise<void>;
+  },
 ): Promise<CreateInvoiceResult> {
   const config = await loadArcaConfig(session);
   const client = getArcaClient(session, config);
@@ -803,6 +808,7 @@ async function emitFactura(
   }
   const listCents = items.reduce((sum, item) => sum + listLineTotalCents(item), 0);
 
+  await hooks.beforeEmit?.();
   const outcome = await requestCae(
     client,
     config,
@@ -814,7 +820,7 @@ async function emitFactura(
     },
     emit,
   ).catch(async (error: unknown) => {
-    if (leftUnanswered(error)) await onUnanswered(error);
+    await hooks.onFailed?.(error, leftUnanswered(error));
     throw error;
   });
   // The voucher ARCA answered about: a reconciled retry gets back the one
@@ -910,20 +916,39 @@ function emitSaleFactura(
     },
     operation,
     emit,
-    async () => {
-      await callConvex(session.convex, (convex) =>
-        convex.mutation(api.sales.markPendingInvoice, {
-          saleId: sale._id,
-          pendingInvoice: {
+    {
+      // The ticket is flagged as waiting on this factura BEFORE ARCA is
+      // asked, and nothing is sent if the flag cannot be written: a ticket
+      // whose factura ARCA may hold must never look free to be returned
+      // (a devolución would close it to that factura for good). ARCA's
+      // answer, either one, takes the flag off in recordInvoice.
+      beforeEmit: async () => {
+        if (sale.pendingInvoice) return;
+        await callConvex(session.convex, (convex) =>
+          convex.mutation(api.sales.markPendingInvoice, {
+            saleId: sale._id,
+            pendingInvoice: {
+              operationId: operation.operationId,
+              ...pendingChoice,
+            },
+          }),
+        );
+      },
+      // A failure that is not ARCA's silence sent nothing the ticket could
+      // be waiting on, so a flag put on just now comes off again (one that
+      // was already there belongs to an earlier, unresolved attempt). If
+      // this write fails the ticket merely stays flagged, which is safe.
+      onFailed: async (_error, unanswered) => {
+        if (unanswered || sale.pendingInvoice) return;
+        await callConvex(session.convex, (convex) =>
+          convex.mutation(api.sales.clearPendingInvoice, {
+            saleId: sale._id,
             operationId: operation.operationId,
-            ...pendingChoice,
-          },
-        }),
-      ).catch((markError: unknown) => {
-        // The claim still remembers the voucher; only the flag on the
-        // ticket is missing.
-        console.error("[Factura pendiente]", markError);
-      });
+          }),
+        ).catch((clearError: unknown) => {
+          console.error("[Factura pendiente]", clearError);
+        });
+      },
     },
   );
 }
@@ -997,30 +1022,36 @@ export const createInvoice = createServerFn({ method: "POST" })
               },
               operation,
               emit,
-              async (error) => {
-                const sale = (await callConvex(session.convex, (convex) =>
-                  convex.mutation(api.sales.recordSale, {
-                    createdAt: Date.now(),
-                    totalCents,
-                    globalDiscountPercent: data.globalDiscountPercent,
-                    paymentMethod: data.paymentMethod,
-                    items,
-                    operationId: data.operationId,
-                    pendingInvoice: { operationId: data.operationId, ...choice },
-                    utcOffsetMinutes: data.utcOffsetMinutes,
-                  }),
-                ).catch((saleError: unknown) => {
-                  // Nothing was saved: the cart stays, and the ambiguity
-                  // error tells the cashier to retry it untouched.
-                  console.error("[Venta con factura pendiente]", saleError);
-                  return undefined;
-                })) as Doc<"sales"> | undefined;
-                if (sale) {
-                  throw new InvoiceLeftPending(
-                    { status: "pending", sale: saleResult(sale) },
-                    error,
-                  );
-                }
+              {
+                onFailed: async (error, unanswered) => {
+                  if (!unanswered) return;
+                  const sale = (await callConvex(session.convex, (convex) =>
+                    convex.mutation(api.sales.recordSale, {
+                      createdAt: Date.now(),
+                      totalCents,
+                      globalDiscountPercent: data.globalDiscountPercent,
+                      paymentMethod: data.paymentMethod,
+                      items,
+                      operationId: data.operationId,
+                      pendingInvoice: {
+                        operationId: data.operationId,
+                        ...choice,
+                      },
+                      utcOffsetMinutes: data.utcOffsetMinutes,
+                    }),
+                  ).catch((saleError: unknown) => {
+                    // Nothing was saved: the cart stays, and the ambiguity
+                    // error tells the cashier to retry it untouched.
+                    console.error("[Venta con factura pendiente]", saleError);
+                    return undefined;
+                  })) as Doc<"sales"> | undefined;
+                  if (sale) {
+                    throw new InvoiceLeftPending(
+                      { status: "pending", sale: saleResult(sale) },
+                      error,
+                    );
+                  }
+                },
               },
             );
           },

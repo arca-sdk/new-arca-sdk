@@ -134,10 +134,12 @@ export const getInvoiceable = query({
 });
 
 /**
- * Marks a sale as waiting on a factura whose emission ended without ARCA's
- * answer, when the sale was there first (the cashier was invoicing it from
- * the list). Never replaces a pending one: that would forget the claim
- * that knows which voucher to look up.
+ * Marks a sale as waiting on the factura about to be asked of ARCA, when the
+ * sale was there first (the cashier is invoicing it from the list). It runs
+ * before the request, so a ticket whose factura ARCA may hold is never
+ * without the flag that keeps it from being returned. Never replaces a
+ * pending one: that would forget the claim that knows which voucher to look
+ * up.
  */
 export const markPendingInvoice = mutation({
   args: { saleId: v.id("sales"), pendingInvoice: pendingInvoiceValidator },
@@ -148,6 +150,36 @@ export const markPendingInvoice = mutation({
     if (!sale.pendingInvoice) {
       await ctx.db.patch(sale._id, { pendingInvoice: args.pendingInvoice });
     }
+  },
+});
+
+/**
+ * Takes back a flag markPendingInvoice put on moments ago, when the emission
+ * it announced failed without anything the ticket could be waiting on (a
+ * validation, ARCA saying no before a voucher was requested). Only the
+ * flag of that same operation, and never while its claim remembers a
+ * requested voucher: then ARCA may hold the factura and the flag stays.
+ */
+export const clearPendingInvoice = mutation({
+  args: { saleId: v.id("sales"), operationId: v.string() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const sale = await ctx.db.get(args.saleId);
+    if (
+      !sale ||
+      sale.userId !== userId ||
+      sale.pendingInvoice?.operationId !== args.operationId
+    ) {
+      return;
+    }
+    const claim = await ctx.db
+      .query("invoiceOperations")
+      .withIndex("by_user_operation", (q) =>
+        q.eq("userId", userId).eq("operationId", args.operationId),
+      )
+      .first();
+    if (claim?.attempt) return;
+    await ctx.db.patch(sale._id, { pendingInvoice: undefined });
   },
 });
 
