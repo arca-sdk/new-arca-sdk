@@ -15,6 +15,7 @@ import {
   decideNavigation,
   isAppUrl,
   isAuthUrl,
+  isLoadableAppUrl,
 } from "./navigation.ts";
 import { offlinePageUrl } from "./offline-page.ts";
 import { setUpAutoUpdate } from "./auto-update.ts";
@@ -30,6 +31,12 @@ import {
 export interface DesktopAppConfig {
   /** The deployed web app the window shows, e.g. `https://pos.sur.uno`. */
   appUrl: string;
+  /**
+   * Hosts (subdomains included) a sign-in may visit inside the window: the
+   * Clerk instance and the identity providers enabled on it. Every other
+   * external link opens in the system browser.
+   */
+  authHosts: readonly string[];
   /** Window title until the page sets its own, and the name in dialogs. */
   title: string;
   /**
@@ -64,6 +71,11 @@ const GRANTED_PERMISSIONS = new Set(["fullscreen", "clipboard-sanitized-write"])
  * (reload and close shortcuts, a menu bar stealing Alt, stray navigation).
  */
 export function startDesktopApp(config: DesktopAppConfig): void {
+  if (!isLoadableAppUrl(config.appUrl)) {
+    throw new Error(
+      `${config.appUrl} is not an HTTPS URL (or an HTTP one on localhost).`,
+    );
+  }
   const appOrigin = new URL(config.appUrl).origin;
   let window: BrowserWindow | null = null;
   let forgetPrinter: () => Promise<void> = async () => {};
@@ -188,16 +200,32 @@ export function startDesktopApp(config: DesktopAppConfig): void {
       loadApp();
     });
 
-    contents.on("will-navigate", (event, targetUrl) => {
+    // Redirects go through the same policy as links: a sign-in is mostly
+    // 302s, and an unchecked one could land the window anywhere.
+    const guardNavigation = (
+      event: { preventDefault: () => void },
+      targetUrl: string,
+      isMainFrame = true,
+    ) => {
+      if (!isMainFrame) return;
       const decision = decideNavigation({
         appOrigin,
-        currentUrl: contents.getURL(),
+        authHosts: config.authHosts,
         targetUrl,
       });
       if (decision === "allow") return;
       event.preventDefault();
+      // Named in the log so a provider hop missing from `authHosts` can be
+      // told apart from a sign-in that is simply broken.
+      console.warn(`navigation ${decision}: ${new URL(targetUrl).origin}`);
       if (decision === "external") void shell.openExternal(targetUrl);
-    });
+    };
+    contents.on("will-navigate", (event, targetUrl) =>
+      guardNavigation(event, targetUrl),
+    );
+    contents.on("will-redirect", (event, targetUrl, _isInPlace, isMainFrame) =>
+      guardNavigation(event, targetUrl, isMainFrame),
+    );
     contents.setWindowOpenHandler(({ url }) => {
       if (URL.canParse(url) && new URL(url).protocol === "https:") {
         void shell.openExternal(url);

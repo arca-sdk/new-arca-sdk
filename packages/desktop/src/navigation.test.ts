@@ -3,16 +3,18 @@ import {
   browserUserAgent,
   decideNavigation,
   isAuthUrl,
+  isLoadableAppUrl,
 } from "./navigation.ts";
 
 const appOrigin = "https://pos.sur.uno";
+const authHosts = ["accounts.google.com", "clerk.sur.uno"];
 
 describe("decideNavigation", () => {
   it("stays inside the app", () => {
     expect(
       decideNavigation({
         appOrigin,
-        currentUrl: "https://pos.sur.uno/",
+        authHosts,
         targetUrl: "https://pos.sur.uno/catalog",
       }),
     ).toBe("allow");
@@ -22,7 +24,7 @@ describe("decideNavigation", () => {
     expect(
       decideNavigation({
         appOrigin,
-        currentUrl: "data:text/html,offline",
+        authHosts,
         targetUrl: "https://pos.sur.uno/",
       }),
     ).toBe("allow");
@@ -32,7 +34,7 @@ describe("decideNavigation", () => {
     expect(
       decideNavigation({
         appOrigin,
-        currentUrl: "https://pos.sur.uno/history",
+        authHosts,
         targetUrl: "https://www.arca.gob.ar/fe/qr/?p=abc",
       }),
     ).toBe("external");
@@ -42,17 +44,54 @@ describe("decideNavigation", () => {
     expect(
       decideNavigation({
         appOrigin,
-        currentUrl: "https://pos.sur.uno/sign-in/factor-one",
+        authHosts,
         targetUrl: "https://accounts.google.com/o/oauth2/auth",
       }),
     ).toBe("allow");
     expect(
       decideNavigation({
         appOrigin,
-        currentUrl: "https://accounts.google.com/o/oauth2/auth",
+        authHosts,
         targetUrl: "https://clerk.sur.uno/v1/oauth_callback",
       }),
     ).toBe("allow");
+  });
+
+  it("keeps the sign-in page's other links out of the window", () => {
+    expect(
+      decideNavigation({
+        appOrigin,
+        authHosts,
+        targetUrl: "https://clerk.com/legal/terms",
+      }),
+    ).toBe("external");
+    expect(
+      decideNavigation({
+        appOrigin,
+        authHosts,
+        targetUrl: "https://evil.example/phish",
+      }),
+    ).toBe("external");
+  });
+
+  it("lets Clerk refresh the session from any page (its handshake)", () => {
+    expect(
+      decideNavigation({
+        appOrigin,
+        authHosts,
+        targetUrl: "https://clerk.sur.uno/v1/client/handshake",
+      }),
+    ).toBe("allow");
+  });
+
+  it("matches auth hosts by subdomain, not by suffix", () => {
+    expect(
+      decideNavigation({
+        appOrigin,
+        authHosts,
+        targetUrl: "https://evilaccounts.google.com.evil.example/",
+      }),
+    ).toBe("external");
   });
 
   it("refuses what is not a web page", () => {
@@ -60,7 +99,7 @@ describe("decideNavigation", () => {
       expect(
         decideNavigation({
           appOrigin,
-          currentUrl: "https://pos.sur.uno/sign-in",
+          authHosts,
           targetUrl,
         }),
       ).toBe("deny");
@@ -71,7 +110,7 @@ describe("decideNavigation", () => {
     expect(
       decideNavigation({
         appOrigin,
-        currentUrl: "https://pos.sur.uno/",
+        authHosts,
         targetUrl: "https://pos.sur.uno.evil.example/",
       }),
     ).toBe("external");
@@ -97,5 +136,23 @@ describe("browserUserAgent", () => {
     ).toBe(
       "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
     );
+  });
+});
+
+describe("isLoadableAppUrl", () => {
+  it("takes HTTPS, and HTTP only from this machine", () => {
+    for (const url of ["https://pos.sur.uno", "http://localhost:4001", "http://127.0.0.1:4001"]) {
+      expect(isLoadableAppUrl(url), url).toBe(true);
+    }
+    for (const url of [
+      "http://pos.sur.uno",
+      "http://192.168.0.10:4001",
+      "data:text/html,hi",
+      "file:///tmp/x.html",
+      "javascript:alert(1)",
+      "nope",
+    ]) {
+      expect(isLoadableAppUrl(url), url).toBe(false);
+    }
   });
 });

@@ -57,7 +57,11 @@ configuración, lo olvida.
   vuelve a responder (`/version`).
 - **Inicio de sesión con Google.** El ida y vuelta ocurre dentro de la ventana
   y el user agent no menciona Electron, porque Google rechaza los navegadores
-  embebidos. Cualquier otro enlace externo se abre en el navegador del sistema.
+  embebidos. La ventana solo sale del POS hacia los hosts de `authHosts`
+  (`src/main.ts`: Clerk y Google), tanto por enlaces como por redirecciones;
+  cualquier otro enlace se abre en el navegador del sistema. Si se habilita
+  otro proveedor en Clerk hay que agregar su host ahí: un salto bloqueado
+  queda en el log como `navigation external: <origen>`.
 - Una sola instancia, y recuerda tamaño, posición y pantalla completa.
 
 ## Desarrollo

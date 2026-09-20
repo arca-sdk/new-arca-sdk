@@ -26,30 +26,49 @@ export function isAuthUrl(appOrigin: string, url: string): boolean {
   );
 }
 
+/** Whether `host` is `domain` or one of its subdomains. */
+function isHostWithin(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
 /**
- * Where a top-level navigation goes. The window is the app and nothing else:
- * it stays on the app's origin, except for the round trip of a sign-in with
- * an identity provider, which starts on an auth page and comes back to one.
- * Any other link opens in the system browser, and whatever is not a web page
- * (`file:`, `javascript:`, a custom protocol) goes nowhere.
+ * Whether the shell may be pointed at `url` at all: HTTPS, or plain HTTP for
+ * a dev server on this machine. Anything else (`data:`, `file:`, a LAN host
+ * over HTTP) would put a page nobody vouches for behind the printer bridge.
+ */
+export function isLoadableAppUrl(url: string): boolean {
+  const parsed = parse(url);
+  if (!parsed) return false;
+  if (parsed.protocol === "https:") return true;
+  return (
+    parsed.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)
+  );
+}
+
+/**
+ * Where a top-level navigation or redirect goes. The window is the app and
+ * nothing else: it stays on the app's origin, plus the hosts the session
+ * needs (`authHosts`, subdomains included). Those are reachable from any
+ * page and not only from the sign-in form, because Clerk bounces through its
+ * own domain whenever it has to refresh the session (its "handshake"). Any
+ * other link, the "terms" under the sign-in form included, opens in the
+ * system browser instead of stranding the cashier on a page with no way
+ * back; whatever is not a web page (`file:`, `javascript:`, a custom
+ * protocol) goes nowhere.
  */
 export function decideNavigation(input: {
   appOrigin: string;
-  currentUrl: string;
+  authHosts: readonly string[];
   targetUrl: string;
 }): NavigationDecision {
   const target = parse(input.targetUrl);
   if (!target) return "deny";
   if (target.origin === input.appOrigin) return "allow";
   if (target.protocol !== "https:") return "deny";
-
-  const current = parse(input.currentUrl);
-  const midSignIn =
-    current !== null &&
-    current.protocol === "https:" &&
-    current.origin !== input.appOrigin;
-  if (midSignIn || isAuthUrl(input.appOrigin, input.currentUrl)) return "allow";
-  return "external";
+  return input.authHosts.some((domain) => isHostWithin(target.hostname, domain))
+    ? "allow"
+    : "external";
 }
 
 /**

@@ -14,7 +14,13 @@ import { build } from "esbuild";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const posUrl = process.env.POS_URL || "https://pos.sur.uno";
-new URL(posUrl); // A typo should fail the build, not the cashier's morning.
+// A typo should fail the build, not the cashier's morning; and an installer
+// must not be buildable around anything but HTTPS (the shell checks again).
+const { protocol, hostname } = new URL(posUrl);
+const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+if (protocol !== "https:" && !(protocol === "http:" && isLocal)) {
+  throw new Error(`POS_URL must be https:// (or http:// on localhost), got ${posUrl}`);
+}
 
 await build({
   absWorkingDir: root,

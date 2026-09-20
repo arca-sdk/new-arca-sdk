@@ -54,10 +54,22 @@ export async function printSerial(
   try {
     if (!port.writable) throw new Error("El puerto serie no acepta escritura.");
     const writer = port.writable.getWriter();
-    await writer.write(bytes);
-    // Closing the stream (rather than just releasing it) waits until the
-    // last byte left for the wire; at 9600 baud that takes a moment.
-    await writer.close();
+    try {
+      await writer.write(bytes);
+      // Closing the stream (rather than just releasing it) waits until the
+      // last byte left for the wire; at 9600 baud that takes a moment.
+      await writer.close();
+    } catch (error) {
+      // A failed write leaves the stream locked, and a locked port refuses
+      // to close: it would stay open and fail every print after this one.
+      await writer.abort().catch(() => {});
+      throw new Error(
+        "La impresora dejó de recibir datos por el puerto serie. Revisá el cable, el papel y la velocidad.",
+        { cause: error },
+      );
+    } finally {
+      writer.releaseLock();
+    }
   } finally {
     await port.close().catch(() => {});
   }
