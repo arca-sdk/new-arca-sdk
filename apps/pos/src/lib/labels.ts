@@ -235,3 +235,75 @@ export function pickOneOfEach<K, T extends { _id: K }>(
   }
   return next;
 }
+
+/* -------------------------------------------------------------------------
+ * Label typography. The price is the label: it takes every millimetre the
+ * other lines leave free, and the barcode is a thin strip at the bottom
+ * (shelf labels are scanned up close, where a truncated symbol reads fine).
+ * ------------------------------------------------------------------------- */
+
+const MM_PER_PT = 25.4 / 72;
+/** Tailwind's `leading-tight`, which the small lines are set in. */
+const TIGHT_LEADING = 1.25;
+/** Padding inside the cell, per side. Mirrored by ProductLabel's classes. */
+export const LABEL_PADDING_X_MM = 2;
+export const LABEL_PADDING_Y_MM = 1;
+/** The "$" next to the price, as a fraction of the price's size. */
+export const PRICE_SIGN_SCALE = 0.4;
+/* Advance widths in em of a bold sans-serif, rounded up so a price never
+   overflows: digits are ≈ 0,56 em in Arial/Helvetica Bold, "." and "," half. */
+const DIGIT_EM = 0.6;
+const PUNCTUATION_EM = 0.3;
+/** The gap between the "$" and the price, in em of the price. */
+const SIGN_GAP_EM = 0.1;
+const MIN_PRICE_PT = 8;
+
+export type LabelLayout = {
+  namePt: number;
+  /** The content line and the price without taxes. */
+  detailPt: number;
+  /** The digits under the barcode. */
+  codePt: number;
+  barcodeHeightMm: number;
+  pricePt: number;
+};
+
+/**
+ * Type sizes for one label of `preset` whose price reads `priceText`
+ * ("5.900", without the "$"). Everything but the price has a fixed size per
+ * label height; the price gets the largest size that fits both the height
+ * left over and the label's width, so a six-digit price shrinks instead of
+ * being cut off. The content line's height is always reserved, so products
+ * with and without a content print the same price size.
+ */
+export function labelLayout(
+  preset: Pick<SheetPreset, "labelWidthMm" | "labelHeightMm">,
+  priceText: string,
+): LabelLayout {
+  /* The 65-per-sheet cells (21,2 mm tall) need tighter type than the rest. */
+  const small = preset.labelHeightMm < 26;
+  const namePt = small ? 6 : 8;
+  const detailPt = small ? 5 : 6.5;
+  const codePt = small ? 4.5 : 5;
+  const barcodeHeightMm = small ? 2.5 : preset.labelHeightMm < 32 ? 3.5 : 4.5;
+
+  const fixedMm =
+    (namePt + 2 * detailPt + codePt) * TIGHT_LEADING * MM_PER_PT +
+    barcodeHeightMm +
+    2 * LABEL_PADDING_Y_MM;
+  const byHeightPt = (preset.labelHeightMm - fixedMm) / MM_PER_PT;
+
+  let widthEm = PRICE_SIGN_SCALE * DIGIT_EM + SIGN_GAP_EM;
+  for (const char of priceText) {
+    widthEm += /\d/.test(char) ? DIGIT_EM : PUNCTUATION_EM;
+  }
+  const byWidthPt =
+    (preset.labelWidthMm - 2 * LABEL_PADDING_X_MM) / widthEm / MM_PER_PT;
+
+  /* Half points are plenty; rounding down keeps the fit. */
+  const pricePt = Math.max(
+    MIN_PRICE_PT,
+    Math.floor(Math.min(byHeightPt, byWidthPt) * 2) / 2,
+  );
+  return { namePt, detailPt, codePt, barcodeHeightMm, pricePt };
+}

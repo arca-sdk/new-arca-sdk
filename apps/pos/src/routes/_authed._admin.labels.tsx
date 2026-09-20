@@ -53,13 +53,17 @@ import {
   DEFAULT_PERIOD_KEY,
   DEFAULT_PRESET_KEY,
   isLabelPeriodKey,
+  LABEL_PADDING_X_MM,
+  LABEL_PADDING_Y_MM,
   LABEL_PERIODS,
+  labelLayout,
   labelFilterFor,
   type LabelPeriodKey,
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
   type LabelPick,
   pickOneOfEach,
+  PRICE_SIGN_SCALE,
   setPickCount,
   presetByKey,
   SHEET_PRESETS,
@@ -348,9 +352,10 @@ function Labels() {
             se imprimió su etiqueta; al cerrarse el diálogo de impresión, la
             página pregunta si salieron bien y recién entonces los saca de
             pendientes. Elegí cuántas etiquetas imprimir de cada producto:
-            cada una lleva el código de barras, el nombre, el precio final, el
-            precio sin IVA y, si el producto tiene contenido cargado, el
-            contenido y el precio por kilo, por litro o por unidad. Se
+            cada una lleva el nombre, el precio final bien grande, el precio
+            sin impuestos, un código de barras chico y, si el producto tiene
+            contenido cargado, el contenido y el precio por kilo, por litro o
+            por unidad. Se
             imprimen en hojas A4 comunes o autoadhesivas desde el diálogo de
             impresión del navegador; imprimí al 100% de escala (&ldquo;sin
             ajustar a página&rdquo;) para que la grilla coincida con las
@@ -749,9 +754,11 @@ function LabelSheet({
 }
 
 /**
- * One shelf label: name (in capitals), barcode, code, final price (whole
- * pesos, no ",00"), price without IVA and, when the product has a content,
- * the content and the price per reference unit.
+ * One shelf label, top to bottom: name (in capitals), the content and the
+ * price per reference unit when the product has a content, the final price
+ * (whole pesos, no ",00") as large as the cell allows, the price without
+ * taxes and a thin barcode with its digits. The price is what the customer
+ * reads from the aisle, so everything else stays small (see labelLayout).
  */
 function ProductLabel({
   product,
@@ -763,48 +770,70 @@ function ProductLabel({
   /** Draw a thin cut guide around the cell (for plain, non-adhesive paper). */
   border: boolean;
 }) {
-  /* The 65-per-sheet cells (21,2 mm tall) need tighter type than the rest. */
-  const small = preset.labelHeightMm < 26;
+  /* "$ 5.900" → "5.900": the sign is set apart, smaller than the digits. */
+  const priceText = formatCentsShort(product.unitPriceCents).replace(
+    /^\$\s*/,
+    "",
+  );
+  const layout = labelLayout(preset, priceText);
   const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
   const content = contentSummary(product);
   return (
     <div
-      /* border-box: the guide sits inside the mm-exact cell, so the grid
-         doesn't grow and adjacent guides meet on the cut line. */
-      className={`flex flex-col items-center overflow-hidden px-[2mm] py-[1mm] text-center ${border ? "border-[0.2mm] border-neutral-400" : ""}`}
-      style={{ breakInside: "avoid" }}
+      className="flex flex-col items-center overflow-hidden text-center"
+      style={{
+        breakInside: "avoid",
+        padding: `${LABEL_PADDING_Y_MM}mm ${LABEL_PADDING_X_MM}mm`,
+        /* An inset outline, not a border: the guide sits inside the
+           mm-exact cell, so adjacent guides meet on the cut line, and it
+           takes no room from the lines labelLayout sized to the cell. */
+        ...(border
+          ? { outline: "0.2mm solid #a3a3a3", outlineOffset: "-0.2mm" }
+          : {}),
+      }}
     >
       <div
-        className={`w-full truncate leading-tight uppercase ${small ? "text-[6pt]" : "text-[8pt]"}`}
+        className="w-full truncate leading-tight uppercase"
+        style={{ fontSize: `${layout.namePt}pt` }}
       >
         {product.name}
       </div>
-      <BarcodeSvg
-        value={product.barcode}
-        heightMm={small ? 5 : preset.labelHeightMm < 32 ? 7 : 10}
-      />
-      <div
-        className={`w-full truncate font-mono leading-tight ${small ? "text-[5pt]" : "text-[6pt]"}`}
-      >
-        {product.barcode}
-      </div>
-      <div className="flex w-full items-baseline justify-center gap-[1.5mm]">
-        <span
-          className={`font-bold leading-tight ${small ? "text-[11pt]" : "text-[16pt]"}`}
-        >
-          {formatCentsShort(product.unitPriceCents)}
-        </span>
-        <span className={small ? "text-[5pt]" : "text-[6.5pt]"}>
-          sin IVA {formatCents(net)}
-        </span>
-      </div>
       {content !== undefined && (
         <div
-          className={`w-full truncate leading-tight ${small ? "text-[5pt]" : "text-[6.5pt]"}`}
+          className="w-full truncate leading-tight"
+          style={{ fontSize: `${layout.detailPt}pt` }}
         >
           {content}
         </div>
       )}
+      <div
+        className="flex min-h-0 w-full flex-1 items-center justify-center gap-[0.1em] font-sans font-black leading-none whitespace-nowrap"
+        style={{ fontSize: `${layout.pricePt}pt` }}
+      >
+        <span
+          className="self-end pb-[0.12em] font-bold"
+          style={{ fontSize: `${PRICE_SIGN_SCALE}em` }}
+        >
+          $
+        </span>
+        <span>{priceText}</span>
+      </div>
+      <div
+        className="w-full truncate leading-tight"
+        style={{ fontSize: `${layout.detailPt}pt` }}
+      >
+        Precio sin impuestos {formatCents(net)}
+      </div>
+      <BarcodeSvg
+        value={product.barcode}
+        heightMm={layout.barcodeHeightMm}
+      />
+      <div
+        className="w-full truncate font-mono leading-tight"
+        style={{ fontSize: `${layout.codePt}pt` }}
+      >
+        {product.barcode}
+      </div>
     </div>
   );
 }
@@ -822,16 +851,19 @@ const BAR_MODULE_MM = 0.33;
  * Renders the barcode as plain SVG rects from the encoder's module string.
  * The quiet zones are part of the drawing (a white margin on each side), so
  * they scale with the bars and can't be eaten by a cut guide or the cell
- * edge. If the code can't be encoded, the label falls back to the plain
- * text so the sheet still prints.
+ * edge. If the code can't be encoded, the strip stays empty (at its height,
+ * so the layout holds) and the digits ProductLabel prints under it are the
+ * fallback, so the sheet still prints.
  */
 function BarcodeSvg({ value, heightMm }: { value: string; heightMm: number }) {
   const modules = barcodeModules(value);
   if (!modules) {
     return (
-      <div className="flex w-full flex-1 items-center justify-center font-mono text-[6pt]">
-        {value}
-      </div>
+      <div
+        aria-hidden="true"
+        className="w-full"
+        style={{ height: `${heightMm}mm` }}
+      />
     );
   }
   const quiet = quietZoneModules(barcodeFormat(value));
