@@ -750,3 +750,50 @@ export const seedDemoProducts = mutation({
     return DEMO_PRODUCTS.length;
   },
 });
+
+/* -------------------------------------------------------------------------
+ * Migration of the legacy weight. `weightGrams` is the field `netContent`
+ * replaced; a row only moved over when it was saved through the catalog
+ * form, so the ones nobody touched since still carry it.
+ * ------------------------------------------------------------------------- */
+
+/**
+ * One-off conversion of the legacy weight, one page of the catalog per call
+ * so a 17k catalog stays under the per-mutation limits; the browser loops
+ * on `continueCursor` until `isDone` (see the catalog page). Removed
+ * products are converted too, so no row is left with the field. A converted
+ * row reads exactly as before (netContentOf already took the weight as
+ * grams), so neither the label stamp nor the catalog version changes. A row
+ * without the field is left alone, so a second run finds nothing to
+ * convert. Idempotent. Once every catalog went through it, `weightGrams`
+ * can leave the schema together with its readers (see
+ * src/lib/net-content.ts).
+ */
+export const migrateLegacyWeights = mutation({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const page = await ctx.db
+      .query("products")
+      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .paginate(args.paginationOpts);
+    let converted = 0;
+    for (const product of page.page) {
+      if (product.weightGrams === undefined) continue;
+      const netContent = { quantity: product.weightGrams, unit: "g" as const };
+      if (product.netContent === undefined && isValidNetContent(netContent)) {
+        await ctx.db.patch(product._id, { netContent, weightGrams: undefined });
+        converted++;
+      } else {
+        // The row already has a net content (it wins, as in netContentOf),
+        // or the weight is not a quantity a save would accept.
+        await ctx.db.patch(product._id, { weightGrams: undefined });
+      }
+    }
+    return {
+      converted,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
