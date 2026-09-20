@@ -28,3 +28,8 @@ Example of a bad description: "Facturar on every ticket sin factura, in Últimos
 
 Example of a good title: "Allow the user to issue an invoice after recording a ticket"
 Example of a good description: "The user should be able to issue an invoice after recording a ticket, in all places where we show the ticket details. This is useful also for when the sale was recorded without an invoice, either because of using the wrong shortcut or because Arca was down"
+
+
+## Non breaking migrations
+
+We deploy to production a lot of times a day. And a lot of our users don't refresh the page frecuently. So we must be careful when making changes to the convex database. Changes to the convex query/mutation's input validator should not cause an error for the old client. The same for the schema. I know that we cannot be backward compatible forever, but we should at least support a day or two.
