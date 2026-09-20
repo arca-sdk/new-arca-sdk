@@ -2,8 +2,12 @@ import {
   ArcaAuthError,
   describeErrorChain,
   normalizeCuit,
+  underEmissionClaim,
   type ArcaClient,
+  type ClaimedEmit,
+  type EmissionClaimStore,
   type PadronPersonaResult,
+  type VoucherEmission,
 } from "@arca-sdk/core";
 import {
   availableInvoiceClasses,
@@ -96,13 +100,6 @@ export interface CreateInvoiceResult {
   caeExpiration?: string;
   errors: InvoiceDetailMessage[];
   observations: InvoiceDetailMessage[];
-}
-
-function toMessages(
-  entries: { Code: number; Msg?: string }[] | undefined,
-): InvoiceDetailMessage[] {
-  if (!entries) return [];
-  return entries.map((entry) => ({ code: entry.Code, msg: entry.Msg ?? "" }));
 }
 
 /**
@@ -519,12 +516,6 @@ const createInvoiceSchema = z.object({
   receptorDoc: z.string().trim().optional(),
 });
 
-/** What claimOperation decided for this operation id (see convex/invoices.ts). */
-type InvoiceOperationClaim =
-  | { state: "claimed" }
-  | { state: "pending" }
-  | { state: "recorded"; invoice: Doc<"invoices"> };
-
 /**
  * Rebuilds the createInvoice result from the row a previous attempt recorded,
  * so a replay describes exactly what ARCA authorized, not the current cart.
@@ -574,80 +565,71 @@ function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
 }
 
 /**
- * Runs an ARCA emission under its idempotency claim. The key is claimed
- * atomically in Convex before WSFE is asked anything, so a concurrent
- * request (or a retry while the outcome is unknown) is refused instead of
+ * Runs an ARCA emission under its idempotency claim (see underEmissionClaim),
+ * kept in Convex's invoiceOperations. The key is claimed atomically before
+ * WSFE is asked anything, so a concurrent request is refused instead of
  * authorizing a second voucher, and a retry after a lost response gets the
  * recorded voucher back through `onRecorded`. Rejected attempts are not
  * replayed — a retry gets a fresh request.
  *
- * `run` receives `answered`, to call the moment FECAESolicitar has
- * responded: before that, a failure releases the claim so a retry runs
- * free; after it, only recordInvoice may resolve the claim — if persisting
- * fails, the pending claim keeps blocking retries instead of double-emitting.
+ * `run` emits through the `emit` it receives, which notes the voucher on
+ * the claim before FECAESolicitar is sent. If the request then ends without
+ * ARCA's answer (and FECompConsultar can't settle it), the claim keeps that
+ * voucher and the retry looks it up before asking for another — the sale is
+ * never authorized twice. A failure before anything was sent frees the
+ * claim; once ARCA answered, only recordInvoice may resolve it — if
+ * persisting fails, the claim stays pending until a retry reconciles it.
  */
-async function underOperationClaim<T>(
+function underOperationClaim<T>(
   session: Awaited<ReturnType<typeof requireSession>>,
   operationId: string,
   onRecorded: (row: Doc<"invoices">) => T,
-  run: (answered: () => void) => Promise<T>,
+  run: (emit: ClaimedEmit) => Promise<T>,
 ): Promise<T> {
-  const claim = (await callConvex(session.convex, (convex) =>
-    convex.mutation(api.invoices.claimOperation, { operationId }),
-  )) as InvoiceOperationClaim;
-  if (claim.state === "recorded") return onRecorded(claim.invoice);
-  if (claim.state === "pending") {
-    throw new Error(
-      "Ya hay una emisión en curso o sin resultado registrado para este " +
-        "ticket. Revisá los últimos comprobantes (o ARCA) antes de " +
-        "reintentar; editar el ticket empieza una operación nueva.",
-    );
-  }
-
-  let authorized = false;
-  try {
-    return await run(() => {
-      authorized = true;
-    });
-  } catch (error) {
-    if (!authorized) {
+  const store: EmissionClaimStore<Doc<"invoices">> = {
+    claim: () =>
+      callConvex(session.convex, (convex) =>
+        convex.mutation(api.invoices.claimOperation, { operationId }),
+      ),
+    noteAttempt: async (attempt, token) => {
       await callConvex(session.convex, (convex) =>
-        convex.mutation(api.invoices.releaseOperation, { operationId }),
+        convex.mutation(api.invoices.noteOperationAttempt, {
+          operationId,
+          token,
+          attempt,
+        }),
+      );
+    },
+    release: async (token) => {
+      await callConvex(session.convex, (convex) =>
+        convex.mutation(api.invoices.releaseOperation, { operationId, token }),
       ).catch((releaseError: unknown) => {
-        // The claim could not be freed; the original error still matters
-        // more, and a later retry will surface the stuck claim clearly.
         console.error("[Liberación de operación]", releaseError);
       });
-    }
-    throw error;
-  }
-}
-
-/** The number the next voucher of this type takes at this point of sale. */
-async function nextVoucherNumber(
-  client: ArcaClient,
-  pointOfSale: number,
-  voucherType: number,
-): Promise<number> {
-  const last = await client.wsfe.FECompUltimoAutorizado({
-    PtoVta: pointOfSale,
-    CbteTipo: voucherType,
+    },
+    isRecordedElsewhere: (voucher) =>
+      callConvex(session.convex, (convex) =>
+        convex.query(api.invoices.isVoucherRecordedElsewhere, {
+          operationId,
+          ...voucher,
+        }),
+      ),
+  };
+  return underEmissionClaim(store, onRecorded, run, {
+    pending:
+      "Ya hay una emisión en curso o sin resultado registrado para este " +
+      "ticket. Esperá unos minutos y reintentá sin modificarlo: se consulta a ARCA " +
+      "antes de emitir de nuevo.",
+    ambiguous:
+      "No se pudo confirmar si ARCA autorizó el comprobante. Reintentá " +
+      "sin modificar el ticket: se consulta a ARCA antes de emitir de nuevo, así no se " +
+      "duplica.",
   });
-  const lastErrors = toMessages(last.Errors?.Err);
-  if (lastErrors.length > 0) {
-    throw new Error(
-      `FECompUltimoAutorizado falló: ${lastErrors
-        .map((e) => `[${e.code}] ${e.msg}`)
-        .join("; ")}`,
-    );
-  }
-  return (last.CbteNro ?? 0) + 1;
 }
 
-/** One voucher as FECAESolicitar is asked for it. */
+/** One voucher as ARCA is asked for it; `emit` gives it its number. */
 interface VoucherRequest {
   voucherType: number;
-  voucherNumber: number;
   invoiceClass: InvoiceClass;
   receptor: { docTipo: number; docNro: number; condicionIVAId: number };
   amounts: InvoiceAmounts;
@@ -663,78 +645,45 @@ interface VoucherRequest {
   };
 }
 
-/** What ARCA answered for one voucher. */
-interface VoucherOutcome {
-  status: CreateInvoiceResult["status"];
-  cae?: string;
-  caeExpiration?: string;
-  errors: InvoiceDetailMessage[];
-  observations: InvoiceDetailMessage[];
-}
-
 /**
  * Asks WSFE for the CAE of one voucher (a factura or a nota de crédito) at
- * the configured point of sale, in pesos, for products, and reads the
- * answer. `answered` is called as soon as the service has responded, before
- * the answer is read, for the claim's sake (see underOperationClaim).
+ * the configured point of sale, in pesos, for products.
  */
-async function requestCae(
+function requestCae(
   client: ArcaClient,
   config: { pointOfSale: number; cuit: number },
   request: VoucherRequest,
-  answered: () => void,
-): Promise<VoucherOutcome> {
-  const response = await client.wsfe.FECAESolicitar({
-    FeCAEReq: {
-      FeCabReq: {
-        CantReg: 1,
-        PtoVta: config.pointOfSale,
-        CbteTipo: request.voucherType,
-      },
-      FeDetReq: {
-        FECAEDetRequest: [
-          {
-            Concepto: 1, // Productos
-            DocTipo: request.receptor.docTipo,
-            DocNro: request.receptor.docNro,
-            CbteDesde: request.voucherNumber,
-            CbteHasta: request.voucherNumber,
-            CbteFch: todayInBuenosAires(),
-            ...fecaeAmountFields(request.amounts, request.invoiceClass),
-            ...(request.asociado
-              ? {
-                  CbtesAsoc: {
-                    CbteAsoc: [
-                      {
-                        Tipo: request.asociado.voucherType,
-                        PtoVta: request.asociado.pointOfSale,
-                        Nro: request.asociado.voucherNumber,
-                        Cuit: String(config.cuit),
-                        CbteFch: yyyymmddInBuenosAires(request.asociado.createdAt),
-                      },
-                    ],
-                  },
-                }
-              : {}),
-            MonId: "PES",
-            MonCotiz: 1,
-            CondicionIVAReceptorId: request.receptor.condicionIVAId,
-          },
-        ],
-      },
+  emit: ClaimedEmit,
+): Promise<VoucherEmission> {
+  return emit(client.wsfe, {
+    pointOfSale: config.pointOfSale,
+    voucherType: request.voucherType,
+    detail: {
+      Concepto: 1, // Productos
+      DocTipo: request.receptor.docTipo,
+      DocNro: request.receptor.docNro,
+      CbteFch: todayInBuenosAires(),
+      ...fecaeAmountFields(request.amounts, request.invoiceClass),
+      ...(request.asociado
+        ? {
+            CbtesAsoc: {
+              CbteAsoc: [
+                {
+                  Tipo: request.asociado.voucherType,
+                  PtoVta: request.asociado.pointOfSale,
+                  Nro: request.asociado.voucherNumber,
+                  Cuit: String(config.cuit),
+                  CbteFch: yyyymmddInBuenosAires(request.asociado.createdAt),
+                },
+              ],
+            },
+          }
+        : {}),
+      MonId: "PES",
+      MonCotiz: 1,
+      CondicionIVAReceptorId: request.receptor.condicionIVAId,
     },
   });
-  // ARCA has answered: whatever happens next, don't release the claim.
-  answered();
-
-  const detail = response.FeDetResp?.FECAEDetResponse?.[0];
-  return {
-    status: detail?.Resultado === "A" ? "approved" : "rejected",
-    cae: detail?.CAE ? detail.CAE : undefined,
-    caeExpiration: detail?.CAEFchVto ? detail.CAEFchVto : undefined,
-    errors: toMessages(response.Errors?.Err),
-    observations: toMessages(detail?.Observaciones?.Obs),
-  };
 }
 
 /**
@@ -757,7 +706,7 @@ export const createInvoice = createServerFn({ method: "POST" })
         session,
         data.operationId,
         resultFromRecorded,
-        async (answered) => {
+        async (emit) => {
           const config = await loadArcaConfig(session);
           const client = getArcaClient(session, config);
 
@@ -774,7 +723,6 @@ export const createInvoice = createServerFn({ method: "POST" })
                     .join(" o ")}.`,
             );
           }
-          const voucherType = VOUCHER_TYPE_BY_CLASS[data.invoiceClass];
           const receptor = resolveReceptor(data, config.cuit);
 
           const lines = await resolveLines(session, data.items);
@@ -790,23 +738,20 @@ export const createInvoice = createServerFn({ method: "POST" })
             0,
           );
 
-          const voucherNumber = await nextVoucherNumber(
-            client,
-            config.pointOfSale,
-            voucherType,
-          );
           const outcome = await requestCae(
             client,
             config,
             {
-              voucherType,
-              voucherNumber,
+              voucherType: VOUCHER_TYPE_BY_CLASS[data.invoiceClass],
               invoiceClass: data.invoiceClass,
               receptor,
               amounts,
             },
-            answered,
+            emit,
           );
+          // The voucher ARCA answered about: a reconciled retry gets back
+          // the one its first attempt requested.
+          const { pointOfSale, voucherType, voucherNumber } = outcome.voucher;
 
           const createdAt = Date.now();
           const lineTotals = finalLineTotalsCents(
@@ -823,7 +768,7 @@ export const createInvoice = createServerFn({ method: "POST" })
               createdAt,
               environment: config.environment,
               cuit: config.cuit,
-              pointOfSale: config.pointOfSale,
+              pointOfSale,
               voucherType,
               voucherNumber,
               amount: amounts.totalCents / 100,
@@ -854,7 +799,7 @@ export const createInvoice = createServerFn({ method: "POST" })
             invoiceClass: data.invoiceClass,
             voucherType,
             voucherNumber,
-            pointOfSale: config.pointOfSale,
+            pointOfSale,
             createdAt,
             receptorDocTipo: receptor.docTipo,
             receptorDocNro: receptor.docNro,
@@ -1016,7 +961,7 @@ export const createReturn = createServerFn({ method: "POST" })
             creditNote,
           };
         },
-        async (answered) => {
+        async (emit) => {
           const config = await loadArcaConfig(session);
           const client = getArcaClient(session, config);
 
@@ -1069,18 +1014,11 @@ export const createReturn = createServerFn({ method: "POST" })
           };
           // The NC stays in its original's class chain (obs 806) and has its
           // own numbering per (PtoVta, CbteTipo).
-          const voucherType = CREDIT_NOTE_TYPE_BY_CLASS[invoiceClass];
-          const voucherNumber = await nextVoucherNumber(
-            client,
-            config.pointOfSale,
-            voucherType,
-          );
           const outcome = await requestCae(
             client,
             config,
             {
-              voucherType,
-              voucherNumber,
+              voucherType: CREDIT_NOTE_TYPE_BY_CLASS[invoiceClass],
               invoiceClass,
               receptor,
               amounts,
@@ -1091,8 +1029,9 @@ export const createReturn = createServerFn({ method: "POST" })
                 createdAt: ticket.createdAt,
               },
             },
-            answered,
+            emit,
           );
+          const { pointOfSale, voucherType, voucherNumber } = outcome.voucher;
 
           const createdAt = Date.now();
           await callConvex(session.convex, (convex) =>
@@ -1100,7 +1039,7 @@ export const createReturn = createServerFn({ method: "POST" })
               createdAt,
               environment: config.environment,
               cuit: config.cuit,
-              pointOfSale: config.pointOfSale,
+              pointOfSale,
               voucherType,
               voucherNumber,
               amount: amounts.totalCents / 100,
@@ -1144,7 +1083,7 @@ export const createReturn = createServerFn({ method: "POST" })
               invoiceClass,
               voucherType,
               voucherNumber,
-              pointOfSale: config.pointOfSale,
+              pointOfSale,
               createdAt,
               receptorDocTipo: receptor.docTipo,
               receptorDocNro: receptor.docNro,

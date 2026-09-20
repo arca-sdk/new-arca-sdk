@@ -25,6 +25,7 @@ import {
   pricePerReferenceUnitCents,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
+  recordsVoucherOfAnotherOperation,
 } from "../src/invoice";
 
 describe("availableInvoiceClasses", () => {
@@ -683,5 +684,28 @@ describe("receptorDocLabel", () => {
   it("is undefined for an unidentified consumidor final", () => {
     expect(receptorDocLabel(DOC_TIPO_OTRO, 0)).toBeUndefined();
     expect(receptorDocLabel(undefined, undefined)).toBeUndefined();
+  });
+});
+
+describe("recordsVoucherOfAnotherOperation", () => {
+  const voucher = {
+    environment: "production",
+    cuit: 20123456786,
+    pointOfSale: 3,
+    voucherType: 11,
+    voucherNumber: 43,
+  };
+  const row = { ...voucher, status: "approved", operationId: "other" };
+
+  it("recognizes the approved record of the same voucher under another operation", () => {
+    expect(recordsVoucherOfAnotherOperation(row, voucher, "mine")).toBe(true);
+    expect(recordsVoucherOfAnotherOperation({ ...row, operationId: undefined }, voucher, "mine")).toBe(true);
+  });
+
+  it("does not count the operation's own record, a rejection, or another series", () => {
+    expect(recordsVoucherOfAnotherOperation(row, voucher, "other")).toBe(false);
+    expect(recordsVoucherOfAnotherOperation({ ...row, status: "rejected" }, voucher, "mine")).toBe(false);
+    expect(recordsVoucherOfAnotherOperation({ ...row, environment: "homologacion" }, voucher, "mine")).toBe(false);
+    expect(recordsVoucherOfAnotherOperation({ ...row, pointOfSale: 4 }, voucher, "mine")).toBe(false);
   });
 });

@@ -147,8 +147,13 @@ Convex. The flow:
    (`ConvexWsaaTicketCache`), keyed by user + environment + service +
    certificate fingerprint, so a ticket (~12h lifetime) survives server
    restarts.
-3. Calls `FECompUltimoAutorizado` for the configured point of sale and voucher
-   type 11 (Factura C) and increments the last authorized number.
+3. Claims the request's operation id in Convex (`invoiceOperations`), then
+   emits through `emitVoucher` from `@arca-sdk/core`, which calls
+   `FECompUltimoAutorizado` for the configured point of sale and voucher
+   type and increments the last authorized number. The number is noted on
+   the claim before the request is sent: if ARCA's answer is lost, the
+   voucher is looked up with `FECompConsultar` (right away, and again on the
+   retry) rather than emitted a second time.
 4. Calls `FECAESolicitar` with: Concepto 1 (products), DocTipo 99 / DocNro 0
    (unidentified final consumer), `CondicionIVAReceptorId` 5 (consumidor
    final), today's date in `America/Argentina/Buenos_Aires`, `MonId` "PES",

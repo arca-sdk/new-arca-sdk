@@ -452,6 +452,8 @@ export default defineSchema({
     rolledUpAt: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
+    /** One voucher by its number (see isVoucherRecordedElsewhere). */
+    .index("by_user_voucher", ["userId", "voucherType", "voucherNumber"])
     .index("by_user_operation", ["userId", "operationId"])
     /** The notas de crédito issued against one invoice. */
     .index("by_user_annuls", ["userId", "annulsId"])
@@ -464,14 +466,32 @@ export default defineSchema({
    * this row is what makes the idempotency race-free: a second request for a
    * "pending" claim is refused instead of asking ARCA again, and if the
    * invoice row can't be persisted after approval the claim stays pending,
-   * blocking retries rather than double-authorizing.
+   * blocking retries rather than double-authorizing. It also remembers the
+   * voucher that was requested, so an attempt whose answer got lost is
+   * reconciled with ARCA (FECompConsultar) instead of emitted twice.
    */
   invoiceOperations: defineTable({
     userId: v.string(),
     operationId: v.string(),
-    /** "pending" from the claim until recordInvoice persists the outcome. */
-    status: v.union(v.literal("pending"), v.literal("recorded")),
+    /**
+     * "pending" from the claim until recordInvoice persists the outcome;
+     * "ambiguous" when the request ended without learning whether ARCA
+     * authorized `attempt` (the retry looks it up before emitting again).
+     */
+    status: v.union(
+      v.literal("pending"),
+      v.literal("ambiguous"),
+      v.literal("recorded"),
+    ),
     claimedAt: v.number(),
+    /** The voucher FECAESolicitar was last asked for under this claim. */
+    attempt: v.optional(
+      v.object({
+        pointOfSale: v.number(),
+        voucherType: v.number(),
+        voucherNumber: v.number(),
+      }),
+    ),
     /** The invoices row of the recorded outcome (approved or rejected). */
     invoiceId: v.optional(v.id("invoices")),
   }).index("by_user_operation", ["userId", "operationId"]),

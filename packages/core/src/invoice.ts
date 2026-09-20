@@ -1213,3 +1213,37 @@ export function priceReturn(
   }
   return { lines: priced, totalCents };
 }
+
+/** One recorded voucher, as far as telling whose it is goes. */
+export interface RecordedVoucher {
+  status: string;
+  environment: string;
+  cuit: number;
+  pointOfSale: number;
+  voucherType: number;
+  voucherNumber: number;
+  operationId?: string | undefined;
+}
+
+/**
+ * Whether `row` is the approved record of `voucher` for an operation other
+ * than `operationId`. Numbers restart per issuer, environment, point of sale
+ * and type, so all of them count. A retry asks before taking a voucher it
+ * found at ARCA for its own: ARCA only tells the receiver and the total, and
+ * a sale of the same amount emitted meanwhile took that number.
+ */
+export function recordsVoucherOfAnotherOperation(
+  row: RecordedVoucher,
+  voucher: Omit<RecordedVoucher, "status" | "operationId">,
+  operationId: string,
+): boolean {
+  return (
+    row.status === "approved" &&
+    row.environment === voucher.environment &&
+    row.cuit === voucher.cuit &&
+    row.pointOfSale === voucher.pointOfSale &&
+    row.voucherType === voucher.voucherType &&
+    row.voucherNumber === voucher.voucherNumber &&
+    row.operationId !== operationId
+  );
+}

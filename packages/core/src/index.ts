@@ -58,3 +58,22 @@ export type { ArcaClient, CreateArcaClientOptions } from "./client";
 export { WsfeClient } from "./wsfe/client";
 export type { WsfeClientOptions } from "./wsfe/client";
 export type * from "./wsfe/types.generated";
+
+// Voucher emission (FECAESolicitar with reconciliation of unknown outcomes)
+export {
+  ArcaAmbiguousEmissionError,
+  emitVoucher,
+  findAuthorizedVoucher,
+  lastAuthorizedVoucherNumber,
+  toWsfeMessages,
+} from "./wsfe/emission";
+export { ArcaEmissionPendingError, underEmissionClaim } from "./wsfe/claim";
+export type { ClaimedEmit, EmissionClaim, EmissionClaimMessages, EmissionClaimStore } from "./wsfe/claim";
+export type {
+  EmitVoucherOptions,
+  EmitVoucherRequest,
+  VoucherDetail,
+  VoucherEmission,
+  VoucherIdentity,
+  WsfeMessage,
+} from "./wsfe/emission";

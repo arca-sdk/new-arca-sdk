@@ -8,7 +8,8 @@ import {
 } from "./schema";
 import type { QueryCtx } from "./_generated/server";
 
-async function configForUser(ctx: QueryCtx, userId: string) {
+/** The caller's ARCA configuration row, if any. */
+export async function configForUser(ctx: QueryCtx, userId: string) {
   return await ctx.db
     .query("arcaConfig")
     .withIndex("by_user", (q) => q.eq("userId", userId))
