@@ -23,6 +23,11 @@ WSFEv1 (electronic invoicing, CAE authorization).
 - `apps/pos` — point of sale (barcode catalog, stock, ticket printing) and
   `apps/restaurant` — tables/comandas with optional ARCA settlement. Both share
   the web app's stack and packages.
+- `apps/pos-desktop` — Electron desktop version of the POS: a hardened window
+  around the deployed `apps/pos` that adds what a browser cannot do, printing
+  to network (TCP 9100) printers, plus the device choosers for USB and serial
+  printers, register-safe shortcuts and an offline start. The shell lives in `packages/desktop` so other
+  apps can get a desktop version too.
 - `apps/web` — TanStack Start website (Vite, React, Tailwind v4, shadcn on
   Base UI), multi-user with Clerk authentication. Convex stores each user's
   certificate and private key (encrypted at rest), CUIT/config, cached WSAA

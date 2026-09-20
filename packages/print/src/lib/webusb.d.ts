@@ -1,5 +1,5 @@
 /**
- * Minimal WebUSB surface used by thermal-printer.ts. TypeScript's dom lib does
+ * Minimal WebUSB surface used by usb-printer.ts. TypeScript's dom lib does
  * not ship these types; this covers only what we call.
  */
 interface USBEndpoint {
@@ -41,6 +41,7 @@ interface USBDevice {
   selectConfiguration(configurationValue: number): Promise<void>;
   claimInterface(interfaceNumber: number): Promise<void>;
   releaseInterface(interfaceNumber: number): Promise<void>;
+  forget(): Promise<void>;
   transferOut(
     endpointNumber: number,
     data: BufferSource,

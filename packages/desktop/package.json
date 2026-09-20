@@ -1,0 +1,25 @@
+{
+  "name": "@arca-sdk/desktop",
+  "private": true,
+  "type": "module",
+  "description": "Electron shell shared by the desktop versions of the apps: a hardened window around the deployed web app.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./bridge": "./src/bridge.ts",
+    "./preload": "./src/preload.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.9"
+  },
+  "devDependencies": {
+    "@arca-sdk/config": "workspace:*",
+    "@types/node": "catalog:",
+    "electron": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
