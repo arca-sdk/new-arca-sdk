@@ -63,6 +63,11 @@ async function main() {
       await api(token, "POST", `/deployments/${preview.name}/delete`);
       console.log(`  ✔ Deleted ${label}`);
     } catch (error) {
+      // Convex expired it, or another run deleted it, since it was listed.
+      if (error.status === 404) {
+        console.log(`  · ${label} was already gone`);
+        continue;
+      }
       failed += 1;
       console.error(`  ✖ ${label}: ${error.message}`);
     }
@@ -109,7 +114,9 @@ async function api(token, method, path) {
   });
   const body = await response.text();
   if (!response.ok) {
-    throw new Error(`${method} ${path} → ${response.status} ${body}`);
+    throw Object.assign(new Error(`${method} ${path} → ${response.status} ${body}`), {
+      status: response.status,
+    });
   }
   return body ? JSON.parse(body) : null;
 }
