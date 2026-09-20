@@ -922,8 +922,9 @@ function emitSaleFactura(
       // whose factura ARCA may hold must never look free to be returned
       // (a devolución would close it to that factura for good). ARCA's
       // answer, either one, takes the flag off in recordInvoice.
+      // The write also proves this claim is the one invoicing the ticket:
+      // it throws if another operation flagged it since `sale` was read.
       beforeEmit: async () => {
-        if (sale.pendingInvoice) return;
         await callConvex(session.convex, (convex) =>
           convex.mutation(api.sales.markPendingInvoice, {
             saleId: sale._id,

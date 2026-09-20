@@ -137,9 +137,10 @@ export const getInvoiceable = query({
  * Marks a sale as waiting on the factura about to be asked of ARCA, when the
  * sale was there first (the cashier is invoicing it from the list). It runs
  * before the request, so a ticket whose factura ARCA may hold is never
- * without the flag that keeps it from being returned. Never replaces a
- * pending one: that would forget the claim that knows which voucher to look
- * up.
+ * without the flag that keeps it from being returned. The flag also says
+ * which operation claim is invoicing the ticket: a pending one is never
+ * replaced (that would forget the claim that knows which voucher to look
+ * up), and a caller holding a different claim is refused.
  */
 export const markPendingInvoice = mutation({
   args: { saleId: v.id("sales"), pendingInvoice: pendingInvoiceValidator },
@@ -147,8 +148,17 @@ export const markPendingInvoice = mutation({
     const userId = await requireUserId(ctx);
     const sale = await invoiceableSale(ctx, userId, args.saleId);
     if (!sale) throw new Error("Esa venta no admite una factura.");
-    if (!sale.pendingInvoice) {
+    const pending = sale.pendingInvoice;
+    if (!pending) {
       await ctx.db.patch(sale._id, { pendingInvoice: args.pendingInvoice });
+    } else if (pending.operationId !== args.pendingInvoice.operationId) {
+      // Another request is invoicing this ticket under its own claim (it
+      // flagged the ticket after this one read it). The two claims do not
+      // see each other, so this one must stop here, before ARCA is asked,
+      // or the ticket could end up with two facturas.
+      throw new Error(
+        "Ya hay una factura en curso para este ticket. Esperá a que termine y volvé a intentar.",
+      );
     }
   },
 });
