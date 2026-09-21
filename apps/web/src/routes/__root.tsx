@@ -16,6 +16,12 @@ import { ConvexProviderWithClerk } from "convex/react-clerk";
 import type { ConvexReactClient } from "convex/react";
 import { withTokenRetry } from "@arca-sdk/ui/lib/outage-auth";
 import { Badge } from "@arca-sdk/ui/components/badge";
+import {
+  MobileNav,
+  MobileNavGroup,
+  MobileNavLink,
+} from "@arca-sdk/ui/components/mobile-nav";
+import { cn } from "@arca-sdk/ui/lib/utils";
 import { settingsQueryOptions } from "#/lib/queries";
 
 import appCss from "../styles.css?url";
@@ -75,12 +81,39 @@ function RootLayout() {
   );
 }
 
+const navLinks = [
+  { to: "/", label: "Facturar" },
+  { to: "/settings", label: "Configuración" },
+] as const;
+
+const navLinkClass =
+  "rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground";
+
 function AppShell() {
+  const { isSignedIn } = useAuth();
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4">
       <header className="flex items-center justify-between gap-4 border-b py-4">
         <div className="flex items-center gap-3">
-          <Link to="/" className="text-base font-semibold tracking-tight">
+          <Show when="signed-in">
+            <MobileNav className="sm:hidden">
+              <MobileNavGroup label="Menú">
+                {navLinks.map((link) => (
+                  <MobileNavLink key={link.to} render={<Link to={link.to} />}>
+                    {link.label}
+                  </MobileNavLink>
+                ))}
+              </MobileNavGroup>
+            </MobileNav>
+          </Show>
+          <Link
+            to="/"
+            className={cn(
+              "text-base font-semibold tracking-tight whitespace-nowrap",
+              // Signed in, a phone's title bar has no room for it.
+              isSignedIn && "hidden sm:block",
+            )}
+          >
             Facturador ARCA
           </Link>
           {/* Both read the signed-in user's data, so they only mount once Clerk
@@ -90,23 +123,16 @@ function AppShell() {
           </Show>
         </div>
         <Show when="signed-in">
-          <nav className="flex items-center gap-1 text-sm">
-            <Link
-              to="/"
-              className="rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground"
-            >
-              Facturar
-            </Link>
-            <Link
-              to="/settings"
-              className="rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground"
-            >
-              Configuración
-            </Link>
-            <div className="ml-2 flex items-center">
-              <UserButton />
-            </div>
-          </nav>
+          <div className="flex items-center gap-3 text-sm">
+            <nav className="hidden items-center gap-1 sm:flex">
+              {navLinks.map((link) => (
+                <Link key={link.to} to={link.to} className={navLinkClass}>
+                  {link.label}
+                </Link>
+              ))}
+            </nav>
+            <UserButton />
+          </div>
         </Show>
       </header>
       <main className="flex-1 py-8">
