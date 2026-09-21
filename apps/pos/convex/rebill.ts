@@ -42,19 +42,40 @@ function errorMessage(body: unknown, status: number): string {
   return `Rebill respondió ${status}.`;
 }
 
+/**
+ * How long Rebill gets to answer. Without it a request that hangs holds the
+ * action until Convex's own limit, and the retry of a sync only starts once
+ * the request it waits on has failed.
+ */
+const REBILL_TIMEOUT_MS = 15_000;
+
 async function rebillFetch(
   path: string,
   init: { method: "GET" | "POST" | "PATCH" | "DELETE"; body?: unknown },
 ): Promise<unknown> {
-  const response = await fetch(`${REBILL_API_URL}${path}`, {
-    method: init.method,
-    headers: {
-      "x-api-key": requireEnv("REBILL_SECRET_KEY"),
-      ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
-    },
-    body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-  });
-  const text = await response.text();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REBILL_TIMEOUT_MS);
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(`${REBILL_API_URL}${path}`, {
+      method: init.method,
+      headers: {
+        "x-api-key": requireEnv("REBILL_SECRET_KEY"),
+        ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: controller.signal,
+    });
+    text = await response.text();
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error(`Rebill no respondió en ${REBILL_TIMEOUT_MS / 1000} segundos.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   let body: unknown;
   try {
     body = text ? JSON.parse(text) : undefined;
@@ -171,6 +192,22 @@ export async function cancelSubscription(id: string): Promise<RebillSubscription
       body: { status: "cancelled" },
     }),
   );
+}
+
+/**
+ * Makes sure a subscription charges no more, for the cleanup of one a
+ * business should not have. Rebill refuses to cancel what is already
+ * cancelled or finished, and a retried cleanup would hit that refusal
+ * forever, so the state is read first; one that no longer exists is done too.
+ */
+export async function endSubscription(id: string): Promise<void> {
+  try {
+    const current = await getSubscription(id);
+    if (current.status === "cancelled" || current.status === "finished") return;
+    await cancelSubscription(id);
+  } catch (error) {
+    if (!(error instanceof RebillError) || error.status !== 404) throw error;
+  }
 }
 
 /** A Rebill page, valid for a few days, where the owner enters another card. */

@@ -1,5 +1,9 @@
 import { v } from "convex/values";
-import { statusFromRebill, trialEndsAt } from "../src/lib/subscription";
+import {
+  isKnownRebillStatus,
+  statusFromRebill,
+  trialEndsAt,
+} from "../src/lib/subscription";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import {
@@ -18,6 +22,7 @@ import {
   createCardUpdateLink,
   createPaymentLink,
   deletePaymentLink,
+  endSubscription,
   getSubscription,
   requireEnv,
 } from "./rebill";
@@ -107,14 +112,25 @@ export const rowOf = internalQuery({
   handler: async (ctx, args) => await subscriptionOf(ctx, args.orgId),
 });
 
+/**
+ * Keeps the first payment link a business was given and says which one that
+ * is. Two checkouts started at once (a double click, two admins) each create
+ * a link at Rebill; if the second replaced the first, a payment through the
+ * first would find no business. The loser's link comes back in `discarded`
+ * for the caller to delete.
+ */
 export const setPaymentLink = internalMutation({
   args: { orgId: v.string(), id: v.string(), url: v.string() },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ url: string; discarded?: string }> => {
     const row = await ensureSubscription(ctx, args.orgId);
+    if (row.rebillPaymentLinkUrl) {
+      return { url: row.rebillPaymentLinkUrl, discarded: args.id };
+    }
     await ctx.db.patch(row._id, {
       rebillPaymentLinkId: args.id,
       rebillPaymentLinkUrl: args.url,
     });
+    return { url: args.url };
   },
 });
 
@@ -140,8 +156,12 @@ export const createCheckout = action({
       planId: requireEnv("REBILL_PLAN_ID"),
       returnUrl: appUrl ? `${appUrl.replace(/\/$/, "")}/billing/return` : undefined,
     });
-    await ctx.runMutation(internal.billing.setPaymentLink, { orgId, ...link });
-    return link.url;
+    const kept: { url: string; discarded?: string } = await ctx.runMutation(
+      internal.billing.setPaymentLink,
+      { orgId, ...link },
+    );
+    if (kept.discarded) await deletePaymentLink(kept.discarded);
+    return kept.url;
   },
 });
 
@@ -191,10 +211,19 @@ const rebillSubscriptionValidator = v.object({
   cardLast4: v.optional(v.string()),
 });
 
+/** What is still to be undone at Rebill for a business (see the schema). */
+interface RebillCleanup {
+  orgId: string;
+  cancelIds: string[];
+  deleteLinkIds: string[];
+}
+
 /**
  * Writes what Rebill says about a subscription onto the business it belongs
  * to: the one that already has it, or the one whose payment link it came
- * through. Returns what is left to tidy up at Rebill.
+ * through. Returns what is left to tidy up at Rebill, which is also stored
+ * on the row in this same transaction: the ids are only known here, so a
+ * cleanup that failed and was not written down could never be retried.
  *
  * A business can end up with two subscriptions at Rebill: a rejected first
  * payment leaves a paused one behind, and the owner pays again through the
@@ -209,7 +238,7 @@ export const applySubscription = internalMutation({
   handler: async (
     ctx,
     { subscription, rebillPaymentLinkId },
-  ): Promise<{ cancelAtRebill?: string; deleteLink?: string } | null> => {
+  ): Promise<RebillCleanup | null> => {
     const byLink = rebillPaymentLinkId
       ? await ctx.db
           .query("subscriptions")
@@ -227,13 +256,28 @@ export const applySubscription = internalMutation({
         .unique()) ?? byLink;
     if (!row) return null;
 
+    if (!isKnownRebillStatus(subscription.status)) {
+      console.warn(
+        `Rebill: estado desconocido "${subscription.status}" en ${subscription.id}; se trata como un cobro fallido.`,
+      );
+    }
     const status = statusFromRebill(subscription.status);
     const previous = row.rebillSubscriptionId;
-    if (previous !== undefined && previous !== subscription.id) {
-      // A second subscription of the same business: only one may live.
-      if (status !== "active" && row.status === "active") {
-        return { cancelAtRebill: subscription.id };
-      }
+    const cancelIds = new Set(row.rebillCancelIds ?? []);
+    const deleteLinkIds = new Set(row.rebillDeleteLinkIds ?? []);
+
+    // A second subscription of the same business: only one may live. One
+    // that is not charging never displaces one that is.
+    const isSecond = previous !== undefined && previous !== subscription.id;
+    if (isSecond && status !== "active" && row.status === "active") {
+      cancelIds.add(subscription.id);
+      await ctx.db.patch(row._id, { rebillCancelIds: [...cancelIds] });
+      return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds: [...deleteLinkIds] };
+    }
+    if (isSecond) cancelIds.add(previous);
+    // A paid link must not be paid twice.
+    if (status === "active" && row.rebillPaymentLinkId) {
+      deleteLinkIds.add(row.rebillPaymentLinkId);
     }
 
     await ctx.db.patch(row._id, {
@@ -247,17 +291,33 @@ export const applySubscription = internalMutation({
       ...(status === "active" && subscription.nextChargeDate !== undefined
         ? { paidThrough: subscription.nextChargeDate }
         : {}),
-      // A paid link must not be paid twice.
       ...(status === "active"
         ? { rebillPaymentLinkId: undefined, rebillPaymentLinkUrl: undefined }
         : {}),
+      rebillCancelIds: [...cancelIds],
+      rebillDeleteLinkIds: [...deleteLinkIds],
       syncedAt: Date.now(),
     });
-    return {
-      cancelAtRebill:
-        previous !== undefined && previous !== subscription.id ? previous : undefined,
-      deleteLink: status === "active" ? row.rebillPaymentLinkId : undefined,
-    };
+    return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds: [...deleteLinkIds] };
+  },
+});
+
+/** Crosses off one piece of cleanup that Rebill confirmed. */
+export const cleanupDone = internalMutation({
+  args: {
+    orgId: v.string(),
+    cancelId: v.optional(v.string()),
+    deleteLinkId: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const row = await subscriptionOf(ctx, args.orgId);
+    if (!row) return;
+    await ctx.db.patch(row._id, {
+      rebillCancelIds: (row.rebillCancelIds ?? []).filter((id) => id !== args.cancelId),
+      rebillDeleteLinkIds: (row.rebillDeleteLinkIds ?? []).filter(
+        (id) => id !== args.deleteLinkId,
+      ),
+    });
   },
 });
 
@@ -287,8 +347,19 @@ export const syncSubscription = internalAction({
         console.warn(`Rebill: la suscripción ${subscription.id} no es de ningún negocio.`);
         return;
       }
-      if (cleanup.cancelAtRebill) await cancelSubscription(cleanup.cancelAtRebill);
-      if (cleanup.deleteLink) await deletePaymentLink(cleanup.deleteLink);
+      // Each piece is crossed off as Rebill confirms it; a failure throws
+      // into the retry below, which finds the rest still written on the row.
+      for (const cancelId of cleanup.cancelIds) {
+        await endSubscription(cancelId);
+        await ctx.runMutation(internal.billing.cleanupDone, { orgId: cleanup.orgId, cancelId });
+      }
+      for (const deleteLinkId of cleanup.deleteLinkIds) {
+        await deletePaymentLink(deleteLinkId);
+        await ctx.runMutation(internal.billing.cleanupDone, {
+          orgId: cleanup.orgId,
+          deleteLinkId,
+        });
+      }
     } catch (error) {
       const wait = SYNC_RETRY_MS[attempt];
       console.error(
@@ -336,8 +407,15 @@ export const liveSubscriptionIds = internalQuery({
   handler: async (ctx) => {
     // One row per business: small enough to read whole for a long time.
     const rows = await ctx.db.query("subscriptions").collect();
+    // A cancelled subscription is still visited while it has cleanup pending.
     return rows
-      .filter((row) => row.rebillSubscriptionId !== undefined && row.status !== "cancelled")
+      .filter(
+        (row) =>
+          row.rebillSubscriptionId !== undefined &&
+          (row.status !== "cancelled" ||
+            (row.rebillCancelIds ?? []).length > 0 ||
+            (row.rebillDeleteLinkIds ?? []).length > 0),
+      )
       .map((row) => row.rebillSubscriptionId!);
   },
 });

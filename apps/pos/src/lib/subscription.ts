@@ -84,6 +84,22 @@ export function subscriptionAccess(
     : { allowed: false, reason: "cancelled" };
 }
 
+/** The statuses Rebill's API documents today. */
+const REBILL_STATUSES = [
+  "active",
+  "processing",
+  "retrying",
+  "paused",
+  "defaulted",
+  "cancelled",
+  "finished",
+];
+
+/** Whether `status` is one Rebill documents, for whoever wants to log the rest. */
+export function isKnownRebillStatus(status: string): boolean {
+  return REBILL_STATUSES.includes(status);
+}
+
 /** What Rebill calls the state of a subscription, as its API returns it. */
 export function statusFromRebill(status: string): SubscriptionStatus {
   switch (status) {
@@ -94,8 +110,11 @@ export function statusFromRebill(status: string): SubscriptionStatus {
     case "cancelled":
     case "finished":
       return "cancelled";
-    // retrying, paused, defaulted, and anything Rebill adds later: safer to
-    // start the grace period than to close or to open the register for good.
+    // retrying, paused, defaulted, and anything Rebill adds later. An
+    // unknown status starts the grace period on purpose: closing the register
+    // of a shop that may well be paid up, because Rebill named something new,
+    // costs it sales, while the grace period costs at most GRACE_DAYS and
+    // billing.applySubscription logs the status so it gets mapped.
     default:
       return "past_due";
   }

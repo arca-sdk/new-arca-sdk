@@ -313,6 +313,15 @@ export default defineSchema({
     /** Rebill's own status and detail, kept to explain ours when debugging. */
     rebillStatus: v.optional(v.string()),
     rebillStatusDetail: v.optional(v.string()),
+    /**
+     * What is left to undo at Rebill for this business: subscriptions to
+     * cancel (the loser when it ended up with two) and paid links to delete.
+     * Written in the same transaction that decides them and cleared one by
+     * one as Rebill confirms, so a failed call is retried instead of
+     * forgotten: a subscription left alive there would keep charging.
+     */
+    rebillCancelIds: v.optional(v.array(v.string())),
+    rebillDeleteLinkIds: v.optional(v.array(v.string())),
     /** Last four digits of the card Rebill charges, to tell the owner which. */
     cardLast4: v.optional(v.string()),
     /** When Rebill was last asked about this subscription (ms since epoch). */

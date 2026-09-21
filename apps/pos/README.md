@@ -837,7 +837,12 @@ negocio con eso lo decide `subscriptionAccess` (`src/lib/subscription.ts`):
 | Al día | sí | |
 | Falló un cobro (Rebill reintenta, o se rindió y la pausó) | sí | `GRACE_DAYS` (10) después del último día pago |
 | Cancelada | sí | el último día que ya estaba pago |
-| Lo demás | no | |
+| Prueba terminada, gracia vencida o cancelada sin días pagos | no | |
+
+Un estado de Rebill que este código no conoce cuenta como cobro fallido (y
+queda en el log): cerrarle la caja a un comercio que quizás está al día,
+porque Rebill le puso nombre a algo nuevo, le cuesta ventas; la gracia cuesta
+como mucho `GRACE_DAYS`.
 
 Cómo se mueve:
 
@@ -860,7 +865,10 @@ Rebill cancela en el acto y para siempre (no existe "al final del período"),
 por eso `paidThrough` se guarda de este lado mientras la suscripción está al
 día. Un primer pago rechazado deja una suscripción pausada en Rebill; si el
 dueño vuelve a pagar, gana la que cobra y la otra se cancela para que nunca
-cobre dos veces.
+cobre dos veces. Lo que queda por deshacer en Rebill (esa cancelación, borrar el
+link ya pago) se anota en la fila en la misma transacción que lo decide y se
+tacha cuando Rebill confirma, así un llamado que falla se reintenta en lugar
+de perderse.
 
 ### Configurarlo
 

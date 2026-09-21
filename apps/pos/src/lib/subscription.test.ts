@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   GRACE_DAYS,
   TRIAL_DAYS,
+  isKnownRebillStatus,
   statusFromRebill,
   subscriptionAccess,
   trialEndsAt,
@@ -100,7 +101,9 @@ describe("statusFromRebill", () => {
     expect(statusFromRebill("finished")).toBe("cancelled");
   });
 
-  it("starts the grace period on a status it does not know", () => {
+  it("starts the grace period on a status it does not know, and can tell it is unknown", () => {
     expect(statusFromRebill("something_new")).toBe("past_due");
+    expect(isKnownRebillStatus("something_new")).toBe(false);
+    expect(isKnownRebillStatus("retrying")).toBe(true);
   });
 });
