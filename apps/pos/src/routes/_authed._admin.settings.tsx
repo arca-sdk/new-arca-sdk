@@ -39,6 +39,7 @@ import {
 } from "@arca-sdk/ui/components/select";
 import { Textarea } from "@arca-sdk/ui/components/textarea";
 import type { PadronPersonaResult } from "@arca-sdk/core";
+import { PrinterSettingsCard } from "@arca-sdk/print/components/printer-settings";
 import { settingsQueryOptions } from "#/lib/queries";
 import { checkService, lookupCuit, saveSettings } from "#/server/functions";
 
@@ -73,6 +74,7 @@ function SettingsPage() {
         initial={settings}
       />
       {settings.configured ? <ServiceCheck /> : null}
+      <PrinterSettingsCard />
       {/* Templates and department keys live in Convex, read with the Clerk identity. */}
       <Authenticated>
         <DepartmentsCard
