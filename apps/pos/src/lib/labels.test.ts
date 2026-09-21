@@ -7,6 +7,8 @@ import {
   labelDataChanged,
   labelFilterFor,
   labelLayout,
+  labelSafeInsets,
+  PRINTER_SAFE_MARGIN_MM,
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
   pickOneOfEach,
@@ -182,5 +184,41 @@ describe("labelLayout", () => {
         2;
       expect(mm, preset.key).toBeLessThanOrEqual(preset.labelHeightMm);
     }
+  });
+});
+
+describe("labelSafeInsets", () => {
+  it("keeps the content of every cell out of the printer's margin", () => {
+    for (const preset of SHEET_PRESETS) {
+      for (let index = 0; index < preset.cols * preset.rows; index++) {
+        const col = index % preset.cols;
+        const row = Math.floor(index / preset.cols);
+        const insets = labelSafeInsets(preset, index);
+        const left =
+          preset.marginXMm + col * (preset.labelWidthMm + preset.gapXMm);
+        const top =
+          preset.marginYMm + row * (preset.labelHeightMm + preset.gapYMm);
+        const where = `${preset.key} #${index}`;
+        const safe = PRINTER_SAFE_MARGIN_MM - 1e-9;
+        expect(left + 2 + insets.leftMm, where).toBeGreaterThanOrEqual(safe);
+        expect(top + 1 + insets.topMm, where).toBeGreaterThanOrEqual(safe);
+        expect(
+          210 - (left + preset.labelWidthMm) + 2 + insets.rightMm,
+          where,
+        ).toBeGreaterThanOrEqual(safe);
+        expect(
+          297 - (top + preset.labelHeightMm) + 1 + insets.bottomMm,
+          where,
+        ).toBeGreaterThanOrEqual(safe);
+      }
+    }
+  });
+
+  it("only pads the cells on the edge of a sheet without margins", () => {
+    const none = { topMm: 0, rightMm: 0, bottomMm: 0, leftMm: 0 };
+    expect(labelSafeInsets(presetByKey("a4-plain-36"), 0)).toEqual(none);
+    const preset = presetByKey("a4-40");
+    expect(labelSafeInsets(preset, 0)).toEqual({ ...none, topMm: 4, leftMm: 3 });
+    expect(labelSafeInsets(preset, preset.cols + 1)).toEqual(none);
   });
 });
