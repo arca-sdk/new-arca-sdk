@@ -12,12 +12,12 @@ export interface UserSession {
 }
 
 /**
- * Resolves the current user and their business, and mints a Convex-audience
- * JWT for them.
+ * Resolves the current user and their business, and the token Convex will
+ * accept for them.
  *
- * Mirrors what `ConvexProviderWithClerk` does in the browser: when the session
- * token already carries the `convex` audience it is used as-is, otherwise the
- * `convex` JWT template is requested.
+ * With Clerk's Convex integration the session token itself carries the
+ * `convex` audience (and the active organization), so it is used as-is, the
+ * same token `ConvexProviderWithClerk` sends from the browser.
  */
 export async function requireSession(): Promise<UserSession> {
   const session = await auth();
@@ -34,7 +34,7 @@ export async function requireSession(): Promise<UserSession> {
 
   if (!token) {
     throw new Error(
-      "Clerk no devolvió un token para Convex. Revisá que exista la plantilla JWT llamada `convex` en el dashboard de Clerk.",
+      "Clerk no devolvió un token para Convex. Revisá que la integración de Convex esté activada en el dashboard de Clerk.",
     );
   }
 

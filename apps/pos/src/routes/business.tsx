@@ -22,11 +22,14 @@ export const Route = createFileRoute("/business")({
 });
 
 /**
- * A user works for one business, so whoever already belongs to one is sent
+ * A user works for one business, so whoever belongs to exactly one is sent
  * straight in: Clerk starts every session without an active organization,
  * and asking the cashier to pick the only option each morning would be
- * noise. Only someone new sees a form, to accept the invitation of their
- * employer or to create their own business.
+ * noise. Everyone else gets Clerk's list: someone new, to accept the
+ * invitation of their employer or to create their own business; someone who
+ * accepted invitations from several (Clerk only limits the businesses a user
+ * creates), to say which one, because a guess would ring sales up under the
+ * wrong CUIT.
  */
 function BusinessPage() {
   const router = useRouter();
@@ -35,7 +38,9 @@ function BusinessPage() {
   });
   const entering = useRef(false);
 
-  const membership = userMemberships?.data?.[0];
+  // `count` spans every page of memberships; `data` is only the first one.
+  const membership =
+    userMemberships?.count === 1 ? userMemberships.data?.[0] : undefined;
   const loading = !isLoaded || userMemberships.isLoading;
 
   useEffect(() => {

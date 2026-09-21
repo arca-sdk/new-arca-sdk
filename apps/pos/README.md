@@ -441,12 +441,14 @@ En el dashboard de Clerk:
   exige un negocio: `_authed` manda a `/business` a la sesión que no tiene
   uno activo).
 - Límite de organizaciones que puede crear un usuario: **1**. La aplicación
-  no tiene selector de negocio, así que un usuario en dos negocios solo
-  vería el primero.
+  no tiene selector de negocio una vez adentro.
 
-`/business` entra solo al negocio de quien ya pertenece a uno (Clerk abre
-cada sesión sin organización activa), y a quien no, le muestra sus
-invitaciones y el formulario para crear el suyo.
+`/business` entra solo al negocio de quien pertenece a uno solo (Clerk abre
+cada sesión sin organización activa). A los demás les muestra la lista de
+Clerk: a quien no tiene negocio, sus invitaciones y el formulario para crear
+el suyo; a quien aceptó invitaciones de varios (el límite de Clerk es solo
+para los que crea), para que elija, porque adivinar sería vender con el CUIT
+de otro.
 
 ### Pasar los datos de un usuario a su negocio
 
