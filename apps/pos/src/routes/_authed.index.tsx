@@ -570,6 +570,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     cart.redo();
   }
 
+  /** The status line stops describing an add or a removal that was edited over. */
   function clearFeedback() {
     setLastAdded(undefined);
     setLastRemoved(undefined);

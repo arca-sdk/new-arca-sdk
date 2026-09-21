@@ -199,6 +199,7 @@ export function removeCustomLine(
   return line && removeUnits(lines, line, item.quantity);
 }
 
+/** Takes up to `quantity` units off `line`, in place (see {@link setQuantity}). */
 function removeUnits(
   lines: readonly CartLine[],
   line: CartLine,
