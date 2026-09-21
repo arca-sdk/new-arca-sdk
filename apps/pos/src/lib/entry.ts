@@ -12,7 +12,17 @@ const QUANTITY_PREFIX = String.raw`([1-9]\d{0,3})\s*[*xX×]\s*`;
 /** A quantity prefix followed by what it multiplies (`3*1234`). */
 const QUANTITY_PATTERN = new RegExp(`^${QUANTITY_PREFIX}(\\S.*)$`);
 
-/** What Enter in the scan field means. */
+/**
+ * `-` in front of an entry: the register's VOID key. The entry names the
+ * line the way it was added, and its units come off the ticket instead of
+ * going on it.
+ */
+const REMOVE_PATTERN = /^-\s*(\S.*)$/;
+
+/**
+ * What Enter in the scan field means. `remove` is set when the entry takes
+ * units off the ticket (`-1234`) instead of adding them.
+ */
 export type ScanEntry =
   /** A department key with a price: an item without a code (`a1500`). */
   | {
@@ -20,16 +30,19 @@ export type ScanEntry =
       department: Department;
       unitPriceCents: number;
       quantity: number;
+      remove?: true;
     }
   /** A code for the catalog lookup (a barcode, a PLU, an internal code). */
-  | { kind: "code"; code: string; quantity: number };
+  | { kind: "code"; code: string; quantity: number; remove?: true };
 
 /**
  * Splits an optional quantity prefix off the text, then reads the rest as a
  * department entry or a code. `3*a1500` is three "Almacen" at $1500;
  * `3*1234` is three of the product coded 1234; `a1500` and `1234` are one
  * of each. Anything that is not a quantity prefix is left in the code, so
- * an internal code never loses characters.
+ * an internal code never loses characters. A `-` in front of all that
+ * (`-1234`, `-3*1234`, `-a1500`) removes instead of adding; a `-` with
+ * nothing after it stays in the code.
  *
  * This is the one reading of an entry: a code typed and entered, and a
  * hardware scan with whatever was typed before it, both come through here,
@@ -39,11 +52,13 @@ export function parseScanEntry(
   text: string,
   departments: readonly Department[],
 ): ScanEntry {
-  const trimmed = text.trim();
+  const removal = REMOVE_PATTERN.exec(text.trim());
+  const trimmed = removal ? removal[1]!.trim() : text.trim();
+  const remove = removal ? { remove: true as const } : {};
   const prefixed = QUANTITY_PATTERN.exec(trimmed);
   const quantity = prefixed ? Number(prefixed[1]) : 1;
   const rest = prefixed ? prefixed[2]!.trim() : trimmed;
   const entry = parseDepartmentEntry(rest, departments);
-  if (entry) return { kind: "department", ...entry, quantity };
-  return { kind: "code", code: rest, quantity };
+  if (entry) return { kind: "department", ...entry, quantity, ...remove };
+  return { kind: "code", code: rest, quantity, ...remove };
 }

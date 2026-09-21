@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   addCustomLine,
   addScan,
+  removeCustomLine,
   removeLine,
+  removeScan,
   repriceLines,
   setQuantity,
   type CartLine,
@@ -101,6 +103,64 @@ describe("removeLine", () => {
   });
 });
 
+
+describe("removeScan", () => {
+  it("takes units off the line in place", () => {
+    const lines = addScan(addScan([], milk, 3), bread);
+    const removal = removeScan(lines, ["1234"], 2);
+    expect(removal?.removed).toBe(2);
+    expect(removal?.line.quantity).toBe(3);
+    expect(removal?.lines.map((l) => [l.barcode, l.quantity])).toEqual([
+      ["1234", 1],
+      ["5678", 1],
+    ]);
+  });
+
+  it("drops the line when no units are left, even if asked for more", () => {
+    const lines = addScan(addScan([], milk, 2), bread);
+    const removal = removeScan(lines, ["1234"], 5);
+    expect(removal?.removed).toBe(2);
+    expect(removal?.lines.map((l) => l.barcode)).toEqual(["5678"]);
+  });
+
+  it("matches the first candidate spelling on the ticket", () => {
+    const lines = addScan([], milk);
+    expect(removeScan(lines, ["0000000001234", "1234"])?.lines).toEqual([]);
+  });
+
+  it("finds a scale label by its full code", () => {
+    const label: ScannedProduct = {
+      barcode: "2000012015004",
+      productBarcode: "2000012",
+      name: "Queso · 0,150 kg",
+      unitPriceCents: 1500,
+    };
+    const lines = addScan(addScan([], label), label);
+    expect(removeScan(lines, ["2000012015004"])?.lines[0]?.quantity).toBe(1);
+    expect(removeScan(lines, ["2000012"])).toBeUndefined();
+  });
+
+  it("answers undefined for a code that is not on the ticket, custom lines included", () => {
+    const lines = addCustomLine([], { name: "Almacen", unitPriceCents: 1500, quantity: 1 });
+    expect(removeScan(lines, ["manual:1"])).toBeUndefined();
+    expect(removeScan(addScan([], milk), ["5678"])).toBeUndefined();
+  });
+});
+
+describe("removeCustomLine", () => {
+  it("takes units off the identical custom line", () => {
+    const lines = addCustomLine([], { name: "Almacen", unitPriceCents: 1500, quantity: 3 });
+    const removal = removeCustomLine(lines, { name: "Almacen", unitPriceCents: 1500, quantity: 1 });
+    expect(removal?.removed).toBe(1);
+    expect(removal?.lines[0]?.quantity).toBe(2);
+  });
+
+  it("answers undefined when the price or the name differs", () => {
+    const lines = addCustomLine([], { name: "Almacen", unitPriceCents: 1500, quantity: 1 });
+    expect(removeCustomLine(lines, { name: "Almacen", unitPriceCents: 1600, quantity: 1 })).toBeUndefined();
+    expect(removeCustomLine(lines, { name: "Frutos secos", unitPriceCents: 1500, quantity: 1 })).toBeUndefined();
+  });
+});
 
 describe("addCustomLine", () => {
   const bag = { name: "Bolsa", unitPriceCents: 5000, quantity: 1 };

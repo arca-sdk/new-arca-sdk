@@ -88,6 +88,10 @@ export function RegisterHelpDialog({
             <HelpRow keys={["3*1234"]}>
               Una cantidad adelante multiplica (también antes de escanear)
             </HelpRow>
+            <HelpRow keys={["-1234"]}>
+              Un menos adelante quita del ticket (también antes de escanear;
+              -3*1234 quita tres)
+            </HelpRow>
             {firstKey && (
               <>
                 <HelpRow keys={[`${firstKey}1500`]}>
@@ -95,6 +99,9 @@ export function RegisterHelpDialog({
                 </HelpRow>
                 <HelpRow keys={[`3*${firstKey}1500`]}>
                   Cantidad × ítem rápido
+                </HelpRow>
+                <HelpRow keys={[`-${firstKey}1500`]}>
+                  Quita un ítem rápido de ese precio
                 </HelpRow>
               </>
             )}

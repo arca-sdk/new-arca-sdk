@@ -52,6 +52,20 @@ export interface CustomItem {
 
 const CUSTOM_KEY_PATTERN = /^manual:(\d+)$/;
 
+/** The custom line an identical entry (name, price and IVA rate) lands on. */
+function findCustomLine(
+  lines: readonly CartLine[],
+  item: CustomItem,
+): CartLine | undefined {
+  return lines.find(
+    (line) =>
+      line.custom &&
+      line.name === item.name &&
+      line.unitPriceCents === item.unitPriceCents &&
+      line.ivaRateId === item.ivaRateId,
+  );
+}
+
 /**
  * Adds an item that is not in the catalog (a price typed by hand). Like a
  * scan, an identical entry — same name, price and IVA rate — does not open
@@ -63,13 +77,7 @@ export function addCustomLine(
   lines: readonly CartLine[],
   item: CustomItem,
 ): CartLine[] {
-  const existing = lines.find(
-    (line) =>
-      line.custom &&
-      line.name === item.name &&
-      line.unitPriceCents === item.unitPriceCents &&
-      line.ivaRateId === item.ivaRateId,
-  );
+  const existing = findCustomLine(lines, item);
   if (existing) {
     return [
       ...lines.filter((line) => line !== existing),
@@ -148,6 +156,59 @@ export function setQuantity(
   return lines.map((line) =>
     line.barcode === barcode ? { ...line, quantity } : line,
   );
+}
+
+/** What a `-` entry took off the ticket. */
+export interface Removal {
+  lines: CartLine[];
+  /** The line as it was before the removal. */
+  line: CartLine;
+  /** Units taken off: what was asked for, or all the line had. */
+  removed: number;
+}
+
+/**
+ * Takes `quantity` units off the line a scan would have added to: the first
+ * of `candidates` (the spellings of the scanned code, see lookupCandidates
+ * in barcodes.ts) that keys a line. A scale label is keyed by its full code,
+ * so the same label finds its own line. The line stays where it is, and goes
+ * away when no units are left. Undefined when no line matches.
+ */
+export function removeScan(
+  lines: readonly CartLine[],
+  candidates: readonly string[],
+  quantity = 1,
+): Removal | undefined {
+  for (const candidate of candidates) {
+    const line = lines.find((l) => !l.custom && l.barcode === candidate);
+    if (line) return removeUnits(lines, line, quantity);
+  }
+  return undefined;
+}
+
+/**
+ * Takes `quantity` units off the custom line an identical entry would have
+ * grown (see {@link addCustomLine}): same name, price and IVA rate.
+ * Undefined when there is no such line.
+ */
+export function removeCustomLine(
+  lines: readonly CartLine[],
+  item: CustomItem,
+): Removal | undefined {
+  const line = findCustomLine(lines, item);
+  return line && removeUnits(lines, line, item.quantity);
+}
+
+function removeUnits(
+  lines: readonly CartLine[],
+  line: CartLine,
+  quantity: number,
+): Removal {
+  return {
+    lines: setQuantity(lines, line.barcode, line.quantity - quantity),
+    line,
+    removed: Math.min(quantity, line.quantity),
+  };
 }
 
 /**
