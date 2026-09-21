@@ -221,9 +221,10 @@ interface RebillCleanup {
 /**
  * Writes what Rebill says about a subscription onto the business it belongs
  * to: the one that already has it, or the one whose payment link it came
- * through. Returns what is left to tidy up at Rebill, which is also stored
- * on the row in this same transaction: the ids are only known here, so a
- * cleanup that failed and was not written down could never be retried.
+ * through. What is left to tidy up at Rebill is stored on the row in this
+ * same transaction (the ids are only known here, so a cleanup that was not
+ * written down could never be retried) and returned so the caller knows to
+ * start runCleanup.
  *
  * A business can end up with two subscriptions at Rebill: a rejected first
  * payment leaves a paused one behind, and the owner pays again through the
@@ -347,18 +348,8 @@ export const syncSubscription = internalAction({
         console.warn(`Rebill: la suscripción ${subscription.id} no es de ningún negocio.`);
         return;
       }
-      // Each piece is crossed off as Rebill confirms it; a failure throws
-      // into the retry below, which finds the rest still written on the row.
-      for (const cancelId of cleanup.cancelIds) {
-        await endSubscription(cancelId);
-        await ctx.runMutation(internal.billing.cleanupDone, { orgId: cleanup.orgId, cancelId });
-      }
-      for (const deleteLinkId of cleanup.deleteLinkIds) {
-        await deletePaymentLink(deleteLinkId);
-        await ctx.runMutation(internal.billing.cleanupDone, {
-          orgId: cleanup.orgId,
-          deleteLinkId,
-        });
+      if (cleanup.cancelIds.length > 0 || cleanup.deleteLinkIds.length > 0) {
+        await ctx.scheduler.runAfter(0, internal.billing.runCleanup, { orgId: cleanup.orgId });
       }
     } catch (error) {
       const wait = SYNC_RETRY_MS[attempt];
@@ -369,6 +360,45 @@ export const syncSubscription = internalAction({
       if (wait === undefined) return;
       await ctx.scheduler.runAfter(wait, internal.billing.syncSubscription, {
         ...args,
+        attempt: attempt + 1,
+      });
+    }
+  },
+});
+
+/**
+ * Undoes at Rebill what a business's row says is pending, crossing each
+ * piece off as Rebill confirms it. Its own action, with its own retries,
+ * and reading only the row: it must not depend on the sync that queued it
+ * going well, because a subscription waiting here to be cancelled keeps
+ * charging for as long as that sync keeps failing.
+ */
+export const runCleanup = internalAction({
+  args: { orgId: v.string(), attempt: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const attempt = args.attempt ?? 0;
+    const row: Doc<"subscriptions"> | null = await ctx.runQuery(internal.billing.rowOf, {
+      orgId: args.orgId,
+    });
+    if (!row) return;
+    try {
+      for (const cancelId of row.rebillCancelIds ?? []) {
+        await endSubscription(cancelId);
+        await ctx.runMutation(internal.billing.cleanupDone, { orgId: args.orgId, cancelId });
+      }
+      for (const deleteLinkId of row.rebillDeleteLinkIds ?? []) {
+        await deletePaymentLink(deleteLinkId);
+        await ctx.runMutation(internal.billing.cleanupDone, { orgId: args.orgId, deleteLinkId });
+      }
+    } catch (error) {
+      const wait = SYNC_RETRY_MS[attempt];
+      console.error(
+        `Rebill: quedó limpieza pendiente del negocio ${args.orgId} (intento ${attempt + 1}).`,
+        error,
+      );
+      if (wait === undefined) return;
+      await ctx.scheduler.runAfter(wait, internal.billing.runCleanup, {
+        orgId: args.orgId,
         attempt: attempt + 1,
       });
     }
@@ -402,34 +432,48 @@ export const receiveNotification = internalMutation({
   },
 });
 
-export const liveSubscriptionIds = internalQuery({
+export const dailyWork = internalQuery({
   args: {},
   handler: async (ctx) => {
     // One row per business: small enough to read whole for a long time.
     const rows = await ctx.db.query("subscriptions").collect();
-    // A cancelled subscription is still visited while it has cleanup pending.
-    return rows
-      .filter(
-        (row) =>
-          row.rebillSubscriptionId !== undefined &&
-          (row.status !== "cancelled" ||
+    return {
+      subscriptionIds: rows
+        .filter((row) => row.rebillSubscriptionId !== undefined && row.status !== "cancelled")
+        .map((row) => row.rebillSubscriptionId!),
+      cleanupOrgIds: rows
+        .filter(
+          (row) =>
             (row.rebillCancelIds ?? []).length > 0 ||
-            (row.rebillDeleteLinkIds ?? []).length > 0),
-      )
-      .map((row) => row.rebillSubscriptionId!);
+            (row.rebillDeleteLinkIds ?? []).length > 0,
+        )
+        .map((row) => row.orgId),
+    };
   },
 });
 
-/** The daily pass over every live subscription, for the deliveries that never came. */
+/**
+ * The daily pass: every live subscription is read again, for the deliveries
+ * that never came, and every cleanup that ran out of retries gets another go.
+ */
 export const syncAll = internalAction({
   args: {},
   handler: async (ctx) => {
-    const ids: string[] = await ctx.runQuery(internal.billing.liveSubscriptionIds, {});
-    for (const [index, rebillSubscriptionId] of ids.entries()) {
-      // Spread out so a long list stays under Rebill's rate limit.
-      await ctx.scheduler.runAfter(index * 1000, internal.billing.syncSubscription, {
+    const work: { subscriptionIds: string[]; cleanupOrgIds: string[] } = await ctx.runQuery(
+      internal.billing.dailyWork,
+      {},
+    );
+    // Spread out so a long list stays under Rebill's rate limit.
+    let delay = 0;
+    for (const orgId of work.cleanupOrgIds) {
+      await ctx.scheduler.runAfter(delay, internal.billing.runCleanup, { orgId });
+      delay += 1000;
+    }
+    for (const rebillSubscriptionId of work.subscriptionIds) {
+      await ctx.scheduler.runAfter(delay, internal.billing.syncSubscription, {
         rebillSubscriptionId,
       });
+      delay += 1000;
     }
   },
 });
