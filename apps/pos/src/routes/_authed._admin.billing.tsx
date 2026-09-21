@@ -111,6 +111,13 @@ function Billing() {
   // One at a time: they act on the same subscription, and a card-change
   // page for one that was cancelled meanwhile leads nowhere.
   const busy = subscribe.isPending || changeCard.isPending || cancel.isPending;
+  // Each keeps its own error, so the one of an earlier action would still be
+  // on screen after a different one went well.
+  const clearErrors = () => {
+    subscribe.reset();
+    changeCard.reset();
+    cancel.reset();
+  };
 
   if (!data || !access) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
@@ -143,7 +150,10 @@ function Billing() {
           <div className="flex flex-wrap gap-2">
             {canSubscribe ? (
               <Button
-                onClick={() => subscribe.mutate(openPlaceholderTab())}
+                onClick={() => {
+                  clearErrors();
+                  subscribe.mutate(openPlaceholderTab());
+                }}
                 disabled={busy}
               >
                 {subscribe.isPending ? "Abriendo Rebill…" : "Suscribirme"}
@@ -152,7 +162,10 @@ function Billing() {
             {data.canChangeCard ? (
               <Button
                 variant="outline"
-                onClick={() => changeCard.mutate(openPlaceholderTab())}
+                onClick={() => {
+                  clearErrors();
+                  changeCard.mutate(openPlaceholderTab());
+                }}
                 disabled={busy}
               >
                 Cambiar la tarjeta
@@ -167,6 +180,7 @@ function Billing() {
                       "¿Cancelar la suscripción? La caja sigue funcionando hasta el último día pago y no se vuelve a cobrar.",
                     )
                   ) {
+                    clearErrors();
                     cancel.mutate();
                   }
                 }}
