@@ -264,7 +264,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // resets the history so nothing can be walked back past a recorded sale.
   const cart = useHistoryState<CartLine[]>([]);
   const lines = cart.value;
-  const setLines = cart.set;
   /** What the scanner or the cashier typed: a barcode (or a PLU). */
   const [query, setQuery] = useState("");
   /** Whether the product search (F3) is open. */
@@ -301,11 +300,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const addSeq = useRef(0);
   const [lastRemoved, setLastRemoved] = useState<LastRemoved | undefined>();
   /**
-   * The ticket as last rendered, for a `-` entry: it has to say whether the
-   * line was there, which a `setLines` updater cannot report back.
+   * The ticket with every edit made so far, for a `-` entry: it has to say
+   * whether the line was there, which a `cart.set` updater cannot report
+   * back, and the rendered `lines` lag behind an add that was queued just
+   * before it. Each render brings it back in step with the history (an
+   * undo, a redo, a reprice).
    */
   const linesRef = useRef(lines);
   linesRef.current = lines;
+  /** One undo step, mirrored at once in {@link linesRef}. */
+  function setLines(update: (current: CartLine[]) => CartLine[]) {
+    linesRef.current = update(linesRef.current);
+    cart.set(update);
+  }
   /** Whether the form for an item outside the catalog is open. */
   const [customOpen, setCustomOpen] = useState(false);
   /** A price typed in the scan field when F2 was pressed; the form starts with it. */

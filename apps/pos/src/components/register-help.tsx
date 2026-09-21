@@ -43,7 +43,8 @@ export function RegisterHelpDialog({
             Atajos de la caja
           </DialogTitle>
           <DialogDescription>
-            El escáner agrega solo. Todo lo demás se hace con estas teclas.
+            El escáner agrega solo (o quita, con un menos escrito antes). Todo lo
+            demás se hace con estas teclas.
           </DialogDescription>
         </DialogHeader>
 
