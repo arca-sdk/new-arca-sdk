@@ -7,7 +7,7 @@ import {
   returnedQuantities,
 } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import { creditNotesOf, restoreStock } from "./invoices";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { paymentMethodValidator } from "./schema";
@@ -30,11 +30,11 @@ export const returnableRefValidator = v.union(
 );
 
 /** Every devolución recorded against one sale. */
-async function returnsOf(ctx: QueryCtx, userId: string, id: Id<"sales">) {
+async function returnsOf(ctx: QueryCtx, orgId: string, id: Id<"sales">) {
   return await ctx.db
     .query("sales")
-    .withIndex("by_user_returned", (q) =>
-      q.eq("userId", userId).eq("returnedSaleId", id),
+    .withIndex("by_org_returned", (q) =>
+      q.eq("orgId", orgId).eq("returnedSaleId", id),
     )
     .collect();
 }
@@ -47,13 +47,13 @@ async function returnsOf(ctx: QueryCtx, userId: string, id: Id<"sales">) {
  */
 async function returnableInvoice(
   ctx: QueryCtx,
-  userId: string,
+  orgId: string,
   id: Id<"invoices">,
 ) {
   const row = await ctx.db.get(id);
   if (
     !row ||
-    row.userId !== userId ||
+    row.orgId !== orgId ||
     row.status !== "approved" ||
     isCreditNoteType(row.voucherType) ||
     !invoiceClassOfVoucherType(row.voucherType) ||
@@ -62,7 +62,7 @@ async function returnableInvoice(
   ) {
     return null;
   }
-  const returns = await creditNotesOf(ctx, userId, row._id);
+  const returns = await creditNotesOf(ctx, orgId, row._id);
   return {
     row,
     items: row.items,
@@ -81,11 +81,11 @@ async function returnableInvoice(
  * on one: a devolución would close it to the factura (see invoiceableSale)
  * that ARCA may already hold, so the factura is settled first.
  */
-async function returnableSale(ctx: QueryCtx, userId: string, id: Id<"sales">) {
+async function returnableSale(ctx: QueryCtx, orgId: string, id: Id<"sales">) {
   const row = await ctx.db.get(id);
   if (
     !row ||
-    row.userId !== userId ||
+    row.orgId !== orgId ||
     row.returnedSaleId !== undefined ||
     row.invoiceId !== undefined ||
     row.pendingInvoice !== undefined ||
@@ -93,7 +93,7 @@ async function returnableSale(ctx: QueryCtx, userId: string, id: Id<"sales">) {
   ) {
     return null;
   }
-  const returns = await returnsOf(ctx, userId, row._id);
+  const returns = await returnsOf(ctx, orgId, row._id);
   return {
     row,
     items: row.items,
@@ -118,9 +118,9 @@ function withReturned<Item>(items: readonly Item[], returned: readonly number[])
 export const getReturnable = query({
   args: { ref: returnableRefValidator },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     if (args.ref.kind === "sale") {
-      const ticket = await returnableSale(ctx, userId, args.ref.id);
+      const ticket = await returnableSale(ctx, orgId, args.ref.id);
       if (!ticket) return null;
       return {
         createdAt: ticket.row.createdAt,
@@ -128,7 +128,7 @@ export const getReturnable = query({
         items: withReturned(ticket.items, ticket.returned),
       };
     }
-    const ticket = await returnableInvoice(ctx, userId, args.ref.id);
+    const ticket = await returnableInvoice(ctx, orgId, args.ref.id);
     if (!ticket) return null;
     const row = ticket.row;
     return {
@@ -176,23 +176,23 @@ export const recordSaleReturn = mutation({
     utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
     const existing = await ctx.db
       .query("sales")
-      .withIndex("by_user_operation", (q) =>
-        q.eq("userId", userId).eq("operationId", args.operationId),
+      .withIndex("by_org_operation", (q) =>
+        q.eq("orgId", orgId).eq("operationId", args.operationId),
       )
       .first();
     if (existing) return existing;
 
-    const ticket = await returnableSale(ctx, userId, args.saleId);
+    const ticket = await returnableSale(ctx, orgId, args.saleId);
     if (!ticket) throw new Error("No se encontró el ticket a devolver.");
     const priced = priceReturn(ticket.items, ticket.returned, args.lines);
     const items = returnedItems(ticket.items, priced.lines);
 
     const returnId = await ctx.db.insert("sales", {
-      userId,
+      orgId,
       createdAt: args.createdAt,
       totalCents: priced.totalCents,
       paymentMethod: args.paymentMethod,
@@ -203,11 +203,11 @@ export const recordSaleReturn = mutation({
       rolledUpAt: Date.now(),
     });
     if (args.restock) {
-      await restoreStock(ctx, userId, items, { saleId: returnId });
+      await restoreStock(ctx, orgId, items, { saleId: returnId });
     }
     await applyRollups(
       ctx,
-      userId,
+      orgId,
       {
         createdAt: args.createdAt,
         utcOffsetMinutes: args.utcOffsetMinutes,

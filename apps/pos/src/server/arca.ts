@@ -73,10 +73,11 @@ const MAX_CACHED_CLIENTS = 50;
 const clients = new Map<string, CacheEntry>();
 
 /**
- * Builds (and caches) the ARCA client for a user's config, keyed by the user
- * plus a digest of every credential-relevant field: a config change
+ * Builds (and caches) the ARCA client for a business's config, keyed by the
+ * business plus a digest of every credential-relevant field: a config change
  * (environment, certificate rotation, …) transparently creates a fresh client,
- * and one user's request never evicts another's — which matters because
+ * every cashier of the business shares it, and one business's request never
+ * evicts another's — which matters because
  * dropping a client discards its in-memory WSAA ticket, and WSAA rejects a
  * second login while the previous ticket is still valid.
  */
@@ -87,7 +88,7 @@ export function getArcaClient(
   const key = createHash("sha256")
     .update(
       [
-        session.userId,
+        session.orgId,
         config.environment,
         config.cuit,
         config.certificatePem,
@@ -139,7 +140,7 @@ const padronClients = new Map<string, PadronCacheEntry>();
 
 /**
  * Builds (and caches) the padrón (Constancia de Inscripción) client for
- * a user's config, keyed like getArcaClient. Memoization matters
+ * a business's config, keyed like getArcaClient. Memoization matters
  * here too: the WSAA single-flight guard lives inside the auth provider
  * instance, so a fresh provider per lookup would let two concurrent
  * cold-cache lookups race into a duplicate login that ARCA rejects.
@@ -151,7 +152,7 @@ export function getPadronClient(
   const key = createHash("sha256")
     .update(
       [
-        session.userId,
+        session.orgId,
         config.environment,
         config.cuit,
         config.certificatePem,

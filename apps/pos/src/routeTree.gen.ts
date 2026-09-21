@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthedRouteImport } from './routes/_authed'
+import { Route as BusinessRouteImport } from './routes/business'
 import { Route as VersionRouteImport } from './routes/version'
 import { Route as AuthedIndexRouteImport } from './routes/_authed.index'
 import { Route as AuthedAdminRouteImport } from './routes/_authed._admin'
@@ -24,6 +25,11 @@ import { Route as AuthedAdminSettingsRouteImport } from './routes/_authed._admin
 
 const AuthedRoute = AuthedRouteImport.update({
   id: '/_authed',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BusinessRoute = BusinessRouteImport.update({
+  id: '/business',
+  path: '/business',
   getParentRoute: () => rootRouteImport,
 } as any)
 const VersionRoute = VersionRouteImport.update({
@@ -83,6 +89,7 @@ const AuthedAdminSettingsRoute = AuthedAdminSettingsRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
+  '/business': typeof BusinessRoute
   '/version': typeof VersionRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
@@ -94,6 +101,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof AuthedAdminSettingsRoute
 }
 export interface FileRoutesByTo {
+  '/business': typeof BusinessRoute
   '/version': typeof VersionRoute
   '/': typeof AuthedIndexRoute
   '/sign-in/$': typeof SignInSplatRoute
@@ -108,6 +116,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authed': typeof AuthedRouteWithChildren
+  '/business': typeof BusinessRoute
   '/version': typeof VersionRoute
   '/_authed/_admin': typeof AuthedAdminRouteWithChildren
   '/sign-in/$': typeof SignInSplatRoute
@@ -124,6 +133,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/business'
     | '/version'
     | '/sign-in/$'
     | '/sign-up/$'
@@ -135,6 +145,7 @@ export interface FileRouteTypes {
     | '/settings'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/business'
     | '/version'
     | '/'
     | '/sign-in/$'
@@ -148,6 +159,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_authed'
+    | '/business'
     | '/version'
     | '/_authed/_admin'
     | '/sign-in/$'
@@ -163,6 +175,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AuthedRoute: typeof AuthedRouteWithChildren
+  BusinessRoute: typeof BusinessRoute
   VersionRoute: typeof VersionRoute
   SignInSplatRoute: typeof SignInSplatRoute
   SignUpSplatRoute: typeof SignUpSplatRoute
@@ -175,6 +188,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AuthedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/business': {
+      id: '/business'
+      path: '/business'
+      fullPath: '/business'
+      preLoaderRoute: typeof BusinessRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/version': {
@@ -294,6 +314,7 @@ const AuthedRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   AuthedRoute: AuthedRouteWithChildren,
+  BusinessRoute: BusinessRoute,
   VersionRoute: VersionRoute,
   SignInSplatRoute: SignInSplatRoute,
   SignUpSplatRoute: SignUpSplatRoute,

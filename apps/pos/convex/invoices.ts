@@ -8,8 +8,8 @@ import {
   returnedQuantities,
 } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
-import { requireUserId } from "./auth";
-import { configForUser } from "./config";
+import { requireOrgId } from "./auth";
+import { configForOrg } from "./config";
 import { productForBarcode } from "./products";
 import {
   mutation,
@@ -24,12 +24,12 @@ import {
 } from "./schema";
 import type { Doc, Id } from "./_generated/dataModel";
 
-/** The invoiceOperations row for one (user, operationId), if any. */
-function operationByKey(ctx: MutationCtx, userId: string, operationId: string) {
+/** The invoiceOperations row for one (business, operationId), if any. */
+function operationByKey(ctx: MutationCtx, orgId: string, operationId: string) {
   return ctx.db
     .query("invoiceOperations")
-    .withIndex("by_user_operation", (q) =>
-      q.eq("userId", userId).eq("operationId", operationId),
+    .withIndex("by_org_operation", (q) =>
+      q.eq("orgId", orgId).eq("operationId", operationId),
     )
     .unique();
 }
@@ -48,7 +48,7 @@ const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }))
  */
 export async function consumeStock(
   ctx: MutationCtx,
-  userId: string,
+  orgId: string,
   items: Infer<typeof invoiceItemValidator>[],
   ref: { invoiceId: Id<"invoices"> } | { saleId: Id<"sales"> },
   soldAt: number,
@@ -63,7 +63,7 @@ export async function consumeStock(
     if (item.custom) continue;
     const product = await productForBarcode(
       ctx,
-      userId,
+      orgId,
       item.productBarcode ?? item.barcode,
     );
     if (!product) continue;
@@ -77,7 +77,7 @@ export async function consumeStock(
         stockQuantity: product.stockQuantity - item.quantity,
       });
       await ctx.db.insert("stockMovements", {
-        userId,
+        orgId,
         productId: product._id,
         delta: -item.quantity,
         reason: "sale",
@@ -97,7 +97,7 @@ export async function consumeStock(
  */
 export async function restoreStock(
   ctx: MutationCtx,
-  userId: string,
+  orgId: string,
   items: Infer<typeof invoiceItemValidator>[],
   ref: { invoiceId: Id<"invoices"> } | { saleId: Id<"sales"> },
 ): Promise<void> {
@@ -110,7 +110,7 @@ export async function restoreStock(
     if (item.custom) continue;
     const product = await productForBarcode(
       ctx,
-      userId,
+      orgId,
       item.productBarcode ?? item.barcode,
     );
     if (!product || product.stockQuantity === undefined) continue;
@@ -118,7 +118,7 @@ export async function restoreStock(
       stockQuantity: product.stockQuantity + item.quantity,
     });
     await ctx.db.insert("stockMovements", {
-      userId,
+      orgId,
       productId: product._id,
       delta: item.quantity,
       reason: "return",
@@ -135,13 +135,13 @@ export async function restoreStock(
  */
 export async function invoiceableSale(
   ctx: QueryCtx,
-  userId: string,
+  orgId: string,
   id: Id<"sales">,
 ): Promise<Doc<"sales"> | null> {
   const row = await ctx.db.get(id);
   if (
     !row ||
-    row.userId !== userId ||
+    row.orgId !== orgId ||
     row.returnedSaleId !== undefined ||
     row.invoiceId !== undefined ||
     row.items.length === 0
@@ -150,8 +150,8 @@ export async function invoiceableSale(
   }
   const returned = await ctx.db
     .query("sales")
-    .withIndex("by_user_returned", (q) =>
-      q.eq("userId", userId).eq("returnedSaleId", id),
+    .withIndex("by_org_returned", (q) =>
+      q.eq("orgId", orgId).eq("returnedSaleId", id),
     )
     .first();
   return returned ? null : row;
@@ -160,12 +160,12 @@ export async function invoiceableSale(
 /** Every approved nota de crédito issued against one invoice. */
 export async function creditNotesOf(
   ctx: QueryCtx,
-  userId: string,
+  orgId: string,
   id: Id<"invoices">,
 ) {
   return await ctx.db
     .query("invoices")
-    .withIndex("by_user_annuls", (q) => q.eq("userId", userId).eq("annulsId", id))
+    .withIndex("by_org_annuls", (q) => q.eq("orgId", orgId).eq("annulsId", id))
     // Rejected NC attempts gave nothing back and must not block a retry.
     .filter((q) => q.eq(q.field("status"), "approved"))
     .collect();
@@ -185,13 +185,13 @@ export async function creditNotesOf(
  */
 async function creditNoteItems(
   ctx: MutationCtx,
-  userId: string,
+  orgId: string,
   original: Doc<"invoices">,
   requested: Infer<typeof invoiceItemValidator>[],
   amountCents: number,
 ) {
   const sold = original.items ?? [];
-  const previous = await creditNotesOf(ctx, userId, original._id);
+  const previous = await creditNotesOf(ctx, orgId, original._id);
   const returned = returnedQuantities(
     sold.length,
     previous.map((nc) => ({ items: nc.items ?? [] })),
@@ -248,7 +248,7 @@ export async function withAnnulled(
 }
 
 /**
- * Persists the outcome of a FECAESolicitar call for the calling user: a
+ * Persists the outcome of a FECAESolicitar call for the calling business: a
  * factura, or with `annulsId` a nota de crédito against one of the caller's
  * invoices.
  */
@@ -286,14 +286,14 @@ export const recordInvoice = mutation({
     utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
     // A claim taken over for reconciliation can be resolved twice: the
     // stalled request may still land after the retry recorded the voucher.
     // The approved voucher stands — nothing is written for the latecomer,
     // whether it brings the same voucher again or a rejection.
     if (args.operationId) {
-      const operation = await operationByKey(ctx, userId, args.operationId);
+      const operation = await operationByKey(ctx, orgId, args.operationId);
       const recorded =
         operation?.status === "recorded" && operation.invoiceId
           ? await ctx.db.get(operation.invoiceId)
@@ -309,7 +309,7 @@ export const recordInvoice = mutation({
     let items = args.items;
     if (args.annulsId !== undefined) {
       const original = await ctx.db.get(args.annulsId);
-      if (!original || original.userId !== userId) {
+      if (!original || original.orgId !== orgId) {
         throw new Error("No se encontró la factura a devolver.");
       }
       // Only an approved factura of a class the register emits can be
@@ -330,7 +330,7 @@ export const recordInvoice = mutation({
       if (args.status === "approved") {
         items = await creditNoteItems(
           ctx,
-          userId,
+          orgId,
           original,
           args.items ?? [],
           Math.round(args.amount * 100),
@@ -347,7 +347,7 @@ export const recordInvoice = mutation({
       if (args.annulsId !== undefined) {
         throw new Error("Una nota de crédito no factura una venta.");
       }
-      sale = await invoiceableSale(ctx, userId, args.saleId);
+      sale = await invoiceableSale(ctx, orgId, args.saleId);
       if (args.status === "approved") {
         if (!sale || Math.round(args.amount * 100) !== sale.totalCents) {
           throw new Error("Esa venta no admite esta factura.");
@@ -359,7 +359,7 @@ export const recordInvoice = mutation({
     // rolledUpAt marks the row as counted whether or not it adds anything
     // (a rejected attempt adds nothing), so the backfill skips it.
     const invoiceId = await ctx.db.insert("invoices", {
-      userId,
+      orgId,
       ...row,
       rolledUpAt: Date.now(),
     });
@@ -379,7 +379,7 @@ export const recordInvoice = mutation({
         // IVA books go by).
         await applyRollups(
           ctx,
-          userId,
+          orgId,
           {
             createdAt: sale.createdAt,
             utcOffsetMinutes,
@@ -393,14 +393,14 @@ export const recordInvoice = mutation({
         await ctx.db.patch(sale._id, { invoiceId, pendingInvoice: undefined });
       } else if (items) {
         if (!creditNote) {
-          await consumeStock(ctx, userId, items, { invoiceId }, args.createdAt);
+          await consumeStock(ctx, orgId, items, { invoiceId }, args.createdAt);
         } else if (args.restocked) {
-          await restoreStock(ctx, userId, items, { invoiceId });
+          await restoreStock(ctx, orgId, items, { invoiceId });
         }
       }
       await applyRollups(
         ctx,
-        userId,
+        orgId,
         {
           createdAt: args.createdAt,
           utcOffsetMinutes,
@@ -423,12 +423,12 @@ export const recordInvoice = mutation({
     // Same transaction as the insert, so the claim can never say "recorded"
     // without the invoice row existing (or stay pending after it exists).
     if (args.operationId) {
-      const operation = await operationByKey(ctx, userId, args.operationId);
+      const operation = await operationByKey(ctx, orgId, args.operationId);
       if (operation) {
         await ctx.db.patch(operation._id, { status: "recorded", invoiceId });
       } else {
         await ctx.db.insert("invoiceOperations", {
-          userId,
+          orgId,
           operationId: args.operationId,
           status: "recorded",
           claimedAt: args.createdAt,
@@ -481,12 +481,12 @@ const attemptValidator = v.object({
 export const claimOperation = mutation({
   args: { operationId: v.string() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const existing = await operationByKey(ctx, userId, args.operationId);
+    const orgId = await requireOrgId(ctx);
+    const existing = await operationByKey(ctx, orgId, args.operationId);
     if (!existing) {
       const token = Date.now();
       await ctx.db.insert("invoiceOperations", {
-        userId,
+        orgId,
         operationId: args.operationId,
         status: "pending",
         claimedAt: token,
@@ -539,16 +539,16 @@ export const isVoucherRecordedElsewhere = query({
     voucherNumber: v.number(),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     // Numbers restart per issuer and environment; the voucher in question
     // is one of the configured issuer's, which is who is emitting.
-    const config = await configForUser(ctx, userId);
+    const config = await configForOrg(ctx, orgId);
     if (!config) return false;
     const rows = await ctx.db
       .query("invoices")
-      .withIndex("by_user_voucher", (q) =>
+      .withIndex("by_org_voucher", (q) =>
         q
-          .eq("userId", userId)
+          .eq("orgId", orgId)
           .eq("voucherType", args.voucherType)
           .eq("voucherNumber", args.voucherNumber),
       )
@@ -577,8 +577,8 @@ export const noteOperationAttempt = mutation({
     attempt: attemptValidator,
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const existing = await operationByKey(ctx, userId, args.operationId);
+    const orgId = await requireOrgId(ctx);
+    const existing = await operationByKey(ctx, orgId, args.operationId);
     if (
       !existing ||
       existing.status !== "pending" ||
@@ -602,8 +602,8 @@ export const noteOperationAttempt = mutation({
 export const releaseOperation = mutation({
   args: { operationId: v.string(), token: v.number() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const existing = await operationByKey(ctx, userId, args.operationId);
+    const orgId = await requireOrgId(ctx);
+    const existing = await operationByKey(ctx, orgId, args.operationId);
     // A claim taken over meanwhile is its new holder's to let go.
     if (
       !existing ||
@@ -637,17 +637,17 @@ export const HISTORY_DAY_LIMIT = 1000;
 export const RECENT_LIMIT = 10;
 
 /**
- * The calling user's latest RECENT_LIMIT invoices, newest first, for the
+ * The calling business's latest RECENT_LIMIT invoices, newest first, for the
  * register's dialog; no date range, so the last ticket shows up even right
  * after midnight or after a slow day.
  */
 export const listRecentInvoices = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const rows = await ctx.db
       .query("invoices")
-      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+      .withIndex("by_org_createdAt", (q) => q.eq("orgId", orgId))
       .order("desc")
       .take(RECENT_LIMIT);
     return await withAnnulled(ctx, rows);
@@ -655,7 +655,7 @@ export const listRecentInvoices = query({
 });
 
 /**
- * The calling user's invoices with `from <= createdAt < to`, newest first.
+ * The calling business's invoices with `from <= createdAt < to`, newest first.
  * The history page asks for one calendar day at a time (see
  * src/routes/_authed.history.tsx), which keeps the result bounded without
  * paginating two tables that are merged on the client.
@@ -663,11 +663,11 @@ export const listRecentInvoices = query({
 export const listInvoices = query({
   args: { from: v.number(), to: v.number() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const rows = await ctx.db
       .query("invoices")
-      .withIndex("by_user_createdAt", (q) =>
-        q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
+      .withIndex("by_org_createdAt", (q) =>
+        q.eq("orgId", orgId).gte("createdAt", args.from).lt("createdAt", args.to),
       )
       .order("desc")
       .take(HISTORY_DAY_LIMIT + 1);

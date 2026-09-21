@@ -7,7 +7,7 @@ import {
   type RollupTicket,
 } from "@arca-sdk/core/analytics";
 import { isIsoDate, isValidUtcOffset } from "@arca-sdk/core/format";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import { productForBarcode } from "./products";
 import { internalMutation, query, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -25,7 +25,7 @@ import type { Doc } from "./_generated/dataModel";
  */
 export async function applyRollups(
   ctx: MutationCtx,
-  userId: string,
+  orgId: string,
   ticket: RollupTicket,
   sign: 1 | -1 = 1,
   options: RollupOptions = {},
@@ -34,7 +34,7 @@ export async function applyRollups(
 
   const existing = await ctx.db
     .query("dailyTotals")
-    .withIndex("by_user_day", (q) => q.eq("userId", userId).eq("day", delta.day))
+    .withIndex("by_org_day", (q) => q.eq("orgId", orgId).eq("day", delta.day))
     .unique();
   const totals = existing ?? {
     tickets: 0,
@@ -85,15 +85,15 @@ export async function applyRollups(
   if (existing) {
     await ctx.db.patch(existing._id, next);
   } else {
-    await ctx.db.insert("dailyTotals", { userId, day: delta.day, ...next });
+    await ctx.db.insert("dailyTotals", { orgId, day: delta.day, ...next });
   }
 
   for (const period of [delta.day, delta.month]) {
     for (const bucket of delta.products) {
       const row = await ctx.db
         .query("productSales")
-        .withIndex("by_user_period_key", (q) =>
-          q.eq("userId", userId).eq("period", period).eq("key", bucket.key),
+        .withIndex("by_org_period_key", (q) =>
+          q.eq("orgId", orgId).eq("period", period).eq("key", bucket.key),
         )
         .unique();
       if (row) {
@@ -105,7 +105,7 @@ export async function applyRollups(
         });
       } else {
         await ctx.db.insert("productSales", {
-          userId,
+          orgId,
           period,
           key: bucket.key,
           barcode: bucket.barcode,
@@ -133,18 +133,18 @@ export function assertValidUtcOffset(offset: number): void {
  */
 export const DAILY_TOTALS_LIMIT = 1100;
 
-/** The calling user's daily rollups with `fromDay <= day <= toDay`, oldest first. */
+/** The calling business's daily rollups with `fromDay <= day <= toDay`, oldest first. */
 export const listDailyTotals = query({
   args: { fromDay: v.string(), toDay: v.string() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     if (!isIsoDate(args.fromDay) || !isIsoDate(args.toDay)) {
       throw new Error("El rango de fechas no es válido.");
     }
     return await ctx.db
       .query("dailyTotals")
-      .withIndex("by_user_day", (q) =>
-        q.eq("userId", userId).gte("day", args.fromDay).lte("day", args.toDay),
+      .withIndex("by_org_day", (q) =>
+        q.eq("orgId", orgId).gte("day", args.fromDay).lte("day", args.toDay),
       )
       .take(DAILY_TOTALS_LIMIT + 1);
   },
@@ -161,11 +161,11 @@ export const PRODUCT_SALES_LIMIT = 8000;
 export const listProductSales = query({
   args: { period: v.string() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     return await ctx.db
       .query("productSales")
-      .withIndex("by_user_period", (q) =>
-        q.eq("userId", userId).eq("period", args.period),
+      .withIndex("by_org_period", (q) =>
+        q.eq("orgId", orgId).eq("period", args.period),
       )
       .take(PRODUCT_SALES_LIMIT + 1);
   },
@@ -181,11 +181,11 @@ export const listProductSales = query({
 export const listStaleStock = query({
   args: { before: v.number(), paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     return await ctx.db
       .query("products")
-      .withIndex("by_user_lastSoldAt", (q) =>
-        q.eq("userId", userId).gte("lastSoldAt", 0).lt("lastSoldAt", args.before),
+      .withIndex("by_org_lastSoldAt", (q) =>
+        q.eq("orgId", orgId).gte("lastSoldAt", 0).lt("lastSoldAt", args.before),
       )
       .filter((q) =>
         q.and(
@@ -284,14 +284,14 @@ function ticketOfSale(row: Doc<"sales">, utcOffsetMinutes: number): RollupTicket
  */
 async function stampLastSold(
   ctx: MutationCtx,
-  userId: string,
+  orgId: string,
   ticket: RollupTicket,
 ): Promise<void> {
   for (const item of ticket.items) {
     if (item.custom) continue;
     const product = await productForBarcode(
       ctx,
-      userId,
+      orgId,
       item.productBarcode ?? item.barcode,
     );
     if (product && (product.lastSoldAt ?? 0) < ticket.createdAt) {
@@ -336,11 +336,16 @@ export const backfill = internalMutation({
         table === "invoices"
           ? (row as Doc<"invoices">).annulsId !== undefined
           : (row as Doc<"sales">).returnedSaleId !== undefined;
+      // A row still owned by a user has no business to count for yet.
+      const orgId = row.orgId;
+      if (!orgId) {
+        throw new Error(`${table} ${row._id}: corré migrations:moveUserToOrg antes del backfill.`);
+      }
       if (ticket && isReturn) {
-        await applyRollups(ctx, row.userId, ticket, -1, { countTicket: false });
+        await applyRollups(ctx, orgId, ticket, -1, { countTicket: false });
       } else if (ticket) {
-        await applyRollups(ctx, row.userId, ticket);
-        await stampLastSold(ctx, row.userId, ticket);
+        await applyRollups(ctx, orgId, ticket);
+        await stampLastSold(ctx, orgId, ticket);
       }
       // Stamped in the same transaction as the rollup writes, so a ticket
       // is either counted and marked or neither.

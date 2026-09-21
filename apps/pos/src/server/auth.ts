@@ -4,13 +4,16 @@ import { createConvexClient } from "./convex";
 
 /** The authenticated caller plus a Convex client bound to their identity. */
 export interface UserSession {
-  /** Clerk user id; the ownership key for every row in Convex. */
+  /** Clerk user id of the person at the register. */
   userId: string;
+  /** Clerk organization id of their business; the ownership key for every row in Convex. */
+  orgId: string;
   convex: ConvexHttpClient;
 }
 
 /**
- * Resolves the current user and mints a Convex-audience JWT for them.
+ * Resolves the current user and their business, and mints a Convex-audience
+ * JWT for them.
  *
  * Mirrors what `ConvexProviderWithClerk` does in the browser: when the session
  * token already carries the `convex` audience it is used as-is, otherwise the
@@ -23,6 +26,10 @@ export async function requireSession(): Promise<UserSession> {
     throw new Error("Iniciá sesión para continuar.");
   }
 
+  if (!session.orgId) {
+    throw new Error("Elegí o creá tu negocio para continuar.");
+  }
+
   const token = await session.getToken();
 
   if (!token) {
@@ -31,5 +38,9 @@ export async function requireSession(): Promise<UserSession> {
     );
   }
 
-  return { userId: session.userId, convex: createConvexClient(token) };
+  return {
+    userId: session.userId,
+    orgId: session.orgId,
+    convex: createConvexClient(token),
+  };
 }

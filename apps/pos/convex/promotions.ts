@@ -8,7 +8,7 @@ import {
 import { formatCents } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import { bumpCatalogVersion, productForBarcode } from "./products";
 import { productDiscountValidator } from "./schema";
 import { COUNTED_PRODUCTS_LIMIT } from "../src/lib/promotions";
@@ -19,11 +19,11 @@ import type { Doc, Id } from "./_generated/dataModel";
 /** The caller's promotion with this id, or a user-facing error. */
 export async function requirePromotion(
   ctx: QueryCtx,
-  userId: string,
+  orgId: string,
   id: Id<"promotions">,
 ): Promise<Doc<"promotions">> {
   const row = await ctx.db.get(id);
-  if (!row || row.userId !== userId) throw new Error("Promo inexistente.");
+  if (!row || row.orgId !== orgId) throw new Error("Promo inexistente.");
   return row;
 }
 
@@ -65,10 +65,10 @@ function toPromotion(row: Doc<"promotions">): Promotion {
   };
 }
 
-async function promotionRows(ctx: QueryCtx, userId: string) {
+async function promotionRows(ctx: QueryCtx, orgId: string) {
   return await ctx.db
     .query("promotions")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
     .collect();
 }
 
@@ -80,8 +80,8 @@ async function promotionRows(ctx: QueryCtx, userId: string) {
 export const listPromotions = query({
   args: {},
   handler: async (ctx): Promise<Promotion[]> => {
-    const userId = await requireUserId(ctx);
-    const rows = await promotionRows(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const rows = await promotionRows(ctx, orgId);
     return rows
       .map(toPromotion)
       .sort((a, b) => a.name.localeCompare(b.name, "es"));
@@ -109,11 +109,11 @@ const MAX_VALIDATED_MEMBERS = 20_000;
  */
 function memberQuery(
   ctx: QueryCtx,
-  userId: string,
+  orgId: string,
   promotionId: Id<"promotions">,
 ) {
-  return ctx.db.query("products").withIndex("by_user_promotion", (q) =>
-    q.eq("userId", userId).eq("promotionId", promotionId).eq("deletedAt", undefined),
+  return ctx.db.query("products").withIndex("by_org_promotion", (q) =>
+    q.eq("orgId", orgId).eq("promotionId", promotionId).eq("deletedAt", undefined),
   );
 }
 
@@ -125,13 +125,13 @@ function memberQuery(
 export const promotionProductCounts = query({
   args: {},
   handler: async (ctx): Promise<{ id: string; count: number }[]> => {
-    const userId = await requireUserId(ctx);
-    const rows = await promotionRows(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const rows = await promotionRows(ctx, orgId);
     return await Promise.all(
       rows.map(async (row) => ({
         id: row._id,
         count: (
-          await memberQuery(ctx, userId, row._id).take(COUNTED_PRODUCTS_LIMIT + 1)
+          await memberQuery(ctx, orgId, row._id).take(COUNTED_PRODUCTS_LIMIT + 1)
         ).length,
       })),
     );
@@ -142,8 +142,8 @@ export const promotionProductCounts = query({
 export const listPromotionProducts = query({
   args: { promotionId: v.id("promotions"), paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    return await memberQuery(ctx, userId, args.promotionId).paginate(
+    const orgId = await requireOrgId(ctx);
+    return await memberQuery(ctx, orgId, args.promotionId).paginate(
       args.paginationOpts,
     );
   },
@@ -165,7 +165,7 @@ export const upsertPromotion = mutation({
     globalDiscountApplies: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const name = args.name.trim();
     if (name === "" || name.length > PROMOTION_NAME_MAX_LENGTH) {
       throw new Error(
@@ -182,10 +182,10 @@ export const upsertPromotion = mutation({
         args.globalDiscountApplies === false ? false : undefined,
     };
     if (args.id) {
-      await requirePromotion(ctx, userId, args.id);
+      await requirePromotion(ctx, orgId, args.id);
       // Only a sale price or a pack depends on the list price.
       if (args.discount.kind === "price" || args.discount.kind === "pack") {
-        const members = await memberQuery(ctx, userId, args.id).take(
+        const members = await memberQuery(ctx, orgId, args.id).take(
           MAX_VALIDATED_MEMBERS + 1,
         );
         if (members.length > MAX_VALIDATED_MEMBERS) {
@@ -200,7 +200,7 @@ export const upsertPromotion = mutation({
       await ctx.db.patch(args.id, fields);
       return args.id;
     }
-    return await ctx.db.insert("promotions", { userId, ...fields });
+    return await ctx.db.insert("promotions", { orgId, ...fields });
   },
 });
 
@@ -214,20 +214,20 @@ export const upsertPromotion = mutation({
 export const removePromotion = mutation({
   args: { id: v.id("promotions") },
   handler: async (ctx, args): Promise<{ done: boolean }> => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const row = await ctx.db.get(args.id);
-    if (!row || row.userId !== userId) return { done: true };
+    if (!row || row.orgId !== orgId) return { done: true };
     // Removed products are cleared too, so a revived one starts clean.
     const members = await ctx.db
       .query("products")
-      .withIndex("by_user_promotion", (q) =>
-        q.eq("userId", userId).eq("promotionId", args.id),
+      .withIndex("by_org_promotion", (q) =>
+        q.eq("orgId", orgId).eq("promotionId", args.id),
       )
       .take(MEMBER_WRITE_BATCH + 1);
     for (const member of members.slice(0, MEMBER_WRITE_BATCH)) {
       await ctx.db.patch(member._id, { promotionId: undefined });
     }
-    if (members.length > 0) await bumpCatalogVersion(ctx, userId);
+    if (members.length > 0) await bumpCatalogVersion(ctx, orgId);
     if (members.length > MEMBER_WRITE_BATCH) return { done: false };
     await ctx.db.delete(args.id);
     return { done: true };
@@ -258,10 +258,10 @@ export const addProductToPromotion = mutation({
         currentPromotion: { id: Id<"promotions">; name: string };
       }
   > => {
-    const userId = await requireUserId(ctx);
-    const promotion = await requirePromotion(ctx, userId, args.promotionId);
+    const orgId = await requireOrgId(ctx);
+    const promotion = await requirePromotion(ctx, orgId, args.promotionId);
     const barcode = args.barcode.trim();
-    const product = await productForBarcode(ctx, userId, barcode);
+    const product = await productForBarcode(ctx, orgId, barcode);
     if (!product) {
       throw new Error(`El código ${barcode} no está en el catálogo.`);
     }
@@ -271,7 +271,7 @@ export const addProductToPromotion = mutation({
     }
     if (product.promotionId !== undefined && !args.move) {
       const current = await ctx.db.get(product.promotionId);
-      if (current && current.userId === userId) {
+      if (current && current.orgId === orgId) {
         return {
           status: "conflict",
           product: summary,
@@ -282,7 +282,7 @@ export const addProductToPromotion = mutation({
     }
     assertDiscountFitsProduct(promotion.discount, product);
     await ctx.db.patch(product._id, { promotionId: promotion._id });
-    await bumpCatalogVersion(ctx, userId);
+    await bumpCatalogVersion(ctx, orgId);
     return { status: "added", product: summary };
   },
 });
@@ -291,14 +291,14 @@ export const addProductToPromotion = mutation({
 export const removeProductFromPromotion = mutation({
   args: { productId: v.id("products") },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const product = await ctx.db.get(args.productId);
-    if (!product || product.userId !== userId) {
+    if (!product || product.orgId !== orgId) {
       throw new Error("Producto inexistente.");
     }
     if (product.promotionId === undefined) return;
     await ctx.db.patch(product._id, { promotionId: undefined });
-    await bumpCatalogVersion(ctx, userId);
+    await bumpCatalogVersion(ctx, orgId);
   },
 });
 
@@ -315,8 +315,8 @@ export const removeProductFromPromotion = mutation({
 export const hasUnmigratedPromotions = query({
   args: {},
   handler: async (ctx): Promise<boolean> => {
-    const userId = await requireUserId(ctx);
-    const rows = await promotionRows(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const rows = await promotionRows(ctx, orgId);
     return rows.some((row) => row.target !== undefined);
   },
 });
@@ -324,20 +324,20 @@ export const hasUnmigratedPromotions = query({
 /** The unmigrated promotion that targeted exactly this tag or barcode. */
 async function legacyPromotionFor(
   ctx: QueryCtx,
-  userId: string,
+  orgId: string,
   target: { kind: "tag"; tag: string } | { kind: "product"; barcode: string },
 ) {
   return target.kind === "tag"
     ? await ctx.db
         .query("promotions")
-        .withIndex("by_user_tag", (q) =>
-          q.eq("userId", userId).eq("target.tag", target.tag),
+        .withIndex("by_org_tag", (q) =>
+          q.eq("orgId", orgId).eq("target.tag", target.tag),
         )
         .first()
     : await ctx.db
         .query("promotions")
-        .withIndex("by_user_barcode", (q) =>
-          q.eq("userId", userId).eq("target.barcode", target.barcode),
+        .withIndex("by_org_barcode", (q) =>
+          q.eq("orgId", orgId).eq("target.barcode", target.barcode),
         )
         .first();
 }
@@ -365,16 +365,17 @@ function hasLegacyFields(product: Doc<"products">): boolean {
  */
 async function legacyPromotionIdFor(
   ctx: MutationCtx,
+  orgId: string,
   product: Doc<"products">,
 ): Promise<Id<"promotions"> | undefined> {
-  const own = await legacyPromotionFor(ctx, product.userId, {
+  const own = await legacyPromotionFor(ctx, orgId, {
     kind: "product",
     barcode: product.barcode,
   });
   if (own) return own._id;
   if (product.discount) {
     return await ctx.db.insert("promotions", {
-      userId: product.userId,
+      orgId,
       name: product.name,
       discount: product.discount,
       globalDiscountApplies:
@@ -382,7 +383,7 @@ async function legacyPromotionIdFor(
     });
   }
   for (const tag of product.tags ?? []) {
-    const promotion = await legacyPromotionFor(ctx, product.userId, {
+    const promotion = await legacyPromotionFor(ctx, orgId, {
       kind: "tag",
       tag,
     });
@@ -404,10 +405,10 @@ async function legacyPromotionIdFor(
 export const migrateLegacyPromotions = mutation({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const page = await ctx.db
       .query("products")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
       .paginate(args.paginationOpts);
     let converted = 0;
     // Any patch to a product on sale changes what the register's copy
@@ -424,7 +425,7 @@ export const migrateLegacyPromotions = mutation({
         await clearLegacy(product);
         continue;
       }
-      const promotionId = await legacyPromotionIdFor(ctx, product);
+      const promotionId = await legacyPromotionIdFor(ctx, orgId, product);
       if (promotionId === undefined) {
         await clearLegacy(product);
         continue;
@@ -434,13 +435,13 @@ export const migrateLegacyPromotions = mutation({
       changed = true;
     }
     if (page.isDone) {
-      for (const row of await promotionRows(ctx, userId)) {
+      for (const row of await promotionRows(ctx, orgId)) {
         if (row.target !== undefined) {
           await ctx.db.patch(row._id, { target: undefined });
         }
       }
     }
-    if (changed) await bumpCatalogVersion(ctx, userId);
+    if (changed) await bumpCatalogVersion(ctx, orgId);
     return {
       converted,
       isDone: page.isDone,
