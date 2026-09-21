@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   fetchTokenThroughOutage,
   FIRST_RETRY_MS,
@@ -14,6 +14,13 @@ describe("isOutageError", () => {
     expect(isOutageError(offline())).toBe(true);
     expect(isOutageError({ code: "network_error" })).toBe(true);
     expect(isOutageError(new TypeError("Failed to fetch"))).toBe(true);
+  });
+
+  it("counts any failure while the browser reports no network", () => {
+    vi.stubGlobal("navigator", { onLine: false });
+    expect(isOutageError(new Error("anything"))).toBe(true);
+    expect(isOutageError({ code: "resource_not_found" })).toBe(true);
+    vi.unstubAllGlobals();
   });
 
   it("leaves the server's own refusals alone", () => {

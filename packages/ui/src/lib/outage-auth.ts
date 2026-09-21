@@ -13,6 +13,12 @@ export const MAX_RETRY_MS = 10_000;
  * `network_error`; a bare `fetch` rejects with a TypeError whose message
  * varies by engine. Matched by shape so this package does not depend on
  * Clerk.
+ *
+ * While the browser itself reports no network, every failure counts: the
+ * server was not reached, so whatever was thrown is not its answer, and an
+ * outage reported in a shape not listed here must not blank the page. A
+ * real refusal is not lost, the first attempt after the link returns gets
+ * it again.
  */
 export function isOutageError(error: unknown): boolean {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
