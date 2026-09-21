@@ -14,9 +14,11 @@ import { Route as BusinessRouteImport } from './routes/business'
 import { Route as VersionRouteImport } from './routes/version'
 import { Route as AuthedIndexRouteImport } from './routes/_authed.index'
 import { Route as AuthedAdminRouteImport } from './routes/_authed._admin'
+import { Route as BillingReturnRouteImport } from './routes/billing_.return'
 import { Route as SignInSplatRouteImport } from './routes/sign-in.$'
 import { Route as SignUpSplatRouteImport } from './routes/sign-up.$'
 import { Route as StoreSlugRouteImport } from './routes/store.$slug'
+import { Route as AuthedAdminBillingRouteImport } from './routes/_authed._admin.billing'
 import { Route as AuthedAdminCatalogRouteImport } from './routes/_authed._admin.catalog'
 import { Route as AuthedAdminHistoryRouteImport } from './routes/_authed._admin.history'
 import { Route as AuthedAdminLabelsRouteImport } from './routes/_authed._admin.labels'
@@ -55,6 +57,11 @@ const AuthedAdminRoute = AuthedAdminRouteImport.update({
   id: '/_admin',
   getParentRoute: () => AuthedRoute,
 } as any)
+const BillingReturnRoute = BillingReturnRouteImport.update({
+  id: '/billing_/return',
+  path: '/billing/return',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SignInSplatRoute = SignInSplatRouteImport.update({
   id: '/sign-in/$',
   path: '/sign-in/$',
@@ -69,6 +76,11 @@ const StoreSlugRoute = StoreSlugRouteImport.update({
   id: '/store/$slug',
   path: '/store/$slug',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AuthedAdminBillingRoute = AuthedAdminBillingRouteImport.update({
+  id: '/billing',
+  path: '/billing',
+  getParentRoute: () => AuthedAdminRoute,
 } as any)
 const AuthedAdminCatalogRoute = AuthedAdminCatalogRouteImport.update({
   id: '/catalog',
@@ -146,9 +158,11 @@ export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
   '/business': typeof BusinessRoute
   '/version': typeof VersionRoute
+  '/billing/return': typeof BillingReturnRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
   '/store/$slug': typeof StoreSlugRouteWithChildren
+  '/billing': typeof AuthedAdminBillingRoute
   '/catalog': typeof AuthedAdminCatalogRoute
   '/history': typeof AuthedAdminHistoryRoute
   '/labels': typeof AuthedAdminLabelsRoute
@@ -168,8 +182,10 @@ export interface FileRoutesByTo {
   '/business': typeof BusinessRoute
   '/version': typeof VersionRoute
   '/': typeof AuthedIndexRoute
+  '/billing/return': typeof BillingReturnRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
+  '/billing': typeof AuthedAdminBillingRoute
   '/catalog': typeof AuthedAdminCatalogRoute
   '/history': typeof AuthedAdminHistoryRoute
   '/labels': typeof AuthedAdminLabelsRoute
@@ -191,10 +207,12 @@ export interface FileRoutesById {
   '/business': typeof BusinessRoute
   '/version': typeof VersionRoute
   '/_authed/_admin': typeof AuthedAdminRouteWithChildren
+  '/billing_/return': typeof BillingReturnRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
   '/store/$slug': typeof StoreSlugRouteWithChildren
   '/_authed/': typeof AuthedIndexRoute
+  '/_authed/_admin/billing': typeof AuthedAdminBillingRoute
   '/_authed/_admin/catalog': typeof AuthedAdminCatalogRoute
   '/_authed/_admin/history': typeof AuthedAdminHistoryRoute
   '/_authed/_admin/labels': typeof AuthedAdminLabelsRoute
@@ -216,9 +234,11 @@ export interface FileRouteTypes {
     | '/'
     | '/business'
     | '/version'
+    | '/billing/return'
     | '/sign-in/$'
     | '/sign-up/$'
     | '/store/$slug'
+    | '/billing'
     | '/catalog'
     | '/history'
     | '/labels'
@@ -238,8 +258,10 @@ export interface FileRouteTypes {
     | '/business'
     | '/version'
     | '/'
+    | '/billing/return'
     | '/sign-in/$'
     | '/sign-up/$'
+    | '/billing'
     | '/catalog'
     | '/history'
     | '/labels'
@@ -260,10 +282,12 @@ export interface FileRouteTypes {
     | '/business'
     | '/version'
     | '/_authed/_admin'
+    | '/billing_/return'
     | '/sign-in/$'
     | '/sign-up/$'
     | '/store/$slug'
     | '/_authed/'
+    | '/_authed/_admin/billing'
     | '/_authed/_admin/catalog'
     | '/_authed/_admin/history'
     | '/_authed/_admin/labels'
@@ -284,6 +308,7 @@ export interface RootRouteChildren {
   AuthedRoute: typeof AuthedRouteWithChildren
   BusinessRoute: typeof BusinessRoute
   VersionRoute: typeof VersionRoute
+  BillingReturnRoute: typeof BillingReturnRoute
   SignInSplatRoute: typeof SignInSplatRoute
   SignUpSplatRoute: typeof SignUpSplatRoute
   StoreSlugRoute: typeof StoreSlugRouteWithChildren
@@ -329,6 +354,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedAdminRouteImport
       parentRoute: typeof AuthedRoute
     }
+    '/billing_/return': {
+      id: '/billing_/return'
+      path: '/billing/return'
+      fullPath: '/billing/return'
+      preLoaderRoute: typeof BillingReturnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/sign-in/$': {
       id: '/sign-in/$'
       path: '/sign-in/$'
@@ -349,6 +381,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/store/$slug'
       preLoaderRoute: typeof StoreSlugRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/_authed/_admin/billing': {
+      id: '/_authed/_admin/billing'
+      path: '/billing'
+      fullPath: '/billing'
+      preLoaderRoute: typeof AuthedAdminBillingRouteImport
+      parentRoute: typeof AuthedAdminRoute
     }
     '/_authed/_admin/catalog': {
       id: '/_authed/_admin/catalog'
@@ -452,6 +491,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface AuthedAdminRouteChildren {
+  AuthedAdminBillingRoute: typeof AuthedAdminBillingRoute
   AuthedAdminCatalogRoute: typeof AuthedAdminCatalogRoute
   AuthedAdminHistoryRoute: typeof AuthedAdminHistoryRoute
   AuthedAdminLabelsRoute: typeof AuthedAdminLabelsRoute
@@ -463,6 +503,7 @@ interface AuthedAdminRouteChildren {
 }
 
 const AuthedAdminRouteChildren: AuthedAdminRouteChildren = {
+  AuthedAdminBillingRoute: AuthedAdminBillingRoute,
   AuthedAdminCatalogRoute: AuthedAdminCatalogRoute,
   AuthedAdminHistoryRoute: AuthedAdminHistoryRoute,
   AuthedAdminLabelsRoute: AuthedAdminLabelsRoute,
@@ -510,6 +551,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthedRoute: AuthedRouteWithChildren,
   BusinessRoute: BusinessRoute,
   VersionRoute: VersionRoute,
+  BillingReturnRoute: BillingReturnRoute,
   SignInSplatRoute: SignInSplatRoute,
   SignUpSplatRoute: SignUpSplatRoute,
   StoreSlugRoute: StoreSlugRouteWithChildren,

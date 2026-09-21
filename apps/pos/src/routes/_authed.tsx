@@ -1,4 +1,9 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
+import { useConvexMutation } from "@convex-dev/react-query";
+import { Authenticated } from "convex/react";
+import { api } from "../../convex/_generated/api";
+import { useSubscription } from "#/lib/use-subscription.ts";
 import { getAuthState } from "#/server/functions";
 
 /**
@@ -19,4 +24,31 @@ export const Route = createFileRoute("/_authed")({
     }
     return { userId, orgId, isAdmin };
   },
+  component: AuthedLayout,
 });
+
+function AuthedLayout() {
+  return (
+    <>
+      <Authenticated>
+        <TrialStart />
+      </Authenticated>
+      <Outlet />
+    </>
+  );
+}
+
+/**
+ * Starts the free trial of a business the first time one of its users gets
+ * in. Convex never hears about a business being created (Clerk owns that),
+ * so its first visit is the earliest moment there is.
+ */
+function TrialStart() {
+  const { data } = useSubscription();
+  const start = useConvexMutation(api.billing.start);
+  const missing = data !== undefined && data.state === null;
+  useEffect(() => {
+    if (missing) void start({});
+  }, [missing, start]);
+  return null;
+}

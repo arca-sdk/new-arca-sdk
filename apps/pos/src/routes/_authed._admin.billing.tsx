@@ -1,0 +1,162 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useMutation } from "@tanstack/react-query";
+import { useConvexAction } from "@convex-dev/react-query";
+import { Authenticated } from "convex/react";
+import { formatArs, formatIsoDate, toIsoDate } from "@arca-sdk/core/format";
+import { Button } from "@arca-sdk/ui/components/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@arca-sdk/ui/components/card";
+import { api } from "../../convex/_generated/api";
+import { SUBSCRIPTION_PRICE_ARS, type SubscriptionAccess } from "#/lib/subscription.ts";
+import { useSubscription } from "#/lib/use-subscription.ts";
+
+export const Route = createFileRoute("/_authed/_admin/billing")({
+  component: BillingPage,
+});
+
+const day = (timestamp: number) => formatIsoDate(toIsoDate(timestamp));
+
+/** What the owner reads first: where the business stands, in one sentence. */
+function describe(access: SubscriptionAccess): string {
+  switch (access.reason) {
+    case "trial":
+      return `Estás usando la prueba gratis, que termina el ${day(access.until)}.`;
+    case "active":
+      return access.until === undefined
+        ? "La suscripción está al día."
+        : `La suscripción está al día. El próximo cobro es el ${day(access.until)}.`;
+    case "grace":
+      return `No pudimos cobrar la suscripción. La caja sigue funcionando hasta el ${day(access.until)}; después se bloquea hasta que entre el pago.`;
+    case "cancelled_paid":
+      return `La suscripción está cancelada. La caja sigue funcionando hasta el ${day(access.until)}, que ya estaba pago.`;
+    case "trial_ended":
+      return "La prueba gratis terminó. Suscribite para seguir usando la caja.";
+    case "unpaid":
+      return "La suscripción está impaga. Suscribite de nuevo para seguir usando la caja.";
+    case "cancelled":
+      return "La suscripción está cancelada. Suscribite de nuevo para seguir usando la caja.";
+  }
+}
+
+/**
+ * Rebill's pages open in another tab, and in the desktop app in the system
+ * browser (the window only leaves the POS for its sign-in hosts), so the POS
+ * stays where it was. Nothing waits for that tab to come back: the page is
+ * subscribed to the business's row and changes when Rebill's notification
+ * lands.
+ */
+function openRebill(url: string) {
+  window.open(url, "_blank", "noopener");
+}
+
+function BillingPage() {
+  // The subscription lives in Convex, read with the Clerk identity.
+  return (
+    <Authenticated>
+      <Billing />
+    </Authenticated>
+  );
+}
+
+function Billing() {
+  const { data, access } = useSubscription();
+
+  const createCheckout = useConvexAction(api.billing.createCheckout);
+  const subscribe = useMutation({
+    mutationFn: () => createCheckout({}),
+    onSuccess: openRebill,
+  });
+  const createCardChange = useConvexAction(api.billing.createCardChange);
+  const changeCard = useMutation({
+    mutationFn: () => createCardChange({}),
+    onSuccess: openRebill,
+  });
+  const cancelSubscription = useConvexAction(api.billing.cancel);
+  const cancel = useMutation({ mutationFn: () => cancelSubscription({}) });
+
+  if (!data || !access) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+
+  // Whoever is not being charged (any more) can subscribe: a trial, and a
+  // subscription Rebill gave up on or that was cancelled. A card that is
+  // only failing is fixed by replacing it, not by subscribing twice.
+  const canSubscribe = data.state?.status !== "active" && !data.canChangeCard;
+  const canCancel = data.state?.status === "active" || data.canChangeCard;
+  const failure = subscribe.error ?? changeCard.error ?? cancel.error;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Suscripción</CardTitle>
+        <CardDescription>
+          {formatArs(SUBSCRIPTION_PRICE_ARS)} por mes por negocio, con tarjeta
+          de crédito o débito. El cobro lo hace Rebill.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4 text-sm">
+        <p>{describe(access)}</p>
+        {data.cardLast4 ? (
+          <p className="text-muted-foreground">
+            Tarjeta terminada en {data.cardLast4}.
+          </p>
+        ) : null}
+        {data.isAdmin ? (
+          <div className="flex flex-wrap gap-2">
+            {canSubscribe ? (
+              <Button onClick={() => subscribe.mutate()} disabled={subscribe.isPending}>
+                {subscribe.isPending ? "Abriendo Rebill…" : "Suscribirme"}
+              </Button>
+            ) : null}
+            {data.canChangeCard ? (
+              <Button
+                variant="outline"
+                onClick={() => changeCard.mutate()}
+                disabled={changeCard.isPending}
+              >
+                Cambiar la tarjeta
+              </Button>
+            ) : null}
+            {canCancel ? (
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      "¿Cancelar la suscripción? La caja sigue funcionando hasta el último día pago y no se vuelve a cobrar.",
+                    )
+                  ) {
+                    cancel.mutate();
+                  }
+                }}
+                disabled={cancel.isPending}
+              >
+                Cancelar la suscripción
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <p className="text-muted-foreground">
+            La suscripción la maneja un administrador del negocio.
+          </p>
+        )}
+        {subscribe.isSuccess || changeCard.isSuccess ? (
+          <p className="text-muted-foreground">
+            Rebill se abrió en otra pestaña. Esta página se actualiza sola
+            cuando termines.
+          </p>
+        ) : null}
+        {failure ? (
+          <p role="alert" className="text-destructive">
+            {(failure as Error).message}
+          </p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
