@@ -29,12 +29,19 @@ export function ReceiptAmount({
   );
 }
 
-/** Aprobada / Rechazada / Sin factura / Devolución, as on every list of tickets. */
+/** Aprobada / Rechazada / Sin factura / Factura pendiente / Devolución, as on every list of tickets. */
 export function ReceiptStatusBadge({ status }: { status: Receipt["status"] }) {
   if (status === "sale") {
     return (
       <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
         Sin factura
+      </Badge>
+    );
+  }
+  if (status === "pendingInvoice") {
+    return (
+      <Badge className="bg-orange-600/15 text-orange-700 dark:bg-orange-400/15 dark:text-orange-400">
+        Factura pendiente
       </Badge>
     );
   }
@@ -99,6 +106,13 @@ export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
         </Table>
       )}
       <div className="flex flex-col gap-1 text-muted-foreground">
+        {receipt.pendingInvoice && (
+          <p className="text-orange-700 dark:text-orange-400">
+            ARCA no respondió cuando se pidió la factura de este ticket.
+            Reintentala: si ARCA llegó a autorizarla se recupera esa, no se
+            emite otra.
+          </p>
+        )}
         {receipt.returnOf && <p>Devuelve: {receipt.returnOf}</p>}
         {receipt.restocked !== undefined && (
           <p>

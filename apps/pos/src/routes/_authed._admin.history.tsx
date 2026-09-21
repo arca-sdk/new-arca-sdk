@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  FileText,
   Undo2,
 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
@@ -29,6 +30,7 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
+import { availableInvoiceClasses } from "@arca-sdk/core/invoice";
 import { businessInfo, type BusinessInfo } from "@arca-sdk/print/lib/receipt";
 import {
   formatCents,
@@ -45,6 +47,7 @@ import {
   ReceiptDetail,
   ReceiptStatusBadge,
 } from "#/components/receipt-detail.tsx";
+import { InvoiceSaleDialog } from "#/components/invoice-sale-dialog.tsx";
 import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
 
 /**
@@ -164,7 +167,14 @@ function DayReceipts({ day }: { day: string }) {
 
   const receipts = mergeReceipts(invoices, sales, businessInfo(settings));
   const issuer: Issuer | undefined = settings.configured
-    ? { environment: settings.environment, cuit: settings.cuit }
+    ? {
+        environment: settings.environment,
+        cuit: settings.cuit,
+        invoiceClasses: availableInvoiceClasses(
+          settings.issuerIvaCondition,
+          settings.facturaALeyenda,
+        ),
+      }
     : undefined;
 
   // Notas de crédito and devoluciones come out of their side's total.
@@ -263,9 +273,19 @@ function ReceiptList({
     setOpenKey((current) => (current === key ? undefined : key));
   /** The ticket whose return dialog is open. */
   const [returning, setReturning] = useState<Receipt | undefined>();
+  /** The ticket without invoice whose factura dialog is open. */
+  const [invoicing, setInvoicing] = useState<Receipt | undefined>();
 
   return (
     <>
+      <InvoiceSaleDialog
+        receipt={invoicing}
+        business={business}
+        issuer={issuer}
+        onOpenChange={(open) => {
+          if (!open) setInvoicing(undefined);
+        }}
+      />
       <ReturnDialog
         receipt={returning}
         business={business}
@@ -305,6 +325,7 @@ function ReceiptList({
               open={openKey === receipt.key}
               onToggle={() => toggle(receipt.key)}
               onReturn={() => setReturning(receipt)}
+              onInvoice={() => setInvoicing(receipt)}
             />
             {openKey === receipt.key && <ReceiptDetail receipt={receipt} />}
           </div>
@@ -333,6 +354,7 @@ function ReceiptList({
                   open={open}
                   onToggle={() => toggle(receipt.key)}
                   onReturn={() => setReturning(receipt)}
+                  onInvoice={() => setInvoicing(receipt)}
                 />
               );
             })}
@@ -349,11 +371,13 @@ function ReceiptRows({
   open,
   onToggle,
   onReturn,
+  onInvoice,
 }: {
   receipt: Receipt;
   open: boolean;
   onToggle: () => void;
   onReturn: () => void;
+  onInvoice: () => void;
 }) {
   const units = receipt.items.reduce((sum, item) => sum + item.quantity, 0);
   return (
@@ -385,6 +409,7 @@ function ReceiptRows({
             open={open}
             onToggle={onToggle}
             onReturn={onReturn}
+            onInvoice={onInvoice}
             className="justify-end"
           />
         </TableCell>
@@ -400,18 +425,20 @@ function ReceiptRows({
   );
 }
 
-/** The buttons of one receipt: expand, reprint and, when it can be given back, return. */
+/** The buttons of one receipt: expand, reprint, the factura of a ticket without one, and the return. */
 function ReceiptActions({
   receipt,
   open,
   onToggle,
   onReturn,
+  onInvoice,
   className,
 }: {
   receipt: Receipt;
   open: boolean;
   onToggle: () => void;
   onReturn: () => void;
+  onInvoice: () => void;
   className?: string;
 }) {
   return (
@@ -427,6 +454,17 @@ function ReceiptActions({
       </Button>
       {receipt.buildTicket && (
         <PrintTicketButton buildTicket={receipt.buildTicket} size="sm" />
+      )}
+      {receipt.invoiceable && (
+        <Button
+          variant={receipt.pendingInvoice ? "default" : "outline"}
+          size="sm"
+          onClick={onInvoice}
+          title="Emitir la factura de este ticket"
+        >
+          <FileText />
+          {receipt.pendingInvoice ? "Reintentar factura" : "Facturar"}
+        </Button>
       )}
       {receipt.returnable && (
         <Button

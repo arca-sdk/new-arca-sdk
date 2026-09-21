@@ -12,6 +12,7 @@ import {
 import {
   DOC_TIPO_OTRO,
   invoiceClassLabel,
+  type InvoiceClass,
   isCreditNoteType,
   listLineTotalCents,
   receptorDocLabel,
@@ -45,7 +46,7 @@ export interface Receipt {
   voucher?: string;
   /** The money that changed hands: what was charged, or on a return what was refunded. */
   totalCents: number;
-  status: InvoiceRow["status"] | "sale" | "return";
+  status: InvoiceRow["status"] | "sale" | "pendingInvoice" | "return";
   cae?: string;
   caeExpiration?: string;
   receptor?: string;
@@ -66,6 +67,17 @@ export interface Receipt {
    * anything is left to give back is checked when the return dialog opens.
    */
   returnable: boolean;
+  /**
+   * Whether a factura may still be issued for this ticket: one recorded
+   * without invoice. Whether it still admits it (no devoluciones) is checked
+   * when the factura is asked for.
+   */
+  invoiceable: boolean;
+  /**
+   * The factura this ticket is waiting on: its emission ended without
+   * ARCA's answer, and the retry repeats exactly this class and receiver.
+   */
+  pendingInvoice?: { invoiceClass: InvoiceClass; receptor?: string };
   /** Undefined when there is nothing to print (a rejected attempt). */
   buildTicket?: (width: PaperWidth) => Uint8Array;
 }
@@ -149,6 +161,7 @@ export function invoiceReceipt(
     // back line by line; the (rare) full annulment of one is done from the
     // web app.
     returnable: !creditNote && row.status === "approved" && items.length > 0,
+    invoiceable: false,
     buildTicket: printable
       ? (width) => buildFacturaTicket(printable, business, width)
       : undefined,
@@ -158,6 +171,7 @@ export function invoiceReceipt(
 /** A `sales` row on screen: a ticket without invoice, or a devolución of one. */
 export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
   const isReturn = row.returnedSaleId !== undefined;
+  const pending = isReturn ? undefined : row.pendingInvoice;
   const printable: PrintableSale = {
     createdAt: row.createdAt,
     amount: row.totalCents / 100,
@@ -170,13 +184,20 @@ export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
     createdAt: row.createdAt,
     title: isReturn ? "Devolución sin factura" : "Ticket sin factura",
     totalCents: row.totalCents,
-    status: isReturn ? "return" : "sale",
+    status: isReturn ? "return" : pending ? "pendingInvoice" : "sale",
     globalDiscountPercent: row.globalDiscountPercent,
     items: row.items,
     errors: [],
     returnOf: row.returned && `Ticket del ${formatTimestamp(row.returned.createdAt)}`,
     restocked: isReturn ? (row.restocked ?? false) : undefined,
-    returnable: !isReturn && row.items.length > 0,
+    // A ticket waiting on its factura is settled first: a devolución now
+    // would close it to the factura ARCA may already hold.
+    returnable: !isReturn && !pending && row.items.length > 0,
+    invoiceable: !isReturn && row.items.length > 0,
+    pendingInvoice: pending && {
+      invoiceClass: pending.invoiceClass,
+      receptor: pending.receptorCuit ?? pending.receptorDoc,
+    },
     buildTicket: (width) => buildSaleTicket(printable, business, width),
   };
 }

@@ -126,6 +126,22 @@ export const paymentMethodValidator = v.union(
 const slotValidator = v.object({ tickets: v.number(), cents: v.number() });
 
 /** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
+/** The factura a sale is waiting on (see sales.pendingInvoice). */
+export const pendingInvoiceValidator = v.object({
+  /** The key of the invoiceOperations claim the emission ran under. */
+  operationId: v.string(),
+  invoiceClass: v.union(
+    v.literal("A"),
+    v.literal("ALEY"),
+    v.literal("B"),
+    v.literal("C"),
+  ),
+  /** The receiver as the cashier entered it (see resolveReceptor). */
+  receptorCuit: v.optional(v.string()),
+  receptorCondicionIVAId: v.optional(v.number()),
+  receptorDoc: v.optional(v.string()),
+});
+
 export const invoiceItemValidator = v.object({
   /** The scanned code; empty for a custom line (see `custom`). */
   barcode: v.string(),
@@ -426,6 +442,12 @@ export default defineSchema({
      */
     annulsId: v.optional(v.id("invoices")),
     /**
+     * Facturas issued for a ticket first recorded without one (see
+     * sales.invoiceId): the sale it invoices. The sale already consumed the
+     * stock, so this row moves none. Absent otherwise.
+     */
+    saleId: v.optional(v.id("sales")),
+    /**
      * Notas de crédito: whether the returned units went back to stock
      * (false when the goods came back damaged). Absent on facturas.
      */
@@ -524,6 +546,22 @@ export default defineSchema({
     returnedSaleId: v.optional(v.id("sales")),
     /** Devoluciones: whether the units went back to stock. Absent on sales. */
     restocked: v.optional(v.boolean()),
+    /**
+     * The approved factura later issued for this sale (the cashier used the
+     * wrong shortcut, the customer asked for it afterwards, ARCA was down).
+     * From then on the factura is the ticket: the sale leaves the lists and
+     * its returns go through a nota de crédito.
+     */
+    invoiceId: v.optional(v.id("invoices")),
+    /**
+     * Set when the sale was recorded because a factura's emission ended
+     * without ARCA's answer (lost, or ARCA unreachable): what was being
+     * emitted, so the retry repeats exactly that request under the same
+     * operation claim, which knows the voucher to look up at ARCA first if
+     * one was requested (see invoiceOperations.attempt).
+     * Cleared once ARCA's answer is recorded, whichever it is.
+     */
+    pendingInvoice: v.optional(pendingInvoiceValidator),
     /**
      * Client-generated idempotency key (one per cart). A retry after a lost
      * response finds the sale it already recorded instead of inserting a

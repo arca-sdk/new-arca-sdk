@@ -127,6 +127,36 @@ export async function restoreStock(
   }
 }
 
+/**
+ * A sale a factura may still be issued for: the caller's, not a devolución,
+ * not invoiced yet, with lines, and with nothing given back (a devolución
+ * is not fiscal, so a factura issued after one could never be credited for
+ * those units).
+ */
+export async function invoiceableSale(
+  ctx: QueryCtx,
+  userId: string,
+  id: Id<"sales">,
+): Promise<Doc<"sales"> | null> {
+  const row = await ctx.db.get(id);
+  if (
+    !row ||
+    row.userId !== userId ||
+    row.returnedSaleId !== undefined ||
+    row.invoiceId !== undefined ||
+    row.items.length === 0
+  ) {
+    return null;
+  }
+  const returned = await ctx.db
+    .query("sales")
+    .withIndex("by_user_returned", (q) =>
+      q.eq("userId", userId).eq("returnedSaleId", id),
+    )
+    .first();
+  return returned ? null : row;
+}
+
 /** Every approved nota de crédito issued against one invoice. */
 export async function creditNotesOf(
   ctx: QueryCtx,
@@ -250,6 +280,8 @@ export const recordInvoice = mutation({
     annulsId: v.optional(v.id("invoices")),
     /** Notas de crédito: whether the returned units go back to stock. */
     restocked: v.optional(v.boolean()),
+    /** Facturas for a ticket first recorded without one: that sale (see the schema). */
+    saleId: v.optional(v.id("sales")),
     /** The register's timezone offset, which decides the rollup day (see localUtcOffsetMinutes). */
     utcOffsetMinutes: v.number(),
   },
@@ -305,6 +337,24 @@ export const recordInvoice = mutation({
         );
       }
     }
+    // A factura for a ticket first recorded without one: the sale must be
+    // the caller's and still open to it, and the approved factura takes the
+    // sale's own lines and total, not the caller's. Like the NC check above,
+    // failing it after ARCA answered leaves the claim pending: loud, and the
+    // retry reconciles the voucher instead of emitting another.
+    let sale: Doc<"sales"> | null = null;
+    if (args.saleId !== undefined) {
+      if (args.annulsId !== undefined) {
+        throw new Error("Una nota de crédito no factura una venta.");
+      }
+      sale = await invoiceableSale(ctx, userId, args.saleId);
+      if (args.status === "approved") {
+        if (!sale || Math.round(args.amount * 100) !== sale.totalCents) {
+          throw new Error("Esa venta no admite esta factura.");
+        }
+        items = sale.items;
+      }
+    }
     const { utcOffsetMinutes, ...row } = { ...args, items };
     // rolledUpAt marks the row as counted whether or not it adds anything
     // (a rejected attempt adds nothing), so the backfill skips it.
@@ -322,7 +372,26 @@ export const recordInvoice = mutation({
     // untouched.
     if (args.status === "approved") {
       const creditNote = args.annulsId !== undefined;
-      if (items) {
+      if (sale) {
+        // The sale already consumed the stock and sits in the rollups as a
+        // ticket without invoice: it is taken out of them, and the factura
+        // counted below takes its place (on the factura's day, the one the
+        // IVA books go by).
+        await applyRollups(
+          ctx,
+          userId,
+          {
+            createdAt: sale.createdAt,
+            utcOffsetMinutes,
+            items: sale.items,
+            totalCents: sale.totalCents,
+            invoiced: false,
+            paymentMethod: sale.paymentMethod,
+          },
+          -1,
+        );
+        await ctx.db.patch(sale._id, { invoiceId, pendingInvoice: undefined });
+      } else if (items) {
         if (!creditNote) {
           await consumeStock(ctx, userId, items, { invoiceId }, args.createdAt);
         } else if (args.restocked) {
@@ -343,6 +412,12 @@ export const recordInvoice = mutation({
         creditNote ? -1 : 1,
         { countTicket: !creditNote },
       );
+    }
+
+    // ARCA's answer is in: a rejection settles a pending factura too, and
+    // the sale goes back to being a plain ticket the cashier may invoice.
+    if (sale && args.status !== "approved" && sale.pendingInvoice) {
+      await ctx.db.patch(sale._id, { pendingInvoice: undefined });
     }
 
     // Same transaction as the insert, so the claim can never say "recorded"
