@@ -58,6 +58,8 @@ import {
   LABEL_PERIODS,
   labelLayout,
   labelFilterFor,
+  type LabelInsets,
+  labelSafeInsets,
   type LabelPeriodKey,
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
@@ -746,6 +748,7 @@ function LabelSheet({
           key={index}
           product={product}
           preset={preset}
+          insets={labelSafeInsets(preset, index)}
           border={borders}
         />
       ))}
@@ -763,10 +766,13 @@ function LabelSheet({
 function ProductLabel({
   product,
   preset,
+  insets,
   border,
 }: {
   product: Doc<"products">;
   preset: SheetPreset;
+  /** Extra padding that keeps the text out of the printer's margin. */
+  insets: LabelInsets;
   /** Draw a thin cut guide around the cell (for plain, non-adhesive paper). */
   border: boolean;
 }) {
@@ -783,7 +789,14 @@ function ProductLabel({
       className="flex flex-col items-center overflow-hidden text-center"
       style={{
         breakInside: "avoid",
-        padding: `${LABEL_PADDING_Y_MM}mm ${LABEL_PADDING_X_MM}mm`,
+        padding: [
+          LABEL_PADDING_Y_MM + insets.topMm,
+          LABEL_PADDING_X_MM + insets.rightMm,
+          LABEL_PADDING_Y_MM + insets.bottomMm,
+          LABEL_PADDING_X_MM + insets.leftMm,
+        ]
+          .map((mm) => `${mm}mm`)
+          .join(" "),
         /* An inset outline, not a border: the guide sits inside the
            mm-exact cell, so adjacent guides meet on the cut line, and it
            takes no room from the lines labelLayout sized to the cell. */

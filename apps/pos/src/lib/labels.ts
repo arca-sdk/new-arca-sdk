@@ -82,6 +82,84 @@ export const SHEET_PRESETS: SheetPreset[] = [
   },
 ];
 
+const A4_WIDTH_MM = 210;
+const A4_HEIGHT_MM = 297;
+
+/**
+ * The strip along each edge of the page where a printer may not print.
+ * Inkjets leave about 3 mm and lasers 4 to 5 mm, so 5 mm covers most of
+ * them. The sticker sheets that reach the edge of the page (40 and 24 per
+ * sheet) can't move their grid, so the cells on the edge keep their text
+ * out of this strip instead (see labelSafeInsets).
+ */
+export const PRINTER_SAFE_MARGIN_MM = 5;
+
+export type LabelInsets = {
+  topMm: number;
+  rightMm: number;
+  bottomMm: number;
+  leftMm: number;
+};
+
+/**
+ * The extra padding per cell of one axis, [before, after], so the padded
+ * content stays PRINTER_SAFE_MARGIN_MM away from the page's edges.
+ */
+function axisInsets(
+  count: number,
+  sizeMm: number,
+  marginMm: number,
+  gapMm: number,
+  paddingMm: number,
+  pageMm: number,
+): [number, number][] {
+  return Array.from({ length: count }, (_, i) => {
+    const start = marginMm + i * (sizeMm + gapMm);
+    const end = pageMm - (start + sizeMm);
+    return [
+      Math.max(0, PRINTER_SAFE_MARGIN_MM - start - paddingMm),
+      Math.max(0, PRINTER_SAFE_MARGIN_MM - end - paddingMm),
+    ];
+  });
+}
+
+function columnInsets(preset: SheetPreset): [number, number][] {
+  return axisInsets(
+    preset.cols,
+    preset.labelWidthMm,
+    preset.marginXMm,
+    preset.gapXMm,
+    LABEL_PADDING_X_MM,
+    A4_WIDTH_MM,
+  );
+}
+
+function rowInsets(preset: SheetPreset): [number, number][] {
+  return axisInsets(
+    preset.rows,
+    preset.labelHeightMm,
+    preset.marginYMm,
+    preset.gapYMm,
+    LABEL_PADDING_Y_MM,
+    A4_HEIGHT_MM,
+  );
+}
+
+/**
+ * The padding the cell at `index` of a page adds to the usual one to keep
+ * its content inside the printable area. Zero for every cell that isn't on
+ * the edge of a sheet without margins.
+ */
+export function labelSafeInsets(
+  preset: SheetPreset,
+  index: number,
+): LabelInsets {
+  const [leftMm, rightMm] = columnInsets(preset)[index % preset.cols];
+  const [topMm, bottomMm] =
+    rowInsets(preset)[Math.floor(index / preset.cols) % preset.rows];
+  return { topMm, rightMm, bottomMm, leftMm };
+}
+
 export const DEFAULT_PRESET_KEY = "a4-plain-36";
 
 export function presetByKey(key: string): SheetPreset {
@@ -274,12 +352,17 @@ export type LabelLayout = {
  * label height; the price gets the largest size that fits both the height
  * left over and the label's width, so a six-digit price shrinks instead of
  * being cut off. The content line's height is always reserved, so products
- * with and without a content print the same price size.
+ * with and without a content print the same price size. So do the cells on
+ * the edge of the page and the rest: every cell is sized as the one that
+ * loses the most room to the printer's margin (see labelSafeInsets).
  */
 export function labelLayout(
-  preset: Pick<SheetPreset, "labelWidthMm" | "labelHeightMm">,
+  preset: SheetPreset,
   priceText: string,
 ): LabelLayout {
+  const insetXMm = Math.max(...columnInsets(preset).map(([a, b]) => a + b));
+  const insetYMm = Math.max(...rowInsets(preset).map(([a, b]) => a + b));
+
   /* The 65-per-sheet cells (21,2 mm tall) need tighter type than the rest. */
   const small = preset.labelHeightMm < 26;
   const namePt = small ? 6 : 8;
@@ -290,7 +373,8 @@ export function labelLayout(
   const fixedMm =
     (namePt + 2 * detailPt + codePt) * TIGHT_LEADING * MM_PER_PT +
     barcodeHeightMm +
-    2 * LABEL_PADDING_Y_MM;
+    2 * LABEL_PADDING_Y_MM +
+    insetYMm;
   const byHeightPt = (preset.labelHeightMm - fixedMm) / MM_PER_PT;
 
   let widthEm = PRICE_SIGN_SCALE * DIGIT_EM + SIGN_GAP_EM;
@@ -298,7 +382,9 @@ export function labelLayout(
     widthEm += /\d/.test(char) ? DIGIT_EM : PUNCTUATION_EM;
   }
   const byWidthPt =
-    (preset.labelWidthMm - 2 * LABEL_PADDING_X_MM) / widthEm / MM_PER_PT;
+    (preset.labelWidthMm - 2 * LABEL_PADDING_X_MM - insetXMm) /
+    widthEm /
+    MM_PER_PT;
 
   /* Half points are plenty; rounding down keeps the fit. */
   const pricePt = Math.max(
