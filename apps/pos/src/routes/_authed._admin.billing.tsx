@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { useConvexAction } from "@convex-dev/react-query";
@@ -49,9 +50,28 @@ function describe(access: SubscriptionAccess): string {
  * stays where it was. Nothing waits for that tab to come back: the page is
  * subscribed to the business's row and changes when Rebill's notification
  * lands.
+ *
+ * The URL only exists once Convex has asked Rebill for it, and a browser
+ * blocks a tab opened that long after the click. So the tab is opened empty
+ * during the click and sent to Rebill when the URL arrives. The desktop
+ * window refuses that empty tab (it only hands https links to the system
+ * browser) and returns null, which leaves the direct open below, the one
+ * that works there; a browser that blocked even the empty tab ends up in the
+ * same place, and the link shown afterwards covers it if that is blocked too.
  */
-function openRebill(url: string) {
-  window.open(url, "_blank", "noopener");
+function openPlaceholderTab(): Window | null {
+  const tab = window.open("", "_blank");
+  // The tab will hold a page of another site: it must not reach back here.
+  if (tab) tab.opener = null;
+  return tab;
+}
+
+function sendToRebill(tab: Window | null, url: string) {
+  if (tab && !tab.closed) {
+    tab.location.href = url;
+  } else {
+    window.open(url, "_blank", "noopener");
+  }
 }
 
 function BillingPage() {
@@ -66,18 +86,31 @@ function BillingPage() {
 function Billing() {
   const { data, access } = useSubscription();
 
+  // The Rebill page last asked for, kept to offer it as a plain link.
+  const [rebillUrl, setRebillUrl] = useState<string>();
+  const rebillTab = {
+    onSuccess: (url: string, tab: Window | null) => {
+      setRebillUrl(url);
+      sendToRebill(tab, url);
+    },
+    onError: (_error: unknown, tab: Window | null) => tab?.close(),
+  };
+
   const createCheckout = useConvexAction(api.billing.createCheckout);
   const subscribe = useMutation({
-    mutationFn: () => createCheckout({}),
-    onSuccess: openRebill,
+    mutationFn: (_tab: Window | null) => createCheckout({}),
+    ...rebillTab,
   });
   const createCardChange = useConvexAction(api.billing.createCardChange);
   const changeCard = useMutation({
-    mutationFn: () => createCardChange({}),
-    onSuccess: openRebill,
+    mutationFn: (_tab: Window | null) => createCardChange({}),
+    ...rebillTab,
   });
   const cancelSubscription = useConvexAction(api.billing.cancel);
   const cancel = useMutation({ mutationFn: () => cancelSubscription({}) });
+  // One at a time: they act on the same subscription, and a card-change
+  // page for one that was cancelled meanwhile leads nowhere.
+  const busy = subscribe.isPending || changeCard.isPending || cancel.isPending;
 
   if (!data || !access) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
@@ -109,15 +142,18 @@ function Billing() {
         {data.isAdmin ? (
           <div className="flex flex-wrap gap-2">
             {canSubscribe ? (
-              <Button onClick={() => subscribe.mutate()} disabled={subscribe.isPending}>
+              <Button
+                onClick={() => subscribe.mutate(openPlaceholderTab())}
+                disabled={busy}
+              >
                 {subscribe.isPending ? "Abriendo Rebill…" : "Suscribirme"}
               </Button>
             ) : null}
             {data.canChangeCard ? (
               <Button
                 variant="outline"
-                onClick={() => changeCard.mutate()}
-                disabled={changeCard.isPending}
+                onClick={() => changeCard.mutate(openPlaceholderTab())}
+                disabled={busy}
               >
                 Cambiar la tarjeta
               </Button>
@@ -134,7 +170,7 @@ function Billing() {
                     cancel.mutate();
                   }
                 }}
-                disabled={cancel.isPending}
+                disabled={busy}
               >
                 Cancelar la suscripción
               </Button>
@@ -145,10 +181,18 @@ function Billing() {
             La suscripción la maneja un administrador del negocio.
           </p>
         )}
-        {subscribe.isSuccess || changeCard.isSuccess ? (
+        {rebillUrl ? (
           <p className="text-muted-foreground">
-            Rebill se abrió en otra pestaña. Esta página se actualiza sola
-            cuando termines.
+            Rebill se abrió en otra pestaña; si no la ves,{" "}
+            <a
+              href={rebillUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline underline-offset-2"
+            >
+              abrila desde acá
+            </a>
+            . Esta página se actualiza sola cuando termines.
           </p>
         ) : null}
         {failure ? (
