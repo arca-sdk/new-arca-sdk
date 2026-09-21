@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
+import { requireSubscription } from "./billing";
 import {
   consumeStock,
   HISTORY_DAY_LIMIT,
@@ -78,6 +79,7 @@ export const recordSale = mutation({
     assertValidUtcOffset(args.utcOffsetMinutes);
     const existing = await saleByOperationId(ctx, orgId, args.operationId);
     if (existing) return existing;
+    await requireSubscription(ctx, orgId);
 
     if (!Number.isInteger(args.totalCents) || args.totalCents <= 0) {
       throw new Error("El total debe ser un entero positivo en centavos.");

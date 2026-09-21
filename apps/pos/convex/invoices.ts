@@ -9,6 +9,7 @@ import {
 } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
+import { requireSubscription } from "./billing";
 import { configForOrg } from "./config";
 import { productForBarcode } from "./products";
 import { unitCostOfLine } from "../src/lib/margin";
@@ -540,6 +541,9 @@ export const claimOperation = mutation({
     const orgId = await requireOrgId(ctx);
     const existing = await operationByKey(ctx, orgId, args.operationId);
     if (!existing) {
+      // Only a new operation is stopped: one already claimed is on its way
+      // to ARCA (or back), and must reach recordInvoice whatever happens.
+      await requireSubscription(ctx, orgId);
       const token = Date.now();
       await ctx.db.insert("invoiceOperations", {
         orgId,
@@ -568,7 +572,9 @@ export const claimOperation = mutation({
     if (invoice && invoice.status === "approved") {
       return { state: "recorded" as const, invoice };
     }
-    // The recorded attempt was rejected: re-claim so the retry is fresh.
+    // The recorded attempt was rejected: re-claim so the retry is fresh,
+    // which makes it a new trip to ARCA like the first branch.
+    await requireSubscription(ctx, orgId);
     const token = nextClaimToken(existing.claimedAt);
     await ctx.db.patch(existing._id, {
       status: "pending",

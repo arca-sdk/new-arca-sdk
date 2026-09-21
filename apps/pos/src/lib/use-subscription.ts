@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
+import { useConvexAuth } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { subscriptionAccess, type SubscriptionAccess } from "./subscription.ts";
 
@@ -27,7 +28,13 @@ function useNow(): number | undefined {
  * in", never "blocked".
  */
 export function useSubscription() {
-  const { data, error, refetch } = useQuery(convexQuery(api.billing.status, {}));
+  // Skipped until Convex has the Clerk token: the layout that walls off an
+  // unpaid business renders before that, and the query would fail as a
+  // stranger's.
+  const { isAuthenticated } = useConvexAuth();
+  const { data, error, refetch } = useQuery(
+    convexQuery(api.billing.status, isAuthenticated ? {} : "skip"),
+  );
   const now = useNow();
   const access: SubscriptionAccess | undefined =
     data?.state && now !== undefined ? subscriptionAccess(data.state, now) : undefined;
