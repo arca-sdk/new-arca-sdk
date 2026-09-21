@@ -918,6 +918,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               >
                 <History />
                 Últimos tickets
+                <Kbd>{recentHotkeyLabel}</Kbd>
               </Button>
               <div className="ml-auto flex items-center gap-1">
                 <Button
