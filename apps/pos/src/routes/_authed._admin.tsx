@@ -19,6 +19,8 @@ const navLinkClass =
   "rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground";
 
 function AdminShell() {
+  const { isAdmin } = Route.useRouteContext();
+
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-4xl flex-col px-4 print:min-h-0 print:max-w-none print:px-0">
       <header className="flex items-center justify-between gap-4 border-b py-4 print:hidden">
@@ -50,6 +52,11 @@ function AdminShell() {
           <Link to="/settings" className={navLinkClass}>
             Configuración
           </Link>
+          {isAdmin ? (
+            <Link to="/members/$" className={navLinkClass}>
+              Equipo
+            </Link>
+          ) : null}
           <div className="ml-2 flex items-center">
             <UserButton />
           </div>

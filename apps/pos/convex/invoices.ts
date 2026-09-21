@@ -8,7 +8,7 @@ import {
   returnedQuantities,
 } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
-import { requireOrgId } from "./auth";
+import { requireOrg, requireOrgId } from "./auth";
 import { configForOrg } from "./config";
 import { productForBarcode } from "./products";
 import {
@@ -286,7 +286,7 @@ export const recordInvoice = mutation({
     utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
+    const { orgId, userId } = await requireOrg(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
     // A claim taken over for reconciliation can be resolved twice: the
     // stalled request may still land after the retry recorded the voucher.
@@ -360,6 +360,7 @@ export const recordInvoice = mutation({
     // (a rejected attempt adds nothing), so the backfill skips it.
     const invoiceId = await ctx.db.insert("invoices", {
       orgId,
+      createdBy: userId,
       ...row,
       rolledUpAt: Date.now(),
     });

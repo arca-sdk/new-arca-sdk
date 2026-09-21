@@ -22,6 +22,7 @@ import { Route as AuthedAdminLabelsRouteImport } from './routes/_authed._admin.l
 import { Route as AuthedAdminPromotionsRouteImport } from './routes/_authed._admin.promotions'
 import { Route as AuthedAdminReportsRouteImport } from './routes/_authed._admin.reports'
 import { Route as AuthedAdminSettingsRouteImport } from './routes/_authed._admin.settings'
+import { Route as AuthedAdminMembersSplatRouteImport } from './routes/_authed._admin.members.$'
 
 const AuthedRoute = AuthedRouteImport.update({
   id: '/_authed',
@@ -86,6 +87,11 @@ const AuthedAdminSettingsRoute = AuthedAdminSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AuthedAdminRoute,
 } as any)
+const AuthedAdminMembersSplatRoute = AuthedAdminMembersSplatRouteImport.update({
+  id: '/members/$',
+  path: '/members/$',
+  getParentRoute: () => AuthedAdminRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
@@ -99,6 +105,7 @@ export interface FileRoutesByFullPath {
   '/promotions': typeof AuthedAdminPromotionsRoute
   '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
+  '/members/$': typeof AuthedAdminMembersSplatRoute
 }
 export interface FileRoutesByTo {
   '/business': typeof BusinessRoute
@@ -112,6 +119,7 @@ export interface FileRoutesByTo {
   '/promotions': typeof AuthedAdminPromotionsRoute
   '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
+  '/members/$': typeof AuthedAdminMembersSplatRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -128,6 +136,7 @@ export interface FileRoutesById {
   '/_authed/_admin/promotions': typeof AuthedAdminPromotionsRoute
   '/_authed/_admin/reports': typeof AuthedAdminReportsRoute
   '/_authed/_admin/settings': typeof AuthedAdminSettingsRoute
+  '/_authed/_admin/members/$': typeof AuthedAdminMembersSplatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -143,6 +152,7 @@ export interface FileRouteTypes {
     | '/promotions'
     | '/reports'
     | '/settings'
+    | '/members/$'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/business'
@@ -156,6 +166,7 @@ export interface FileRouteTypes {
     | '/promotions'
     | '/reports'
     | '/settings'
+    | '/members/$'
   id:
     | '__root__'
     | '/_authed'
@@ -171,6 +182,7 @@ export interface FileRouteTypes {
     | '/_authed/_admin/promotions'
     | '/_authed/_admin/reports'
     | '/_authed/_admin/settings'
+    | '/_authed/_admin/members/$'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -274,6 +286,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedAdminSettingsRouteImport
       parentRoute: typeof AuthedAdminRoute
     }
+    '/_authed/_admin/members/$': {
+      id: '/_authed/_admin/members/$'
+      path: '/members/$'
+      fullPath: '/members/$'
+      preLoaderRoute: typeof AuthedAdminMembersSplatRouteImport
+      parentRoute: typeof AuthedAdminRoute
+    }
   }
 }
 
@@ -284,6 +303,7 @@ interface AuthedAdminRouteChildren {
   AuthedAdminPromotionsRoute: typeof AuthedAdminPromotionsRoute
   AuthedAdminReportsRoute: typeof AuthedAdminReportsRoute
   AuthedAdminSettingsRoute: typeof AuthedAdminSettingsRoute
+  AuthedAdminMembersSplatRoute: typeof AuthedAdminMembersSplatRoute
 }
 
 const AuthedAdminRouteChildren: AuthedAdminRouteChildren = {
@@ -293,6 +313,7 @@ const AuthedAdminRouteChildren: AuthedAdminRouteChildren = {
   AuthedAdminPromotionsRoute: AuthedAdminPromotionsRoute,
   AuthedAdminReportsRoute: AuthedAdminReportsRoute,
   AuthedAdminSettingsRoute: AuthedAdminSettingsRoute,
+  AuthedAdminMembersSplatRoute: AuthedAdminMembersSplatRoute,
 }
 
 const AuthedAdminRouteWithChildren = AuthedAdminRoute._addFileChildren(

@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
-import { requireOrgId } from "./auth";
+import { requireOrg, requireOrgId } from "./auth";
 import {
   consumeStock,
   HISTORY_DAY_LIMIT,
@@ -73,7 +73,7 @@ export const recordSale = mutation({
     utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
+    const { orgId, userId } = await requireOrg(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
     const existing = await saleByOperationId(ctx, orgId, args.operationId);
     if (existing) return existing;
@@ -94,6 +94,7 @@ export const recordSale = mutation({
     const { utcOffsetMinutes, ...row } = args;
     const saleId = await ctx.db.insert("sales", {
       orgId,
+      createdBy: userId,
       ...row,
       rolledUpAt: Date.now(),
     });
