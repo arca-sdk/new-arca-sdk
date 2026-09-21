@@ -225,9 +225,6 @@ const EMPTY_PROMOTIONS: Promotion[] = [];
 function Promotions() {
   const { data } = useQuery(convexQuery(api.promotions.listPromotions, {}));
   const promotions = data ?? EMPTY_PROMOTIONS;
-  const { data: unmigrated } = useQuery(
-    convexQuery(api.promotions.hasUnmigratedPromotions, {}),
-  );
   const [selectedId, setSelectedId] = useState<Id<"promotions"> | undefined>();
   const [editingId, setEditingId] = useState<Id<"promotions"> | undefined>();
   const selected = promotions.find((promotion) => promotion.id === selectedId);
@@ -243,7 +240,6 @@ function Promotions() {
 
   return (
     <div className="flex flex-col gap-6">
-      {unmigrated && <LegacyDataCard pending />}
       {/* Keyed so picking a promotion to edit starts the form from it. */}
       <PromotionEditor
         key={editingId ?? "new"}
@@ -263,7 +259,6 @@ function Promotions() {
       {selected && (
         <PromotionProductsCard key={selected.id} promotion={selected} />
       )}
-      {!unmigrated && <LegacyDataCard pending={false} />}
     </div>
   );
 }
@@ -904,71 +899,5 @@ function SearchHits({
         })}
       </ul>
     </div>
-  );
-}
-
-/** Products per migrateLegacyPromotions call. */
-const MIGRATION_PAGE_SIZE = 500;
-
-/**
- * The conversion from the previous schemes (a promotion pointed at a tag
- * or a barcode; before that, the discount lived on the product). Shown at
- * the top, as a warning, while a promotion still carries a legacy target:
- * until it runs, those products sell at list price.
- */
-function LegacyDataCard({ pending }: { pending: boolean }) {
-  const migratePage = useConvexMutation(api.promotions.migrateLegacyPromotions);
-  const migrate = useMutation({
-    mutationFn: async () => {
-      let converted = 0;
-      let cursor: string | null = null;
-      do {
-        const page: {
-          converted: number;
-          isDone: boolean;
-          continueCursor: string;
-        } = await migratePage({
-          paginationOpts: { numItems: MIGRATION_PAGE_SIZE, cursor },
-        });
-        converted += page.converted;
-        cursor = page.isDone ? null : page.continueCursor;
-      } while (cursor !== null);
-      return converted;
-    },
-  });
-
-  return (
-    <Card className={pending ? "border-destructive" : undefined}>
-      <CardHeader>
-        <CardTitle>Datos de la versión anterior</CardTitle>
-        <CardDescription>
-          {pending
-            ? "Hay promociones cargadas con el esquema anterior (por etiqueta o por código). Hasta convertirlas, sus productos se cobran a precio de lista en la caja. La conversión asigna a cada producto la promoción que le tocaba y se puede repetir sin efecto."
-            : "La versión anterior guardaba el descuento en cada producto, y después las promociones apuntaban a una etiqueta o a un código. Si quedara algo de eso, la conversión lo pasa al esquema actual (un producto, una promoción); recorre todo el catálogo y se puede repetir sin efecto."}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col items-start gap-2">
-        <Button
-          type="button"
-          variant={pending ? "default" : "outline"}
-          disabled={migrate.isPending}
-          onClick={() => migrate.mutate()}
-        >
-          {migrate.isPending ? "Convirtiendo…" : "Convertir al esquema actual"}
-        </Button>
-        {migrate.isSuccess && (
-          <p className="text-sm text-muted-foreground">
-            {migrate.data === 0
-              ? "No había nada que convertir."
-              : `Se asignó su promoción a ${migrate.data} productos.`}
-          </p>
-        )}
-        {migrate.isError && (
-          <p className="text-sm text-destructive">
-            {(migrate.error as Error).message}
-          </p>
-        )}
-      </CardContent>
-    </Card>
   );
 }

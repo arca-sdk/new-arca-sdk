@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { useConvex } from "convex/react";
 import { createSearchIndex, type SearchIndex } from "@arca-sdk/core/search";
-import type { ProductDiscount } from "@arca-sdk/core/invoice";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { useDebounced } from "./use-debounced.ts";
@@ -20,9 +19,6 @@ export interface CatalogEntry {
   unitPriceCents: number;
   /** The promotion the product belongs to, if any. */
   promotionId?: Id<"promotions">;
-  /** Legacy own discount, until converted (see convex/schema.ts). */
-  discount?: ProductDiscount;
-  globalDiscountApplies?: boolean;
 }
 
 /** Products per one-shot page while the index loads. */

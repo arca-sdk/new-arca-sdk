@@ -1,7 +1,6 @@
 import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
 import type { NetContent } from "@arca-sdk/core/format";
 import { isIsoDate, localDayRange, shiftIsoDate } from "@arca-sdk/core/format";
-import { netContentOf } from "./net-content";
 
 /**
  * A4 label sheet layout, for plain paper cut by hand or adhesive sheets.
@@ -186,21 +185,17 @@ export type LabelData = {
   /** Absent → the default rate, like everywhere else. */
   ivaRateId?: number;
   netContent?: NetContent;
-  /** The legacy weight, read as grams (see net-content.ts). */
-  weightGrams?: number;
 };
 
 /** Whether a label printed from `before` no longer matches `after`. */
 export function labelDataChanged(before: LabelData, after: LabelData): boolean {
-  const contentBefore = netContentOf(before);
-  const contentAfter = netContentOf(after);
   return (
     before.name !== after.name ||
     before.unitPriceCents !== after.unitPriceCents ||
     (before.ivaRateId ?? DEFAULT_IVA_RATE_ID) !==
       (after.ivaRateId ?? DEFAULT_IVA_RATE_ID) ||
-    contentBefore?.quantity !== contentAfter?.quantity ||
-    contentBefore?.unit !== contentAfter?.unit
+    before.netContent?.quantity !== after.netContent?.quantity ||
+    before.netContent?.unit !== after.netContent?.unit
   );
 }
 

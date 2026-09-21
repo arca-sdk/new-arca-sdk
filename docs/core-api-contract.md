@@ -170,8 +170,7 @@ Invoice-class rules and money math shared by the apps: `InvoiceClass`,
 pack units of lines priced by the same promotion (`DiscountableLine.promotionId`),
 `cartTotals`, `discountLabel`); promotions (`PROMOTION_NAME_MAX_LENGTH`,
 `Promotion`, `PromotableProduct`, `AppliedDiscount`, `applyPromotions` — the
-one promotion the product belongs to, when it is a discount at its price,
-else a legacy own discount); and
+one promotion the product belongs to, when it is a discount at its price); and
 `classAAuthorizationHint(invoiceClass, errors)`, which explains the WSFE
 error 10000 variant about class-A authorization (the code is shared by the
 other issuer validations — `ISSUER_VALIDATION_ERROR_CODE` — so the hint keys

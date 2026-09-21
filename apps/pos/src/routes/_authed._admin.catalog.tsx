@@ -7,8 +7,6 @@ import type { FunctionArgs } from "convex/server";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
-import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
-import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -154,7 +152,7 @@ const CONTENT_PLACEHOLDER = "500 g · 1 kg · 900 ml · 12 u";
 
 /** "500 g · $ 100,00/kg" for the catalog list. */
 function ContentCell({ product }: { product: Doc<"products"> }) {
-  const content = netContentOf(product);
+  const content = product.netContent;
   if (content === undefined) {
     return <span className="text-muted-foreground">—</span>;
   }
@@ -289,8 +287,6 @@ function Catalog() {
     <div className="flex flex-col gap-6">
       <ProductForm promotions={promotions} />
       <ProductList promotions={promotions} />
-      <LegacyImportCard />
-      <LegacyWeightCard />
     </div>
   );
 }
@@ -374,7 +370,7 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
     if (loadedBarcode === existing.barcode) return;
     setName(existing.name);
     setPrice(centsToPriceInput(existing.unitPriceCents));
-    setContent(contentValueOf(netContentOf(existing)));
+    setContent(contentValueOf(existing.netContent));
     // For an existing product the stock field is a receive delta, not the
     // total, so it starts empty; the current count shows below the form.
     setStock("");
@@ -757,7 +753,7 @@ function ProductRow({
   );
   const [stock, setStock] = useState(stockValueOf(product.stockQuantity));
   const [content, setContent] = useState(
-    contentValueOf(netContentOf(product)),
+    contentValueOf(product.netContent),
   );
 
   const upsert = useMutation({
@@ -777,8 +773,8 @@ function ProductRow({
     stockInput !== "invalid";
 
   if (!editing) {
-    // What the register would sell it with: its promotion (unless the rule
-    // is not a discount at this price) or a legacy own discount.
+    // What the register would sell it with: its promotion, unless the rule
+    // is not a discount at this price.
     const applied = applyPromotions(product, promotions);
     const promotion = promotions.find(
       (candidate) => candidate.id === product.promotionId,
@@ -846,7 +842,7 @@ function ProductRow({
               onClick={() => {
                 setName(product.name);
                 setPrice(centsToPriceInput(product.unitPriceCents));
-                setContent(contentValueOf(netContentOf(product)));
+                setContent(contentValueOf(product.netContent));
                 setStock(stockValueOf(product.stockQuantity));
                 setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
                 setPromotionId(promotionValueOf(product.promotionId, promotions));
@@ -968,262 +964,5 @@ function ProductRow({
         </div>
       </TableCell>
     </TableRow>
-  );
-}
-
-/**
- * Products per importProducts call. Must not exceed the mutation's own
- * limit; smaller slices keep each request well under Convex's size caps and
- * make the progress counter move.
- */
-const IMPORT_BATCH_SIZE = 500;
-
-/**
- * One-time migration from the previous point-of-sale system: the cashier
- * picks its ARTICULOS.DBF, sees what the file contains and confirms. The
- * file is parsed in the browser and sent in slices, so a failure midway
- * leaves a partially imported catalog that a second run completes.
- */
-function LegacyImportCard() {
-  const importBatch = useConvexMutation(api.products.importProducts);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [parsed, setParsed] = useState<
-    { fileName: string; catalog: LegacyCatalog } | undefined
-  >();
-  const [parseError, setParseError] = useState<string | undefined>();
-  const [importStock, setImportStock] = useState(true);
-  const [progress, setProgress] = useState<
-    { done: number; total: number } | undefined
-  >();
-  const [result, setResult] = useState<
-    { created: number; updated: number; discountsCleared: number } | undefined
-  >();
-  const [importError, setImportError] = useState<string | undefined>();
-
-  async function onFileChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    setParsed(undefined);
-    setParseError(undefined);
-    setResult(undefined);
-    setImportError(undefined);
-    if (!file) return;
-    try {
-      const catalog = parseLegacyCatalog(await file.arrayBuffer());
-      setParsed({ fileName: file.name, catalog });
-    } catch (error) {
-      setParseError((error as Error).message);
-    }
-  }
-
-  async function runImport() {
-    if (!parsed || progress) return;
-    const products = importStock
-      ? parsed.catalog.products
-      : parsed.catalog.products.map(({ stockQuantity: _, ...rest }) => rest);
-    const totals = { created: 0, updated: 0, discountsCleared: 0 };
-    setImportError(undefined);
-    setResult(undefined);
-    setProgress({ done: 0, total: products.length });
-    try {
-      for (let i = 0; i < products.length; i += IMPORT_BATCH_SIZE) {
-        const batch = products.slice(i, i + IMPORT_BATCH_SIZE);
-        const { created, updated, discountsCleared } = await importBatch({
-          products: batch,
-        });
-        totals.created += created;
-        totals.updated += updated;
-        totals.discountsCleared += discountsCleared;
-        setProgress({ done: i + batch.length, total: products.length });
-      }
-      setResult(totals);
-      setParsed(undefined);
-      if (fileRef.current) fileRef.current.value = "";
-    } catch (error) {
-      setImportError((error as Error).message);
-    } finally {
-      setProgress(undefined);
-    }
-  }
-
-  const catalog = parsed?.catalog;
-  const withStock =
-    catalog?.products.filter((p) => p.stockQuantity !== undefined).length ?? 0;
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Importar del sistema anterior</CardTitle>
-        <CardDescription>
-          Elegí el archivo <span className="font-mono">ARTICULOS.DBF</span>{" "}
-          del sistema anterior para cargar su lista de artículos. Se importan
-          el código de barras, el nombre largo, el precio de venta, la
-          alícuota de IVA y, si querés, el stock. Un código que ya existe en
-          este catálogo actualiza nombre, precio e IVA y conserva su
-          promoción y su stock; el resto se crea. Se puede repetir sin
-          duplicar.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <Field className="sm:max-w-sm">
-          <FieldLabel htmlFor="legacy-file">Archivo ARTICULOS.DBF</FieldLabel>
-          <Input
-            id="legacy-file"
-            ref={fileRef}
-            type="file"
-            accept=".dbf,.DBF"
-            disabled={progress !== undefined}
-            onChange={onFileChange}
-          />
-        </Field>
-        {parseError && <p className="text-sm text-destructive">{parseError}</p>}
-        {parsed && catalog && (
-          <div className="flex flex-col gap-3 text-sm">
-            <p>
-              <span className="font-medium tabular-nums">
-                {catalog.products.length}
-              </span>{" "}
-              productos listos para importar de{" "}
-              <span className="font-mono">{parsed.fileName}</span> (
-              {catalog.total} filas en el archivo).
-            </p>
-            <ul className="list-disc pl-5 text-muted-foreground tabular-nums">
-              {catalog.deleted > 0 && (
-                <li>{catalog.deleted} borrados en el sistema anterior: se omiten.</li>
-              )}
-              {catalog.duplicates > 0 && (
-                <li>
-                  {catalog.duplicates} códigos repetidos: se conserva la fila
-                  modificada más recientemente.
-                </li>
-              )}
-              {catalog.withoutIva > 0 && (
-                <li>
-                  {catalog.withoutIva} sin alícuota de IVA cargada: se importan
-                  al 21%.
-                </li>
-              )}
-              {catalog.weighed > 0 && (
-                <li>
-                  {catalog.weighed} vendidos por peso: el precio por kilo queda
-                  como precio unitario.
-                </li>
-              )}
-              {catalog.negativeStock > 0 && (
-                <li>{catalog.negativeStock} con stock negativo en el sistema anterior.</li>
-              )}
-              {catalog.invalid.length > 0 && (
-                <li>
-                  {catalog.invalid.length} no se importan:{" "}
-                  {catalog.invalid
-                    .slice(0, 5)
-                    .map((row) => `${row.barcode || row.name} (${row.reason})`)
-                    .join(", ")}
-                  {catalog.invalid.length > 5 && "…"}
-                </li>
-              )}
-            </ul>
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={importStock}
-                disabled={progress !== undefined}
-                onChange={(event) => setImportStock(event.target.checked)}
-              />
-              Importar el stock del sistema anterior ({withStock} productos
-              con existencias distintas de cero; el resto queda sin control de
-              stock)
-            </label>
-            <div>
-              <Button onClick={runImport} disabled={progress !== undefined}>
-                {progress
-                  ? `Importando ${progress.done} / ${progress.total}…`
-                  : `Importar ${catalog.products.length} productos`}
-              </Button>
-            </div>
-          </div>
-        )}
-        {result && (
-          <p className="text-sm">
-            Importación terminada: {result.created} productos creados y{" "}
-            {result.updated} actualizados.
-            {result.discountsCleared > 0 &&
-              ` Se quitaron ${result.discountsCleared} descuentos que ya no quedaban por debajo del precio de lista nuevo.`}
-          </p>
-        )}
-        {importError && (
-          <p className="text-sm text-destructive">
-            {importError} Los productos ya enviados quedaron guardados; volvé a
-            elegir el archivo e importá de nuevo para completar el resto.
-          </p>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-/** Products per migrateLegacyWeights call. */
-const WEIGHT_MIGRATION_PAGE_SIZE = 500;
-
-/**
- * The conversion of the weight the previous version stored in grams into
- * the current net content. A product moves over by itself when it is
- * saved; this does it for the whole catalog at once.
- */
-function LegacyWeightCard() {
-  const migratePage = useConvexMutation(api.products.migrateLegacyWeights);
-  const migrate = useMutation({
-    mutationFn: async () => {
-      let converted = 0;
-      let cursor: string | null = null;
-      do {
-        const page: {
-          converted: number;
-          isDone: boolean;
-          continueCursor: string;
-        } = await migratePage({
-          paginationOpts: { numItems: WEIGHT_MIGRATION_PAGE_SIZE, cursor },
-        });
-        converted += page.converted;
-        cursor = page.isDone ? null : page.continueCursor;
-      } while (cursor !== null);
-      return converted;
-    },
-  });
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Pesos de la versión anterior</CardTitle>
-        <CardDescription>
-          La versión anterior guardaba el peso de cada producto en gramos;
-          ahora el contenido lleva su unidad (g, ml o unidades). Un producto
-          pasa al esquema actual cuando se guarda; la conversión lo hace con
-          todo el catálogo de una vez, sin cambiar lo que muestran el
-          catálogo ni las etiquetas, y se puede repetir sin efecto.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col items-start gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={migrate.isPending}
-          onClick={() => migrate.mutate()}
-        >
-          {migrate.isPending ? "Convirtiendo…" : "Convertir los pesos"}
-        </Button>
-        {migrate.isSuccess && (
-          <p className="text-sm text-muted-foreground">
-            {migrate.data === 0
-              ? "No había nada que convertir."
-              : `Se convirtió el peso de ${migrate.data} productos.`}
-          </p>
-        )}
-        {migrate.isError && (
-          <p className="text-sm text-destructive">
-            {(migrate.error as Error).message}
-          </p>
-        )}
-      </CardContent>
-    </Card>
   );
 }

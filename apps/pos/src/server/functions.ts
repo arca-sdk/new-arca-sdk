@@ -272,9 +272,6 @@ interface ProductRow {
   unitPriceCents: number;
   ivaRateId?: number;
   promotionId?: string;
-  /** Legacy own discount, until converted (see convex/schema.ts). */
-  discount?: ProductDiscount;
-  globalDiscountApplies?: boolean;
 }
 
 const quantitySchema = z.number().int().positive().max(9_999);
