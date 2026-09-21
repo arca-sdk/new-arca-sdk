@@ -56,10 +56,13 @@ import {
   addCustomLine,
   addScan,
   repriceLines,
+  removeCustomLine,
   removeLine,
+  removeScan,
   setQuantity,
   type CartLine,
   type CustomItem,
+  type Removal,
   type ScannedProduct,
 } from "#/lib/cart.ts";
 import {
@@ -82,7 +85,12 @@ import {
   type PaymentMethod,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
-import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
+import {
+  lookupCandidates,
+  resolveScan,
+  scanLookup,
+  scannedLine,
+} from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { withPromotion } from "#/lib/promotions.ts";
 import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
@@ -133,6 +141,14 @@ interface LastAdded {
   added: number;
   /** Grows per add, so a re-scan of the same product plays the flash again. */
   seq: number;
+}
+
+/** The last `-` entry, for the status line under the scan field. */
+interface LastRemoved {
+  name: string;
+  removed: number;
+  /** Units the line still has; 0 when it left the ticket. */
+  remaining: number;
 }
 
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
@@ -248,7 +264,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // resets the history so nothing can be walked back past a recorded sale.
   const cart = useHistoryState<CartLine[]>([]);
   const lines = cart.value;
-  const setLines = cart.set;
   /** What the scanner or the cashier typed: a barcode (or a PLU). */
   const [query, setQuery] = useState("");
   /** Whether the product search (F3) is open. */
@@ -283,6 +298,21 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Drives the row flash and the status line under the scan field. */
   const [lastAdded, setLastAdded] = useState<LastAdded | undefined>();
   const addSeq = useRef(0);
+  const [lastRemoved, setLastRemoved] = useState<LastRemoved | undefined>();
+  /**
+   * The ticket with every edit made so far, for a `-` entry: it has to say
+   * whether the line was there, which a `cart.set` updater cannot report
+   * back, and the rendered `lines` lag behind an add that was queued just
+   * before it. Each render brings it back in step with the history (an
+   * undo, a redo, a reprice).
+   */
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  /** One undo step, mirrored at once in {@link linesRef}. */
+  function setLines(update: (current: CartLine[]) => CartLine[]) {
+    linesRef.current = update(linesRef.current);
+    cart.set(update);
+  }
   /** Whether the form for an item outside the catalog is open. */
   const [customOpen, setCustomOpen] = useState(false);
   /** A price typed in the scan field when F2 was pressed; the form starts with it. */
@@ -403,6 +433,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       if (invoice.status !== "rejected") {
         invoiceOperation.clear();
         cart.reset([]);
+        setLastRemoved(undefined);
         setReceptorCuit("");
         setReceptorDoc("");
         // The global discount and the payment method are per ticket (they
@@ -439,6 +470,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setInvoicePending(false);
       setPrintRequested(print);
       cart.reset([]);
+      setLastRemoved(undefined);
       setGlobalDiscount("");
       setPaymentMethod("cash");
       saleOperation.clear();
@@ -515,6 +547,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Points the feedback (row flash, status line) at the last row. */
   function noteAdded(added: number) {
     setScanError(undefined);
+    setLastRemoved(undefined);
     setLastAdded({ added, seq: (addSeq.current += 1) });
   }
 
@@ -523,18 +556,54 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * stops flashing and the status line no longer claims units were added.
    */
   function editLines(update: (current: CartLine[]) => CartLine[]) {
-    setLastAdded(undefined);
+    clearFeedback();
     setLines(update);
   }
 
   function undo() {
-    setLastAdded(undefined);
+    clearFeedback();
     cart.undo();
   }
 
   function redo() {
-    setLastAdded(undefined);
+    clearFeedback();
     cart.redo();
+  }
+
+  /** The status line stops describing an add or a removal that was edited over. */
+  function clearFeedback() {
+    setLastAdded(undefined);
+    setLastRemoved(undefined);
+  }
+
+  /**
+   * A `-` entry, the register's VOID key: takes units off the line the same
+   * entry without the `-` would have added to. It goes through the scan
+   * queue, so an add still being looked up lands first, and like an add it
+   * leaves a cart being billed alone. One undo step, like any other edit.
+   */
+  function removeByEntry(
+    label: string,
+    remove: (current: readonly CartLine[]) => Removal | undefined,
+  ): Promise<void> {
+    if (mutation.isPending || saleMutation.isPending) return Promise.resolve();
+    const next = scanQueue.current.then(() => {
+      const removal = remove(linesRef.current);
+      if (!removal) {
+        setScanError(`No está en el ticket: ${label}`);
+        return;
+      }
+      setLines((current) => remove(current)?.lines ?? current);
+      setScanError(undefined);
+      setLastAdded(undefined);
+      setLastRemoved({
+        name: removal.line.name,
+        removed: removal.removed,
+        remaining: removal.line.quantity - removal.removed,
+      });
+    });
+    scanQueue.current = next;
+    return next;
   }
 
   /** A new line starts a new ticket view; drop the previous result. */
@@ -589,7 +658,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * the cashier typed, or a department key, letters + price (`a1500`): an
    * item without a code, added on the spot with the department's name.
    * Either may take a quantity in front (`3*1234`, `3*a1500`), the
-   * register's "×" key. A hardware scan comes through here as well, with
+   * register's "×" key, and a `-` in front of it all (`-1234`, `-3*a1500`),
+   * the VOID key: the units come off the ticket instead. A hardware scan comes through here as well, with
    * whatever was typed before it in front of the code, so a typed entry
    * and a scanned one are read by the one parser and cannot drift apart.
    * The field never guesses a name: an unknown code says so instead of
@@ -599,15 +669,27 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   function submitEntry(text: string): Promise<void> {
     const entry = parseScanEntry(text, departments);
     if (entry.kind === "department") {
-      handleCustomItem({
+      const item: CustomItem = {
         name: entry.department.name,
         unitPriceCents: entry.unitPriceCents,
         quantity: entry.quantity,
         ivaRateId: withIvaRate
           ? (entry.department.ivaRateId ?? DEFAULT_IVA_RATE_ID)
           : undefined,
-      });
+      };
+      if (entry.remove) {
+        return removeByEntry(text.replace(/^-\s*/, ""), (current) =>
+          removeCustomLine(current, item),
+        );
+      }
+      handleCustomItem(item);
       return Promise.resolve();
+    }
+    if (entry.remove) {
+      const candidates = lookupCandidates(entry.code);
+      return removeByEntry(entry.code, (current) =>
+        removeScan(current, candidates, entry.quantity),
+      );
     }
     return addByCode(entry.code, entry.quantity);
   }
@@ -868,6 +950,21 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               <p role="status" aria-live="polite" className="min-h-5 text-sm">
                 {pendingScans > 0
                   ? "Buscando en el catálogo…"
+                  : lastRemoved
+                    ? (
+                      <>
+                        Se quitó{" "}
+                        {lastRemoved.removed > 1 && `${lastRemoved.removed} × `}
+                        <span className="font-medium">{lastRemoved.name}</span>
+                        <span className="text-muted-foreground">
+                          {" "}
+                          ·{" "}
+                          {lastRemoved.remaining > 0
+                            ? `quedan ${lastRemoved.remaining} en el ticket`
+                            : "ya no está en el ticket"}
+                        </span>
+                      </>
+                    )
                   : lastAdded &&
                     addedLine && (
                       <>
