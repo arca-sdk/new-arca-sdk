@@ -97,9 +97,27 @@ Argentina puede durar varios minutos:
   servidor (se combina el estado de red del sistema con el WebSocket de
   Convex, con 2 segundos de gracia para no parpadear en una reconexión).
 - Facturar y registrar ventas necesitan el servidor (y, para la factura,
-  ARCA). Si el pedido no sale, el ticket queda armado y se muestra un
-  mensaje claro; reintentar es seguro porque cada operación lleva una clave
-  de idempotencia.
+  ARCA). Mientras el cartel de "sin conexión" está a la vista, esos botones
+  quedan deshabilitados y lo dicen; escanear y consultar precios sigue
+  andando.
+- Todo corte se ve igual, sea cual sea su causa. El pedido se manda siempre
+  en el momento (`networkMode: "always"`): React Query, por defecto, retiene
+  una mutación mientras el navegador dice estar sin red y la manda solo
+  cuando vuelve, es decir, una factura emitida minutos después sin que nadie
+  la pida, con la caja trabada en "Facturando…" hasta entonces.
+- La espera de un pedido está acotada, porque mientras dura no se puede
+  tocar el carrito: falla apenas se detecta que no hay conexión, y a más
+  tardar a los 10 segundos (ticket, devolución de un ticket) o 30 segundos
+  (factura, nota de crédito, que dependen de ARCA). Sin ese límite, detrás de
+  un router que perdió su salida a internet la caja quedaría trabada hasta
+  que el navegador se rindiera, varios minutos después.
+- Un pedido que falla por la conexión puede haber llegado igual al servidor.
+  Reintentar el mismo ticket es seguro porque cada operación lleva una clave
+  de idempotencia; si el ticket se cambia, la clave es otra, y por eso el
+  mensaje pide revisar antes los últimos tickets.
+- El carrito vive solo en la página: no se guarda en ningún lado, y una
+  recarga lo pierde. El mensaje de error lo dice así, sin prometer que el
+  ticket "queda" en algún lugar.
 - La copia del catálogo puede quedar desactualizada durante el corte (un
   precio cambiado desde otra terminal, por ejemplo): eso solo afecta lo que
   muestra la pantalla, porque al facturar o registrar la venta el servidor

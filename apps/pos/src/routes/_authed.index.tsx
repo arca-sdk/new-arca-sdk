@@ -85,7 +85,15 @@ import { settingsQueryOptions } from "#/lib/queries";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
 import { withPromotion } from "#/lib/promotions.ts";
-import { requestErrorMessage, withTimeout } from "#/lib/connection.ts";
+import {
+  FISCAL_DEADLINE_MS,
+  SALE_DEADLINE_MS,
+  UNCONFIRMED_SALE_ADVICE,
+  isConnectionError,
+  requestErrorMessage,
+  useServerRequest,
+  withTimeout,
+} from "#/lib/connection.ts";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { CartTable } from "#/components/cart-table.tsx";
 import { UpdateBanner } from "@arca-sdk/ui/components/update-banner";
@@ -358,6 +366,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   ]);
   const saleOperation = useOperationId([lines, globalDiscountPercent]);
 
+  // Billing locks the cart while its request is in flight, so that wait is
+  // bounded: the request fails once the link is known to be down instead of
+  // hanging, and the cashier gets the cart back to keep scanning.
+  const { offline, send } = useServerRequest();
+
   const mutation = useMutation({
     mutationFn: ({
       items,
@@ -367,27 +380,31 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       print: boolean;
       operationId: string;
     }) =>
-      createInvoice({
-        data: {
-          items,
-          invoiceClass,
-          globalDiscountPercent,
-          paymentMethod,
-          operationId,
-          // The rollup day is the register's local day, not the server's.
-          utcOffsetMinutes: localUtcOffsetMinutes(),
-          receptorCuit: isFacturaAFamily(invoiceClass)
-            ? receptorCuit.trim()
-            : undefined,
-          receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
-            ? Number(receptorCondicionIVAId)
-            : undefined,
-          receptorDoc:
-            invoiceClass === "B" && receptorDoc.trim() !== ""
-              ? receptorDoc.trim()
-              : undefined,
-        },
-      }),
+      send(
+        () =>
+          createInvoice({
+            data: {
+              items,
+              invoiceClass,
+              globalDiscountPercent,
+              paymentMethod,
+              operationId,
+              // The rollup day is the register's local day, not the server's.
+              utcOffsetMinutes: localUtcOffsetMinutes(),
+              receptorCuit: isFacturaAFamily(invoiceClass)
+                ? receptorCuit.trim()
+                : undefined,
+              receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+                ? Number(receptorCondicionIVAId)
+                : undefined,
+              receptorDoc:
+                invoiceClass === "B" && receptorDoc.trim() !== ""
+                  ? receptorDoc.trim()
+                  : undefined,
+            },
+          }),
+        FISCAL_DEADLINE_MS,
+      ),
     onSuccess: (invoice, { print }) => {
       setPrintRequested(print);
       if (invoice.status === "pending") {
@@ -425,15 +442,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       print: boolean;
       operationId: string;
     }) =>
-      createSale({
-        data: {
-          items,
-          globalDiscountPercent,
-          paymentMethod,
-          operationId,
-          utcOffsetMinutes: localUtcOffsetMinutes(),
-        },
-      }),
+      send(
+        () =>
+          createSale({
+            data: {
+              items,
+              globalDiscountPercent,
+              paymentMethod,
+              operationId,
+              utcOffsetMinutes: localUtcOffsetMinutes(),
+            },
+          }),
+        SALE_DEADLINE_MS,
+      ),
     onSuccess: (sale, { print }) => {
       setSaleResult(sale);
       setInvoicePending(false);
@@ -636,10 +657,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   const busy =
     mutation.isPending || saleMutation.isPending || pendingScans > 0;
+  // Nothing is billed while the server is unreachable: the request could
+  // only fail, and the cashier is better told before pressing than after.
+  // Scanning is not held back by it, only by `busy`.
   const canInvoice =
-    lines.length > 0 && receptorReady && !globalDiscountInvalid && !busy;
+    lines.length > 0 &&
+    receptorReady &&
+    !globalDiscountInvalid &&
+    !busy &&
+    !offline;
   // A sale without invoice needs no receiver, only a non-empty cart.
-  const canSell = lines.length > 0 && !globalDiscountInvalid && !busy;
+  const canSell =
+    lines.length > 0 && !globalDiscountInvalid && !busy && !offline;
 
   // Catalog lines travel as code + count (the server prices them); custom
   // lines travel with the name and price the cashier typed.
@@ -1081,15 +1110,17 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </Button>
           </div>
 
-          {mutation.isError && (
-            <p className="text-sm break-words text-destructive">
-              {requestErrorMessage(mutation.error)}
+          {offline && lines.length > 0 && (
+            <p className="text-sm text-muted-foreground">
+              Sin conexión: facturar y registrar la venta se habilitan cuando
+              vuelva. Mientras tanto se puede seguir escaneando.
             </p>
           )}
+          {mutation.isError && (
+            <BillingError error={mutation.error} />
+          )}
           {saleMutation.isError && (
-            <p className="text-sm break-words text-destructive">
-              {requestErrorMessage(saleMutation.error)}
-            </p>
+            <BillingError error={saleMutation.error} />
           )}
 
           {result && (
@@ -1165,6 +1196,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         returnFocusTo={inputRef}
       />
     </RegisterScreen>
+  );
+}
+
+/**
+ * Why a factura or a sale did not go through. A failure of the link comes
+ * with what the cashier must know about the cart still on the screen.
+ */
+function BillingError({ error }: { error: unknown }) {
+  return (
+    <div className="space-y-1 text-sm break-words text-destructive" role="alert">
+      <p>{requestErrorMessage(error)}</p>
+      {isConnectionError(error) && <p>{UNCONFIRMED_SALE_ADVICE}</p>}
+    </div>
   );
 }
 

@@ -33,7 +33,11 @@ import {
   formatYyyymmdd,
   localUtcOffsetMinutes,
 } from "@arca-sdk/core/format";
-import { requestErrorMessage } from "#/lib/connection.ts";
+import {
+  FISCAL_DEADLINE_MS,
+  requestErrorMessage,
+  useServerRequest,
+} from "#/lib/connection.ts";
 import type { Receipt } from "#/lib/receipts.ts";
 import type { Issuer } from "#/components/return-dialog.tsx";
 import { invoiceSale, type CreateInvoiceResult } from "#/server/functions";
@@ -131,25 +135,34 @@ function InvoiceSaleForm({
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [printRequested, setPrintRequested] = useState(false);
 
+  // Bounded like the register's own billing: the request fails once the
+  // link is known to be down instead of leaving the dialog on "Facturando…".
+  // The ticket is already recorded, so a retry only has to wait for the link.
+  const { offline, send } = useServerRequest();
+
   const mutation = useMutation({
     mutationFn: (_: { print: boolean }) =>
-      invoiceSale({
-        data: {
-          saleId: receipt.key,
-          invoiceClass,
-          utcOffsetMinutes: localUtcOffsetMinutes(),
-          receptorCuit: isFacturaAFamily(invoiceClass)
-            ? receptorCuit.trim()
-            : undefined,
-          receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
-            ? Number(receptorCondicionIVAId)
-            : undefined,
-          receptorDoc:
-            invoiceClass === "B" && receptorDoc.trim() !== ""
-              ? receptorDoc.trim()
-              : undefined,
-        },
-      }),
+      send(
+        () =>
+          invoiceSale({
+            data: {
+              saleId: receipt.key,
+              invoiceClass,
+              utcOffsetMinutes: localUtcOffsetMinutes(),
+              receptorCuit: isFacturaAFamily(invoiceClass)
+                ? receptorCuit.trim()
+                : undefined,
+              receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+                ? Number(receptorCondicionIVAId)
+                : undefined,
+              receptorDoc:
+                invoiceClass === "B" && receptorDoc.trim() !== ""
+                  ? receptorDoc.trim()
+                  : undefined,
+            },
+          }),
+        FISCAL_DEADLINE_MS,
+      ),
     onSuccess: (invoice, { print }) => {
       setResult(invoice);
       setPrintRequested(print);
@@ -165,7 +178,7 @@ function InvoiceSaleForm({
   // An approved factura closes the matter; a rejected one may be corrected
   // and sent again from the same form.
   const done = result?.status === "approved";
-  const canSubmit = receptorReady && !mutation.isPending && !done;
+  const canSubmit = receptorReady && !mutation.isPending && !done && !offline;
   const label = invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass]);
 
   function submit(print: boolean) {
