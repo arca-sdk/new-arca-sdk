@@ -824,6 +824,66 @@ ajustan en la caja.
 Cada venta y cada comprobante guarda en `createdBy` quién lo hizo; es solo
 informativo, el dueño de la fila sigue siendo el negocio.
 
+## Suscripción
+
+Cada negocio paga una suscripción mensual (ARS 50.000, `SUBSCRIPTION_PRICE_ARS`)
+que cobra [Rebill](https://docs.rebill.com) con tarjeta. La fila del negocio
+en `subscriptions` es una copia de lo que dice Rebill; qué puede hacer el
+negocio con eso lo decide `subscriptionAccess` (`src/lib/subscription.ts`):
+
+| Estado | Entra | Hasta |
+|---|---|---|
+| Prueba gratis (`TRIAL_DAYS`, 14 días desde la primera visita) | sí | fin de la prueba |
+| Al día | sí | |
+| Falló un cobro (Rebill reintenta, o se rindió y la pausó) | sí | `GRACE_DAYS` (10) después del último día pago |
+| Cancelada | sí | el último día que ya estaba pago |
+| Lo demás | no | |
+
+Cómo se mueve:
+
+1. El administrador va a **Suscripción** y `billing.createCheckout` crea en
+   Rebill un link de pago del plan, propio del negocio, y lo guarda. El primer
+   pago solo dice por qué link entró: así encuentra al negocio. Se abre en
+   otra pestaña (en el escritorio, en el navegador del sistema).
+2. Rebill avisa a `POST <CONVEX_SITE_URL>/webhooks/rebill` (`convex/http.ts`).
+   Se verifica la firma (`x-rebill-signature`, HMAC-SHA256 del cuerpo tal como
+   llegó), se descarta el aviso repetido por su `logId` y se responde enseguida.
+3. `billing.syncSubscription` le pregunta a la API de Rebill por esa
+   suscripción y guarda la respuesta. Del aviso solo se usan los ids: no trae
+   fecha, así que uno viejo repetido no puede pisar nada. Si Rebill no
+   contesta reintenta sola, y un cron diario (`convex/crons.ts`) repasa todas
+   las suscripciones vivas por si un aviso nunca llegó.
+4. La pantalla está suscripta a la fila, así que se destraba sola cuando entra
+   el pago, también en el escritorio.
+
+Rebill cancela en el acto y para siempre (no existe "al final del período"),
+por eso `paidThrough` se guarda de este lado mientras la suscripción está al
+día. Un primer pago rechazado deja una suscripción pausada en Rebill; si el
+dueño vuelve a pagar, gana la que cobra y la otra se cancela para que nunca
+cobre dos veces.
+
+### Configurarlo
+
+En Rebill (una vez en la organización de sandbox y otra en la productiva, que
+no comparten ni ids ni webhooks):
+
+1. **Plans → Create Plan**: mensual, ARS 50000 (pesos enteros, no centavos).
+2. **Developer Center → API Keys**: la `sk_` se muestra una sola vez.
+3. **Developer Center → Webhooks**: URL `https://<deployment>.convex.site/webhooks/rebill`,
+   eventos `payment.created`, `subscription.created`, `subscription.updated` y
+   `subscription.renewal_soon`. El secreto `whsec_` se muestra una sola vez.
+4. **Settings → Notifications**: los avisos al cliente por cobro rechazado.
+
+En Convex: las variables de `.env.example`. `APP_URL` es adonde Rebill manda
+al navegador después de pagar (`/billing/return`, que no pide sesión porque
+en el escritorio es otro navegador); Rebill rechaza `localhost`, así que en
+desarrollo se deja sin definir y Rebill muestra su propia pantalla. Para
+probar el webhook hace falta un deployment de Convex en la nube: uno local no
+tiene URL pública.
+
+Tarjetas de prueba (vencimiento 01/2099, CVV 123): `4539 1488 0343 6467`
+aprueba, `5511 0194 3632 1948` rechaza.
+
 ## Comandos
 
 ```sh

@@ -11,4 +11,13 @@ crons.interval(
   {},
 );
 
+// 09:00 UTC is 06:00 in Argentina: before any shop opens, so a subscription
+// whose notification got lost is corrected before the register needs it.
+crons.daily(
+  "sync subscriptions with Rebill",
+  { hourUTC: 9, minuteUTC: 0 },
+  internal.billing.syncAll,
+  {},
+);
+
 export default crons;

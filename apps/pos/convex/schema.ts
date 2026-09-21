@@ -282,7 +282,57 @@ export const storeMercadoPagoAccountValidator = v.object({
   test: v.boolean(),
 });
 
+export const subscriptionStatusValidator = v.union(
+  v.literal("trialing"),
+  v.literal("active"),
+  v.literal("past_due"),
+  v.literal("cancelled"),
+);
+
 export default defineSchema({
+  /**
+   * One row per business with what it owes for using the POS: the free trial
+   * it started with and, once it subscribes, what Rebill last said about the
+   * subscription. The access itself is derived from these by
+   * subscriptionAccess (src/lib/subscription.ts), never stored.
+   */
+  subscriptions: defineTable({
+    orgId: v.string(),
+    status: subscriptionStatusValidator,
+    /** End of the free trial (ms since epoch). */
+    trialEndsAt: v.number(),
+    /** End of the last period that was paid for (ms since epoch). */
+    paidThrough: v.optional(v.number()),
+    /**
+     * The Rebill payment link the owner was last sent to. The first payment
+     * names the link it came from, which is how it finds this row.
+     */
+    rebillPaymentLinkId: v.optional(v.string()),
+    rebillPaymentLinkUrl: v.optional(v.string()),
+    rebillSubscriptionId: v.optional(v.string()),
+    /** Rebill's own status and detail, kept to explain ours when debugging. */
+    rebillStatus: v.optional(v.string()),
+    rebillStatusDetail: v.optional(v.string()),
+    /** Last four digits of the card Rebill charges, to tell the owner which. */
+    cardLast4: v.optional(v.string()),
+    /** When Rebill was last asked about this subscription (ms since epoch). */
+    syncedAt: v.optional(v.number()),
+  })
+    .index("by_org", ["orgId"])
+    .index("by_rebill_payment_link", ["rebillPaymentLinkId"])
+    .index("by_rebill_subscription", ["rebillSubscriptionId"]),
+
+  /**
+   * Rebill notifications already handled, by their delivery id. Rebill
+   * delivers at least once and does not timestamp what it signs, so this is
+   * both the retry filter and the replay filter.
+   */
+  rebillWebhookEvents: defineTable({
+    logId: v.string(),
+    event: v.string(),
+  }).index("by_log", ["logId"]),
+
+
   /**
    * One row per business (the Clerk organization) with the ARCA credentials +
    * emission settings.

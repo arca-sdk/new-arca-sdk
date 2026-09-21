@@ -1,0 +1,357 @@
+import { v } from "convex/values";
+import { statusFromRebill, trialEndsAt } from "../src/lib/subscription";
+import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
+import {
+  action,
+  internalAction,
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
+import { requireAdminOrgId, requireOrg, requireOrgId } from "./auth";
+import {
+  cancelSubscription,
+  createCardUpdateLink,
+  createPaymentLink,
+  deletePaymentLink,
+  getSubscription,
+  requireEnv,
+} from "./rebill";
+
+/** Convex exposes deployment env vars on `process.env`, without Node's types. */
+declare const process: { env: Record<string, string | undefined> };
+
+/**
+ * The subscription of each business to the POS, billed by Rebill.
+ *
+ * Rebill is the source of truth and this table its copy: a notification only
+ * says which subscription changed, and syncSubscription then asks Rebill's
+ * API for its state. That way a replayed or out-of-order delivery cannot
+ * write anything stale, and the daily cron repairs a delivery that never
+ * came.
+ */
+
+async function subscriptionOf(ctx: QueryCtx, orgId: string) {
+  return await ctx.db
+    .query("subscriptions")
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
+    .unique();
+}
+
+/**
+ * The business's row, created with its free trial the first time anyone
+ * asks: there is no moment a business is "created" in Convex (Clerk owns
+ * that), so the trial starts with its first visit.
+ */
+async function ensureSubscription(
+  ctx: MutationCtx,
+  orgId: string,
+): Promise<Doc<"subscriptions">> {
+  const existing = await subscriptionOf(ctx, orgId);
+  if (existing) return existing;
+  const id = await ctx.db.insert("subscriptions", {
+    orgId,
+    status: "trialing",
+    trialEndsAt: trialEndsAt(Date.now()),
+  });
+  return (await ctx.db.get(id))!;
+}
+
+/**
+ * What the billing page and the banners show. The dates are returned rather
+ * than the access they add up to: a query result is cached until its data
+ * changes, so an access computed here would still say "trial" the day after
+ * it ended. The pages run subscriptionAccess against their own clock. `state`
+ * is null until the trial has started (see `start`).
+ */
+export const status = query({
+  args: {},
+  handler: async (ctx) => {
+    const { orgId, role } = await requireOrg(ctx);
+    const row = await subscriptionOf(ctx, orgId);
+    return {
+      isAdmin: role === "admin",
+      state: row
+        ? { status: row.status, trialEndsAt: row.trialEndsAt, paidThrough: row.paidThrough }
+        : null,
+      /** Whether Rebill still has a subscription that can take another card. */
+      canChangeCard:
+        row?.rebillSubscriptionId !== undefined &&
+        (row.rebillStatus === "active" || row.rebillStatus === "retrying"),
+      cardLast4: row?.cardLast4 ?? null,
+    };
+  },
+});
+
+/** Starts the free trial of a business that has none yet. Idempotent. */
+export const start = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const orgId = await requireOrgId(ctx);
+    await ensureSubscription(ctx, orgId);
+    return null;
+  },
+});
+
+export const ensureRow = internalMutation({
+  args: { orgId: v.string() },
+  handler: async (ctx, args) => await ensureSubscription(ctx, args.orgId),
+});
+
+export const rowOf = internalQuery({
+  args: { orgId: v.string() },
+  handler: async (ctx, args) => await subscriptionOf(ctx, args.orgId),
+});
+
+export const setPaymentLink = internalMutation({
+  args: { orgId: v.string(), id: v.string(), url: v.string() },
+  handler: async (ctx, args) => {
+    const row = await ensureSubscription(ctx, args.orgId);
+    await ctx.db.patch(row._id, {
+      rebillPaymentLinkId: args.id,
+      rebillPaymentLinkUrl: args.url,
+    });
+  },
+});
+
+/**
+ * The Rebill checkout where the owner subscribes the business. The link is
+ * the business's own and is kept until it is paid, because the first payment
+ * only says which link it came through: that is how it finds this business.
+ */
+export const createCheckout = action({
+  args: {},
+  handler: async (ctx): Promise<string> => {
+    const orgId = await requireAdminOrgId(ctx);
+    const row: Doc<"subscriptions"> = await ctx.runMutation(internal.billing.ensureRow, {
+      orgId,
+    });
+    if (row.status === "active") {
+      throw new Error("El negocio ya tiene una suscripción activa.");
+    }
+    if (row.rebillPaymentLinkUrl) return row.rebillPaymentLinkUrl;
+
+    const appUrl = process.env.APP_URL;
+    const link = await createPaymentLink({
+      planId: requireEnv("REBILL_PLAN_ID"),
+      returnUrl: appUrl ? `${appUrl.replace(/\/$/, "")}/billing/return` : undefined,
+    });
+    await ctx.runMutation(internal.billing.setPaymentLink, { orgId, ...link });
+    return link.url;
+  },
+});
+
+/** A Rebill page where the owner replaces the card the subscription charges. */
+export const createCardChange = action({
+  args: {},
+  handler: async (ctx): Promise<string> => {
+    const orgId = await requireAdminOrgId(ctx);
+    const row: Doc<"subscriptions"> | null = await ctx.runQuery(internal.billing.rowOf, {
+      orgId,
+    });
+    if (!row?.rebillSubscriptionId) {
+      throw new Error("El negocio todavía no tiene una suscripción.");
+    }
+    return await createCardUpdateLink(row.rebillSubscriptionId);
+  },
+});
+
+/**
+ * Cancels the subscription. Rebill ends it on the spot, so the state is read
+ * first: `paidThrough` has to be current for the business to keep the days
+ * it already paid for.
+ */
+export const cancel = action({
+  args: {},
+  handler: async (ctx): Promise<null> => {
+    const orgId = await requireAdminOrgId(ctx);
+    const row: Doc<"subscriptions"> | null = await ctx.runQuery(internal.billing.rowOf, {
+      orgId,
+    });
+    if (!row?.rebillSubscriptionId || row.status === "cancelled") {
+      throw new Error("El negocio no tiene una suscripción para cancelar.");
+    }
+    const before = await getSubscription(row.rebillSubscriptionId);
+    await ctx.runMutation(internal.billing.applySubscription, { subscription: before });
+    const after = await cancelSubscription(row.rebillSubscriptionId);
+    await ctx.runMutation(internal.billing.applySubscription, { subscription: after });
+    return null;
+  },
+});
+
+const rebillSubscriptionValidator = v.object({
+  id: v.string(),
+  status: v.string(),
+  statusDetail: v.optional(v.string()),
+  nextChargeDate: v.optional(v.number()),
+  cardLast4: v.optional(v.string()),
+});
+
+/**
+ * Writes what Rebill says about a subscription onto the business it belongs
+ * to: the one that already has it, or the one whose payment link it came
+ * through. Returns what is left to tidy up at Rebill.
+ *
+ * A business can end up with two subscriptions at Rebill: a rejected first
+ * payment leaves a paused one behind, and the owner pays again through the
+ * same link. The one that charges wins and the other is cancelled, so it can
+ * never retry its way into a second charge.
+ */
+export const applySubscription = internalMutation({
+  args: {
+    subscription: rebillSubscriptionValidator,
+    rebillPaymentLinkId: v.optional(v.string()),
+  },
+  handler: async (
+    ctx,
+    { subscription, rebillPaymentLinkId },
+  ): Promise<{ cancelAtRebill?: string; deleteLink?: string } | null> => {
+    const byLink = rebillPaymentLinkId
+      ? await ctx.db
+          .query("subscriptions")
+          .withIndex("by_rebill_payment_link", (q) =>
+            q.eq("rebillPaymentLinkId", rebillPaymentLinkId),
+          )
+          .unique()
+      : null;
+    const row =
+      (await ctx.db
+        .query("subscriptions")
+        .withIndex("by_rebill_subscription", (q) =>
+          q.eq("rebillSubscriptionId", subscription.id),
+        )
+        .unique()) ?? byLink;
+    if (!row) return null;
+
+    const status = statusFromRebill(subscription.status);
+    const previous = row.rebillSubscriptionId;
+    if (previous !== undefined && previous !== subscription.id) {
+      // A second subscription of the same business: only one may live.
+      if (status !== "active" && row.status === "active") {
+        return { cancelAtRebill: subscription.id };
+      }
+    }
+
+    await ctx.db.patch(row._id, {
+      status,
+      rebillSubscriptionId: subscription.id,
+      rebillStatus: subscription.status,
+      rebillStatusDetail: subscription.statusDetail,
+      cardLast4: subscription.cardLast4 ?? row.cardLast4,
+      // Only a subscription in good standing has paid up to its next charge;
+      // while a charge is failing, that date is just the next retry.
+      ...(status === "active" && subscription.nextChargeDate !== undefined
+        ? { paidThrough: subscription.nextChargeDate }
+        : {}),
+      // A paid link must not be paid twice.
+      ...(status === "active"
+        ? { rebillPaymentLinkId: undefined, rebillPaymentLinkUrl: undefined }
+        : {}),
+      syncedAt: Date.now(),
+    });
+    return {
+      cancelAtRebill:
+        previous !== undefined && previous !== subscription.id ? previous : undefined,
+      deleteLink: status === "active" ? row.rebillPaymentLinkId : undefined,
+    };
+  },
+});
+
+/** Waits between the attempts of a sync that Rebill did not answer. */
+const SYNC_RETRY_MS = [30_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
+
+/**
+ * Asks Rebill for a subscription and records the answer. The notification
+ * that triggered it was already acknowledged (Rebill gives 9 seconds), so a
+ * failure here is retried from this side, and the daily cron is the last net.
+ */
+export const syncSubscription = internalAction({
+  args: {
+    rebillSubscriptionId: v.string(),
+    rebillPaymentLinkId: v.optional(v.string()),
+    attempt: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    const attempt = args.attempt ?? 0;
+    try {
+      const subscription = await getSubscription(args.rebillSubscriptionId);
+      const cleanup = await ctx.runMutation(internal.billing.applySubscription, {
+        subscription,
+        rebillPaymentLinkId: args.rebillPaymentLinkId,
+      });
+      if (!cleanup) {
+        console.warn(`Rebill: la suscripción ${subscription.id} no es de ningún negocio.`);
+        return;
+      }
+      if (cleanup.cancelAtRebill) await cancelSubscription(cleanup.cancelAtRebill);
+      if (cleanup.deleteLink) await deletePaymentLink(cleanup.deleteLink);
+    } catch (error) {
+      const wait = SYNC_RETRY_MS[attempt];
+      console.error(
+        `Rebill: no se pudo sincronizar ${args.rebillSubscriptionId} (intento ${attempt + 1}).`,
+        error,
+      );
+      if (wait === undefined) return;
+      await ctx.scheduler.runAfter(wait, internal.billing.syncSubscription, {
+        ...args,
+        attempt: attempt + 1,
+      });
+    }
+  },
+});
+
+/**
+ * Records a delivery and, the first time it is seen, schedules the sync of
+ * the subscription it names, in one transaction: a delivery is either new
+ * and scheduled or a repeat and ignored.
+ */
+export const receiveNotification = internalMutation({
+  args: {
+    logId: v.string(),
+    event: v.string(),
+    subscriptionId: v.optional(v.string()),
+    paymentLinkId: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    const seen = await ctx.db
+      .query("rebillWebhookEvents")
+      .withIndex("by_log", (q) => q.eq("logId", args.logId))
+      .first();
+    if (seen) return;
+    await ctx.db.insert("rebillWebhookEvents", { logId: args.logId, event: args.event });
+    if (!args.subscriptionId) return;
+    await ctx.scheduler.runAfter(0, internal.billing.syncSubscription, {
+      rebillSubscriptionId: args.subscriptionId,
+      rebillPaymentLinkId: args.paymentLinkId,
+    });
+  },
+});
+
+export const liveSubscriptionIds = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    // One row per business: small enough to read whole for a long time.
+    const rows = await ctx.db.query("subscriptions").collect();
+    return rows
+      .filter((row) => row.rebillSubscriptionId !== undefined && row.status !== "cancelled")
+      .map((row) => row.rebillSubscriptionId!);
+  },
+});
+
+/** The daily pass over every live subscription, for the deliveries that never came. */
+export const syncAll = internalAction({
+  args: {},
+  handler: async (ctx) => {
+    const ids: string[] = await ctx.runQuery(internal.billing.liveSubscriptionIds, {});
+    for (const [index, rebillSubscriptionId] of ids.entries()) {
+      // Spread out so a long list stays under Rebill's rate limit.
+      await ctx.scheduler.runAfter(index * 1000, internal.billing.syncSubscription, {
+        rebillSubscriptionId,
+      });
+    }
+  },
+});
