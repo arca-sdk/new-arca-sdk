@@ -117,6 +117,32 @@ describe("createRequestGate", () => {
     await expect(second).rejects.toBeInstanceOf(UnconfirmedRequestError);
   });
 
+  it("forgets a request whose start throws before returning a promise", async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = createRequestGate();
+      const failure = new Error("boom");
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      try {
+        await expect(
+          gate.send(() => {
+            throw failure;
+          }, 1000),
+        ).rejects.toBe(failure);
+        // Neither the deadline nor a later cut has anything left to reject.
+        await vi.advanceTimersByTimeAsync(1000);
+        gate.cut();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off("unhandledRejection", unhandled);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("leaves a request sent after a cut alone", async () => {
     const gate = createRequestGate();
     gate.cut();

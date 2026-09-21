@@ -139,7 +139,10 @@ export function createRequestGate(): RequestGate {
       });
       inFlight.add(giveUp);
       const timer = setTimeout(giveUp, ms);
-      return Promise.race([start(), cut]).finally(() => {
+      // `start` runs inside the chain, so that one which throws before
+      // returning its promise still goes through the cleanup below instead
+      // of leaving its entry, and its timer, behind.
+      return Promise.race([Promise.resolve().then(start), cut]).finally(() => {
         clearTimeout(timer);
         inFlight.delete(giveUp);
       });
