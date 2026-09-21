@@ -455,10 +455,13 @@ Antes cada usuario de Clerk era su propio negocio y las filas llevaban
 
 1. Crear su organización en Clerk con él como administrador (dashboard, o
    `createOrganization({ name, createdBy })` de la Backend API).
-2. `npx convex run migrations:moveUserToOrg '{"userId": "user_…", "orgId": "org_…"}'`
+2. `npx convex export --prod --path antes-de-negocios.zip`. La migración no
+   se puede deshacer volviendo al código anterior (que busca por `userId`,
+   y la migración lo borra): la vuelta atrás es importar esta copia.
+3. `npx convex run migrations:moveUserToOrg '{"userId": "user_…", "orgId": "org_…"}'`
    (con `--prod` en producción). Se reprograma sola tabla por tabla; termina
    cuando el log dice `moveUserToOrg: terminado.`
-3. El usuario recarga la página (o reabre la aplicación de escritorio).
+4. El usuario recarga la página (o reabre la aplicación de escritorio).
 
 Mientras quede alguna fila con `userId`, el esquema lo mantiene opcional.
 
