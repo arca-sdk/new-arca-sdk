@@ -381,27 +381,41 @@ export const runCleanup = internalAction({
       orgId: args.orgId,
     });
     if (!row) return;
-    try {
-      for (const cancelId of row.rebillCancelIds ?? []) {
+    // Each piece on its own: one that Rebill refuses must not keep the rest
+    // (a subscription still charging, say) waiting behind it.
+    const pending: string[] = [];
+    const attemptOne = async (label: string, work: () => Promise<void>) => {
+      try {
+        await work();
+      } catch (error) {
+        pending.push(label);
+        console.error(`Rebill: no se pudo ${label} (negocio ${args.orgId}).`, error);
+      }
+    };
+    for (const cancelId of row.rebillCancelIds ?? []) {
+      await attemptOne(`cancelar ${cancelId}`, async () => {
         await endSubscription(cancelId);
         await ctx.runMutation(internal.billing.cleanupDone, { orgId: args.orgId, cancelId });
-      }
-      for (const deleteLinkId of row.rebillDeleteLinkIds ?? []) {
-        await deletePaymentLink(deleteLinkId);
-        await ctx.runMutation(internal.billing.cleanupDone, { orgId: args.orgId, deleteLinkId });
-      }
-    } catch (error) {
-      const wait = SYNC_RETRY_MS[attempt];
-      console.error(
-        `Rebill: quedó limpieza pendiente del negocio ${args.orgId} (intento ${attempt + 1}).`,
-        error,
-      );
-      if (wait === undefined) return;
-      await ctx.scheduler.runAfter(wait, internal.billing.runCleanup, {
-        orgId: args.orgId,
-        attempt: attempt + 1,
       });
     }
+    for (const deleteLinkId of row.rebillDeleteLinkIds ?? []) {
+      await attemptOne(`borrar el link ${deleteLinkId}`, async () => {
+        await deletePaymentLink(deleteLinkId);
+        await ctx.runMutation(internal.billing.cleanupDone, { orgId: args.orgId, deleteLinkId });
+      });
+    }
+    if (pending.length === 0) return;
+    const wait = SYNC_RETRY_MS[attempt];
+    if (wait === undefined) {
+      console.error(
+        `Rebill: limpieza pendiente del negocio ${args.orgId} sin más reintentos; la retoma el cron diario.`,
+      );
+      return;
+    }
+    await ctx.scheduler.runAfter(wait, internal.billing.runCleanup, {
+      orgId: args.orgId,
+      attempt: attempt + 1,
+    });
   },
 });
 
