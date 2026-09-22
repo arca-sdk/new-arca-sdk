@@ -803,15 +803,13 @@ function ProductRow({
           )}
         </TableCell>
         <TableCell className="text-right">
-          {applied.discount ? (
+          {applied.discount && promotion ? (
             <>
               <Badge variant="secondary">
                 {discountLabel(applied.discount)}
               </Badge>
               <span className="block text-xs text-muted-foreground">
-                {applied.promotionId !== undefined && promotion
-                  ? promotion.name
-                  : "descuento anterior, sin convertir"}
+                {promotion.name}
               </span>
               {applied.globalDiscountApplies === false && (
                 <span className="block text-xs text-muted-foreground">
