@@ -374,8 +374,11 @@ guardar.
 
 ## Etiquetas de góndola
 
-**Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24) con el
-nombre, el precio final (lo más grande de la etiqueta: ocupa todo el lugar
+**Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24, u
+otra medida: el cajero escribe el ancho y el alto de la etiqueta en mm y la
+página arma la grilla con las que entran en la hoja, centrada y a 5 mm del
+borde para que la impresora no corte nada; la medida queda guardada en el
+navegador) con el nombre, el precio final (lo más grande de la etiqueta: ocupa todo el lugar
 que dejan las demás líneas), el precio sin impuestos, un código de barras
 chico y, si hay contenido cargado, el contenido y el precio por kilo, litro o
 unidad. La lista sale ordenada del producto **modificado
