@@ -412,6 +412,25 @@ facturar, así que el importe nunca viene del navegador. La lógica está en
 `src/lib/barcodes.ts`, que también tolera códigos cortos que el lector
 entrega rellenados con ceros o con dígito de control.
 
+Para cambiar la configuración de la balanza (por ejemplo, pasar a un importe
+de 6 dígitos) sin reimprimir las etiquetas que ya están en góndola, la
+plantilla vieja y la nueva tienen que convivir un tiempo. El botón **Migrar**
+de cada plantilla pide la nueva y comprueba que ninguna etiqueta pueda leerse
+con las dos plantillas dando otro artículo u otro importe: eso pasa siempre
+que las dos tengan un dígito fijo distinto en la misma posición
+(`200PPPIIII00` y `22PPPIIIIIII`), y nunca cuando comparten la cabecera y
+solo cambia el ancho de un campo (`200PPPIIII00` y `200PPPIIIIII`: la
+etiqueta de $1.234 se leería como $123.400). Si son compatibles, la nueva
+plantilla se suma con la cabecera del catálogo heredada de la vieja
+(`catalogPrefix`), así el PLU 209 sigue siendo el artículo `200209` con las
+dos; cuando no queden etiquetas viejas se quita la plantilla anterior. Si
+chocan solo entre ellas, la nueva puede reemplazar a la vieja reimprimiendo
+todas sus etiquetas; si chocan con otra plantilla activa, no se acepta. Un
+cambio en la cantidad de dígitos del PLU tampoco se migra, porque cambiaría
+los códigos con los que está cargado el catálogo. La lista de plantillas
+también avisa cuando dos de las cargadas se confunden (gana la que está más
+arriba).
+
 ## Tipos de comprobante
 
 La **Condición frente al IVA** del emisor (en Configuración) decide qué
