@@ -71,6 +71,8 @@ export function validateScaleTemplate(
   if (!isDecimals(template.quantityDecimals, 3)) {
     return "Los decimales de la cantidad deben estar entre 0 y 3.";
   }
+  // Empty is a real value: a layout that starts with P has no header, so a
+  // layout migrated from it keys the catalog by the bare PLU.
   if (
     template.catalogPrefix !== undefined &&
     !/^\d*$/.test(template.catalogPrefix)

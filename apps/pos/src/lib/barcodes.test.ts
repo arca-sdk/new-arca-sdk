@@ -186,6 +186,15 @@ describe("planScaleMigration", () => {
     expect(plan).toEqual({ kind: "compatible", template: { ...to, catalogPrefix: "200" } });
   });
 
+  it("keeps an empty prefix when the old layout had no header", () => {
+    const bare: ScaleTemplate = { template: "PPPIIIIII000", amountDecimals: 0, quantityDecimals: 0 };
+    const to: ScaleTemplate = { template: "22PPPIIIII01", amountDecimals: 0, quantityDecimals: 0 };
+    const plan = planScaleMigration(bare, to, [bare]);
+    expect(plan).toEqual({ kind: "compatible", template: { ...to, catalogPrefix: "" } });
+    const migrated = (plan as { template: ScaleTemplate }).template;
+    expect(parseScaleBarcode(ean13("222321234501"), [migrated])?.catalogBarcode).toBe("232");
+  });
+
   it("asks for a reprint when the new layout only collides with the old one", () => {
     const to: ScaleTemplate = { template: "200PPPIIIIII", amountDecimals: 0, quantityDecimals: 0 };
     const plan = planScaleMigration(weighed, to, active);
