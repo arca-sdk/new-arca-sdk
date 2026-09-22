@@ -112,8 +112,10 @@ function Billing() {
   // page for one that was cancelled meanwhile leads nowhere.
   const busy = subscribe.isPending || changeCard.isPending || cancel.isPending;
   // Each keeps its own error, so the one of an earlier action would still be
-  // on screen after a different one went well.
-  const clearErrors = () => {
+  // on screen after a different one went well; and the link of an earlier
+  // Rebill page must not outlive the action that replaced it.
+  const clearActionState = () => {
+    setRebillUrl(undefined);
     subscribe.reset();
     changeCard.reset();
     cancel.reset();
@@ -151,7 +153,7 @@ function Billing() {
             {canSubscribe ? (
               <Button
                 onClick={() => {
-                  clearErrors();
+                  clearActionState();
                   subscribe.mutate(openPlaceholderTab());
                 }}
                 disabled={busy}
@@ -163,7 +165,7 @@ function Billing() {
               <Button
                 variant="outline"
                 onClick={() => {
-                  clearErrors();
+                  clearActionState();
                   changeCard.mutate(openPlaceholderTab());
                 }}
                 disabled={busy}
@@ -180,7 +182,7 @@ function Billing() {
                       "¿Cancelar la suscripción? La caja sigue funcionando hasta el último día pago y no se vuelve a cobrar.",
                     )
                   ) {
-                    clearErrors();
+                    clearActionState();
                     cancel.mutate();
                   }
                 }}
