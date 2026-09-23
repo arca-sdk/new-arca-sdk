@@ -93,6 +93,20 @@ const BORDERS_STORAGE_KEY = "label-borders";
 const PERIOD_STORAGE_KEY = "label-period";
 const FROM_STORAGE_KEY = "label-period-from";
 
+/**
+ * Keeps a label preference for the next visit, or drops it with `null`.
+ * A full or blocked storage (private windows, some kiosks) only loses the
+ * memory of the choice: the page keeps working with the value in state.
+ */
+function storePreference(key: string, value: string | null) {
+  try {
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch (error) {
+    console.warn(`No se pudo guardar la preferencia ${key} de etiquetas.`, error);
+  }
+}
+
 function storedPresetKey(): string {
   if (typeof window === "undefined") return DEFAULT_PRESET_KEY;
   return window.localStorage.getItem(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
@@ -237,34 +251,35 @@ function Labels() {
   const [borders, setBorders] = useState(storedBorders);
   const preset = sheetPresetFor(presetKey, customSize);
 
+  /** Takes a size the fields already validated (see CustomSizeFields). */
   function onCustomSizeChange(size: CustomLabelSize) {
     setCustomSize(size);
-    window.localStorage.setItem(CUSTOM_SIZE_STORAGE_KEY, JSON.stringify(size));
+    storePreference(CUSTOM_SIZE_STORAGE_KEY, JSON.stringify(size));
   }
 
   function onPresetChange(value: string | null) {
     if (!value) return;
     setPresetKey(value);
-    window.localStorage.setItem(PRESET_STORAGE_KEY, value);
+    storePreference(PRESET_STORAGE_KEY, value);
   }
 
   function onBordersChange(next: boolean) {
     setBorders(next);
-    window.localStorage.setItem(BORDERS_STORAGE_KEY, next ? "on" : "off");
+    storePreference(BORDERS_STORAGE_KEY, next ? "on" : "off");
   }
 
   function onPeriodChange(value: string | null) {
     if (!value || !isLabelPeriodKey(value)) return;
     setPeriodKey(value);
-    window.localStorage.setItem(PERIOD_STORAGE_KEY, value);
+    storePreference(PERIOD_STORAGE_KEY, value);
   }
 
   function onFromDateChange(value: string) {
     setFromDate(value);
     if (isIsoDate(value)) {
-      window.localStorage.setItem(FROM_STORAGE_KEY, value);
+      storePreference(FROM_STORAGE_KEY, value);
     } else {
-      window.localStorage.removeItem(FROM_STORAGE_KEY);
+      storePreference(FROM_STORAGE_KEY, null);
     }
   }
 
@@ -781,6 +796,7 @@ function CustomSizeFields({
       ? "Escribí el ancho y el alto en milímetros."
       : customSizeProblem({ widthMm: draft.widthMm, heightMm: draft.heightMm });
 
+  /** Keeps what's typed and hands the sheet the size once both boxes read as one. */
   function onDraftChange(nextWidth: string, nextHeight: string) {
     setWidth(nextWidth);
     setHeight(nextHeight);

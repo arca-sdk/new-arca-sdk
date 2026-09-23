@@ -225,6 +225,7 @@ export function customSizeProblem(size: CustomLabelSize): string | undefined {
   return undefined;
 }
 
+/** Whether `size` is one the page can print (see customSizeProblem). */
 export function isValidCustomSize(size: CustomLabelSize): boolean {
   return customSizeProblem(size) === undefined;
 }
