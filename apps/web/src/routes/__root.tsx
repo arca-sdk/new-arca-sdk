@@ -14,7 +14,6 @@ import {
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
 import type { ConvexReactClient } from "convex/react";
-import { withTokenRetry } from "@arca-sdk/ui/lib/outage-auth";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import {
   MobileNav,
@@ -30,12 +29,6 @@ interface MyRouterContext {
   queryClient: QueryClient;
   convexClient: ConvexReactClient;
 }
-
-/**
- * Clerk's `useAuth` as Convex sees it: a token request that fails because
- * the network is down is repeated instead of signing the page out of Convex.
- */
-const useConvexAuth = withTokenRetry(useAuth);
 
 export const Route = createRootRouteWithContext<MyRouterContext>()({
   head: () => ({
@@ -74,7 +67,7 @@ function RootLayout() {
 
   return (
     <ClerkProvider>
-      <ConvexProviderWithClerk client={convexClient} useAuth={useConvexAuth}>
+      <ConvexProviderWithClerk client={convexClient} useAuth={useAuth}>
         <AppShell />
       </ConvexProviderWithClerk>
     </ClerkProvider>
