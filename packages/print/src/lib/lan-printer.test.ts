@@ -71,6 +71,23 @@ describe("printLan", () => {
     expect(loadPrinterConfig().lan).toEqual({ host: "10.0.0.9", port: 9100 });
   });
 
+  it("leaves another printer picked at the same address alone", async () => {
+    installBridge(async () => {
+      savePrinterConfig({
+        transport: "lan",
+        serial: { baudRate: 9600, flowControl: "none" },
+        lan: { host: "192.168.0.50", port: 9100, mac: "de:ad:be:ef:00:01" },
+      });
+      return { host: "192.168.0.73" };
+    });
+    await printLan(bytes, lan);
+    expect(loadPrinterConfig().lan).toEqual({
+      host: "192.168.0.50",
+      port: 9100,
+      mac: "de:ad:be:ef:00:01",
+    });
+  });
+
   it("strips Electron's wrapping from the shell's message", async () => {
     installBridge(async () => {
       throw new Error(

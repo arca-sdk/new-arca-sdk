@@ -69,6 +69,9 @@ export function sendToTcpPrinter(
   return new Promise((resolve, reject) => {
     const socket = net.connect({ host, port });
     let settled = false;
+    // A clean close only means "all taken" once the job has been written;
+    // before that it is the printer hanging up on an empty connection.
+    let writing = false;
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
@@ -97,12 +100,21 @@ export function sendToTcpPrinter(
       (beforeSend?.() ?? Promise.resolve()).then(
         // `end` flushes the job and closes our side; "close" is the printer
         // (or the network) confirming there is nothing left in flight.
-        () => socket.end(data),
+        () => {
+          if (settled) return;
+          writing = true;
+          socket.end(data);
+        },
         (error: unknown) => finish(error instanceof Error ? error : new Error(String(error))),
       );
     });
     socket.once("close", (hadError) => {
-      if (!hadError) finish();
+      if (hadError) return;
+      finish(
+        writing
+          ? undefined
+          : new Error(`La impresora ${target} cerró la conexión antes de recibir el ticket.`),
+      );
     });
     socket.once("error", (error) => finish(describe(error, target)));
   });
@@ -194,6 +206,34 @@ export async function printToLanPrinter(
 }
 
 /**
+ * One sweep of the network at a time, however often the button is pressed:
+ * a search for the port already being searched joins it, a search for
+ * another port waits its turn and then runs, so nobody gets the answer to
+ * somebody else's question.
+ */
+export function oneSearchAtATime<T>(
+  find: (port: number) => Promise<T>,
+): (port: number) => Promise<T> {
+  let current: { port: number; result: Promise<T> } | null = null;
+  return (port) => {
+    if (current?.port !== port) {
+      const result = current
+        ? current.result.then(
+            () => find(port),
+            () => find(port),
+          )
+        : find(port);
+      const own = { port, result };
+      current = own;
+      void result.finally(() => {
+        if (current === own) current = null;
+      }).catch(() => {});
+    }
+    return current.result;
+  };
+}
+
+/**
  * The main-process end of the bridge. Only the app's own top frame may use
  * it, whatever else the window happens to be showing, and even that frame
  * does not get to name the printer: the page is remote content, and a
@@ -205,7 +245,12 @@ export function setUpPrinterBridge(input: {
   appOrigin: string;
   approveLanPrinter: (host: string, port: number) => Promise<boolean>;
   lanPrinter: () => LanPrinterRecord | null;
-  rememberLanPrinter: (record: LanPrinterRecord) => void;
+  /**
+   * Keeps what a print taught, provided the record it started from is still
+   * the current one: a printer forgotten and approved again meanwhile is
+   * not to inherit the old one's MAC.
+   */
+  rememberLanPrinter: (record: LanPrinterRecord, startedFrom: LanPrinterRecord | null) => void;
   forgetPrinters: () => void;
 }): void {
   const assertAppFrame = (event: Electron.IpcMainInvokeEvent) => {
@@ -224,15 +269,15 @@ export function setUpPrinterBridge(input: {
     if (!(await input.approveLanPrinter(host as string, port as number))) {
       throw new Error("No se autorizó imprimir en esa impresora de red.");
     }
-    const record = input.lanPrinter() ?? { host: host as string, port: port as number };
+    const startedFrom = input.lanPrinter();
     const printed = await printToLanPrinter({
       host: host as string,
       port: port as number,
       data: bytes,
-      record,
+      record: startedFrom ?? { host: host as string, port: port as number },
       ...(isMacAddress(mac) ? { expectedMac: mac } : {}),
     });
-    input.rememberLanPrinter(printed.record);
+    input.rememberLanPrinter(printed.record, startedFrom);
     return { host: printed.usedHost };
   });
 
@@ -243,16 +288,14 @@ export function setUpPrinterBridge(input: {
 
   // What the last search found: the only printers a slip may go to.
   let found: LanPrinterCandidate[] = [];
-  // One sweep at a time, however often the button is pressed.
-  let searching: Promise<LanPrinterCandidate[]> | null = null;
+  const search = oneSearchAtATime((port) =>
+    findLanPrinters(port).then((candidates) => (found = candidates)),
+  );
 
   ipcMain.handle(FIND_LAN_PRINTERS_CHANNEL, async (event, port: unknown) => {
     assertAppFrame(event);
     if (!isValidPort(port)) throw new Error("El puerto tiene que estar entre 1 y 65535.");
-    searching ??= findLanPrinters(port)
-      .then((candidates) => (found = candidates))
-      .finally(() => (searching = null));
-    return searching;
+    return search(port);
   });
 
   ipcMain.handle(IDENTIFY_LAN_PRINTER_CHANNEL, async (event, host: unknown, port: unknown) => {

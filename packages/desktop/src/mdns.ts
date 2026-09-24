@@ -183,7 +183,9 @@ function closeQuietly(socket: dgram.Socket): void {
  */
 export async function discoverPrinterNames(timeoutMs: number): Promise<Map<string, string>> {
   const records: DnsRecord[] = [];
-  const sockets: dgram.Socket[] = [];
+  // The sockets still alive; a socket that errors leaves at once, so a later
+  // question is never sent on a closed one (which throws).
+  const sockets = new Set<dgram.Socket>();
   const query = buildPtrQuery(PRINTER_SERVICES);
   const onMessage = (message: Buffer) => records.push(...parseDnsRecords(message));
 
@@ -199,6 +201,7 @@ export async function discoverPrinterNames(timeoutMs: number): Promise<Map<strin
     new Promise<dgram.Socket | null>((resolve) => {
       const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
       const drop = () => {
+        sockets.delete(socket);
         closeQuietly(socket);
         resolve(null);
       };
@@ -222,7 +225,7 @@ export async function discoverPrinterNames(timeoutMs: number): Promise<Map<strin
           });
         }),
     );
-    if (socket) sockets.push(socket);
+    if (socket) sockets.add(socket);
   }
   const listener = await open(
     (socket) =>
@@ -240,12 +243,16 @@ export async function discoverPrinterNames(timeoutMs: number): Promise<Map<strin
         });
       }),
   );
-  if (listener) sockets.push(listener);
+  if (listener) sockets.add(listener);
 
   const ask = () => {
     for (const socket of sockets) {
       if (socket === listener) continue;
-      socket.send(query, MDNS_PORT, MDNS_ADDRESS, () => {});
+      try {
+        socket.send(query, MDNS_PORT, MDNS_ADDRESS, () => {});
+      } catch {
+        // Closed between the check and the send: its error handler drops it.
+      }
     }
   };
   ask();

@@ -62,12 +62,16 @@ export async function printLan(
   }
   // The shell found the printer at another address (the router moved it):
   // remember that one, so the next job goes straight there. Only if the
-  // stored config still names the address this job went to; the operator
-  // may have changed printers meanwhile.
+  // stored config still names the printer this job went to (address, port
+  // and MAC alike); the operator may have picked another one meanwhile.
   const moved = result?.host;
   if (moved && moved !== options.host) {
     const stored = loadPrinterConfig();
-    if (stored.lan.host === options.host && stored.lan.port === options.port) {
+    if (
+      stored.lan.host === options.host &&
+      stored.lan.port === options.port &&
+      stored.lan.mac === options.mac
+    ) {
       savePrinterConfig({ ...stored, lan: { ...stored.lan, host: moved } });
     }
   }

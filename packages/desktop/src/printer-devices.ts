@@ -88,8 +88,12 @@ export function setUpPrinterDevices(input: {
   approveLanPrinter: (host: string, port: number) => Promise<boolean>;
   /** The approved network printer, with what printing to it taught the shell. */
   lanPrinter: () => LanPrinterRecord | null;
-  /** Keeps what a print taught, unless the operator approved another printer meanwhile. */
-  rememberLanPrinter: (record: LanPrinterRecord) => void;
+  /**
+   * Keeps what a print taught, provided `startedFrom` is still the record
+   * (a printer forgotten and approved again meanwhile is not to inherit the
+   * old one's MAC).
+   */
+  rememberLanPrinter: (record: LanPrinterRecord, startedFrom: LanPrinterRecord | null) => void;
 } {
   const file = path.join(app.getPath("userData"), "printer-devices.json");
   let remembered = parseRemembered(readJsonFile(file));
@@ -282,7 +286,9 @@ export function setUpPrinterDevices(input: {
     forgetAll,
     approveLanPrinter,
     lanPrinter: () => remembered.lan,
-    rememberLanPrinter: (record) => {
+    rememberLanPrinter: (record, startedFrom) => {
+      // Every change replaces the object, so identity is the generation.
+      if (remembered.lan !== startedFrom) return;
       if (!isApprovedLanPrinter(remembered.lan, record.host, record.port)) return;
       remembered.lan = record;
       save();

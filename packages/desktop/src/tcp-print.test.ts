@@ -1,9 +1,12 @@
+import net from "node:net";
 import { describe, expect, it, vi } from "vitest";
 import type { LanPrinterRecord } from "./lan-record.ts";
 import {
+  oneSearchAtATime,
   PrinterMovedError,
   PrinterUnreachableError,
   printToLanPrinter,
+  sendToTcpPrinter,
   type LanPrinterNetwork,
 } from "./tcp-print.ts";
 
@@ -194,5 +197,116 @@ describe("printToLanPrinter", () => {
 describe("PrinterMovedError", () => {
   it("is an Error, so Electron carries its message across", () => {
     expect(new PrinterMovedError("x")).toBeInstanceOf(Error);
+  });
+});
+
+/** A printer on the loopback that behaves as `onConnection` says. */
+async function fakePrinter(onConnection: (socket: net.Socket) => void) {
+  const server = net.createServer(onConnection);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as net.AddressInfo;
+  return { port, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}
+
+describe("sendToTcpPrinter", () => {
+  it("resolves once the printer has taken the whole job", async () => {
+    const received: Buffer[] = [];
+    const printer = await fakePrinter((socket) => {
+      socket.on("data", (chunk) => received.push(chunk));
+      socket.on("end", () => socket.end());
+    });
+    try {
+      await sendToTcpPrinter("127.0.0.1", printer.port, Uint8Array.from([1, 2, 3]));
+      expect(Buffer.concat(received)).toEqual(Buffer.from([1, 2, 3]));
+    } finally {
+      await printer.close();
+    }
+  });
+
+  it("does not pass off a printer that hung up before the job as a success", async () => {
+    const printer = await fakePrinter((socket) => socket.end());
+    try {
+      await expect(
+        sendToTcpPrinter("127.0.0.1", printer.port, Uint8Array.from([1]), async () => {
+          // The MAC check takes a moment; the printer closes meanwhile.
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }),
+      ).rejects.toThrow(/cerró la conexión antes de recibir/);
+    } finally {
+      await printer.close();
+    }
+  });
+
+  it("writes nothing when the check before sending says no", async () => {
+    const received: Buffer[] = [];
+    const printer = await fakePrinter((socket) => {
+      socket.on("data", (chunk) => received.push(chunk));
+    });
+    try {
+      await expect(
+        sendToTcpPrinter("127.0.0.1", printer.port, Uint8Array.from([1]), async () => {
+          throw new PrinterMovedError("otro equipo");
+        }),
+      ).rejects.toThrow(PrinterMovedError);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(received).toEqual([]);
+    } finally {
+      await printer.close();
+    }
+  });
+});
+
+describe("oneSearchAtATime", () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  }
+
+  it("lets a second press join the search already running for that port", async () => {
+    const pending = deferred<string[]>();
+    const find = vi.fn(() => pending.promise);
+    const search = oneSearchAtATime(find);
+    const first = search(9100);
+    const second = search(9100);
+    expect(find).toHaveBeenCalledTimes(1);
+    pending.resolve(["192.168.0.50"]);
+    expect(await first).toEqual(["192.168.0.50"]);
+    expect(await second).toEqual(["192.168.0.50"]);
+    // Done: the next press searches again.
+    const again = deferred<string[]>();
+    find.mockReturnValueOnce(again.promise);
+    const third = search(9100);
+    expect(find).toHaveBeenCalledTimes(2);
+    again.resolve([]);
+    expect(await third).toEqual([]);
+  });
+
+  it("answers a search for another port with that port's results, after the current sweep", async () => {
+    const first = deferred<string[]>();
+    const second = deferred<string[]>();
+    const find = vi.fn((port: number) => (port === 9100 ? first.promise : second.promise));
+    const search = oneSearchAtATime(find);
+    const for9100 = search(9100);
+    const for515 = search(515);
+    expect(find).toHaveBeenCalledTimes(1);
+    first.resolve(["192.168.0.50"]);
+    expect(await for9100).toEqual(["192.168.0.50"]);
+    await Promise.resolve();
+    expect(find).toHaveBeenLastCalledWith(515);
+    second.resolve(["192.168.0.80"]);
+    expect(await for515).toEqual(["192.168.0.80"]);
+  });
+
+  it("runs the next port's search even if the current one failed", async () => {
+    const find = vi.fn(async (port: number) => {
+      if (port === 9100) throw new Error("boom");
+      return [port];
+    });
+    const search = oneSearchAtATime(find);
+    const failing = search(9100);
+    const next = search(515);
+    await expect(failing).rejects.toThrow("boom");
+    expect(await next).toEqual([515]);
   });
 });
