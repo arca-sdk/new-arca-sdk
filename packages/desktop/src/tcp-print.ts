@@ -145,6 +145,15 @@ export async function printToLanPrinter(
   const { host, port, data, record } = input;
   const target = lanPrinterTarget(record, host);
   let seenMac: string | undefined;
+  // Runs once connected, before anything is written. A connection only
+  // succeeds if the frames reached the device that holds the address, and
+  // frames go to whatever MAC the neighbour table has for it, so a table
+  // read after the connection names the device that answered (a stale
+  // entry would have sent the frames to a device that drops them). No
+  // entry means the table could not be read, or the address is not a
+  // neighbour (the printer is behind a router, where the operator put it):
+  // nothing to compare against, and refusing to print over a
+  // table-reading problem would leave the register without tickets.
   const verify = (address: string) => async () => {
     seenMac = await network.macOf(address);
     if (!seenMac) return;
