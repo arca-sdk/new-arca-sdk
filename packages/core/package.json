@@ -36,9 +36,9 @@
       "types": "./dist/search.d.ts",
       "import": "./dist/search.js"
     },
-    "./operation": {
-      "types": "./dist/operation.d.ts",
-      "import": "./dist/operation.js"
+    "./analytics": {
+      "types": "./dist/analytics.d.ts",
+      "import": "./dist/analytics.js"
     },
     "./package.json": "./package.json"
   },

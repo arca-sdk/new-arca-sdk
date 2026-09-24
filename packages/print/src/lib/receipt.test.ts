@@ -272,6 +272,19 @@ describe("buildFacturaTicket", () => {
     expect(JSON.parse(atob(match![1]!)).tipoCmp).toBe(13);
   });
 
+  it("prints Neto Gravado and IVA on a Factura C too (Monotributo discriminates the IVA contained)", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      voucherType: 11,
+      netAmount: 1240.08,
+      ivaAmount: 260.42,
+    });
+    expect(text).toContain("FACTURA C");
+    expect(text).toContain("Neto Gravado:");
+    expect(text).toContain("\nIVA:");
+    expect(text).toContain("$ 260.42");
+  });
+
   it("prints Neto Gravado and IVA before the TOTAL when both are present", () => {
     const text = ticketText({
       ...baseInvoice,
@@ -343,6 +356,25 @@ describe("buildSaleTicket", () => {
     );
     expect(narrow).toContain("TOTAL:");
     expect(narrow.length).toBeLessThan(saleText(baseSale, { name: "Almacen" }).length);
+  });
+
+  it("titles a devolución, names the original ticket and labels the refund", () => {
+    const text = saleText({
+      ...baseSale,
+      amount: 500.5,
+      items: [{ description: "Medialuna", quantity: 1, totalAmount: 500.5 }],
+      returnOf: { createdAt: Date.UTC(2026, 7, 14, 18, 5, 0) },
+    });
+    expect(text).toContain("DEVOLUCION");
+    expect(text).not.toContain("TICKET");
+    expect(text).toContain("NO VALIDO COMO FACTURA");
+    expect(text).toContain("Ticket original: 14/08/2026 15:05");
+    expect(text).toContain("REINTEGRO:");
+    expect(text).not.toContain("TOTAL:");
+    expect(text).toContain("$ 500.50");
+    // The reference sits under the date, before the lines.
+    expect(text.indexOf("Ticket original:")).toBeGreaterThan(text.indexOf("FECHA:"));
+    expect(text.indexOf("Ticket original:")).toBeLessThan(text.indexOf("1 x Medialuna"));
   });
 });
 

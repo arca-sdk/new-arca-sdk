@@ -109,19 +109,21 @@ export function TerminalPaymentPanel<TInvoice>({
 
   // The webhook flipped the charge to approved: emit the factura right away.
   // Only once per charge — after a failed or rejected emission the cashier
-  // decides when to retry. A poll still in flight (it may have read the
-  // charge as pending) skips the run, so the mark is cleared and the next
-  // row update arms the emission again.
+  // decides when to retry. While a poll is still in flight (it may have
+  // read the charge as pending, and its answer may leave the row as it is)
+  // the effect waits: it runs again when `syncing` drops, so the emission
+  // is never skipped for good.
   const autoEmitted = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!payment || !needsInvoice(payment)) return;
     if (payment.invoiceError || payment.invoiceStatus === "rejected") return;
+    if (syncing) return;
     if (autoEmitted.current === payment.reference) return;
     autoEmitted.current = payment.reference;
     void runSync().then((ran) => {
       if (!ran) autoEmitted.current = undefined;
     });
-  }, [payment, runSync]);
+  }, [payment, runSync, syncing]);
 
   async function handleCancel() {
     setCancelling(true);

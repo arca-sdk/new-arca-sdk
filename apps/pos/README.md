@@ -4,9 +4,11 @@ Punto de venta (caja de supermercado) multiusuario que emite Factura C
 electrónica vía `@arca-sdk/core` (WSAA + WSFEv1). Autenticación con Clerk,
 datos en su propio deployment de Convex (independiente del de `apps/web`).
 
-Cada usuario (sujeto de Clerk) tiene su propio catálogo de productos, su
-configuración de ARCA (CUIT, punto de venta, certificado y clave privada,
-cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
+Cada negocio es una organización de Clerk, y es el dueño de todo: su catálogo
+de productos, su configuración de ARCA (CUIT, punto de venta, certificado y
+clave privada, cifrados con AES-256-GCM antes de llegar a Convex) y su
+historial de facturas. Los usuarios que pertenecen al negocio comparten esos
+datos; un usuario trabaja para un solo negocio (ver "Negocios").
 
 ## Flujo
 
@@ -14,35 +16,445 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    y productos en **Catálogo** (hay un botón para sembrar productos de
    ejemplo; los códigos cortos `1234` y `5678` permiten probar sin lector).
 2. En **Caja**, escanear (o tipear) un código de barras y Enter lo agrega al
-   ticket. Si el cliente pide un producto por nombre, escribir parte del
-   nombre en el mismo campo: la búsqueda (`@arca-sdk/core/search`) tolera
-   acentos faltantes, errores de tipeo, palabras en cualquier orden y
-   espacios de menos ("cocacola"); ↑/↓ eligen y Enter agrega. Un código
-   exacto siempre gana, así el lector nunca depende de la lista. Si el
+   ticket. El campo solo entiende códigos, como en una caja registradora
+   clásica: el lector nunca depende de una lista y un código desconocido
+   avisa en vez de agregar el producto que más se le parece. Si el cliente
+   pide un producto por nombre, **Buscar** (o `F3`) abre la búsqueda
+   (`@arca-sdk/core/search`), que tolera acentos faltantes, errores de
+   tipeo, palabras en cualquier orden y espacios de menos ("cocacola");
+   ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. La caja
+   arma en el navegador una copia compacta de todo el catálogo (id, código,
+   nombre, precio y promoción, más el descuento anterior si lo tiene; ~1,3 MB
+   para 17k productos) y se suscribe a la lista de promociones, cargada una vez
+   y renovada cuando el catálogo cambia, y tanto la búsqueda por nombre
+   como cada lectura del lector se resuelven contra esa copia, sin ir al
+   servidor. El lector se reconoce por el ritmo
+   de las teclas (todo el código en milisegundos y Enter al final), así
+   que una lectura entra al ticket aunque el foco esté en la búsqueda, el
+   ítem manual o el descuento: lo que el lector tipeó en ese campo se
+   retira y su Enter no dispara nada más. Con la ayuda (`F1`) o los
+   últimos tickets (`F4`) abiertos el lector no hace nada: esos diálogos
+   no son parte del ticket que se está armando, y una línea agregada
+   detrás de ellos pasaría inadvertida hasta el cobro. Si el
    código ya está en el ticket **no** se crea otra línea: se
    suma 1 a la cantidad y la línea se mueve al final, para que lo último
-   escaneado quede siempre abajo, junto al total.
+   escaneado quede siempre abajo, junto al total. Una cantidad adelante
+   del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
+   como la tecla × de una registradora; también vale tipear `3*` en el
+   campo y escanear. La pantalla de la caja la ve también el cliente, así
+   que muestra solo el ticket y el total: las demás páginas
+   (**Comprobantes**, **Catálogo**, **Promociones**, **Etiquetas**,
+   **Configuración**) y el
+   cierre de sesión están detrás del botón de menú de la esquina, y las
+   instrucciones (teclas, sintaxis del campo, teclas de departamento) en la
+   ayuda (`F1`). Si un cliente vuelve por el ticket o pregunta cuánto pagó,
+   **Últimos tickets** (o `F4`) abre los últimos 10 comprobantes emitidos,
+   con el total, los ítems y el botón de reimprimir de cada uno, sin pasar
+   por **Comprobantes**: ese diálogo no suma nada, así que lo vendido en el
+   día no queda a la vista del cliente.
+   Cada línea se cobra con la **promoción** del producto, que es una sola
+   (ver "Promociones"). Las líneas cobradas por la misma promoción
+   suman sus unidades entre sí, así el cliente arma el 2x1 o el pack
+   mezclando sabores (cuatro sabores de una galletita en la misma promo
+   hacen dos packs). Las unidades se ordenan de la más cara a la más
+   barata y se agrupan en ese orden, así que el sobrante que paga lista son
+   las más baratas: en un NxM, en cada grupo las gratis son las más baratas
+   del grupo ("se bonifica la unidad de menor valor"); en un pack, el pack
+   lo forman las más caras y su precio se reparte entre las líneas en
+   proporción a lo que pusieron. Es el agrupamiento que menos cobra, así que
+   combinar nunca sale más caro que cobrar cada línea por separado. La caja
+   resuelve la promoción con su copia del catálogo al escanear y vuelve a
+   aplicarla a las líneas del ticket si la lista de promociones llega o
+   cambia después (sin sumar un paso de deshacer); el servidor la resuelve
+   otra vez contra el catálogo vivo al facturar.
 3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
    en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
    del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
-   guarda junto a la factura en Convex y vive en el ticket impreso.
+   guarda junto a la factura en Convex y vive en el ticket impreso. Cada
+   línea se copia tal como se cobró (código, nombre, precio unitario,
+   alícuota, descuento y total) sin referencia al producto, así el historial
+   no cambia si después el producto se edita o se elimina.
+4. Eliminar un producto en **Catálogo** lo marca como eliminado
+   (`deletedAt`) en vez de borrar la fila: deja de aparecer en la caja, en
+   el catálogo y en las etiquetas, su historial de stock se conserva (y
+   vuelve a verse si el producto se carga de nuevo) y su código puede volver
+   a cargarse: la fila revive con los datos nuevos, sin arrastrar descuento,
+   contenido ni stock anteriores.
+
+## Cortes de conexión
+
+La caja está pensada para seguir operando durante un corte de red, que en
+Argentina puede durar varios minutos:
+
+- Mientras la pestaña siga abierta, escanear y buscar por nombre funcionan
+  igual, porque la copia del catálogo ya está en memoria. Recargar la
+  página sí necesita conexión (Clerk y el servidor).
+- Si la copia todavía no terminó de cargarse (los primeros segundos después
+  de abrir la caja), cada lectura consulta al servidor con un límite de
+  5 segundos: si no responde, la caja avisa que el código **no** se agregó
+  y hay que volver a escanearlo cuando vuelva la conexión. Una consulta a
+  Convex sin ese límite quedaría esperando en silencio y agregaría la línea
+  minutos después, cuando el cajero ya la escaneó de nuevo.
+- Un cartel arriba de cada página avisa cuando no hay conexión con el
+  servidor (se combina el estado de red del sistema con el WebSocket de
+  Convex, con 2 segundos de gracia para no parpadear en una reconexión).
+- Facturar y registrar ventas necesitan el servidor (y, para la factura,
+  ARCA). Mientras el cartel de "sin conexión" está a la vista, esos botones
+  quedan deshabilitados y lo dicen; escanear y consultar precios sigue
+  andando.
+- Todo corte se ve igual, sea cual sea su causa. El pedido se manda siempre
+  en el momento (`networkMode: "always"`): React Query, por defecto, retiene
+  una mutación mientras el navegador dice estar sin red y la manda solo
+  cuando vuelve, es decir, una factura emitida minutos después sin que nadie
+  la pida, con la caja trabada en "Facturando…" hasta entonces.
+- La espera de un pedido está acotada, porque mientras dura no se puede
+  tocar el carrito: falla apenas se detecta que no hay conexión, y a más
+  tardar a los 10 segundos (ticket, devolución de un ticket) o 30 segundos
+  (factura, nota de crédito, que dependen de ARCA). Sin ese límite, detrás de
+  un router que perdió su salida a internet la caja quedaría trabada hasta
+  que el navegador se rindiera, varios minutos después.
+- Un pedido que falla por la conexión puede haber llegado igual al servidor.
+  Reintentar el mismo ticket es seguro porque cada operación lleva una clave
+  de idempotencia; si el ticket se cambia, la clave es otra, y por eso el
+  mensaje pide revisar antes los últimos tickets.
+- El carrito vive solo en la página: no se guarda en ningún lado, y una
+  recarga lo pierde. El mensaje de error lo dice así, sin prometer que el
+  ticket "queda" en algún lugar.
+- La copia del catálogo puede quedar desactualizada durante el corte (un
+  precio cambiado desde otra terminal, por ejemplo): eso solo afecta lo que
+  muestra la pantalla, porque al facturar o registrar la venta el servidor
+  vuelve a fijar el precio de cada línea contra el catálogo real.
+
+## Actualizaciones
+
+Una caja abierta durante días sigue corriendo el código con el que se cargó,
+aunque el servidor (y las funciones de Convex) ya cambiaron; ese desfase es
+lo que produce errores raros hasta que alguien recarga. Para que no dependa
+de acordarse:
+
+- Cada build queda marcado con el commit del que salió (`APP_VERSION`, vía
+  `define` en `@arca-sdk/config/vite`; en Vercel se toma de
+  `VERCEL_GIT_COMMIT_SHA`). `GET /version` devuelve el del servidor, con
+  `Cache-Control: no-store`.
+- Mientras la pestaña está visible, la página pregunta cada 60 segundos (y
+  al volver al frente o al recuperar la red) si el servidor corre otro build
+  (`useAppUpdate` en `@arca-sdk/ui/lib/app-update`). Si es así, un cartel
+  arriba del ticket y en las páginas de administración ofrece **Actualizar**.
+  Nunca recarga solo: un ticket a medio armar vive en el navegador y se
+  perdería. La versión que corre se ve en la ayuda (`F1`) y al pie de las
+  páginas de administración, para comparar con lo que se acaba de subir.
+- Las páginas y las rutas del servidor salen con `Cache-Control: no-store`
+  (middleware en `src/start.ts`), así ningún proxy ni el navegador vuelven
+  a servir un HTML viejo después de un deploy; los assets con hash en
+  `/assets` siguen siendo inmutables. Si un chunk ya no existe en el servidor
+  (deploy en el medio de una navegación), TanStack Router recarga la página
+  una vez por su cuenta.
+
+## Ítems fuera del catálogo
+
+El camino corto es una **tecla de departamento** en el campo de código,
+como en una caja registradora clásica: la tecla y el precio, y Enter. `a1500`
+agrega "Almacen" a $1500; `f1500,50` agrega "Frutos secos" a $1500,50 y
+`3*a1500` agrega tres "Almacen" a $1500 (la cantidad adelante funciona igual
+que con un código). Las teclas se cargan en **Configuración → Teclas de
+departamento** (de 1 a 3 letras, una descripción y, para un Responsable
+Inscripto, la alícuota; si no se fija, va la general), se guardan en Convex
+(`posSettings.departments`) y se listan debajo del campo; hasta que se
+guardan las propias rigen las de `src/lib/departments.ts` (`a` Almacen y `f`
+Frutos secos), y una lista vacía las apaga. Como un código de barras es todo
+dígitos, letras seguidas de un precio nunca se confunden con uno; unas letras
+que no son tecla siguen yendo a la búsqueda de código. Una tecla de más de
+una letra (`fs1500`) sí puede pisar un código interno que empiece con esas
+letras y siga con números, así que conviene elegirlas mirando los códigos
+propios.
+
+Para un ítem que necesita otra descripción, cantidad o alícuota, **Caja →
+Ítem manual** (o `F2`) abre un formulario con descripción, precio unitario,
+cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
+descripción arranca en la primera tecla de departamento ("Almacen" con las
+teclas por defecto; "Varios" sin teclas) y el foco cae en el precio (si ya había un
+precio tipeado en el campo de código al apretar `F2`, el formulario arranca
+con él), así que `F2` → precio → `Enter` también alcanza. El
+ítem entra al ticket como una línea más (se edita y se deshace igual que una
+escaneada) pero **no** se guarda en el catálogo: sirve para un servicio, una
+bolsa o un producto sin código; lo que se vende seguido va al catálogo. Es la
+única línea cuyo precio viene del navegador: el servidor lo acota y valida la
+alícuota, y como no hay producto detrás no mueve stock. En el historial y en
+el ticket impreso la línea aparece con su descripción.
+
+## Comprobantes
+
+**Comprobantes** lista las facturas, las ventas sin factura y las
+devoluciones de un día (hoy por defecto; el día va en la URL,
+`/history?date=2026-09-13`), con el total facturado, el total sin factura
+(ambos netos de notas de crédito y devoluciones) y el detalle de ítems de
+cada ticket, y permite reimprimirlos o devolver productos. El resultado que muestra la caja después de facturar
+es solo de pantalla; todo lo emitido queda en Convex (`invoices` y `sales`)
+y se consulta desde acá (los últimos 10, también desde la caja con `F4`). Al reimprimir, los datos fiscales (CUIT, punto de
+venta, CAE, importes, ítems) salen de la fila guardada; el encabezado del
+negocio (nombre, domicilio, ingresos brutos) se toma de la configuración
+actual, no de una copia tomada al emitir.
+
+## Devoluciones
+
+Cuando un cliente trae algo de vuelta, el ticket que lo vendió se busca en
+**Últimos tickets** (`F4`) o en **Comprobantes**, y **Devolver** abre la
+devolución: cuántas unidades vuelven de cada línea (una parte o todo), si
+los productos **vuelven al stock** (se desmarca cuando volvieron dañados o
+vencidos) y en qué medio se **devuelve el dinero** (por defecto, el mismo con
+el que se pagó). El reintegro de cada línea es una parte proporcional de lo
+que esa línea cobró de verdad, con los descuentos y promociones ya aplicados:
+se calcula de forma acumulada, así que devolver una línea en varias visitas
+reintegra exactamente lo que cobró y nunca más.
+
+- Un **ticket con factura** se devuelve con una **nota de crédito** de la
+  misma clase (13 para una Factura C, 8 para una B, 3 para una A, 53 para una
+  A con leyenda), al mismo receptor y con la factura como comprobante
+  asociado (`CbtesAsoc`, obligatorio para ND/NC según el manual §4.5). Pide
+  su propio CAE a WSFE, con el IVA del reintegro discriminado por alícuota,
+  y se imprime como cualquier comprobante, con el QR de ARCA y la línea
+  "Asociado: Factura C 0001-00000007". Si ARCA la rechaza no se devuelve
+  nada (ni stock ni importe) y se muestra el motivo.
+- Un **ticket sin factura** se devuelve con una **devolución** no fiscal, un
+  ticket "DEVOLUCION · NO VALIDO COMO FACTURA" con la referencia al ticket
+  original y el reintegro.
+
+En ambos casos la devolución es una fila propia (`invoices` con `annulsId`,
+`sales` con `returnedSaleId`) que apunta línea por línea al ticket devuelto
+(`originalLine` en cada ítem), así el ticket original no cambia y lo que le
+queda por devolver es siempre lo vendido menos la suma de sus devoluciones;
+un cliente puede volver dos veces por el mismo ticket. Cada unidad repuesta
+suma al stock con un movimiento "Devolución", los informes restan el
+reintegro (facturado o sin factura, medio de pago, unidades y ventas por
+producto del día en que se devolvió, sin descontar un ticket) y los totales
+de **Comprobantes** ya lo tienen restado. Un **cambio** de producto es una
+devolución y un ticket nuevo: se registra la devolución y se cobran los
+productos nuevos como una venta más, que es como lo resuelven los sistemas de
+caja con comprobantes fiscales (la nota de crédito no puede llevar líneas
+positivas). La devolución lleva su clave de idempotencia como la venta, así
+que reintentar tras un corte no la registra dos veces.
+
+## Facturar un ticket sin factura
+
+Un **ticket sin factura** todavía puede facturarse: desde **Últimos tickets**
+(`F4`) o **Comprobantes**, **Facturar** pide la clase y el receptor y emite la
+factura por el ticket tal como se cobró (sus líneas y su total no se tocan).
+Sirve cuando se apretó el atajo equivocado, cuando el cliente pide la factura
+después de pagar o cuando ARCA estaba caído. La venta ya descontó el stock,
+así que la factura no lo mueve; en los listados y los informes ocupa el lugar
+del ticket (que sale de "sin factura" y entra en "facturado", en el día de la
+factura) y sus devoluciones pasan a ser notas de crédito. Un ticket con una
+devolución ya registrada no se factura.
+
+Es también lo que pasa cuando una factura **queda sin respuesta de ARCA** (no
+se pudo llegar a ARCA, o se cortó la conexión después de pedir el CAE y ni
+siquiera `FECompConsultar` pudo decir si se autorizó): el carrito se guarda
+como ticket con la marca **Factura pendiente**, el cliente se va con ese
+ticket y la caja queda libre. Los tickets pendientes no se bloquean entre sí
+ni bloquean la venta siguiente: mientras ARCA siga caído cada factura nueva
+queda pendiente igual, y después se reintentan de a una, en cualquier orden
+(un comprobante encontrado en ARCA solo se toma como propio si ninguna otra
+venta lo tiene registrado).
+**Reintentar factura** repite exactamente ese pedido (misma clase y receptor)
+bajo la misma operación, que recuerda el número de comprobante solicitado:
+primero se consulta a ARCA por ese comprobante y solo si no existe se emite uno
+nuevo, así una venta nunca termina con dos facturas. Como el ticket guardado no
+se puede editar y sobrevive a una recarga, el reintento siempre coincide con lo
+que ARCA pudo haber autorizado.
+
+## Informes
+
+**Informes** muestra, para un período (hoy, ayer, 7 o 30 días, este mes, el
+anterior, el año, o dos fechas a mano; el rango va en la URL,
+`/reports?from=2026-09-01&to=2026-09-30`): ventas cobradas (facturado y sin
+factura), tickets, ticket promedio, unidades y descuentos, cada uno con la
+variación contra el período anterior de igual duración; las ventas por día
+(por mes si el rango pasa los tres meses), por hora y por día de la semana;
+el reparto por medio de pago; el ranking de productos por importe o por
+unidades, con el stock y los días de stock al ritmo del período; y los
+productos con stock que no se vendieron en 30 días. Para un solo día hay
+además un **cierre de caja** para la impresora térmica, con los totales por
+medio de pago para contar la caja.
+
+Para eso la caja pregunta el **medio de pago** de cada ticket (efectivo por
+defecto; débito, crédito, transferencia/QR u otro) y lo guarda junto a la
+factura o la venta. ARCA no lo ve.
+
+Los informes no leen los comprobantes uno por uno: una consulta a Convex no
+puede recorrer más que unos miles de documentos, y un mes de supermercado
+los supera. Cada factura aprobada y cada venta sin factura, en la misma
+transacción que la registra, suma sus números a dos tablas de acumulados
+(`dailyTotals`, una fila por día de la caja, y `productSales`, una fila por
+producto y por día y por mes), y los informes leen esas filas. El día se
+calcula con el huso horario de la caja, que el navegador manda con cada
+ticket (`utcOffsetMinutes`), no con el del servidor. La lógica pura está en
+`@arca-sdk/core/analytics` y la escritura en `convex/analytics.ts`; los
+comprobantes siguen siendo la fuente de verdad.
+
+Los comprobantes anteriores a que existieran los acumulados se cargan desde
+la CLI, con el huso de la caja (-180 para Argentina):
+
+```sh
+npx convex run analytics:backfill '{"utcOffsetMinutes": -180}'
+```
+
+Recorre facturas y ventas de a unos pocos tickets por transacción, que se
+reprograma sola hasta terminar. Cada fila se cuenta una sola vez: la caja marca con `rolledUpAt` cada comprobante que
+registra, y el backfill solo visita las filas sin la marca y las marca al
+sumarlas, así que correrlo de nuevo no duplica nada.
+
+## Importar el catálogo de otro sistema
+
+**Catálogo → Importar del sistema anterior** acepta el `ARTICULOS.DBF` de un
+punto de venta anterior (tabla Visual FoxPro). El archivo se lee en el
+navegador (`src/lib/dbf.ts` + `src/lib/legacy-catalog.ts`) y se envía a
+Convex en lotes de 500 (`products.importProducts`). Se importan código de
+barras, nombre largo, precio de venta, alícuota de IVA y, opcionalmente, el
+stock; las filas borradas se omiten y un código repetido conserva su fila
+modificada más recientemente. Un código ya existente actualiza nombre, precio
+e IVA y conserva promoción y stock, así que repetir la importación no
+duplica; un descuento anterior (guardado en el producto) que ya no queda
+por debajo del precio de lista nuevo se quita, y la importación lo informa.
+El contenido neto se lee del nombre largo (ver abajo) en los productos
+nuevos y en los que todavía no lo tienen.
+
+## Promociones
+
+Todos los descuentos se cargan en **Promociones**; el producto no lleva
+descuento propio. Una promoción es una regla —porcentaje, precio de oferta,
+NxM o precio por cantidad— y los productos que la llevan: al crearla queda
+seleccionada y se le suman productos **escaneándolos** (o buscándolos por
+nombre), uno tras otro, con el cursor fijo en el campo de código. Cada
+producto pertenece a **una sola promoción** (`products.promotionId`), así
+que nunca hay que resolver cuál se cobra: el editor del producto muestra
+una, el ticket nombra una y la etiqueta de góndola puede imprimirla. Un
+producto que ya está en otra promo no se mueve sin preguntar: la página
+dice en cuál está y ofrece moverlo. Cambiar el pack de $16.000 a $17.000 es
+editar una sola promoción. En **Catálogo** cada producto muestra su
+promoción y permite cambiarla por otra existente (o sacarlo); una promoción
+solo se crea desde su página.
+
+Un precio de oferta o un pack se compara con el precio de lista de cada
+producto: al sumar el producto, al guardarlo con la promo desde el catálogo
+y al editar la regla de una promo con productos, el caso que no queda por
+debajo se rechaza con el nombre del producto. Si el precio cambia después
+por una importación, la caja saltea la promo mientras no sea un descuento y
+la página de promociones marca el producto. Eliminar una promoción saca a
+sus productos de ella (de a 1000 por llamada), que vuelven a precio de
+lista. Las líneas grabadas en cada factura o venta copian el descuento tal
+como se cobró y el id de la promoción, así el historial no cambia si la
+promoción se edita o se elimina.
+
+Los esquemas anteriores (una promoción que apuntaba a una etiqueta o a un
+código; antes, `discount` y `globalDiscountApplies` en el producto) se
+convierten con el botón "Convertir al esquema actual" de la página de
+promociones, que la muestra arriba, como aviso, mientras quede una promoción
+con destino anterior (hasta convertirla, sus productos se cobran a precio de
+lista). La conversión asigna a cada producto la promoción que le tocaba con
+la prioridad de entonces (la de su código, si no su descuento propio
+convertido en una promo con su nombre, si no la de la primera de sus
+etiquetas con promo), limpia los campos viejos y recorre el catálogo de a
+500; se puede repetir sin efecto.
+
+## Contenido neto y precio por unidad
+
+Un producto puede llevar su **contenido**: un peso, un volumen o una cantidad
+de unidades ("500 g", "1,5 kg", "900 ml", "2,25 L", "12 u"; también `gr`,
+`cc`, `cm3`, `lt`, `unidades`…, con o sin espacio). Se guarda en Convex
+normalizado a gramos, mililitros o unidades (`netContent`) y solo es
+informativo: el catálogo y las etiquetas de góndola muestran el contenido y
+el precio por kilo, por litro o por unidad, para comparar envases. En el
+formulario el campo se completa solo con lo que dice el nombre ("Yerba mate
+1kg", "Aceite 900 ml", "Cerveza 6x473ml" suma el pack, "Queso cremoso x kg"
+es un kilo, "Huevos x12" son doce unidades) mientras no se escriba a mano;
+un contenido cargado a mano nunca se pisa. El parser, el detector y el
+formato viven en `@arca-sdk/core/format` (`parseNetContent`,
+`detectNetContent`, `formatNetContent`) y el precio por unidad de referencia
+en `@arca-sdk/core/invoice` (`pricePerReferenceUnitCents`). Las filas
+guardadas antes con `weightGrams` se leen como gramos hasta que se vuelven a
+guardar.
+
+## Etiquetas de góndola
+
+**Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24, u
+otra medida: el cajero escribe el ancho y el alto de la etiqueta en mm y la
+página arma la grilla con las que entran en la hoja, centrada y a por lo
+menos 5 mm del borde para que la impresora no corte nada; la medida queda guardada en el
+navegador) con el nombre, el precio final (lo más grande de la etiqueta: ocupa todo el lugar
+que dejan las demás líneas), el precio sin impuestos, un código de barras
+chico y, si hay contenido cargado, el contenido y el precio por kilo, litro o
+unidad. La lista sale ordenada del producto **modificado
+más recientemente** al más antiguo y se acota a un período: pendientes de
+imprimir (por defecto), hoy, últimos 7 o 30 días, desde una fecha o todo el
+catálogo; la búsqueda respeta el período elegido. Cuenta como modificación
+un cambio en lo que la etiqueta imprime (nombre, precio, alícuota o contenido):
+las mutaciones de productos anotan la fecha en `products.labelChangedAt` y
+marcan el producto como pendiente (`labelPending`); un ajuste de stock, un
+descuento o una reimportación que no cambia nada no tocan ninguna de las
+dos, así que no piden etiqueta nueva. **Imprimir** abre el diálogo del
+navegador y, al cerrarse (el navegador no avisa si se imprimió o se
+canceló), la página pregunta si las etiquetas salieron bien; al confirmar,
+saca de pendientes los productos impresos (`products.markLabelsPrinted`),
+cada uno con la fecha de los datos que fueron al papel, así que un producto
+editado mientras el diálogo estaba abierto sigue pendiente, porque su
+etiqueta recién impresa ya quedó vieja. Los que no se imprimieron siguen en
+la cola. Si se responde que no, o el diálogo se canceló, la selección sigue
+armada y se puede volver a imprimir; para reimprimir algo ya impreso se
+elige otro período. Las filas cargadas antes de que existieran estos
+campos no tienen fecha: cierran la lista de "todo el catálogo", no entran en
+ningún período y no están pendientes.
+
+## Etiquetas de balanza y códigos propios
+
+**Configuración → Balanza con etiquetas** guarda las plantillas EAN-13 de la
+balanza (por ejemplo `200PPPIIII00` con 0 decimales: cabecera fija, PLU de 3
+dígitos, importe de 4 dígitos en pesos). El artículo se carga en el catálogo
+con cabecera + PLU (`200209`); al escanear la etiqueta la caja la reconoce por
+la plantilla, busca ese artículo y arma la línea con el importe impreso (o,
+con un campo C de cantidad, con el precio por kilo del catálogo por la
+cantidad). El servidor vuelve a leer el código con las mismas plantillas al
+facturar, así que el importe nunca viene del navegador. La lógica está en
+`src/lib/barcodes.ts`, que también tolera códigos cortos que el lector
+entrega rellenados con ceros o con dígito de control.
+
+Para cambiar la configuración de la balanza (por ejemplo, pasar a un importe
+de 6 dígitos) sin reimprimir las etiquetas que ya están en góndola, la
+plantilla vieja y la nueva tienen que convivir un tiempo. El botón **Migrar**
+de cada plantilla pide la nueva y comprueba que ninguna etiqueta pueda leerse
+con las dos plantillas dando otro artículo u otro importe: eso pasa siempre
+que las dos tengan un dígito fijo distinto en la misma posición
+(`200PPPIIII00` y `22PPPIIIIIII`), y nunca cuando comparten la cabecera y
+solo cambia el ancho de un campo (`200PPPIIII00` y `200PPPIIIIII`: la
+etiqueta de $1.234 se leería como $123.400). Si son compatibles, la nueva
+plantilla se suma con la cabecera del catálogo heredada de la vieja
+(`catalogPrefix`), así el PLU 209 sigue siendo el artículo `200209` con las
+dos; cuando no queden etiquetas viejas se quita la plantilla anterior. Si
+chocan solo entre ellas, la nueva puede reemplazar a la vieja reimprimiendo
+todas sus etiquetas; si chocan con otra plantilla activa, no se acepta. Un
+cambio en la cantidad de dígitos del PLU tampoco se migra, porque cambiaría
+los códigos con los que está cargado el catálogo. La lista de plantillas
+también avisa cuando dos de las cargadas se confunden (gana la que está más
+arriba).
 
 ## Tipos de comprobante
 
 La **Condición frente al IVA** del emisor (en Configuración) decide qué
 comprobante emite la caja:
 
-- **Monotributo** → Factura C (única opción, sin discriminar IVA).
+- **Monotributo** → Factura C (única opción).
 - **Responsable Inscripto / Sociedad** → Factura **B** por defecto (consumidor
   final, con DNI/CUIT opcional) y Factura **A** solo a pedido del cajero, que
   exige el CUIT del receptor y su condición de IVA (RI o variantes de
   Monotributo, según el Anexo de RG 5616).
 
-Los precios del catálogo son finales (IVA incluido). Para A/B el servidor
-deriva el neto por alícuota (21%, 10,5%, etc., configurable por producto en el
-Catálogo) con redondeo half-even, arma el array `AlicIva` y envía
-`ImpNeto`/`ImpIVA`; para C envía el total como neto sin array de IVA, tal como
-exige el manual (docs/arca-wsfev1-reference.md §4.4).
+Los precios del catálogo son finales (IVA incluido). Para todas las clases el
+servidor deriva el neto por alícuota (21%, 10,5%, etc., configurable por
+producto en el Catálogo) con redondeo half-even y el IVA discriminado se
+imprime en el ticket y se guarda en el historial. Para A/B además arma el
+array `AlicIva` y envía `ImpNeto`/`ImpIVA`; para C envía el total como neto
+sin array de IVA, tal como exige el manual (docs/arca-wsfev1-reference.md
+§4.4): el servicio rechaza cualquier IVA en un comprobante C, así que la
+discriminación queda solo en el ticket.
 
 ## Cobro con Mercado Pago Point
 
@@ -63,8 +475,11 @@ al dispositivo y factura sola cuando el pago se acredita:
 3. Cuando Mercado Pago informa el pago aprobado, la caja emite la factura con
    el mismo `operationId` del ticket (misma idempotencia que **Facturar**), la
    registra con marca, últimos 4 dígitos, cuotas y código de autorización, y
-   la imprime si se pidió. Una emisión fallida (WSFE caído, rechazo de ARCA)
-   deja el cobro en **Cobros con Point sin terminar** para reintentar.
+   la imprime si se pidió. Si ARCA no responde, la venta queda guardada como
+   ticket a la espera de la factura, igual que con **Facturar**: el cliente
+   se va con ese ticket y la factura se reintenta desde **Cobros con Point
+   sin terminar** o desde **Últimos tickets**. Un rechazo de ARCA deja el
+   cobro en **Cobros con Point sin terminar** para corregir y reintentar.
 
 Cómo se entera la caja del resultado:
 
@@ -92,10 +507,51 @@ la caja y no generan factura.
 2. En el deployment de Convex:
    `npx convex env set CLERK_FRONTEND_API_URL https://tu-app.clerk.accounts.dev`
 3. Completar `.env.local` a partir de `.env.example`: claves de Clerk
-   (con una plantilla JWT llamada `convex`) y `CONFIG_ENCRYPTION_KEY`
+   (con la integración de Convex activada) y `CONFIG_ENCRYPTION_KEY`
    (`openssl rand -base64 32`).
-4. Opcional, para los webhooks de Mercado Pago Point:
+4. En Clerk, activar **Organizations** (ver "Negocios").
+5. Opcional, para los webhooks de Mercado Pago Point:
    `npx convex env set MERCADOPAGO_WEBHOOK_SECRET <clave>`.
+
+## Negocios
+
+Toda fila de Convex pertenece a un negocio, que es una organización de Clerk:
+`requireOrg` (`convex/auth.ts`) saca el `orgId` del token verificado, nunca de
+un argumento. Con la integración de Convex de Clerk el token es el de la
+sesión, que trae la organización activa en el claim `o.id`; también se lee
+`org_id`, el nombre que tendría con una plantilla JWT.
+
+En el dashboard de Clerk:
+
+- **Organizations** activado, con membresía opcional (la aplicación es la que
+  exige un negocio: `_authed` manda a `/business` a la sesión que no tiene
+  uno activo).
+- Límite de organizaciones que puede crear un usuario: **1**. La aplicación
+  no tiene selector de negocio una vez adentro.
+
+`/business` entra solo al negocio de quien pertenece a uno solo (Clerk abre
+cada sesión sin organización activa). A los demás les muestra la lista de
+Clerk: a quien no tiene negocio, sus invitaciones y el formulario para crear
+el suyo; a quien aceptó invitaciones de varios (el límite de Clerk es solo
+para los que crea), para que elija, porque adivinar sería vender con el CUIT
+de otro.
+
+### Pasar los datos de un usuario a su negocio
+
+Antes cada usuario de Clerk era su propio negocio y las filas llevaban
+`userId`. Para cada uno, con la caja cerrada:
+
+1. Crear su organización en Clerk con él como administrador (dashboard, o
+   `createOrganization({ name, createdBy })` de la Backend API).
+2. `npx convex export --prod --path antes-de-negocios.zip`. La migración no
+   se puede deshacer volviendo al código anterior (que busca por `userId`,
+   y la migración lo borra): la vuelta atrás es importar esta copia.
+3. `npx convex run migrations:moveUserToOrg '{"userId": "user_…", "orgId": "org_…"}'`
+   (con `--prod` en producción). Se reprograma sola tabla por tabla; termina
+   cuando el log dice `moveUserToOrg: terminado.`
+4. El usuario recarga la página (o reabre la aplicación de escritorio).
+
+Mientras quede alguna fila con `userId`, el esquema lo mantiene opcional.
 
 ## Comandos
 
@@ -103,5 +559,5 @@ la caja y no generan factura.
 pnpm dev    # http://localhost:4001
 pnpm build
 pnpm check
-pnpm test   # unit tests de la lógica del carrito (src/lib/cart.test.ts)
+pnpm test   # unit tests del carrito, códigos de barras y catálogo legado (src/lib/*.test.ts)
 ```

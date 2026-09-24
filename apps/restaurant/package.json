@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "concurrently -k -c blue,green pnpm:dev:convex pnpm:dev:app",
-    "dev:app": "vite dev --port 4002",
+    "dev:app": "vite dev",
     "dev:convex": "convex dev",
     "convex:reset": "rm -rf .convex/local && echo 'Estado local de Convex borrado; pnpm dev lo recrea vacío.'",
     "build": "vite build",
@@ -18,6 +18,7 @@
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
     "@arca-sdk/ui": "workspace:*",
+    "@base-ui/react": "^1.6.0",
     "@clerk/tanstack-react-start": "catalog:",
     "@convex-dev/react-query": "catalog:",
     "@fontsource-variable/inter": "catalog:",

@@ -1,3 +1,5 @@
+import type { PaymentInfo } from "@arca-sdk/payments/lib/terminal-payment";
+
 /** Client-safe view of an invoice row stored in Convex. */
 export interface InvoiceRow {
   _id: string;
@@ -27,6 +29,8 @@ export interface InvoiceRow {
   errors?: { code: number; msg: string }[];
   /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
   annulsId?: string;
+  /** How the customer paid, when an integrated terminal charged it. */
+  payment?: PaymentInfo;
 }
 
 /** Client-safe view of a sale recorded without an ARCA invoice. */
@@ -36,4 +40,6 @@ export interface SaleRow {
   createdAt: number;
   /** Final amount in integer ARS cents. */
   totalCents: number;
+  /** Idempotency key of the createSale call; absent on older rows. */
+  operationId?: string;
 }

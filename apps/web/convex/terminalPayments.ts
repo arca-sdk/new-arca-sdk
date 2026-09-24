@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 import {
   canTransition,
   needsAttention,
+  sameTerminalRequest,
   type PaymentInfo,
 } from "@arca-sdk/payments/lib/terminal-payment";
 import { requireUserId } from "./auth";
@@ -12,7 +13,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import {
   paymentInfoValidator,
   terminalInvoiceRequestValidator,
@@ -82,8 +83,11 @@ async function applyUpdate(
  * (approved and invoiced, or refunded) is returned instead of a second one
  * being opened, so a replay can never ask the customer to pay twice. Only a
  * charge that settled unpaid (failed, canceled, expired) lets a new one
- * open. The caller sends the order when the row comes back without
- * `orderId`.
+ * open. The replay must be the same charge: a different terminal, amount
+ * or frozen request under the same key is refused rather than answered
+ * with the earlier charge, which would invoice something else than what
+ * the form shows. The caller sends the order when the row comes back
+ * without `orderId`.
  */
 export const open = mutation({
   args: {
@@ -108,7 +112,20 @@ export const open = mutation({
         row.status === "approved" ||
         row.status === "refunded",
     );
-    if (current) return current;
+    if (current) {
+      if (
+        current.terminalId !== args.terminalId ||
+        current.amountCents !== args.amountCents ||
+        !sameTerminalRequest(current.request, args.request)
+      ) {
+        throw new Error(
+          "Ya hay un cobro con Point para este importe con otra terminal u " +
+            "otros datos de factura. Terminalo o descartalo desde «Cobros con " +
+            "Point sin terminar» antes de mandar otro.",
+        );
+      }
+      return current;
+    }
     if (!Number.isInteger(args.amountCents) || args.amountCents <= 0) {
       throw new Error("El importe debe ser un entero positivo en centavos.");
     }
@@ -198,8 +215,41 @@ export const applyOrder = mutation({
 });
 
 /**
- * Links the emission outcome to the charge. Omitting `invoiceError` clears a
- * previous one, so a retry starts clean.
+ * Links the voucher ARCA answered about to the charge paid under its
+ * operation key, in the transaction that records it (see
+ * invoices.recordInvoice), so the charge is done with as soon as the
+ * factura exists. A charge already holding an approved factura is left
+ * alone; one whose attempt was rejected takes the new outcome.
+ */
+export async function linkChargeToInvoice(
+  ctx: MutationCtx,
+  userId: string,
+  operationId: string,
+  outcome: { invoiceId: Id<"invoices">; invoiceStatus: "approved" | "rejected" },
+): Promise<void> {
+  const charges = await ctx.db
+    .query("terminalPayments")
+    .withIndex("by_user_operation", (q) =>
+      q.eq("userId", userId).eq("operationId", operationId),
+    )
+    .collect();
+  const charge = charges.find(
+    (row) => row.status === "approved" && row.invoiceStatus !== "approved",
+  );
+  if (!charge) return;
+  await ctx.db.patch(charge._id, {
+    ...outcome,
+    invoiceError: undefined,
+    updatedAt: Date.now(),
+  });
+}
+
+/**
+ * Links the emission outcome to the charge from the server function that
+ * ran it: the voucher (a replay of one recorded before the charge existed
+ * is the only case recordInvoice could not link), or why the emission
+ * could not run. Omitting `invoiceError` clears a previous one, so a retry
+ * starts clean.
  */
 export const linkInvoice = mutation({
   args: {

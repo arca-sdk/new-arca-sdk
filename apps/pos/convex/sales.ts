@@ -1,9 +1,53 @@
 import { v } from "convex/values";
 import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
-import { requireUserId } from "./auth";
-import { consumeStock } from "./invoices";
-import { mutation, query } from "./_generated/server";
-import { invoiceItemValidator } from "./schema";
+import { applyRollups, assertValidUtcOffset } from "./analytics";
+import { requireOrgId } from "./auth";
+import {
+  consumeStock,
+  HISTORY_DAY_LIMIT,
+  invoiceableSale,
+  RECENT_LIMIT,
+} from "./invoices";
+import { mutation, query, type QueryCtx } from "./_generated/server";
+import {
+  invoiceItemValidator,
+  paymentInfoValidator,
+  paymentMethodValidator,
+  pendingInvoiceValidator,
+} from "./schema";
+import type { Doc } from "./_generated/dataModel";
+
+/** The sale (or devolución) recorded under one idempotency key, if any. */
+function saleByOperationId(ctx: QueryCtx, orgId: string, operationId: string) {
+  return ctx.db
+    .query("sales")
+    .withIndex("by_org_operation", (q) =>
+      q.eq("orgId", orgId).eq("operationId", operationId),
+    )
+    .first();
+}
+
+/** The sale a devolución gives back, as its title line and printed ticket need it. */
+export interface ReturnedRef {
+  createdAt: number;
+}
+
+/**
+ * Attaches to every devolución the sale it gives back (one read per return
+ * row, rare on any list; sale rows are never edited).
+ */
+async function withReturned(
+  ctx: QueryCtx,
+  rows: Doc<"sales">[],
+): Promise<(Doc<"sales"> & { returned?: ReturnedRef })[]> {
+  return await Promise.all(
+    rows.map(async (row) => {
+      if (row.returnedSaleId === undefined) return row;
+      const original = await ctx.db.get(row.returnedSaleId);
+      return original ? { ...row, returned: { createdAt: original.createdAt } } : row;
+    }),
+  );
+}
 
 /**
  * Persists a sale that was not invoiced through ARCA and consumes its stock.
@@ -21,17 +65,20 @@ export const recordSale = mutation({
     /** Final amount in integer ARS cents. */
     totalCents: v.number(),
     globalDiscountPercent: v.optional(v.number()),
+    paymentMethod: v.optional(paymentMethodValidator),
+    /** What the payment terminal reported, when one charged the ticket (see the schema). */
+    payment: v.optional(paymentInfoValidator),
     items: v.array(invoiceItemValidator),
     operationId: v.string(),
+    /** The factura whose emission ended without ARCA's answer (see the schema). */
+    pendingInvoice: v.optional(pendingInvoiceValidator),
+    /** The register's timezone offset, which decides the rollup day (see localUtcOffsetMinutes). */
+    utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const existing = await ctx.db
-      .query("sales")
-      .withIndex("by_user_operation", (q) =>
-        q.eq("userId", userId).eq("operationId", args.operationId),
-      )
-      .first();
+    const orgId = await requireOrgId(ctx);
+    assertValidUtcOffset(args.utcOffsetMinutes);
+    const existing = await saleByOperationId(ctx, orgId, args.operationId);
     if (existing) return existing;
 
     if (!Number.isInteger(args.totalCents) || args.totalCents <= 0) {
@@ -47,21 +94,145 @@ export const recordSale = mutation({
       throw new Error("La venta no tiene productos.");
     }
 
-    const saleId = await ctx.db.insert("sales", { userId, ...args });
-    await consumeStock(ctx, userId, args.items, { saleId });
+    const { utcOffsetMinutes, ...row } = args;
+    const saleId = await ctx.db.insert("sales", {
+      orgId,
+      ...row,
+      rolledUpAt: Date.now(),
+    });
+    await consumeStock(ctx, orgId, args.items, { saleId }, args.createdAt);
+    await applyRollups(ctx, orgId, {
+      createdAt: args.createdAt,
+      utcOffsetMinutes,
+      items: args.items,
+      totalCents: args.totalCents,
+      invoiced: false,
+      paymentMethod: args.paymentMethod,
+    });
     return (await ctx.db.get(saleId))!;
   },
 });
 
-/** The calling user's latest 20 non-invoiced sales, newest first. */
-export const listSales = query({
+/**
+ * The sale recorded under one operation id, if any. createInvoice asks
+ * before emitting: a cart whose factura was left pending was saved as a
+ * sale under the cart's key, and a replay must invoice that sale rather
+ * than record the cart a second time.
+ */
+export const getSaleByOperation = query({
+  args: { operationId: v.string() },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    return await saleByOperationId(ctx, orgId, args.operationId);
+  },
+});
+
+/** A sale as the factura issued for it afterwards needs it; null when it admits none (see invoiceableSale). */
+export const getInvoiceable = query({
+  args: { saleId: v.id("sales") },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    return await invoiceableSale(ctx, orgId, args.saleId);
+  },
+});
+
+/**
+ * Marks a sale as waiting on the factura about to be asked of ARCA, when the
+ * sale was there first (the cashier is invoicing it from the list). It runs
+ * before the request, so a ticket whose factura ARCA may hold is never
+ * without the flag that keeps it from being returned. The flag also says
+ * which operation claim is invoicing the ticket: a pending one is never
+ * replaced (that would forget the claim that knows which voucher to look
+ * up), and a caller holding a different claim is refused.
+ */
+export const markPendingInvoice = mutation({
+  args: { saleId: v.id("sales"), pendingInvoice: pendingInvoiceValidator },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const sale = await invoiceableSale(ctx, orgId, args.saleId);
+    if (!sale) throw new Error("Esa venta no admite una factura.");
+    const pending = sale.pendingInvoice;
+    if (!pending) {
+      await ctx.db.patch(sale._id, { pendingInvoice: args.pendingInvoice });
+    } else if (pending.operationId !== args.pendingInvoice.operationId) {
+      // Another request is invoicing this ticket under its own claim (it
+      // flagged the ticket after this one read it). The two claims do not
+      // see each other, so this one must stop here, before ARCA is asked,
+      // or the ticket could end up with two facturas.
+      throw new Error(
+        "Ya hay una factura en curso para este ticket. Esperá a que termine y volvé a intentar.",
+      );
+    }
+  },
+});
+
+/**
+ * Takes back a flag markPendingInvoice put on moments ago, when the emission
+ * it announced failed without anything the ticket could be waiting on (a
+ * validation, ARCA saying no before a voucher was requested). Only the
+ * flag of that same operation, and never while its claim remembers a
+ * requested voucher: then ARCA may hold the factura and the flag stays.
+ */
+export const clearPendingInvoice = mutation({
+  args: { saleId: v.id("sales"), operationId: v.string() },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const sale = await ctx.db.get(args.saleId);
+    if (
+      !sale ||
+      sale.orgId !== orgId ||
+      sale.pendingInvoice?.operationId !== args.operationId
+    ) {
+      return;
+    }
+    const claim = await ctx.db
+      .query("invoiceOperations")
+      .withIndex("by_org_operation", (q) =>
+        q.eq("orgId", orgId).eq("operationId", args.operationId),
+      )
+      .first();
+    if (claim?.attempt) return;
+    await ctx.db.patch(sale._id, { pendingInvoice: undefined });
+  },
+});
+
+/**
+ * The calling business's latest RECENT_LIMIT non-invoiced sales (devoluciones
+ * included), newest first; the sales half of the register's dialog (see
+ * `listRecentInvoices`).
+ */
+export const listRecentSales = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    return await ctx.db
+    const orgId = await requireOrgId(ctx);
+    const rows = await ctx.db
       .query("sales")
-      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+      .withIndex("by_org_createdAt", (q) => q.eq("orgId", orgId))
       .order("desc")
-      .take(20);
+      // A sale that got its factura afterwards is listed as that factura.
+      .filter((q) => q.eq(q.field("invoiceId"), undefined))
+      .take(RECENT_LIMIT);
+    return await withReturned(ctx, rows);
+  },
+});
+
+/**
+ * The calling business's non-invoiced sales (devoluciones included) with
+ * `from <= createdAt < to`, newest first; the sales half of the history
+ * page (see `listInvoices`).
+ */
+export const listSales = query({
+  args: { from: v.number(), to: v.number() },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const rows = await ctx.db
+      .query("sales")
+      .withIndex("by_org_createdAt", (q) =>
+        q.eq("orgId", orgId).gte("createdAt", args.from).lt("createdAt", args.to),
+      )
+      .order("desc")
+      .filter((q) => q.eq(q.field("invoiceId"), undefined))
+      .take(HISTORY_DAY_LIMIT + 1);
+    return await withReturned(ctx, rows);
   },
 });

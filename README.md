@@ -23,6 +23,11 @@ WSFEv1 (electronic invoicing, CAE authorization).
 - `apps/pos` — point of sale (barcode catalog, stock, ticket printing) and
   `apps/restaurant` — tables/comandas with optional ARCA settlement. Both share
   the web app's stack and packages.
+- `apps/pos-desktop` — Electron desktop version of the POS: a hardened window
+  around the deployed `apps/pos` that adds what a browser cannot do, printing
+  to network (TCP 9100) printers, plus the device choosers for USB and serial
+  printers, register-safe shortcuts and an offline start. The shell lives in `packages/desktop` so other
+  apps can get a desktop version too.
 - `apps/web` — TanStack Start website (Vite, React, Tailwind v4, shadcn on
   Base UI), multi-user with Clerk authentication. Convex stores each user's
   certificate and private key (encrypted at rest), CUIT/config, cached WSAA
@@ -42,6 +47,29 @@ pnpm check
 Web app first run (Convex setup, Clerk setup, environment variables, ARCA
 certificates): see `apps/web/README.md`.
 
+### Working in a git worktree
+
+Every app keeps its secrets in `apps/<app>/.env.local` and its data in a local
+Convex deployment under `apps/<app>/.convex/`, both git-ignored, so a fresh
+worktree has neither. Instead of copying them by hand, run once inside the
+worktree:
+
+```sh
+pnpm worktree:setup            # every app that has a .env.local in the main checkout
+pnpm worktree:setup pos --force  # one app, replacing what the worktree already has
+```
+
+It installs dependencies and builds the `@arca-sdk/*` packages if needed, then
+for each app copies `.env.local` from the main checkout, takes a consistent
+snapshot of the main checkout's Convex database and file storage, registers the
+copy as its own deployment (`anonymous-<app>-<worktree>`) on free ports, and
+sets `CLERK_FRONTEND_API_URL` on it from the Clerk publishable key. The dev
+server port is written as `PORT` in the app's `.env.local`; `pnpm dev` reads
+it, and the Clerk middleware trusts that `http://localhost:<PORT>` origin, so
+the main checkout and any number of worktrees run side by side without
+touching each other's ports or data. Details and flags:
+`scripts/worktree-setup.mjs`.
+
 ## Environments
 
 Homologación (testing) is the default; production is a per-config switch stored
@@ -58,6 +86,13 @@ in Convex. Endpoints:
 `pnpm install --frozen-lockfile`, then `pnpm check` (`tsc --noEmit` in every
 package, after building `@arca-sdk/core`) and `pnpm test` (Vitest). It needs no
 secrets or env vars because the apps' `vite build` is never part of it.
+
+`.github/workflows/convex-preview-cleanup.yml` runs when a pull request closes
+and deletes the Convex preview deployments Vercel created for its branch (one
+per app), so merged branches do not sit on the team's deployment quota until
+Convex expires them. It needs the `CONVEX_TEAM_ACCESS_TOKEN` repository secret,
+a Convex team access token. The same script runs by hand with
+`pnpm convex:delete-previews <branch ...> [--dry-run]`.
 
 ## Requirements
 

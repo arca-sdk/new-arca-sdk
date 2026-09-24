@@ -46,6 +46,7 @@ import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-butto
 import {
   buildFacturaTicket,
   buildSaleTicket,
+  businessInfo,
   type BusinessInfo,
   type PrintableInvoice,
   type PrintableSale,
@@ -86,16 +87,6 @@ import { describePaymentMethod } from "@arca-sdk/payments/lib/terminal-payment";
 export const Route = createFileRoute("/_authed/")({ component: Home });
 
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
-
-function businessInfo(settings: ConfiguredSettings): BusinessInfo {
-  return {
-    name: settings.businessName,
-    address: settings.businessAddress,
-    grossIncome: settings.grossIncome,
-    activityStart: settings.activityStart,
-    ivaCondition: settings.issuerIvaCondition,
-  };
-}
 
 /** The thermal ticket of an approved factura, from the emission result. */
 function printableFrom(
@@ -211,6 +202,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     receptorCondicionIVAId,
     receptorDoc,
   ]);
+  const saleOperation = useOperationId([rawAmount]);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
   const saleHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.saleAndPrint);
 
@@ -239,10 +231,16 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     },
   });
 
-  // The non-fiscal path: same amount, no ARCA, straight to the printer.
+  // The non-fiscal path: same amount, no ARCA, straight to the printer. The
+  // key travels in the variables for the same reason as the factura's: the
+  // Reintentar button must replay the request the key was issued for.
   const saleMutation = useMutation({
-    mutationFn: (amountCents: number) => createSale({ data: { amountCents } }),
-    onSuccess: setSaleResult,
+    mutationFn: (data: { amountCents: number; operationId: string }) =>
+      createSale({ data }),
+    onSuccess: (sale) => {
+      setSaleResult(sale);
+      saleOperation.clear();
+    },
   });
 
   const parsedCents = parsePriceToCents(rawAmount);
@@ -266,7 +264,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   const canSell = amountCents !== undefined && !busy;
   const canCharge = canSubmit && pointReady;
 
-  /** The request as the server functions expect it, under the cart's key. */
+  /** The request as the server functions expect it, under the amount's key. */
   function buildInput(amount: number): CreateInvoiceInput {
     return {
       amountCents: amount,
@@ -329,7 +327,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     setPrintable(undefined);
     setSaleResult(undefined);
     mutation.reset();
-    saleMutation.mutate(amountCents);
+    saleMutation.mutate({
+      amountCents,
+      operationId: saleOperation.acquire(),
+    });
     setRawAmount("");
   }
 
@@ -428,7 +429,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
                 onClick={sell}
               >
                 {saleMutation.isPending
-                  ? `Registrando… ${formatCents(saleMutation.variables)}`
+                  ? `Registrando… ${formatCents(saleMutation.variables.amountCents)}`
                   : "Ticket sin factura"}
                 <Kbd>{saleHotkeyLabel}</Kbd>
               </Button>
@@ -479,7 +480,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
         {saleMutation.isError ? (
           <RetryError
             message={(saleMutation.error as Error).message}
-            amountCents={saleMutation.variables}
+            amountCents={saleMutation.variables.amountCents}
             disabled={busy}
             onRetry={() => saleMutation.mutate(saleMutation.variables)}
           />
@@ -811,6 +812,14 @@ function rowToPrintable(
     netAmount: row.netAmount,
     ivaAmount: row.ivaAmount,
     asociado: annulled ? asociadoRef(annulled) : undefined,
+    payment: row.payment
+      ? {
+          description: describePaymentMethod(row.payment),
+          lastFourDigits: row.payment.lastFourDigits,
+          installments: row.payment.installments,
+          authorizationCode: row.payment.authorizationCode,
+        }
+      : undefined,
   };
 }
 

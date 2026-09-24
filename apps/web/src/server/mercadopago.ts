@@ -15,16 +15,17 @@ import { needsAttention } from "@arca-sdk/payments/lib/terminal-payment";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
-import type { Doc } from "../../convex/_generated/dataModel";
+import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { loadArcaConfig } from "./arca";
 import { requireSession, type UserSession } from "./auth";
 import { callConvex } from "./convex";
 import { decrypt, encrypt, type EncryptedValue } from "./crypto";
 import {
   createInvoiceSchema,
-  emitInvoice,
+  emitAmountFactura,
+  resultFromRecorded,
+  underOperationClaim,
   withErrorDetail,
-  withInvoiceOperation,
   type CreateInvoiceResult,
 } from "./functions";
 
@@ -269,11 +270,13 @@ export const syncTerminalPayment = createServerFn({ method: "POST" })
   .handler(({ data }): Promise<TerminalSyncResult> =>
     withErrorDetail("Estado del cobro", async () => {
       const session = await requireSession();
-      let payment = (await callConvex(session.convex, (convex) =>
-        convex.query(api.terminalPayments.getByReference, {
-          reference: data.reference,
-        }),
-      )) as TerminalPaymentRow | null;
+      const readRow = () =>
+        callConvex(session.convex, (convex) =>
+          convex.query(api.terminalPayments.getByReference, {
+            reference: data.reference,
+          }),
+        ) as Promise<TerminalPaymentRow | null>;
+      let payment = await readRow();
       if (!payment) throw new Error("No se encontró el cobro.");
       if (!needsAttention(payment)) return { payment };
       if (payment.orderId === undefined) {
@@ -308,27 +311,32 @@ export const syncTerminalPayment = createServerFn({ method: "POST" })
       }
 
       const { request, operationId } = payment;
+      const info = payment.payment;
       try {
-        const { result, invoiceId } = await withInvoiceOperation(
+        // recordInvoice links the voucher to the charge in the transaction
+        // that records it; a replay of a voucher recorded before the charge
+        // existed is the one case it could not, so the row is checked after.
+        let recorded: Id<"invoices"> | undefined;
+        const invoice = await underOperationClaim(
           session,
           operationId,
-          (markAuthorized) =>
-            emitInvoice(
-              session,
-              request,
-              operationId,
-              markAuthorized,
-              payment!.payment,
-            ),
+          (row) => {
+            recorded = row._id;
+            return resultFromRecorded(row);
+          },
+          (emit) => emitAmountFactura(session, request, operationId, emit, info),
         );
-        payment = (await callConvex(session.convex, (convex) =>
-          convex.mutation(api.terminalPayments.linkInvoice, {
-            reference: data.reference,
-            invoiceId,
-            invoiceStatus: result.status,
-          }),
-        )) as TerminalPaymentRow;
-        return { payment, invoice: result };
+        payment = (await readRow()) ?? payment;
+        if (payment.invoiceId === undefined && recorded !== undefined) {
+          payment = (await callConvex(session.convex, (convex) =>
+            convex.mutation(api.terminalPayments.linkInvoice, {
+              reference: data.reference,
+              invoiceId: recorded,
+              invoiceStatus: invoice.status,
+            }),
+          )) as TerminalPaymentRow;
+        }
+        return { payment, invoice };
       } catch (error) {
         console.error("[Factura de cobro con Point]", error);
         payment = (await callConvex(session.convex, (convex) =>

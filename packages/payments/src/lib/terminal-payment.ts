@@ -5,6 +5,8 @@
  * lifecycle.
  */
 
+import type { PaymentMethod } from "@arca-sdk/core/invoice";
+
 /**
  * Where an app-initiated charge stands. "pending" covers the whole window in
  * which the customer can still pay (created at the vendor, shown on the
@@ -148,4 +150,50 @@ export function describePaymentMethod(payment: PaymentInfo): string {
   const brand = payment.methodId ? brandLabel(payment.methodId) : "";
   const parts = [type, brand].filter((part) => part);
   return parts.length > 0 ? parts.join(" ") : "Mercado Pago Point";
+}
+
+/**
+ * How a terminal charge counts in the reports, from what the vendor said
+ * about the card or wallet: cards by their kind (a prepaid card spends like
+ * a debit one), the account balance and a bank transfer as a transfer, and
+ * anything the vendor names otherwise as "other". ARCA never sees it.
+ */
+export function terminalPaymentMethod(
+  payment: Pick<PaymentInfo, "methodType"> | undefined,
+): PaymentMethod {
+  switch (payment?.methodType) {
+    case "credit_card":
+      return "credit";
+    case "debit_card":
+    case "prepaid_card":
+      return "debit";
+    case "account_money":
+    case "bank_transfer":
+      return "transfer";
+    default:
+      return "other";
+  }
+}
+
+/** JSON with the keys sorted and `undefined` members dropped, at every depth. */
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, member: unknown) => {
+    if (member === null || typeof member !== "object" || Array.isArray(member)) {
+      return member;
+    }
+    const entries = Object.entries(member as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return Object.fromEntries(entries);
+  });
+}
+
+/**
+ * Whether two frozen requests would invoice the same thing: the same lines,
+ * amounts, class and receiver, whatever the key order or the optional
+ * fields left unset. A replay of `open` under an operation key must bring
+ * the charge that key already has, not another one.
+ */
+export function sameTerminalRequest(a: unknown, b: unknown): boolean {
+  return canonicalJson(a) === canonicalJson(b);
 }

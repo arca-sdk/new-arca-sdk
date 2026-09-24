@@ -5,18 +5,28 @@ import {
   classAAuthorizationHint,
   computeInvoiceAmounts,
   CONSUMIDOR_FINAL,
+  fecaeAmountFields,
   CREDIT_NOTE_TYPE_BY_CLASS,
   DOC_TIPO_CUIT,
   DOC_TIPO_DNI,
   DOC_TIPO_OTRO,
+  receptorDocLabel,
+  INVOICE_CLASS_BY_CREDIT_NOTE_TYPE,
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
+  invoiceClassOfVoucherType,
+  isCreditNoteType,
+  priceReturn,
+  refundCents,
+  returnedItems,
+  returnedQuantities,
   isFacturaAFamily,
   isValidIvaRateId,
   netFromGrossCents,
-  pricePerKiloCents,
+  pricePerReferenceUnitCents,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
+  recordsVoucherOfAnotherOperation,
 } from "../src/invoice";
 
 describe("availableInvoiceClasses", () => {
@@ -81,6 +91,139 @@ describe("VOUCHER_TYPE_BY_CLASS", () => {
       51: "ALEY",
     });
   });
+
+  it("inverts the NC types back to their class too", () => {
+    expect(INVOICE_CLASS_BY_CREDIT_NOTE_TYPE).toEqual({
+      3: "A",
+      8: "B",
+      13: "C",
+      53: "ALEY",
+    });
+    expect(isCreditNoteType(13)).toBe(true);
+    expect(isCreditNoteType(11)).toBe(false);
+    expect(invoiceClassOfVoucherType(11)).toBe("C");
+    expect(invoiceClassOfVoucherType(53)).toBe("ALEY");
+    expect(invoiceClassOfVoucherType(12)).toBeUndefined();
+  });
+});
+
+describe("returnedQuantities", () => {
+  it("adds up what every previous return gave back, per line", () => {
+    expect(
+      returnedQuantities(3, [
+        { items: [{ originalLine: 0, quantity: 1 }] },
+        {
+          items: [
+            { originalLine: 0, quantity: 1 },
+            { originalLine: 2, quantity: 2 },
+          ],
+        },
+      ]),
+    ).toEqual([2, 0, 2]);
+  });
+
+  it("ignores lines without a reference or outside the ticket", () => {
+    expect(
+      returnedQuantities(2, [
+        { items: [{ quantity: 5 }, { originalLine: 7, quantity: 1 }] },
+      ]),
+    ).toEqual([0, 0]);
+  });
+});
+
+describe("refundCents", () => {
+  // Three units charged $10.00 in total: no unit is worth exactly a third.
+  const line = { quantity: 3, unitPriceCents: 400, totalCents: 1000 };
+
+  it("shares the charged total out per unit, cumulatively", () => {
+    expect(refundCents(line, 0, 1)).toBe(333);
+    expect(refundCents(line, 1, 1)).toBe(334);
+    expect(refundCents(line, 2, 1)).toBe(333);
+    // Any way of splitting the returns adds up to what the line charged.
+    expect(refundCents(line, 0, 3)).toBe(1000);
+    expect(refundCents(line, 0, 2) + refundCents(line, 2, 1)).toBe(1000);
+  });
+
+  it("falls back to the list price for lines recorded without a total", () => {
+    expect(refundCents({ quantity: 2, unitPriceCents: 1500 }, 0, 1)).toBe(1500);
+  });
+});
+
+describe("returnedItems", () => {
+  it("keeps the line's identity, drops its pricing rules and points back at it", () => {
+    const items = [
+      {
+        barcode: "779",
+        name: "Yerba",
+        unitPriceCents: 1500,
+        quantity: 2,
+        totalCents: 2700,
+        ivaRateId: 5,
+        discount: { kind: "percent" as const, percent: 10 },
+      },
+    ];
+    expect(returnedItems(items, [{ line: 0, quantity: 1, refundCents: 1350 }])).toEqual([
+      {
+        barcode: "779",
+        custom: undefined,
+        productBarcode: undefined,
+        name: "Yerba",
+        unitPriceCents: 1500,
+        quantity: 1,
+        ivaRateId: 5,
+        totalCents: 1350,
+        originalLine: 0,
+      },
+    ]);
+    expect(() => returnedItems(items, [{ line: 3, quantity: 1, refundCents: 1 }])).toThrow(
+      /no tiene/,
+    );
+  });
+});
+
+describe("priceReturn", () => {
+  const lines = [
+    { quantity: 2, unitPriceCents: 1500, totalCents: 3000 },
+    { quantity: 3, unitPriceCents: 400, totalCents: 1000 },
+  ];
+
+  it("prices every requested line and totals the refund", () => {
+    expect(priceReturn(lines, [0, 1], [{ line: 0, quantity: 2 }, { line: 1, quantity: 1 }])).toEqual({
+      lines: [
+        { line: 0, quantity: 2, refundCents: 3000 },
+        { line: 1, quantity: 1, refundCents: 334 },
+      ],
+      totalCents: 3334,
+    });
+  });
+
+  it("refuses more units than the line still has to give back", () => {
+    expect(() => priceReturn(lines, [1, 0], [{ line: 0, quantity: 2 }])).toThrow(
+      /Solo quedan 1 unidad/,
+    );
+    expect(() => priceReturn(lines, [2, 0], [{ line: 0, quantity: 1 }])).toThrow(
+      /ya se devolvió por completo/,
+    );
+  });
+
+  it("refuses an empty request, an unknown line, a repeated line and a bad count", () => {
+    expect(() => priceReturn(lines, [0, 0], [])).toThrow(/al menos un producto/);
+    expect(() => priceReturn(lines, [0, 0], [{ line: 2, quantity: 1 }])).toThrow(
+      /no tiene/,
+    );
+    expect(() =>
+      priceReturn(lines, [0, 0], [
+        { line: 0, quantity: 1 },
+        { line: 0, quantity: 1 },
+      ]),
+    ).toThrow(/repite/);
+    expect(() => priceReturn(lines, [0, 0], [{ line: 0, quantity: 0 }])).toThrow(
+      /entero positivo/,
+    );
+    expect(() => priceReturn(lines, [0, 0], [{ line: 0, quantity: 1.5 }])).toThrow(
+      /entero positivo/,
+    );
+  });
 });
 
 describe("isFacturaAFamily", () => {
@@ -123,23 +266,23 @@ describe("invoiceClassLabel", () => {
 });
 
 describe("computeInvoiceAmounts", () => {
-  it("Factura C: net equals total, no IVA breakdown", () => {
-    const amounts = computeInvoiceAmounts(
-      [{ unitPriceCents: 121_000, quantity: 2, ivaRateId: 5 }],
-      "C",
-    );
+  it("discriminates the IVA regardless of class: 2 × 1210.00 splits into net 2000.00 + IVA 420.00", () => {
+    // The class is not an input: a Factura C (Monotributo) prints the same
+    // breakdown a Factura B does; only fecaeAmountFields tells them apart.
+    const amounts = computeInvoiceAmounts([
+      { unitPriceCents: 121_000, quantity: 2, ivaRateId: 5 },
+    ]);
     expect(amounts).toEqual({
       totalCents: 242_000,
-      netCents: 242_000,
-      ivaCents: 0,
-      buckets: [],
+      netCents: 200_000,
+      ivaCents: 42_000,
+      buckets: [{ id: 5, baseCents: 200_000, importeCents: 42_000 }],
     });
   });
 
   it("Factura B at 21%: gross 1210.00 splits into net 1000.00 + IVA 210.00", () => {
     const amounts = computeInvoiceAmounts(
       [{ unitPriceCents: 121_000, quantity: 1, ivaRateId: 5 }],
-      "B",
     );
     expect(amounts).toEqual({
       totalCents: 121_000,
@@ -156,7 +299,6 @@ describe("computeInvoiceAmounts", () => {
         { unitPriceCents: 60_500, quantity: 1, ivaRateId: 5 },
         { unitPriceCents: 110_500, quantity: 1, ivaRateId: 4 },
       ],
-      "A",
     );
     expect(amounts.buckets).toHaveLength(2);
     const at21 = amounts.buckets.find((b) => b.id === 5)!;
@@ -173,7 +315,6 @@ describe("computeInvoiceAmounts", () => {
       for (const rate of [3, 4, 5, 6, 8, 9]) {
         const amounts = computeInvoiceAmounts(
           [{ unitPriceCents: cents, quantity: 3, ivaRateId: rate }],
-          "B",
         );
         expect(amounts.netCents + amounts.ivaCents).toBe(amounts.totalCents);
       }
@@ -187,7 +328,6 @@ describe("computeInvoiceAmounts", () => {
     for (const cents of [7, 101, 9_999, 1_234_567]) {
       const amounts = computeInvoiceAmounts(
         [{ unitPriceCents: cents, quantity: 1, ivaRateId: 5 }],
-        "B",
       );
       const bucket = amounts.buckets[0]!;
       expect(
@@ -199,7 +339,6 @@ describe("computeInvoiceAmounts", () => {
   it("a 0% product yields an Id 3 bucket with zero IVA (allowed when ImpIVA is 0)", () => {
     const amounts = computeInvoiceAmounts(
       [{ unitPriceCents: 50_000, quantity: 1, ivaRateId: 3 }],
-      "B",
     );
     expect(amounts.buckets).toEqual([
       { id: 3, baseCents: 50_000, importeCents: 0 },
@@ -210,7 +349,6 @@ describe("computeInvoiceAmounts", () => {
   it("defaults a line without a rate to 21%", () => {
     const amounts = computeInvoiceAmounts(
       [{ unitPriceCents: 121_000, quantity: 1 }],
-      "B",
     );
     expect(amounts.buckets[0]?.id).toBe(5);
   });
@@ -226,7 +364,6 @@ describe("computeInvoiceAmounts", () => {
           discount: { kind: "nForM", buy: 2, pay: 1 },
         },
       ],
-      "B",
     );
     expect(amounts).toEqual({
       totalCents: 121_000,
@@ -249,7 +386,6 @@ describe("computeInvoiceAmounts", () => {
         // 10% global: pays 900.
         { unitPriceCents: 100_000, quantity: 1, ivaRateId: 4 },
       ],
-      "B",
       10,
     );
     expect(amounts.totalCents).toBe(190_000);
@@ -283,7 +419,6 @@ describe("computeInvoiceAmounts", () => {
             globalDiscountApplies: false,
           },
         ],
-        "B",
         percent,
       );
       expect(amounts.netCents + amounts.ivaCents).toBe(amounts.totalCents);
@@ -302,11 +437,57 @@ describe("computeInvoiceAmounts", () => {
         },
         { unitPriceCents: 100_000, quantity: 1, ivaRateId: 4 },
       ],
-      "B",
       99,
     );
     expect(amounts.buckets.map((b) => b.id)).toEqual([4]);
     expect(amounts.netCents + amounts.ivaCents).toBe(amounts.totalCents);
+  });
+});
+
+describe("fecaeAmountFields", () => {
+  const amounts = computeInvoiceAmounts([
+    { unitPriceCents: 121_000, quantity: 1, ivaRateId: 5 },
+    { unitPriceCents: 22_100, quantity: 1, ivaRateId: 4 },
+  ]);
+
+  it("A/B send ImpNeto/ImpIVA and one AlicIva per rate", () => {
+    for (const invoiceClass of ["A", "ALEY", "B"] as const) {
+      expect(fecaeAmountFields(amounts, invoiceClass)).toEqual({
+        ImpTotal: 1431,
+        ImpTotConc: 0,
+        ImpNeto: 1200,
+        ImpOpEx: 0,
+        ImpTrib: 0,
+        ImpIVA: 231,
+        Iva: {
+          AlicIva: [
+            { Id: 5, BaseImp: 1000, Importe: 210 },
+            { Id: 4, BaseImp: 200, Importe: 21 },
+          ],
+        },
+      });
+    }
+  });
+
+  it("C sends the total as ImpNeto, ImpIVA 0 and no Iva array (§4.4, 1438/1443)", () => {
+    const fields = fecaeAmountFields(amounts, "C");
+    expect(fields).toEqual({
+      ImpTotal: 1431,
+      ImpTotConc: 0,
+      ImpNeto: 1431,
+      ImpOpEx: 0,
+      ImpTrib: 0,
+      ImpIVA: 0,
+    });
+    expect("Iva" in fields).toBe(false);
+    // The breakdown itself is untouched: it still prints on the C ticket.
+    expect(amounts.ivaCents).toBe(23_100);
+  });
+
+  it("sends no Iva array when nothing is left to tax", () => {
+    const fields = fecaeAmountFields(computeInvoiceAmounts([]), "B");
+    expect(fields.ImpIVA).toBe(0);
+    expect("Iva" in fields).toBe(false);
   });
 });
 
@@ -439,7 +620,6 @@ describe("netFromGrossCents", () => {
   it("matches the BaseImp computeInvoiceAmounts sends for the same gross", () => {
     const amounts = computeInvoiceAmounts(
       [{ unitPriceCents: 99_999, quantity: 1, ivaRateId: 6 }],
-      "A",
     );
     expect(netFromGrossCents(99_999, 6)).toBe(amounts.buckets[0]?.baseCents);
   });
@@ -449,24 +629,32 @@ describe("netFromGrossCents", () => {
   });
 });
 
-describe("pricePerKiloCents", () => {
+describe("pricePerReferenceUnitCents", () => {
   it("scales the unit price to a kilo: $50 for 500 g is $100/kg", () => {
-    expect(pricePerKiloCents(5_000, 500)).toBe(10_000);
-    expect(pricePerKiloCents(84_500, 1000)).toBe(84_500);
+    expect(pricePerReferenceUnitCents(5_000, { quantity: 500, unit: "g" })).toBe(10_000);
+    expect(pricePerReferenceUnitCents(84_500, { quantity: 1000, unit: "g" })).toBe(84_500);
+  });
+
+  it("scales to a litre for a volume and to one unit for a count", () => {
+    expect(pricePerReferenceUnitCents(45_000, { quantity: 2250, unit: "ml" })).toBe(20_000);
+    expect(pricePerReferenceUnitCents(37_800, { quantity: 900, unit: "ml" })).toBe(42_000);
+    expect(pricePerReferenceUnitCents(120_000, { quantity: 12, unit: "u" })).toBe(10_000);
   });
 
   it("rounds half-even to the cent", () => {
     // 299.00 / 460 g → 650.000 → exact; 1.00 / 3 g → 333.333… → 333.33
-    expect(pricePerKiloCents(29_900, 460)).toBe(65_000);
-    expect(pricePerKiloCents(100, 3)).toBe(33_333);
+    expect(pricePerReferenceUnitCents(29_900, { quantity: 460, unit: "g" })).toBe(65_000);
+    expect(pricePerReferenceUnitCents(100, { quantity: 3, unit: "g" })).toBe(33_333);
     // Exact .5 ties go to the even cent: 62.5 → 62, 187.5 → 188.
-    expect(pricePerKiloCents(1, 16)).toBe(62);
-    expect(pricePerKiloCents(3, 16)).toBe(188);
+    expect(pricePerReferenceUnitCents(1, { quantity: 16, unit: "g" })).toBe(62);
+    expect(pricePerReferenceUnitCents(3, { quantity: 16, unit: "g" })).toBe(188);
+    expect(pricePerReferenceUnitCents(1, { quantity: 2, unit: "u" })).toBe(0);
+    expect(pricePerReferenceUnitCents(3, { quantity: 2, unit: "u" })).toBe(2);
   });
 
-  it("rejects a weight that isn't whole positive grams", () => {
-    expect(() => pricePerKiloCents(5_000, 0)).toThrow(/peso/);
-    expect(() => pricePerKiloCents(5_000, 12.5)).toThrow(/peso/);
+  it("rejects a content that isn't a whole positive quantity", () => {
+    expect(() => pricePerReferenceUnitCents(5_000, { quantity: 0, unit: "g" })).toThrow(/contenido/);
+    expect(() => pricePerReferenceUnitCents(5_000, { quantity: 12.5, unit: "g" })).toThrow(/contenido/);
   });
 });
 
@@ -508,5 +696,43 @@ describe("classAAuthorizationHint", () => {
   it("stays quiet for other errors", () => {
     expect(classAAuthorizationHint("A", [{ code: 10016, msg: "x" }])).toBeUndefined();
     expect(classAAuthorizationHint("A", [])).toBeUndefined();
+  });
+});
+
+describe("receptorDocLabel", () => {
+  it("formats a CUIT with its dashes and a DNI as is", () => {
+    expect(receptorDocLabel(DOC_TIPO_CUIT, 30719339448)).toBe(
+      "CUIT 30-71933944-8",
+    );
+    expect(receptorDocLabel(DOC_TIPO_DNI, 12345678)).toBe("DNI 12345678");
+    expect(receptorDocLabel(1, 555)).toBe("Doc. 555");
+  });
+
+  it("is undefined for an unidentified consumidor final", () => {
+    expect(receptorDocLabel(DOC_TIPO_OTRO, 0)).toBeUndefined();
+    expect(receptorDocLabel(undefined, undefined)).toBeUndefined();
+  });
+});
+
+describe("recordsVoucherOfAnotherOperation", () => {
+  const voucher = {
+    environment: "production",
+    cuit: 20123456786,
+    pointOfSale: 3,
+    voucherType: 11,
+    voucherNumber: 43,
+  };
+  const row = { ...voucher, status: "approved", operationId: "other" };
+
+  it("recognizes the approved record of the same voucher under another operation", () => {
+    expect(recordsVoucherOfAnotherOperation(row, voucher, "mine")).toBe(true);
+    expect(recordsVoucherOfAnotherOperation({ ...row, operationId: undefined }, voucher, "mine")).toBe(true);
+  });
+
+  it("does not count the operation's own record, a rejection, or another series", () => {
+    expect(recordsVoucherOfAnotherOperation(row, voucher, "other")).toBe(false);
+    expect(recordsVoucherOfAnotherOperation({ ...row, status: "rejected" }, voucher, "mine")).toBe(false);
+    expect(recordsVoucherOfAnotherOperation({ ...row, environment: "homologacion" }, voucher, "mine")).toBe(false);
+    expect(recordsVoucherOfAnotherOperation({ ...row, pointOfSale: 4 }, voucher, "mine")).toBe(false);
   });
 });

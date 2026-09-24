@@ -163,6 +163,8 @@ export default defineSchema({
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_annuls", ["userId", "annulsId"])
+    /** One voucher by its number (see isVoucherRecordedElsewhere). */
+    .index("by_user_voucher", ["userId", "voucherType", "voucherNumber"])
     .index("by_user_operation", ["userId", "operationId"]),
 
   /**
@@ -171,14 +173,32 @@ export default defineSchema({
    * this row is what makes the idempotency race-free: a second request for a
    * "pending" claim is refused instead of asking ARCA again, and if the
    * invoice row can't be persisted after approval the claim stays pending,
-   * blocking retries rather than double-authorizing.
+   * blocking retries rather than double-authorizing. It also remembers the
+   * voucher that was requested, so an attempt whose answer got lost is
+   * reconciled with ARCA (FECompConsultar) instead of emitted twice.
    */
   invoiceOperations: defineTable({
     userId: v.string(),
     operationId: v.string(),
-    /** "pending" from the claim until recordInvoice persists the outcome. */
-    status: v.union(v.literal("pending"), v.literal("recorded")),
+    /**
+     * "pending" from the claim until recordInvoice persists the outcome;
+     * "ambiguous" when the request ended without learning whether ARCA
+     * authorized `attempt` (the retry looks it up before emitting again).
+     */
+    status: v.union(
+      v.literal("pending"),
+      v.literal("ambiguous"),
+      v.literal("recorded"),
+    ),
     claimedAt: v.number(),
+    /** The voucher FECAESolicitar was last asked for under this claim. */
+    attempt: v.optional(
+      v.object({
+        pointOfSale: v.number(),
+        voucherType: v.number(),
+        voucherNumber: v.number(),
+      }),
+    ),
     /** The invoices row of the recorded outcome (approved or rejected). */
     invoiceId: v.optional(v.id("invoices")),
   }).index("by_user_operation", ["userId", "operationId"]),
@@ -192,7 +212,15 @@ export default defineSchema({
     createdAt: v.number(),
     /** Final amount in integer ARS cents. */
     totalCents: v.number(),
-  }).index("by_user_createdAt", ["userId", "createdAt"]),
+    /**
+     * Client-generated idempotency key of the createSale call; a retry after
+     * a lost response gets this row back instead of recording a second sale.
+     * Absent on rows recorded before the key existed.
+     */
+    operationId: v.optional(v.string()),
+  })
+    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_user_operation", ["userId", "operationId"]),
 
   /**
    * One row per user with the Mercado Pago credentials the register uses to

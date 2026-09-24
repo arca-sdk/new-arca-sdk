@@ -27,13 +27,61 @@ export const INVOICE_HOTKEYS = {
   sale: { key: "Enter", mod: true, alt: true, shift: true } satisfies Hotkey,
 };
 
+/** Chords for building the ticket itself, before any receipt is created. */
+export const CART_HOTKEYS = {
+  /**
+   * Open the form for an item that is not in the catalog (name + price typed
+   * by hand). A bare function key, as on classic registers: the scanner owns
+   * Enter and the browser leaves F2 alone.
+   */
+  customItem: { key: "F2" } satisfies Hotkey,
+  /**
+   * Open the product search (by name or code). The next function key over,
+   * as on registers where the code field only takes codes and a key opens
+   * the lookup; the browser's own F3 (find in page) is cancelled.
+   */
+  search: { key: "F3" } satisfies Hotkey,
+  /**
+   * Open the cheat sheet of keys and entry syntax. The register screen faces
+   * the customer too, so the instructions live behind this key instead of on
+   * the screen; F1 is the browser's own help key and is taken over here.
+   */
+  help: { key: "F1" } satisfies Hotkey,
+  /**
+   * Open the list of the latest tickets emitted, to reprint one or read its
+   * total to a customer who came back, without leaving the register for
+   * the history page (which also shows the day's takings). The next
+   * function key over from the search; the browser has no use for F4.
+   */
+  recentReceipts: { key: "F4" } satisfies Hotkey,
+};
+
+/** The editor chords, for screens whose working state can be walked back. */
+export const EDIT_HOTKEYS = {
+  undo: { key: "z", mod: true } satisfies Hotkey,
+  redo: { key: "z", mod: true, shift: true } satisfies Hotkey,
+  /** The Windows-style redo, answered alongside `redo`. */
+  redoAlt: { key: "y", mod: true } satisfies Hotkey,
+};
+
 export function matchesHotkey(event: KeyboardEvent, hotkey: Hotkey): boolean {
   return (
-    event.key === hotkey.key &&
+    // Shift turns "z" into "Z"; the chord names the key, not the character.
+    event.key.toLowerCase() === hotkey.key.toLowerCase() &&
     (event.ctrlKey || event.metaKey) === (hotkey.mod ?? false) &&
     event.shiftKey === (hotkey.shift ?? false) &&
     event.altKey === (hotkey.alt ?? false)
   );
+}
+
+export interface HotkeyOptions {
+  /**
+   * Leave the chord to the browser while the user is editing text: focus in
+   * a field that has something typed in it. This is for chords the browser
+   * already gives a meaning inside text (Ctrl+Z, Ctrl+Y), so an undo aimed
+   * at a typo in the CUIT field is not stolen by the page-level undo.
+   */
+  yieldToTextEditing?: boolean;
 }
 
 /**
@@ -47,6 +95,7 @@ export function useHotkey(
   hotkey: Hotkey,
   handler: () => void,
   enabled = true,
+  { yieldToTextEditing = false }: HotkeyOptions = {},
 ): void {
   const { key, mod, shift, alt } = hotkey;
   useEffect(() => {
@@ -54,12 +103,20 @@ export function useHotkey(
     function onKeyDown(event: KeyboardEvent) {
       if (event.repeat || event.defaultPrevented) return;
       if (!matchesHotkey(event, { key, mod, shift, alt })) return;
+      if (yieldToTextEditing && isEditingText(event.target)) return;
       event.preventDefault();
       handler();
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [enabled, handler, key, mod, shift, alt]);
+  }, [enabled, handler, key, mod, shift, alt, yieldToTextEditing]);
+}
+
+/** Whether the key event lands in a field with text in it. */
+function isEditingText(target: EventTarget | null): boolean {
+  if (target instanceof HTMLTextAreaElement) return target.value !== "";
+  if (target instanceof HTMLInputElement) return target.value !== "";
+  return target instanceof HTMLElement && target.isContentEditable;
 }
 
 const subscribeNever = () => () => {};
@@ -75,6 +132,7 @@ export function useHotkeyLabel(hotkey: Hotkey): string {
   if (hotkey.mod) parts.push(isMac ? "⌘" : "Ctrl");
   if (hotkey.alt) parts.push(isMac ? "⌥" : "Alt");
   if (hotkey.shift) parts.push("Shift");
-  parts.push(hotkey.key);
+  // Letters read as "Ctrl+Z", not "Ctrl+z"; named keys stay as they are.
+  parts.push(hotkey.key.length === 1 ? hotkey.key.toUpperCase() : hotkey.key);
   return parts.join("+");
 }

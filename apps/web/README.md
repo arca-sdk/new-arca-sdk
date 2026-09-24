@@ -154,13 +154,20 @@ Convex. The flow:
    (`ConvexWsaaTicketCache`), keyed by user + environment + service +
    certificate fingerprint, so a ticket (~12h lifetime) survives server
    restarts.
-3. Calls `FECompUltimoAutorizado` for the configured point of sale and voucher
-   type 11 (Factura C) and increments the last authorized number.
+3. Claims the request's operation id in Convex (`invoiceOperations`), then
+   emits through `emitVoucher` from `@arca-sdk/core`, which calls
+   `FECompUltimoAutorizado` for the configured point of sale and voucher
+   type and increments the last authorized number. The number is noted on
+   the claim before the request is sent: if ARCA's answer is lost, the
+   voucher is looked up with `FECompConsultar` (right away, and again on the
+   retry) rather than emitted a second time.
 4. Calls `FECAESolicitar` with: Concepto 1 (products), DocTipo 99 / DocNro 0
    (unidentified final consumer), `CondicionIVAReceptorId` 5 (consumidor
    final), today's date in `America/Argentina/Buenos_Aires`, `MonId` "PES",
    `MonCotiz` 1, and `ImpTotal = ImpNeto = amount` with every other amount 0 —
-   Factura C carries no VAT breakdown.
+   WSFE rejects any VAT on a Factura C. The VAT contained in the amount (at
+   21%) is still derived, stored and printed on the ticket as discriminated
+   VAT, the same lines a Factura B shows.
 5. Inspects `Resultado`, `CAE`, `CAEFchVto`, `Errors` and `Observaciones`
    (business rejections are data, not exceptions), records the outcome in the
    Convex `invoices` table, and returns a typed summary to the UI.

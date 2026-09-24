@@ -130,6 +130,23 @@ export class ArcaUnexpectedResponseError extends ArcaSdkError {}
 Business-level errors (`Errors.Err` in WSFE responses) are NOT thrown; callers inspect
 the typed response. `FEDummy` performs no auth.
 
+## Voucher emission
+
+```ts
+export function emitVoucher(wsfe, { pointOfSale, voucherType, detail }, { priorAttempt?, onAttempt? }): Promise<VoucherEmission>
+export function findAuthorizedVoucher(wsfe, voucher: VoucherIdentity, detail): Promise<VoucherEmission | undefined>
+export function lastAuthorizedVoucherNumber(wsfe, pointOfSale, voucherType): Promise<number>
+export function underEmissionClaim<Row, T>(store: EmissionClaimStore<Row>, onRecorded, run: (emit: ClaimedEmit) => Promise<T>): Promise<T>
+export class ArcaAmbiguousEmissionError extends ArcaSdkError { voucher: VoucherIdentity }
+export class ArcaEmissionPendingError extends ArcaSdkError {}
+```
+
+The apps never call `FECAESolicitar` directly: `emitVoucher` numbers the voucher and,
+when ARCA's answer is missing, reconciles it with `FECompConsultar` instead of
+reporting a rejection (a retry would otherwise authorize the sale twice).
+`underEmissionClaim` adds the idempotency claim the apps keep in Convex's
+`invoiceOperations`, which remembers the requested voucher across retries.
+
 ## Subpath exports (browser- and Convex-safe)
 
 Neither subpath imports Node-only modules, and neither does any work at import
@@ -145,9 +162,16 @@ Invoice-class rules and money math shared by the apps: `InvoiceClass`,
 `CONSUMIDOR_FINAL`, `DOC_TIPO_*`, `resolveReceptor`; `IVA_RATES`,
 `DEFAULT_IVA_RATE_ID`, `ivaRateLabel`, `isValidIvaRateId`,
 `computeInvoiceAmounts`; discounts (`ProductDiscount`, `isValidNForM`,
-`isValidDiscountPercent`, `assertValidProductDiscount`, `divideHalfEven`,
-`listLineTotalCents`, `discountedLineTotalCents`, `globalDiscountLineCents`,
-`finalLineTotalCents`, `cartTotals`, `discountLabel`); and
+`isValidPack`, `isValidDiscountPercent`, `assertValidProductDiscount`,
+`isValidProductDiscount`, `divideHalfEven`, `listLineTotalCents`,
+`discountedLineTotalCents`, `globalDiscountLineCents`, `finalLineTotalCents`
+— each for a line on its own — and the ticket-level
+`discountedLineTotalsCents` / `finalLineTotalsCents`, which pool the NxM and
+pack units of lines priced by the same promotion (`DiscountableLine.promotionId`),
+`cartTotals`, `discountLabel`); promotions (`PROMOTION_NAME_MAX_LENGTH`,
+`Promotion`, `PromotableProduct`, `AppliedDiscount`, `applyPromotions` — the
+one promotion the product belongs to, when it is a discount at its price,
+else a legacy own discount); and
 `classAAuthorizationHint(invoiceClass, errors)`, which explains the WSFE
 error 10000 variant about class-A authorization (the code is shared by the
 other issuer validations — `ISSUER_VALIDATION_ERROR_CODE` — so the hint keys
@@ -170,17 +194,19 @@ formatTimestamp(timestamp: number): string;  // "15/8/26 10:20", viewer's timezo
 
 ### `@arca-sdk/core/search`
 
-Typo-tolerant in-memory product search for the catalogs the apps already
-hold client-side (a from-scratch TypeScript take on uFuzzy's ideas, so every
-rule is tunable in `SearchTuning`):
+Typo-tolerant in-memory product search over a compact projection of the
+catalog (the POS loads id, barcode, name and price once and rebuilds the
+index when its `catalogVersion` changes; a from-scratch TypeScript take on
+uFuzzy's ideas, so every rule is tunable in `SearchTuning`):
 
 ```ts
 createSearchIndex(items, { text, code?, tuning? }): SearchIndex<T>;
 //   text: (item) => string | string[]   name, then aliases
 //   code: (item) => string | undefined  barcode/SKU: a query equal to the whole
 //                                       code (folded like names, "AB-123" = "ab 123")
-//                                       hits it; an all-digit query also matches
-//                                       codes starting with those digits
+//                                       hits it; an all-digit query of at least
+//                                       tuning.minCodePrefixLength digits (3) also
+//                                       matches codes starting with those digits
 index.search(query, limit?): T[];                 // every term must match; best first
 index.searchWithScores(query, limit?): SearchHit<T>[];
 normalizeSearchText(text): string;   // "Azúcar Ñoquis 2,25L" → "azucar noquis 225l"

@@ -4,6 +4,8 @@ import {
   describePaymentMethod,
   needsAttention,
   needsInvoice,
+  sameTerminalRequest,
+  terminalPaymentMethod,
   type TerminalPaymentSnapshot,
 } from "./terminal-payment";
 
@@ -104,5 +106,53 @@ describe("needsAttention", () => {
     expect(needsAttention({ status: "canceled" })).toBe(false);
     expect(needsAttention({ status: "expired" })).toBe(false);
     expect(needsAttention({ status: "refunded" })).toBe(false);
+  });
+});
+
+describe("terminalPaymentMethod", () => {
+  it("maps the vendor's card and wallet kinds onto the report methods", () => {
+    expect(terminalPaymentMethod({ methodType: "credit_card" })).toBe("credit");
+    expect(terminalPaymentMethod({ methodType: "debit_card" })).toBe("debit");
+    expect(terminalPaymentMethod({ methodType: "prepaid_card" })).toBe("debit");
+    expect(terminalPaymentMethod({ methodType: "account_money" })).toBe("transfer");
+    expect(terminalPaymentMethod({ methodType: "bank_transfer" })).toBe("transfer");
+  });
+
+  it("counts anything else, or nothing known, as other", () => {
+    expect(terminalPaymentMethod({ methodType: "qr" })).toBe("other");
+    expect(terminalPaymentMethod({})).toBe("other");
+    expect(terminalPaymentMethod(undefined)).toBe("other");
+  });
+});
+
+describe("sameTerminalRequest", () => {
+  const request = {
+    items: [{ barcode: "779", name: "Agua", unitPriceCents: 1000, quantity: 2 }],
+    invoiceClass: "C",
+    receptorCuit: undefined,
+  };
+
+  it("ignores key order and optional fields left unset", () => {
+    expect(
+      sameTerminalRequest(request, {
+        invoiceClass: "C",
+        items: [{ quantity: 2, unitPriceCents: 1000, name: "Agua", barcode: "779" }],
+      }),
+    ).toBe(true);
+  });
+
+  it("tells a request that would invoice something else", () => {
+    expect(
+      sameTerminalRequest(request, { ...request, invoiceClass: "B" }),
+    ).toBe(false);
+    expect(
+      sameTerminalRequest(request, {
+        ...request,
+        items: [{ ...request.items[0], quantity: 3 }],
+      }),
+    ).toBe(false);
+    expect(
+      sameTerminalRequest(request, { ...request, receptorDoc: "12345678" }),
+    ).toBe(false);
   });
 });

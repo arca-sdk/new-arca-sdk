@@ -247,9 +247,12 @@ export function createPointClient(options: PointClientOptions): PointClient {
     body?: unknown,
     headers: Record<string, string> = {},
   ): Promise<T> {
+    // One deadline for the whole exchange: a response whose headers arrive
+    // but whose body then stalls is abandoned like one that never answers.
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), timeoutMs);
     let response: Response;
+    let text: string;
     try {
       response = await doFetch(`${baseUrl}${path}`, {
         method,
@@ -262,6 +265,7 @@ export function createPointClient(options: PointClientOptions): PointClient {
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: abort.signal,
       });
+      text = await response.text();
     } catch (error) {
       if (abort.signal.aborted) {
         throw new Error(
@@ -273,7 +277,6 @@ export function createPointClient(options: PointClientOptions): PointClient {
     } finally {
       clearTimeout(timer);
     }
-    const text = await response.text();
     let json: unknown = undefined;
     if (text) {
       try {

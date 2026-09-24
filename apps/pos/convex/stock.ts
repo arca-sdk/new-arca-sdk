@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import { mutation, query } from "./_generated/server";
 
 /**
@@ -12,9 +12,9 @@ import { mutation, query } from "./_generated/server";
 export const receiveStock = mutation({
   args: { productId: v.id("products"), delta: v.number() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const product = await ctx.db.get(args.productId);
-    if (!product || product.userId !== userId) {
+    if (!product || product.orgId !== orgId || product.deletedAt !== undefined) {
       throw new Error("Producto inexistente.");
     }
     if (!Number.isInteger(args.delta) || args.delta === 0) {
@@ -25,7 +25,7 @@ export const receiveStock = mutation({
     const stockQuantity = (product.stockQuantity ?? 0) + args.delta;
     await ctx.db.patch(product._id, { stockQuantity });
     await ctx.db.insert("stockMovements", {
-      userId,
+      orgId,
       productId: product._id,
       delta: args.delta,
       reason: product.stockQuantity === undefined ? "initial" : "received",
@@ -38,9 +38,11 @@ export const receiveStock = mutation({
 export const listStockMovements = query({
   args: { productId: v.id("products") },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const product = await ctx.db.get(args.productId);
-    if (!product || product.userId !== userId) return [];
+    if (!product || product.orgId !== orgId || product.deletedAt !== undefined) {
+      return [];
+    }
     return await ctx.db
       .query("stockMovements")
       .withIndex("by_product", (q) => q.eq("productId", args.productId))

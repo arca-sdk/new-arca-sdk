@@ -1,41 +1,428 @@
 import {
-  assertValidProductDiscount,
   DEFAULT_IVA_RATE_ID,
   isValidIvaRateId,
+  isValidProductDiscount,
 } from "@arca-sdk/core/invoice";
+import { detectNetContent, isValidNetContent } from "@arca-sdk/core/format";
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
-import { requireUserId } from "./auth";
-import { productDiscountValidator } from "./schema";
+import { requireOrgId } from "./auth";
+import { assertDiscountFitsProduct, requirePromotion } from "./promotions";
+import { netContentValidator } from "./schema";
+import { labelDataChanged, MAX_PICKED_PRODUCTS } from "../src/lib/labels";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
-import type { Doc } from "./_generated/dataModel";
+import type { DataModel, Doc, Id } from "./_generated/dataModel";
+import type { FilterBuilder, WithoutSystemFields } from "convex/server";
 import type { Infer } from "convex/values";
 
-export async function productForBarcode(ctx: QueryCtx, userId: string, barcode: string) {
+/**
+ * Keeps only products still on sale. Removal is a `deletedAt` mark, not a
+ * physical delete (see the schema), so every read that feeds the register,
+ * the catalog page or the labels filters through here.
+ */
+function isActive(q: FilterBuilder<DataModel["products"]>) {
+  return q.eq(q.field("deletedAt"), undefined);
+}
+
+/**
+ * The row under this barcode, removed or not. At most one exists per
+ * catalog: re-creating a removed barcode revives its row instead of adding
+ * a second one (see createProduct), so `unique` never throws.
+ */
+async function productRowForBarcode(
+  ctx: QueryCtx,
+  orgId: string,
+  barcode: string,
+) {
   return await ctx.db
     .query("products")
-    .withIndex("by_user_barcode", (q) =>
-      q.eq("userId", userId).eq("barcode", barcode),
+    .withIndex("by_org_barcode", (q) =>
+      q.eq("orgId", orgId).eq("barcode", barcode),
     )
     .unique();
 }
 
-/** The calling user's whole catalog. Catalogs are small; the POS keeps it in memory for instant barcode lookup. */
+/** The product on sale under this barcode, or null when unknown or removed. */
+export async function productForBarcode(ctx: QueryCtx, orgId: string, barcode: string) {
+  const product = await productRowForBarcode(ctx, orgId, barcode);
+  return product !== null && product.deletedAt === undefined ? product : null;
+}
+
+/** The catalog fields a product is created or revived with. */
+type ProductFields = Omit<
+  WithoutSystemFields<Doc<"products">>,
+  | "orgId"
+  | "barcode"
+  | "stockQuantity"
+  | "deletedAt"
+  | "labelChangedAt"
+  | "labelPending"
+>;
+
+/** The stamp every write that changes what a label prints applies. */
+function labelChangedNow() {
+  return { labelChangedAt: Date.now(), labelPending: true as const };
+}
+
+/**
+ * Puts a product on sale under a barcode nobody sells right now. When the
+ * barcode belonged to a removed product (`removed`), that row is revived in
+ * place so its id, and with it the stock ledger, stays the same; the fields
+ * and the stock are still those of a brand-new product (the old discount,
+ * weight or count do not leak back) and the opening count is journaled.
+ */
+async function createProduct(
+  ctx: MutationCtx,
+  orgId: string,
+  barcode: string,
+  fields: ProductFields,
+  stockQuantity: number | undefined,
+  removed: Doc<"products"> | null,
+): Promise<Id<"products">> {
+  const row = { orgId, barcode, ...fields, stockQuantity, ...labelChangedNow() };
+  let productId: Id<"products">;
+  if (removed) {
+    productId = removed._id;
+    await ctx.db.replace(productId, row);
+  } else {
+    productId = await ctx.db.insert("products", row);
+  }
+  if (stockQuantity !== undefined) {
+    await ctx.db.insert("stockMovements", {
+      orgId,
+      productId,
+      delta: stockQuantity,
+      reason: "initial",
+    });
+  }
+  return productId;
+}
+
+/**
+ * The calling business's catalog, one page at a time in creation order. A
+ * migrated catalog holds tens of thousands of products, more than a single
+ * query result may return, so nothing loads the whole list anymore: the POS
+ * looks barcodes up one by one and the catalog page pages and searches.
+ */
 export const listProducts = query({
-  args: {},
-  handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
     return await ctx.db
       .query("products")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .collect();
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
+      .filter(isActive)
+      .paginate(args.paginationOpts);
   },
 });
 
 /**
+ * Which products the labels page lists: the pending ones (the label queue),
+ * those whose label data changed at or after `since`, or all of them.
+ * `pendingOnly` wins over `since`.
+ */
+const labelFilterArgs = {
+  pendingOnly: v.optional(v.boolean()),
+  since: v.optional(v.number()),
+};
+
+type LabelFilter = { pendingOnly?: boolean; since?: number };
+
+/** Rejects NaN and the like so an index range is never built from them. */
+function checkLabelFilter(filter: LabelFilter) {
+  if (filter.since !== undefined && !Number.isFinite(filter.since)) {
+    throw new Error("Fecha inválida.");
+  }
+}
+
+/** The on-sale products `filter` keeps, as a filter expression. */
+function matchesLabelFilter(
+  q: FilterBuilder<DataModel["products"]>,
+  filter: LabelFilter,
+) {
+  if (filter.pendingOnly) {
+    return q.and(isActive(q), q.eq(q.field("labelPending"), true));
+  }
+  if (filter.since !== undefined) {
+    return q.and(isActive(q), q.gte(q.field("labelChangedAt"), filter.since));
+  }
+  return isActive(q);
+}
+
+/**
+ * The catalog for the labels page: the products `filter` keeps, the one
+ * whose label data changed most recently first, one page at a time, so a
+ * cashier can print what a price update or a delivery touched. Rows from
+ * before labelChangedAt existed have no timestamp: they close the
+ * unfiltered list, never match a cutoff and are never pending.
+ */
+export const listProductsForLabels = query({
+  args: { ...labelFilterArgs, paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    checkLabelFilter(args);
+    const { since } = args;
+    const products = args.pendingOnly
+      ? ctx.db
+          .query("products")
+          .withIndex("by_org_label_pending", (q) =>
+            q.eq("orgId", orgId).eq("labelPending", true),
+          )
+      : ctx.db
+          .query("products")
+          .withIndex("by_org_label_changed", (q) =>
+            since === undefined
+              ? q.eq("orgId", orgId)
+              : q.eq("orgId", orgId).gte("labelChangedAt", since),
+          );
+    return await products
+      .order("desc")
+      .filter(isActive)
+      .paginate(args.paginationOpts);
+  },
+});
+
+/** Guards the by-id reads against a list longer than the page can pick. */
+function checkPickedCount(count: number) {
+  if (count > MAX_PICKED_PRODUCTS) {
+    throw new Error(`Se admiten hasta ${MAX_PICKED_PRODUCTS} productos por tanda.`);
+  }
+}
+
+/**
+ * Takes products out of the label queue after their labels were printed.
+ * Each entry carries the labelChangedAt of the data that went on paper: a
+ * product edited after that (while the print dialog was open, say) keeps
+ * its pending mark, because the label just printed is already stale.
+ * Unknown, removed or foreign ids are skipped.
+ */
+export const markLabelsPrinted = mutation({
+  args: {
+    printed: v.array(
+      v.object({
+        id: v.id("products"),
+        labelChangedAt: v.optional(v.number()),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    checkPickedCount(args.printed.length);
+    let cleared = 0;
+    for (const { id, labelChangedAt } of args.printed) {
+      const product = await ctx.db.get(id);
+      if (
+        !product ||
+        product.orgId !== orgId ||
+        product.deletedAt !== undefined ||
+        product.labelPending !== true ||
+        product.labelChangedAt !== labelChangedAt
+      ) {
+        continue;
+      }
+      await ctx.db.patch(id, { labelPending: undefined });
+      cleared++;
+    }
+    return cleared;
+  },
+});
+
+/**
+ * The compact projection the register keeps in memory: id, barcode, name,
+ * price, promotion (and a legacy own discount) of every product, one page
+ * at a time. The register
+ * loads the pages once (one-shot queries, not subscriptions), builds the
+ * typo-tolerant name index plus a barcode map from them and reloads both
+ * when catalogVersion changes. Scans and name hits resolve against this copy
+ * (so the register keeps ringing up items while the network is down); the
+ * server prices every line again from the live catalog when the ticket is
+ * billed. About 75 bytes per product, so a 17k catalog is roughly 1.3 MB.
+ */
+export const searchEntries = query({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const page = await ctx.db
+      .query("products")
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
+      .filter(isActive)
+      .paginate(args.paginationOpts);
+    return {
+      ...page,
+      page: page.page.map((product) => ({
+        _id: product._id,
+        barcode: product.barcode,
+        name: product.name,
+        unitPriceCents: product.unitPriceCents,
+        discount: product.discount,
+        globalDiscountApplies: product.globalDiscountApplies,
+        promotionId: product.promotionId,
+      })),
+    };
+  },
+});
+
+/** Changes whenever searchEntries would (see catalogVersions in the schema). */
+export const catalogVersion = query({
+  args: {},
+  handler: async (ctx) => {
+    const orgId = await requireOrgId(ctx);
+    const row = await ctx.db
+      .query("catalogVersions")
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
+      .unique();
+    return row?.version ?? 0;
+  },
+});
+
+/** Call after any change to a name, barcode, price or promotion (not stock). */
+export async function bumpCatalogVersion(ctx: MutationCtx, orgId: string) {
+  const row = await ctx.db
+    .query("catalogVersions")
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
+    .unique();
+  if (row) {
+    await ctx.db.patch(row._id, { version: row.version + 1 });
+  } else {
+    await ctx.db.insert("catalogVersions", { orgId, version: 1 });
+  }
+}
+
+/** Whether the calling business has any product on sale (for the empty states). */
+export const hasProducts = query({
+  args: {},
+  handler: async (ctx) => {
+    const orgId = await requireOrgId(ctx);
+    return (await hasActiveProducts(ctx, orgId)) !== null;
+  },
+});
+
+/** The first product still on sale, or null for an empty (or fully removed) catalog. */
+async function hasActiveProducts(ctx: QueryCtx, orgId: string) {
+  return await ctx.db
+    .query("products")
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
+    .filter(isActive)
+    .first();
+}
+
+/** The product with this exact barcode, or null: the scan-time lookup. */
+export const productByBarcode = query({
+  args: { barcode: v.string() },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const barcode = args.barcode.trim();
+    if (barcode === "") return null;
+    return await productForBarcode(ctx, orgId, barcode);
+  },
+});
+
+/**
+ * The products behind a ticket's barcodes, for pricing on the server. A
+ * code that is not in the catalog is simply absent from the result.
+ */
+export const productsByBarcodes = query({
+  args: { barcodes: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const found = await Promise.all(
+      [...new Set(args.barcodes)].map((barcode) =>
+        productForBarcode(ctx, orgId, barcode),
+      ),
+    );
+    return found.filter((product) => product !== null);
+  },
+});
+
+/**
+ * The products on sale behind these ids, for the labels page's picks: a
+ * pick stays live (current name and price, and the timestamp that goes to
+ * markLabelsPrinted) even after it left the list on screen. Ids that are
+ * unknown, removed or someone else's are simply absent from the result.
+ */
+export const productsByIds = query({
+  args: { ids: v.array(v.id("products")) },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    checkPickedCount(args.ids.length);
+    const found = await Promise.all(
+      [...new Set(args.ids)].map((id) => ctx.db.get(id)),
+    );
+    return found.filter(
+      (product): product is Doc<"products"> =>
+        product !== null &&
+        product.orgId === orgId &&
+        product.deletedAt === undefined,
+    );
+  },
+});
+
+/** Most results a catalog search returns; refine the term to see the rest. */
+const SEARCH_LIMIT = 50;
+
+/**
+ * Catalog search for the catalog page. A term made only of digits is
+ * treated as the start of a barcode (index range on by_org_barcode); any
+ * other term is a full-text search on the name, where the last word may be
+ * a prefix ("garrap" finds GARRAPINADAS).
+ */
+export const searchProducts = query({
+  args: {
+    term: v.string(),
+    /** The labels page searches inside its period (see listProductsForLabels). */
+    ...labelFilterArgs,
+  },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const term = args.term.trim();
+    checkLabelFilter(args);
+    if (term === "") return [];
+    if (/^\d+$/.test(term)) {
+      return await ctx.db
+        .query("products")
+        .withIndex("by_org_barcode", (q) =>
+          q.eq("orgId", orgId).gte("barcode", term).lt("barcode", `${term}\uffff`),
+        )
+        .filter((q) => matchesLabelFilter(q, args))
+        .take(SEARCH_LIMIT);
+    }
+    return await ctx.db
+      .query("products")
+      .withSearchIndex("search_name", (q) =>
+        q.search("name", term).eq("orgId", orgId),
+      )
+      .filter((q) => matchesLabelFilter(q, args))
+      .take(SEARCH_LIMIT);
+  },
+});
+
+/** Trims and validates the fields every product write shares. */
+function validateProductFields(args: {
+  barcode: string;
+  name: string;
+  unitPriceCents: number;
+  ivaRateId?: number;
+}) {
+  const barcode = args.barcode.trim();
+  const name = args.name.trim();
+  if (barcode === "") throw new Error("El código de barras es obligatorio.");
+  if (name === "") throw new Error("El nombre es obligatorio.");
+  if (!Number.isInteger(args.unitPriceCents) || args.unitPriceCents <= 0) {
+    throw new Error("El precio debe ser mayor a cero.");
+  }
+  const ivaRateId = args.ivaRateId ?? DEFAULT_IVA_RATE_ID;
+  if (!isValidIvaRateId(ivaRateId)) {
+    throw new Error("Alícuota de IVA inválida.");
+  }
+  return { barcode, name, ivaRateId };
+}
+
+/**
  * Creates or updates the product with the given barcode. The barcode is the
- * natural key within a user's catalog, so saving an existing code edits that
- * product instead of duplicating it.
+ * natural key within a business's catalog, so saving an existing code edits that
+ * product instead of duplicating it; a code that was removed is created
+ * again from scratch (the register and the form both treat it as unknown).
  */
 export const upsertProduct = mutation({
   args: {
@@ -43,10 +430,14 @@ export const upsertProduct = mutation({
     name: v.string(),
     unitPriceCents: v.number(),
     ivaRateId: v.optional(v.number()),
-    /** Net weight in whole grams; absent (or omitted on update) clears it. */
-    weightGrams: v.optional(v.number()),
-    discount: v.optional(productDiscountValidator),
-    globalDiscountApplies: v.optional(v.boolean()),
+    /** Net content in base units; absent (or omitted on update) clears it. */
+    netContent: v.optional(netContentValidator),
+    /**
+     * The promotion the product belongs to: an id sets it (checked against
+     * the price being saved), `null` takes the product out of its
+     * promotion, absent leaves it alone.
+     */
+    promotionId: v.optional(v.union(v.id("promotions"), v.null())),
     /**
      * On create: the opening count (absent → stock not tracked). On update:
      * an explicit correction to the counted total, `null` to stop tracking,
@@ -57,25 +448,18 @@ export const upsertProduct = mutation({
     stockQuantity: v.optional(v.union(v.number(), v.null())),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
 
-    const barcode = args.barcode.trim();
-    const name = args.name.trim();
-    if (barcode === "") throw new Error("El código de barras es obligatorio.");
-    if (name === "") throw new Error("El nombre es obligatorio.");
-    if (!Number.isInteger(args.unitPriceCents) || args.unitPriceCents <= 0) {
-      throw new Error("El precio debe ser mayor a cero.");
+    const { barcode, name, ivaRateId } = validateProductFields(args);
+    if (args.promotionId) {
+      const promotion = await requirePromotion(ctx, orgId, args.promotionId);
+      assertDiscountFitsProduct(promotion.discount, {
+        name,
+        unitPriceCents: args.unitPriceCents,
+      });
     }
-    const ivaRateId = args.ivaRateId ?? DEFAULT_IVA_RATE_ID;
-    if (!isValidIvaRateId(ivaRateId)) {
-      throw new Error("Alícuota de IVA inválida.");
-    }
-    assertValidProductDiscount(args.discount, args.unitPriceCents);
-    if (
-      args.weightGrams !== undefined &&
-      (!Number.isInteger(args.weightGrams) || args.weightGrams <= 0)
-    ) {
-      throw new Error("El peso debe ser un número entero de gramos mayor a cero.");
+    if (args.netContent !== undefined && !isValidNetContent(args.netContent)) {
+      throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
     }
     if (
       typeof args.stockQuantity === "number" &&
@@ -88,36 +472,37 @@ export const upsertProduct = mutation({
       name,
       unitPriceCents: args.unitPriceCents,
       ivaRateId,
-      // Undefined deletes on patch, so saving without a weight or a discount
-      // clears it; the opt-out flag is only stored when false (absent means
-      // "applies").
-      weightGrams: args.weightGrams,
-      discount: args.discount,
-      globalDiscountApplies:
-        args.globalDiscountApplies === false ? false : undefined,
+      // Undefined deletes on patch, so saving without a content clears it.
+      // The legacy weight field is dropped as well: the form loaded it as
+      // grams, so it is already in netContent. A legacy own discount is not
+      // touched here: promotions.migrateLegacyPromotions converts it.
+      netContent: args.netContent,
+      weightGrams: undefined,
+      ...(args.promotionId === undefined
+        ? {}
+        : { promotionId: args.promotionId ?? undefined }),
     };
 
-    const existing = await productForBarcode(ctx, userId, barcode);
-    if (existing) {
-      await ctx.db.patch(existing._id, fields);
-      await correctStock(ctx, existing, args.stockQuantity);
-      return existing._id;
-    }
-    const productId = await ctx.db.insert("products", {
-      userId,
-      barcode,
-      ...fields,
-      stockQuantity: args.stockQuantity ?? undefined,
-    });
-    if (typeof args.stockQuantity === "number") {
-      await ctx.db.insert("stockMovements", {
-        userId,
-        productId,
-        delta: args.stockQuantity,
-        reason: "initial",
+    const row = await productRowForBarcode(ctx, orgId, barcode);
+    await bumpCatalogVersion(ctx, orgId);
+    if (row && row.deletedAt === undefined) {
+      // Only a change to what the label prints asks for a new label: saving
+      // a discount or a stock correction leaves the shelf as it is.
+      await ctx.db.patch(row._id, {
+        ...fields,
+        ...(labelDataChanged(row, fields) ? labelChangedNow() : {}),
       });
+      await correctStock(ctx, row, args.stockQuantity);
+      return row._id;
     }
-    return productId;
+    return await createProduct(
+      ctx,
+      orgId,
+      barcode,
+      fields,
+      args.stockQuantity ?? undefined,
+      row,
+    );
   },
 });
 
@@ -143,22 +528,136 @@ async function correctStock(
   if (wasTracked && delta === 0) return;
   await ctx.db.patch(product._id, { stockQuantity: total });
   await ctx.db.insert("stockMovements", {
-    userId: product.userId,
+    orgId: product.orgId,
     productId: product._id,
     delta,
     reason: wasTracked ? "correction" : "initial",
   });
 }
 
+/**
+ * Largest slice the browser may send per importProducts call: 500 products
+ * stay far below Convex's per-mutation write and argument limits even when
+ * every one is new and also journals an opening stock movement.
+ */
+const IMPORT_BATCH_LIMIT = 500;
+
+/**
+ * Bulk upsert used to migrate a catalog from another system (see
+ * src/lib/legacy-catalog.ts). A barcode already in the catalog gets its name,
+ * price and IVA rate overwritten but keeps its promotion and stock (the
+ * count in the POS is the live one); a new barcode is created with the
+ * imported count as its opening stock. Re-running an import is therefore
+ * safe: it converges instead of duplicating.
+ *
+ * A legacy own discount still on the row is re-checked against the imported
+ * price: a sale price or a pack that is no longer below the new list price
+ * would charge *more* than list, so it is cleared instead (reported in
+ * `discountsCleared`) — the import must not fail on one stale promo among
+ * hundreds of rows. (The promotion a product belongs to is not touched:
+ * the register skips it on its own while it is not a discount, and the
+ * promotions page flags the product.)
+ */
+export const importProducts = mutation({
+  args: {
+    products: v.array(
+      v.object({
+        barcode: v.string(),
+        name: v.string(),
+        unitPriceCents: v.number(),
+        ivaRateId: v.optional(v.number()),
+        stockQuantity: v.optional(v.number()),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    if (args.products.length > IMPORT_BATCH_LIMIT) {
+      throw new Error(
+        `Cada lote admite hasta ${IMPORT_BATCH_LIMIT} productos.`,
+      );
+    }
+
+    let created = 0;
+    let updated = 0;
+    let discountsCleared = 0;
+    const seen = new Set<string>();
+    for (const item of args.products) {
+      const { barcode, name, ivaRateId } = validateProductFields(item);
+      if (seen.has(barcode)) {
+        throw new Error(`Código de barras repetido en el lote: ${barcode}.`);
+      }
+      seen.add(barcode);
+      if (
+        item.stockQuantity !== undefined &&
+        !Number.isInteger(item.stockQuantity)
+      ) {
+        throw new Error(`El stock de ${barcode} debe ser un número entero.`);
+      }
+
+      // The legacy names carry the pack size ("Yerba mate 1kg"); a row that
+      // already has a content keeps it, since it may have been set by hand.
+      const detected = detectNetContent(name);
+      const row = await productRowForBarcode(ctx, orgId, barcode);
+      if (row && row.deletedAt === undefined) {
+        const fields = { name, unitPriceCents: item.unitPriceCents, ivaRateId };
+        const hasContent =
+          row.netContent !== undefined || row.weightGrams !== undefined;
+        const content = hasContent || !detected ? {} : { netContent: detected };
+        const staleDiscount =
+          row.discount !== undefined &&
+          !isValidProductDiscount(row.discount, item.unitPriceCents);
+        if (staleDiscount) discountsCleared++;
+        // A re-run that changes nothing must not queue every product for a
+        // new label, so the timestamp only moves with the data.
+        await ctx.db.patch(row._id, {
+          ...fields,
+          ...content,
+          ...(staleDiscount ? { discount: undefined } : {}),
+          ...(labelDataChanged(row, { ...row, ...fields, ...content })
+            ? labelChangedNow()
+            : {}),
+        });
+        updated++;
+        continue;
+      }
+      await createProduct(
+        ctx,
+        orgId,
+        barcode,
+        {
+          name,
+          unitPriceCents: item.unitPriceCents,
+          ivaRateId,
+          netContent: detected,
+        },
+        item.stockQuantity,
+        row,
+      );
+      created++;
+    }
+    if (created + updated > 0) await bumpCatalogVersion(ctx, orgId);
+    return { created, updated, discountsCleared };
+  },
+});
+
+/**
+ * Takes a product off sale. The row stays, marked with `deletedAt`, so the
+ * stock ledger keeps resolving and the barcode can be created again later;
+ * from here on no query serves it and a ticket line with its code is
+ * refused at billing time. Removing an already removed product is a no-op.
+ */
 export const removeProduct = mutation({
   args: { id: v.id("products") },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const product = await ctx.db.get(args.id);
-    if (!product || product.userId !== userId) {
+    if (!product || product.orgId !== orgId) {
       throw new Error("Producto inexistente.");
     }
-    await ctx.db.delete(args.id);
+    if (product.deletedAt !== undefined) return;
+    await ctx.db.patch(args.id, { deletedAt: Date.now() });
+    await bumpCatalogVersion(ctx, orgId);
   },
 });
 
@@ -168,46 +667,133 @@ const DEMO_PRODUCTS: {
   name: string;
   unitPriceCents: number;
   ivaRateId: number;
-  weightGrams?: number;
-  discount?: Infer<typeof productDiscountValidator>;
-  globalDiscountApplies?: boolean;
+  netContent?: Infer<typeof netContentValidator>;
+  /** The name of the DEMO_PROMOTIONS entry the product belongs to. */
+  promotion?: string;
   stockQuantity?: number;
 }[] = [
-  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3, stockQuantity: 36 },
-  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, weightGrams: 460, stockQuantity: 12 },
-  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4, weightGrams: 1000 },
-  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4, weightGrams: 1000 },
-  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4 },
-  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4, weightGrams: 1000 },
-  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4, weightGrams: 500 },
-  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, weightGrams: 300, discount: { kind: "percent", percent: 20 } },
-  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
-  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5, weightGrams: 1000 },
+  { barcode: "1234", name: "Leche entera 1L", unitPriceCents: 185_000, ivaRateId: 3, netContent: { quantity: 1000, unit: "ml" }, stockQuantity: 36 },
+  { barcode: "5678", name: "Pan lactal 460g", unitPriceCents: 299_000, ivaRateId: 4, netContent: { quantity: 460, unit: "g" }, stockQuantity: 12 },
+  { barcode: "7790001000101", name: "Yerba mate 1kg", unitPriceCents: 845_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
+  { barcode: "7790001000102", name: "Azúcar 1kg", unitPriceCents: 162_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
+  { barcode: "7790001000103", name: "Aceite de girasol 900ml", unitPriceCents: 378_000, ivaRateId: 4, netContent: { quantity: 900, unit: "ml" }, promotion: "Aceite 2 x $6.500" },
+  { barcode: "7790001000104", name: "Arroz largo fino 1kg", unitPriceCents: 214_000, ivaRateId: 4, netContent: { quantity: 1000, unit: "g" } },
+  { barcode: "7790001000105", name: "Fideos spaghetti 500g", unitPriceCents: 149_000, ivaRateId: 4, netContent: { quantity: 500, unit: "g" } },
+  { barcode: "7790001000106", name: "Galletitas surtidas 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" }, promotion: "Surtidas -20%" },
+  { barcode: "7790001000107", name: "Gaseosa cola 2.25L", unitPriceCents: 420_000, ivaRateId: 5, netContent: { quantity: 2250, unit: "ml" }, promotion: "Gaseosa 2x1" },
+  { barcode: "7790001000109", name: "Galletitas de chocolate 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" }, promotion: "Galletitas 2 x $4.500" },
+  { barcode: "7790001000110", name: "Galletitas de vainilla 300g", unitPriceCents: 265_000, ivaRateId: 5, netContent: { quantity: 300, unit: "g" }, promotion: "Galletitas 2 x $4.500" },
+  { barcode: "7790001000108", name: "Queso cremoso x kg", unitPriceCents: 1_290_000, ivaRateId: 5, netContent: { quantity: 1000, unit: "g" } },
 ];
 
-/** Fills an empty catalog with demo products so the POS can be tried immediately. */
+/** One promotion per kind: the cookies share one (mix any two flavours), three hold a single product. */
+const DEMO_PROMOTIONS: {
+  name: string;
+  discount: Doc<"promotions">["discount"];
+  globalDiscountApplies?: boolean;
+}[] = [
+  { name: "Galletitas 2 x $4.500", discount: { kind: "pack", units: 2, packPriceCents: 450_000 } },
+  { name: "Aceite 2 x $6.500", discount: { kind: "pack", units: 2, packPriceCents: 650_000 } },
+  { name: "Surtidas -20%", discount: { kind: "percent", percent: 20 } },
+  { name: "Gaseosa 2x1", discount: { kind: "nForM", buy: 2, pay: 1 }, globalDiscountApplies: false },
+];
+
+/**
+ * Fills an empty catalog with demo products and their promotions so the POS
+ * can be tried immediately.
+ */
 export const seedDemoProducts = mutation({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    const existing = await ctx.db
-      .query("products")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .first();
-    if (existing) {
+    const orgId = await requireOrgId(ctx);
+    if ((await hasActiveProducts(ctx, orgId)) !== null) {
       throw new Error("El catálogo ya tiene productos.");
     }
-    for (const product of DEMO_PRODUCTS) {
-      const productId = await ctx.db.insert("products", { userId, ...product });
-      if (product.stockQuantity !== undefined) {
-        await ctx.db.insert("stockMovements", {
-          userId,
-          productId,
-          delta: product.stockQuantity,
-          reason: "initial",
-        });
+    const existing = await ctx.db
+      .query("promotions")
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
+      .collect();
+    const promotionIds = new Map<string, Id<"promotions">>();
+    for (const promotion of DEMO_PROMOTIONS) {
+      // A demo promotion left from an earlier seed is kept, not duplicated.
+      const kept = existing.find((row) => row.name === promotion.name);
+      promotionIds.set(
+        promotion.name,
+        kept
+          ? kept._id
+          : await ctx.db.insert("promotions", {
+              orgId,
+              name: promotion.name,
+              discount: promotion.discount,
+              globalDiscountApplies:
+                promotion.globalDiscountApplies === false ? false : undefined,
+            }),
+      );
+    }
+    for (const { barcode, stockQuantity, promotion, ...fields } of DEMO_PRODUCTS) {
+      // A demo code removed earlier is revived rather than duplicated.
+      const removed = await productRowForBarcode(ctx, orgId, barcode);
+      await createProduct(
+        ctx,
+        orgId,
+        barcode,
+        {
+          ...fields,
+          promotionId:
+            promotion === undefined ? undefined : promotionIds.get(promotion),
+        },
+        stockQuantity,
+        removed,
+      );
+    }
+    await bumpCatalogVersion(ctx, orgId);
+    return DEMO_PRODUCTS.length;
+  },
+});
+
+/* -------------------------------------------------------------------------
+ * Migration of the legacy weight. `weightGrams` is the field `netContent`
+ * replaced; a row only moved over when it was saved through the catalog
+ * form, so the ones nobody touched since still carry it.
+ * ------------------------------------------------------------------------- */
+
+/**
+ * One-off conversion of the legacy weight, one page of the catalog per call
+ * so a 17k catalog stays under the per-mutation limits; the browser loops
+ * on `continueCursor` until `isDone` (see the catalog page). Removed
+ * products are converted too, so no row is left with the field. A converted
+ * row reads exactly as before (netContentOf already took the weight as
+ * grams), so neither the label stamp nor the catalog version changes. A row
+ * without the field is left alone, so a second run finds nothing to
+ * convert. Idempotent. Once every catalog went through it, `weightGrams`
+ * can leave the schema together with its readers (see
+ * src/lib/net-content.ts).
+ */
+export const migrateLegacyWeights = mutation({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const page = await ctx.db
+      .query("products")
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
+      .paginate(args.paginationOpts);
+    let converted = 0;
+    for (const product of page.page) {
+      if (product.weightGrams === undefined) continue;
+      const netContent = { quantity: product.weightGrams, unit: "g" as const };
+      if (product.netContent === undefined && isValidNetContent(netContent)) {
+        await ctx.db.patch(product._id, { netContent, weightGrams: undefined });
+        converted++;
+      } else {
+        // The row already has a net content (it wins, as in netContentOf),
+        // or the weight is not a quantity a save would accept.
+        await ctx.db.patch(product._id, { weightGrams: undefined });
       }
     }
-    return DEMO_PRODUCTS.length;
+    return {
+      converted,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
   },
 });

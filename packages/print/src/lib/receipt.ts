@@ -1,8 +1,10 @@
 import {
+  formatCuit,
   formatVoucher,
   formatYyyymmdd,
   isoDateInBuenosAires,
 } from "@arca-sdk/core/format";
+import { receptorDocLabel } from "@arca-sdk/core/invoice";
 import { EscPosBuilder } from "./escpos";
 
 // Re-exported for callers that reached these through the print package.
@@ -25,9 +27,13 @@ export interface PrintableInvoice {
   docNro: number;
   /** CondicionIVAReceptorId as sent to WSFE; defaults to 5 (Consumidor Final). */
   receptorCondicionIVAId?: number;
-  /** ImpNeto in pesos; printed (with ivaAmount) before the TOTAL on A/B. */
+  /**
+   * Net (IVA excluded) in pesos; printed with ivaAmount before the TOTAL on
+   * every class, Factura C included. Absent on rows recorded before the
+   * breakdown was stored, which print the total alone.
+   */
   netAmount?: number;
-  /** ImpIVA in pesos; printed (with netAmount) before the TOTAL on A/B. */
+  /** IVA contained in the total, in pesos; printed with netAmount. */
   ivaAmount?: number;
   /** Ticket lines (amounts in pesos); when present they print above the totals. */
   items?: Array<{ description: string; quantity: number; totalAmount: number }>;
@@ -60,6 +66,38 @@ export interface BusinessInfo {
   ivaCondition?: "monotributo" | "responsable_inscripto";
 }
 
+/**
+ * The part of an app's public settings view the ticket header is built
+ * from; `configured: false` while ARCA is not set up yet.
+ */
+export type BusinessSettings =
+  | { configured: false }
+  | {
+      configured: true;
+      businessName?: string;
+      businessAddress?: string;
+      grossIncome?: string;
+      activityStart?: string;
+      issuerIvaCondition: BusinessInfo["ivaCondition"];
+    };
+
+/**
+ * The issuer header a ticket carries, as configured now, not a snapshot
+ * taken when the ticket was emitted (the fiscal fields — CUIT, point of
+ * sale, CAE, amounts, items — come from the stored row). Empty while ARCA
+ * is not configured, so a reprint still goes out, just without a header.
+ */
+export function businessInfo(settings: BusinessSettings): BusinessInfo {
+  if (!settings.configured) return {};
+  return {
+    name: settings.businessName,
+    address: settings.businessAddress,
+    grossIncome: settings.grossIncome,
+    activityStart: settings.activityStart,
+    ivaCondition: settings.issuerIvaCondition,
+  };
+}
+
 export type PaperWidth = 58 | 80;
 
 /**
@@ -72,6 +110,12 @@ export interface PrintableSale {
   amount: number;
   /** Ticket lines (amounts in pesos); when present they print above the total. */
   items?: Array<{ description: string; quantity: number; totalAmount: number }>;
+  /**
+   * Devoluciones: the non-invoiced ticket this one gives back (its emission
+   * timestamp). The ticket then titles "DEVOLUCION", names the original
+   * under the date and prints the amount as what was refunded.
+   */
+  returnOf?: { createdAt: number };
 }
 
 /** JSON payload of the ARCA QR, versión 1 (QRespecificaciones). */
@@ -168,11 +212,6 @@ const RECEPTOR_CONDITION_LABELS: Record<number, string> = {
   16: "Monotributo Trab. Indep. Promovido",
 };
 
-function formatCuit(cuit: number): string {
-  const digits = String(cuit).padStart(11, "0");
-  return `${digits.slice(0, 2)}-${digits.slice(2, 10)}-${digits.slice(10)}`;
-}
-
 /** "15/08/2026 10:20" — explicit parts so no locale-specific "a. m." sneaks in. */
 function displayDateTime(timestamp: number): string {
   const parts = new Intl.DateTimeFormat("es-AR", {
@@ -230,18 +269,19 @@ function itemLines(
   p.line("-".repeat(cols));
 }
 
-/** The bold, double-height TOTAL line followed by a separator. */
+/** The bold, double-height TOTAL line (or another label) followed by a separator. */
 function totalLine(
   p: EscPosBuilder,
   amount: number,
   cols: number,
   paperWidth: PaperWidth,
+  label = "TOTAL:",
 ): void {
   // Double-width halves the columns available for the total line.
   const totalSize = paperWidth === 80 ? 2 : 1;
   p.bold(true).size(totalSize, 2);
   for (const line of pair(
-    "TOTAL:",
+    label,
     `$ ${amount.toFixed(2)}`,
     Math.floor(cols / totalSize),
   )) {
@@ -328,17 +368,9 @@ export function buildFacturaTicket(
   }
   p.line(separator);
 
-  if (invoice.docNro > 0) {
-    const docName =
-      invoice.docTipo === 80 ? "CUIT" : invoice.docTipo === 96 ? "DNI" : "Doc.";
-    const docValue =
-      invoice.docTipo === 80
-        ? formatCuit(invoice.docNro)
-        : String(invoice.docNro);
-    p.line(`Cliente: ${docName} ${docValue}`);
-  } else {
-    p.line("Cliente: Consumidor Final");
-  }
+  p.line(
+    `Cliente: ${receptorDocLabel(invoice.docTipo, invoice.docNro) ?? "Consumidor Final"}`,
+  );
   const receptorCondition =
     RECEPTOR_CONDITION_LABELS[invoice.receptorCondicionIVAId ?? 5] ??
     "Consumidor Final";
@@ -407,7 +439,7 @@ export function buildSaleTicket(
   const separator = "-".repeat(cols);
   const p = new EscPosBuilder().init();
 
-  p.align(1).bold(true).size(2, 2).line("TICKET");
+  p.align(1).bold(true).size(2, 2).line(sale.returnOf ? "DEVOLUCION" : "TICKET");
   p.size(1, 1).line("NO VALIDO COMO FACTURA").bold(false);
   p.line(separator);
 
@@ -417,10 +449,79 @@ export function buildSaleTicket(
   p.line(separator);
 
   p.line(`FECHA: ${displayDateTime(sale.createdAt)}`);
+  if (sale.returnOf) {
+    p.line(`Ticket original: ${displayDateTime(sale.returnOf.createdAt)}`);
+  }
   p.line(separator);
 
   itemLines(p, sale.items, cols);
-  totalLine(p, sale.amount, cols, paperWidth);
+  totalLine(p, sale.amount, cols, paperWidth, sale.returnOf ? "REINTEGRO:" : "TOTAL:");
+
+  return p.feed(2).cut().build();
+}
+
+/** What the end-of-day ticket prints (see buildDailyCloseTicket). */
+export interface PrintableDailyClose {
+  /** "13/09/2026" */
+  day: string;
+  tickets: number;
+  revenueCents: number;
+  invoicedCents: number;
+  salesCents: number;
+  discountCents: number;
+  units: number;
+  /** One line per payment method, already labelled ("Efectivo"). */
+  payments: { label: string; tickets: number; cents: number }[];
+}
+
+/**
+ * Renders the "cierre de caja": the day's totals for the owner's records,
+ * split by invoiced / non-invoiced and by payment method so the cash in the
+ * drawer can be counted against the Efectivo line. Non-fiscal; nothing on
+ * it goes to ARCA.
+ */
+export function buildDailyCloseTicket(
+  close: PrintableDailyClose,
+  business: BusinessInfo,
+  paperWidth: PaperWidth,
+): Uint8Array {
+  const cols = paperWidth === 80 ? 48 : 32;
+  const separator = "-".repeat(cols);
+  const money = (cents: number) => `$ ${(cents / 100).toFixed(2)}`;
+  const p = new EscPosBuilder().init();
+
+  p.align(1).bold(true).size(2, 2).line("CIERRE DE CAJA");
+  p.size(1, 1).bold(false);
+  p.line(separator);
+
+  p.align(0);
+  if (business.name) p.bold(true).line(business.name.toUpperCase()).bold(false);
+  p.line(`DIA: ${close.day}`);
+  p.line(`IMPRESO: ${displayDateTime(Date.now())}`);
+  p.line(separator);
+
+  for (const line of pair("Tickets:", String(close.tickets), cols)) p.line(line);
+  for (const line of pair("Unidades:", String(close.units), cols)) p.line(line);
+  for (const line of pair("Facturado:", money(close.invoicedCents), cols)) p.line(line);
+  for (const line of pair("Sin factura:", money(close.salesCents), cols)) p.line(line);
+  for (const line of pair("Descuentos:", money(close.discountCents), cols)) p.line(line);
+  p.line(separator);
+
+  if (close.payments.length > 0) {
+    p.bold(true).line("MEDIOS DE PAGO").bold(false);
+    for (const payment of close.payments) {
+      for (const line of pair(
+        `${payment.label} (${payment.tickets})`,
+        money(payment.cents),
+        cols,
+      )) {
+        p.line(line);
+      }
+    }
+    p.line(separator);
+  }
+
+  totalLine(p, close.revenueCents / 100, cols, paperWidth);
 
   return p.feed(2).cut().build();
 }

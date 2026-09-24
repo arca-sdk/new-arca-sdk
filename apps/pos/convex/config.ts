@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import { mutation, query } from "./_generated/server";
 import {
   encryptedValidator,
@@ -8,10 +8,11 @@ import {
 } from "./schema";
 import type { QueryCtx } from "./_generated/server";
 
-async function configForUser(ctx: QueryCtx, userId: string) {
+/** The caller's ARCA configuration row, if any. */
+export async function configForOrg(ctx: QueryCtx, orgId: string) {
   return await ctx.db
     .query("arcaConfig")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
     .unique();
 }
 
@@ -22,8 +23,8 @@ async function configForUser(ctx: QueryCtx, userId: string) {
 export const getSettings = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    const config = await configForUser(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const config = await configForOrg(ctx, orgId);
     if (!config) return { configured: false as const };
 
     return {
@@ -51,8 +52,8 @@ export const getSettings = query({
 export const getCredentials = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    return await configForUser(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    return await configForOrg(ctx, orgId);
   },
 });
 
@@ -77,8 +78,8 @@ export const saveConfig = mutation({
     privateKeyPassphrase: v.optional(encryptedValidator),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const existing = await configForUser(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const existing = await configForOrg(ctx, orgId);
 
     if (existing) {
       await ctx.db.patch(existing._id, {
@@ -112,7 +113,7 @@ export const saveConfig = mutation({
     }
 
     return await ctx.db.insert("arcaConfig", {
-      userId,
+      orgId,
       cuit: args.cuit,
       environment: args.environment,
       pointOfSale: args.pointOfSale,

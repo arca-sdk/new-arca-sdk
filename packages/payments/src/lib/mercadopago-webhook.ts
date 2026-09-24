@@ -226,3 +226,49 @@ export async function readOrderWebhook(
   }
   return { ok: true, notification: parseOrderNotification(body) };
 }
+
+export interface OrderWebhookHandlerOptions {
+  /**
+   * The secret Mercado Pago signs deliveries with, read per delivery so a
+   * rotation needs no redeploy; undefined when the deployment lacks it.
+   */
+  secret: () => string | undefined;
+  /** Applies the status to the charge with that order id; false when none has it. */
+  apply: (notification: OrderNotification) => Promise<boolean>;
+}
+
+/**
+ * The whole HTTP side of an `orders` webhook, shared by every app's Convex
+ * router: authenticates the delivery (see readOrderWebhook), acknowledges
+ * other topics without retries, hands an order notification to `apply` and
+ * answers Mercado Pago, which expects a 2xx within 22 s and retries
+ * otherwise — so nothing slow happens here; the factura is emitted by the
+ * app's server, which holds the merchant's token and the ARCA credentials.
+ */
+export async function handleOrderWebhook(
+  request: Request,
+  options: OrderWebhookHandlerOptions,
+): Promise<Response> {
+  const secret = options.secret();
+  if (!secret) {
+    console.error(
+      "MERCADOPAGO_WEBHOOK_SECRET no está configurada en Convex; notificación descartada.",
+    );
+    return new Response("Webhook secret not configured", { status: 500 });
+  }
+  const read = await readOrderWebhook(request, secret);
+  if (!read.ok) {
+    console.warn(`Webhook de Mercado Pago rechazado: ${read.reason}`);
+    return new Response(read.reason, { status: read.status });
+  }
+  // Other topics (payment, …) are acknowledged so they are not retried.
+  if (!read.notification) return new Response(null, { status: 200 });
+
+  const matched = await options.apply(read.notification);
+  if (!matched) {
+    console.warn(
+      `Webhook de Mercado Pago para una orden desconocida: ${read.notification.orderId}`,
+    );
+  }
+  return new Response(null, { status: 200 });
+}

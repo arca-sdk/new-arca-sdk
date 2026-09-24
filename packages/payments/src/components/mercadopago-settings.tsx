@@ -117,7 +117,24 @@ export function MercadoPagoSettings({
     await onRemove();
     setTerminalId("");
     setTerminals(undefined);
+    save.reset();
   });
+
+  // The "saved" hint describes the form as it was saved: an edit of any
+  // field (token, terminal, printing) takes it down until the next save.
+  const saveReset = save.reset;
+  function editAccessToken(value: string) {
+    setAccessToken(value);
+    saveReset();
+  }
+  function editTerminalId(value: string) {
+    setTerminalId(value);
+    saveReset();
+  }
+  function editPrintOnTerminal(value: boolean) {
+    setPrintOnTerminal(value);
+    saveReset();
+  }
 
   const selected = terminals?.find((terminal) => terminal.id === terminalId.trim());
   const busy = list.pending || setMode.pending || save.pending || remove.pending;
@@ -157,7 +174,7 @@ export function MercadoPagoSettings({
                     : "APP_USR-…"
                 }
                 value={accessToken}
-                onChange={(event) => setAccessToken(event.target.value)}
+                onChange={(event) => editAccessToken(event.target.value)}
               />
               <FieldDescription>
                 Credencial de producción de tu aplicación en Mercado Pago
@@ -177,7 +194,7 @@ export function MercadoPagoSettings({
                   placeholder="NEWLAND_N950__N950NCB…"
                   spellCheck={false}
                   value={terminalId}
-                  onChange={(event) => setTerminalId(event.target.value)}
+                  onChange={(event) => editTerminalId(event.target.value)}
                 />
                 <Button
                   type="button"
@@ -207,7 +224,7 @@ export function MercadoPagoSettings({
                           type="radio"
                           name="mp-terminal"
                           checked={terminalId.trim() === terminal.id}
-                          onChange={() => setTerminalId(terminal.id)}
+                          onChange={() => editTerminalId(terminal.id)}
                         />
                         <span className="font-mono text-xs">{terminal.id}</span>
                         {terminal.external_pos_id && (
@@ -272,7 +289,7 @@ export function MercadoPagoSettings({
                 <input
                   type="checkbox"
                   checked={printOnTerminal}
-                  onChange={(event) => setPrintOnTerminal(event.target.checked)}
+                  onChange={(event) => editPrintOnTerminal(event.target.checked)}
                 />
                 Imprimir también el comprobante de pago en la terminal
               </label>

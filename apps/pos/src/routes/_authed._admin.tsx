@@ -1,0 +1,82 @@
+import { Link, Outlet, createFileRoute } from "@tanstack/react-router";
+import { UserButton } from "@clerk/tanstack-react-start";
+import {
+  MobileNav,
+  MobileNavGroup,
+  MobileNavLink,
+} from "@arca-sdk/ui/components/mobile-nav";
+import { UpdateBanner } from "@arca-sdk/ui/components/update-banner";
+import { APP_VERSION } from "@arca-sdk/ui/lib/app-update";
+import { ConnectionBanner } from "#/components/connection-banner.tsx";
+import { EnvironmentBadge } from "#/components/environment-badge.tsx";
+
+/**
+ * Pathless layout for the back office (comprobantes, catálogo, promociones,
+ * etiquetas, configuración): the pages only the cashier or the owner opens. They share
+ * the title bar with the full navigation, which the register deliberately
+ * lacks because its screen is turned to the customer.
+ */
+export const Route = createFileRoute("/_authed/_admin")({
+  component: AdminShell,
+});
+
+// The row of links does not fit a phone or a small tablet: below lg they sit
+// behind the "Menú" button instead.
+const navLinks = [
+  { to: "/", label: "Caja" },
+  { to: "/history", label: "Comprobantes" },
+  { to: "/reports", label: "Informes" },
+  { to: "/catalog", label: "Catálogo" },
+  { to: "/promotions", label: "Promociones" },
+  { to: "/labels", label: "Etiquetas" },
+  { to: "/settings", label: "Configuración" },
+] as const;
+
+const navLinkClass =
+  "rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground";
+
+function AdminShell() {
+  return (
+    <div className="mx-auto flex min-h-dvh w-full max-w-4xl flex-col px-4 print:min-h-0 print:max-w-none print:px-0">
+      <header className="flex items-center justify-between gap-4 border-b py-4 print:hidden">
+        <div className="flex items-center gap-3">
+          <MobileNav className="lg:hidden">
+            <MobileNavGroup label="Menú">
+              {navLinks.map((link) => (
+                <MobileNavLink key={link.to} render={<Link to={link.to} />}>
+                  {link.label}
+                </MobileNavLink>
+              ))}
+            </MobileNavGroup>
+          </MobileNav>
+          <Link
+            to="/"
+            className="hidden text-base font-semibold tracking-tight whitespace-nowrap sm:block"
+          >
+            Caja · POS ARCA
+          </Link>
+          <EnvironmentBadge />
+        </div>
+        <div className="flex items-center gap-3 text-sm">
+          <nav className="hidden items-center gap-1 lg:flex">
+            {navLinks.map((link) => (
+              <Link key={link.to} to={link.to} className={navLinkClass}>
+                {link.label}
+              </Link>
+            ))}
+          </nav>
+          <UserButton />
+        </div>
+      </header>
+      <main className="flex flex-1 flex-col gap-6 py-8 print:py-0">
+        <UpdateBanner className="print:hidden" />
+        <ConnectionBanner className="print:hidden" />
+        <Outlet />
+      </main>
+      <footer className="flex justify-between gap-4 border-t py-4 text-xs text-muted-foreground print:hidden">
+        <span>Facturación electrónica · WSFEv1 · ARCA</span>
+        <span title="Versión de la caja">{APP_VERSION}</span>
+      </footer>
+    </div>
+  );
+}

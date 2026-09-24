@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import { mutation, query } from "./_generated/server";
 import { environmentValidator } from "./schema";
 import type { QueryCtx } from "./_generated/server";
@@ -11,12 +11,12 @@ const keyArgs = {
 };
 
 /**
- * Tickets are scoped by user on top of the WSAA cache key: two accounts that
+ * Tickets are scoped by business on top of the WSAA cache key: two businesses that
  * happen to upload the same certificate still get independent cache entries.
  */
 async function ticketForKey(
   ctx: QueryCtx,
-  userId: string,
+  orgId: string,
   key: {
     environment: "production" | "homologacion";
     service: string;
@@ -27,7 +27,7 @@ async function ticketForKey(
     .query("wsaaTickets")
     .withIndex("by_key", (q) =>
       q
-        .eq("userId", userId)
+        .eq("orgId", orgId)
         .eq("environment", key.environment)
         .eq("service", key.service)
         .eq("certificateFingerprint", key.certificateFingerprint),
@@ -39,8 +39,8 @@ async function ticketForKey(
 export const getTicket = query({
   args: keyArgs,
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    return await ticketForKey(ctx, userId, args);
+    const orgId = await requireOrgId(ctx);
+    return await ticketForKey(ctx, orgId, args);
   },
 });
 
@@ -54,8 +54,8 @@ export const saveTicket = mutation({
     expirationTime: v.string(),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const existing = await ticketForKey(ctx, userId, args);
+    const orgId = await requireOrgId(ctx);
+    const existing = await ticketForKey(ctx, orgId, args);
 
     if (existing) {
       await ctx.db.patch(existing._id, {
@@ -67,6 +67,6 @@ export const saveTicket = mutation({
       return existing._id;
     }
 
-    return await ctx.db.insert("wsaaTickets", { userId, ...args });
+    return await ctx.db.insert("wsaaTickets", { orgId, ...args });
   },
 });

@@ -106,6 +106,35 @@ describe("createPointClient", () => {
     );
   });
 
+  it("abandons a response whose body never arrives", async () => {
+    const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          // Headers are in, the body stalls: only the abort ends the read.
+          init?.signal?.addEventListener("abort", () =>
+            controller.error(
+              new DOMException("The operation was aborted.", "AbortError"),
+            ),
+          );
+        },
+      });
+      return Promise.resolve(
+        new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }) as typeof fetch;
+    const client = createPointClient({
+      accessToken: "tok",
+      fetch: fetchImpl,
+      timeoutMs: 20,
+    });
+    await expect(client.getOrder("ORD1")).rejects.toThrow(
+      "Mercado Pago no respondió",
+    );
+  });
+
   it("creates a point order with the reference as idempotency key", async () => {
     const { calls, fetchImpl } = fakeFetch(() => ({
       status: 201,

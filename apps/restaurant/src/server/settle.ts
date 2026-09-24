@@ -1,13 +1,15 @@
+import { ArcaAmbiguousEmissionError, emitVoucher } from "@arca-sdk/core";
 import {
   availableInvoiceClasses,
   computeInvoiceAmounts,
+  fecaeAmountFields,
   DOC_TIPO_OTRO,
   finalLineTotalCents,
   invoiceClassLabel,
   resolveReceptor,
   VOUCHER_TYPE_BY_CLASS,
 } from "@arca-sdk/core/invoice";
-import { todayInBuenosAires } from "@arca-sdk/core/format";
+import { formatVoucher, todayInBuenosAires } from "@arca-sdk/core/format";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
@@ -16,18 +18,6 @@ import { getArcaClient, loadArcaConfig } from "./arca";
 import { requireCashierSession } from "./auth";
 import { callConvex } from "./convex";
 import { withErrorDetail } from "./settings";
-
-interface InvoiceDetailMessage {
-  code: number;
-  msg: string;
-}
-
-function toMessages(
-  entries: { Code: number; Msg?: string }[] | undefined,
-): InvoiceDetailMessage[] {
-  if (!entries) return [];
-  return entries.map((entry) => ({ code: entry.Code, msg: entry.Msg ?? "" }));
-}
 
 const settleSchema = z.object({
   tableId: z.string().min(1),
@@ -131,82 +121,45 @@ export const settleTable = createServerFn({ method: "POST" })
       // percentage applies to every line (globalDiscountApplies defaults on).
       const globalDiscountPercent = info.globalDiscountPercent ?? undefined;
       const lines = info.items;
-      const amounts = computeInvoiceAmounts(
-        lines,
-        invoiceClass,
-        globalDiscountPercent,
-      );
+      const amounts = computeInvoiceAmounts(lines, globalDiscountPercent);
       if (amounts.totalCents <= 0) {
         throw new Error("El total con descuentos debe ser mayor a cero.");
       }
       const amount = amounts.totalCents / 100;
 
-      const last = await client.wsfe.FECompUltimoAutorizado({
-        PtoVta: config.pointOfSale,
-        CbteTipo: voucherType,
-      });
-      const lastErrors = toMessages(last.Errors?.Err);
-      if (lastErrors.length > 0) {
-        throw new Error(
-          `FECompUltimoAutorizado falló: ${lastErrors
-            .map((e) => `[${e.code}] ${e.msg}`)
-            .join("; ")}`,
-        );
-      }
-      const voucherNumber = (last.CbteNro ?? 0) + 1;
-
-      const response = await client.wsfe.FECAESolicitar({
-        FeCAEReq: {
-          FeCabReq: {
-            CantReg: 1,
-            PtoVta: config.pointOfSale,
-            CbteTipo: voucherType,
-          },
-          FeDetReq: {
-            FECAEDetRequest: [
-              {
-                Concepto: 1, // Productos
-                DocTipo: receptor.docTipo,
-                DocNro: receptor.docNro,
-                CbteDesde: voucherNumber,
-                CbteHasta: voucherNumber,
-                CbteFch: todayInBuenosAires(),
-                ImpTotal: amount,
-                ImpTotConc: 0,
-                ImpNeto: amounts.netCents / 100,
-                ImpOpEx: 0,
-                ImpTrib: 0,
-                // C: must be 0 and the Iva array must not be sent (1438/1443).
-                // A/B: one AlicIva per rate, Importe = gross − net per bucket.
-                ImpIVA: amounts.ivaCents / 100,
-                ...(amounts.buckets.length > 0
-                  ? {
-                      Iva: {
-                        AlicIva: amounts.buckets.map((bucket) => ({
-                          Id: bucket.id,
-                          BaseImp: bucket.baseCents / 100,
-                          Importe: bucket.importeCents / 100,
-                        })),
-                      },
-                    }
-                  : {}),
-                MonId: "PES",
-                MonCotiz: 1,
-                CondicionIVAReceptorId: receptor.condicionIVAId,
-              },
-            ],
-          },
+      // An answer that gets lost is looked up at ARCA before it is taken
+      // for a rejection (see emitVoucher). If even that stays unknown the
+      // table is left open and nothing is recorded: emitting again blindly
+      // could authorize the same comanda twice.
+      const emission = await emitVoucher(client.wsfe, {
+        pointOfSale: config.pointOfSale,
+        voucherType,
+        detail: {
+          Concepto: 1, // Productos
+          DocTipo: receptor.docTipo,
+          DocNro: receptor.docNro,
+          CbteFch: todayInBuenosAires(),
+          ...fecaeAmountFields(amounts, invoiceClass),
+          MonId: "PES",
+          MonCotiz: 1,
+          CondicionIVAReceptorId: receptor.condicionIVAId,
         },
+      }).catch((error: unknown) => {
+        if (error instanceof ArcaAmbiguousEmissionError) {
+          const { voucher } = error;
+          throw new Error(
+            "No se pudo confirmar si ARCA autorizó la " +
+              `${invoiceClassLabel(voucher.voucherType)} ` +
+              `${formatVoucher(voucher.pointOfSale, voucher.voucherNumber)}. ` +
+              "Antes de volver a cobrar la mesa, revisá en ARCA si ese " +
+              "comprobante existe.",
+            { cause: error },
+          );
+        }
+        throw error;
       });
-
-      const detail = response.FeDetResp?.FECAEDetResponse?.[0];
-      const errors = toMessages(response.Errors?.Err);
-      const observations = toMessages(detail?.Observaciones?.Obs);
-
-      const status: "approved" | "rejected" =
-        detail?.Resultado === "A" ? "approved" : "rejected";
-      const cae = detail?.CAE ? detail.CAE : undefined;
-      const caeExpiration = detail?.CAEFchVto ? detail.CAEFchVto : undefined;
+      const { voucherNumber } = emission.voucher;
+      const { status, cae, caeExpiration, errors, observations } = emission;
 
       // Approved AND rejected attempts are both recorded, like apps/pos.
       const invoiceId = await callConvex(session.convex, (convex) =>
@@ -222,8 +175,8 @@ export const settleTable = createServerFn({ method: "POST" })
           status,
           cae,
           caeExpiration,
-          netAmount: invoiceClass === "C" ? undefined : amounts.netCents / 100,
-          ivaAmount: invoiceClass === "C" ? undefined : amounts.ivaCents / 100,
+          netAmount: amounts.netCents / 100,
+          ivaAmount: amounts.ivaCents / 100,
           receptorDocTipo:
             receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
           receptorDocNro:

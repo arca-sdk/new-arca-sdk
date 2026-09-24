@@ -27,14 +27,15 @@ function storedPaperWidth(): PaperWidth {
 }
 
 /**
- * Sends a ticket to a WebUSB thermal printer. `buildTicket` renders the
+ * Sends a ticket to this computer's thermal printer (USB, serial or network,
+ * see `PrinterSettingsCard`). `buildTicket` renders the
  * ESC/POS bytes for the chosen paper width (`buildFacturaTicket` or
  * `buildSaleTicket` partially applied). The 58/80 mm paper width toggle is
  * per-device (localStorage), shown only where there is room.
  *
  * With `printOnMount` the ticket is sent as soon as the button appears (the
  * "crear e imprimir" flow). That works once a printer has been paired; the
- * first-ever print needs the browser's device chooser, which requires a
+ * first-ever USB or serial print needs the device chooser, which requires a
  * click, so a failed auto-print leaves the button and its error in place for
  * the cashier to retry by hand.
  */

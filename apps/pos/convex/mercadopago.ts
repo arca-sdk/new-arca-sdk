@@ -1,12 +1,12 @@
 import { v } from "convex/values";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { encryptedValidator } from "./schema";
 
-async function configForUser(ctx: QueryCtx, userId: string) {
+async function configForOrg(ctx: QueryCtx, orgId: string) {
   return await ctx.db
     .query("mercadoPagoConfig")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
     .unique();
 }
 
@@ -14,8 +14,8 @@ async function configForUser(ctx: QueryCtx, userId: string) {
 export const getSettings = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    const config = await configForUser(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const config = await configForOrg(ctx, orgId);
     if (!config) return { configured: false as const };
     return {
       configured: true as const,
@@ -26,19 +26,19 @@ export const getSettings = query({
 });
 
 /**
- * The caller's row, token included — as ciphertext, so only the Start server
- * (which holds CONFIG_ENCRYPTION_KEY) can use it.
+ * The business's row, token included — as ciphertext, so only the Start
+ * server (which holds CONFIG_ENCRYPTION_KEY) can use it.
  */
 export const getCredentials = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    return await configForUser(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    return await configForOrg(ctx, orgId);
   },
 });
 
 /**
- * Upserts the caller's Mercado Pago configuration. `terminalId` and
+ * Upserts the business's Mercado Pago configuration. `terminalId` and
  * `printOnTerminal` are the whole desired state (the settings form always
  * sends both, and an omitted terminal unpairs it). Only the token is
  * optional on update: omitted, the stored one is kept, so the UI never
@@ -51,8 +51,8 @@ export const saveConfig = mutation({
     printOnTerminal: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const existing = await configForUser(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const existing = await configForOrg(ctx, orgId);
     if (existing) {
       await ctx.db.patch(existing._id, {
         terminalId: args.terminalId,
@@ -69,7 +69,7 @@ export const saveConfig = mutation({
       );
     }
     return await ctx.db.insert("mercadoPagoConfig", {
-      userId,
+      orgId,
       accessToken: args.accessToken,
       terminalId: args.terminalId,
       printOnTerminal: args.printOnTerminal,
@@ -81,8 +81,8 @@ export const saveConfig = mutation({
 export const removeConfig = mutation({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    const existing = await configForUser(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const existing = await configForOrg(ctx, orgId);
     if (existing) await ctx.db.delete(existing._id);
   },
 });

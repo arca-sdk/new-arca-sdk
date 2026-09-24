@@ -9,7 +9,13 @@
  */
 
 import { normalizeCuit } from "./cuit";
-import { formatCents } from "./format";
+import {
+  formatCents,
+  formatCuit,
+  isValidNetContent,
+  type NetContent,
+} from "./format";
+import type { FEDetRequest } from "./wsfe/types.generated";
 
 /* -------------------------------------------------------------------------
  * Discounts. All money is integer ARS cents and every percentage is an
@@ -18,17 +24,119 @@ import { formatCents } from "./format";
  * ------------------------------------------------------------------------- */
 
 /**
- * A product-level discount, stored on the catalog product:
+ * A discount rule:
  * - `percent`: a percentage off the line total (e.g. 20%).
  * - `price`: a lower sale price per unit (e.g. $129 → $99).
  * - `nForM`: "lleva N, paga M" — every full group of `buy` units charges only
  *   `pay` of them; leftover units pay full price. 2x1 is buy 2 / pay 1, 3x2 is
  *   buy 3 / pay 2, 3x1 is buy 3 / pay 1.
+ * - `pack`: "N x $P" — every full group of `units` units is charged
+ *   `packPriceCents` in total (a $10.000 item at 2 x $16.000 sells the pair
+ *   for $16.000, i.e. $8.000 each); leftover units pay full price, like NxM.
+ *
+ * The rule of a {@link Promotion}, stored once and applied to every product
+ * that belongs to it.
  */
 export type ProductDiscount =
   | { kind: "percent"; percent: number }
   | { kind: "price"; salePriceCents: number }
-  | { kind: "nForM"; buy: number; pay: number };
+  | { kind: "nForM"; buy: number; pay: number }
+  | { kind: "pack"; units: number; packPriceCents: number };
+
+/** A promo whose units pool across the lines of one promotion. */
+type PoolableDiscount = Extract<ProductDiscount, { kind: "nForM" | "pack" }>;
+
+/* -------------------------------------------------------------------------
+ * Promotions. A promotion is a discount rule stored once and applied to the
+ * products that belong to it, so a brand's four cookie flavours share one
+ * 2 x $16.000 without each product repeating the rule — and the register
+ * pools their units. A product belongs to at most one promotion, so there
+ * is never a priority to resolve: the product editor shows one, the ticket
+ * names one, the shelf label can print one.
+ * ------------------------------------------------------------------------- */
+
+/** Longest promotion name the catalog accepts, in characters. */
+export const PROMOTION_NAME_MAX_LENGTH = 60;
+
+/**
+ * A discount rule stored once and applied to every product on sale that
+ * belongs to it. The only place a discount lives. `id` is whatever
+ * identifies it in the store (a Convex id): a product points at it, and the
+ * ticket pools NxM and pack units across the lines that share it.
+ */
+export interface Promotion {
+  id: string;
+  name: string;
+  discount: ProductDiscount;
+  /**
+   * Whether the whole-ticket discount stacks on top of this promotion.
+   * Absent → it does; false opts every line it prices out.
+   */
+  globalDiscountApplies?: boolean;
+}
+
+/** What {@link applyPromotions} needs to know about a product. */
+export interface PromotableProduct {
+  unitPriceCents: number;
+  /** The promotion the product belongs to, if any. */
+  promotionId?: string;
+  /**
+   * A discount stored on the product itself, from before promotions
+   * existed. Honoured until the catalog converts it into a promotion of
+   * its own (the POS offers that conversion); never edited.
+   */
+  discount?: ProductDiscount;
+  /** The legacy opt-out that went with `discount`. */
+  globalDiscountApplies?: boolean;
+}
+
+/** The discount a product sells with, and the promotion it came from. */
+export interface AppliedDiscount {
+  discount?: ProductDiscount;
+  /** Set when `discount` came from a promotion (not a legacy own discount). */
+  promotionId?: string;
+  globalDiscountApplies?: boolean;
+}
+
+/**
+ * Decides the discount a product sells with: the promotion it belongs to,
+ * else (for a product not yet converted) its legacy own discount. A
+ * promotion that is not a real discount at this list price (a sale price
+ * or a pack above list, after the price moved) is skipped, like the
+ * catalog import drops a stale discount; so is a promotion the list no
+ * longer has (deleted while the product still pointed at it). The
+ * whole-ticket discount is off for the line if either the product's legacy
+ * flag or the promotion opted out.
+ */
+export function applyPromotions(
+  product: PromotableProduct,
+  promotions: readonly Promotion[],
+): AppliedDiscount {
+  const optedOut = product.globalDiscountApplies === false;
+  const promotion =
+    product.promotionId === undefined
+      ? undefined
+      : promotions.find((candidate) => candidate.id === product.promotionId);
+  if (
+    promotion &&
+    isValidProductDiscount(promotion.discount, product.unitPriceCents)
+  ) {
+    return {
+      discount: promotion.discount,
+      promotionId: promotion.id,
+      ...(optedOut || promotion.globalDiscountApplies === false
+        ? { globalDiscountApplies: false }
+        : {}),
+    };
+  }
+  if (product.discount) {
+    return {
+      discount: product.discount,
+      ...(optedOut ? { globalDiscountApplies: false } : {}),
+    };
+  }
+  return optedOut ? { globalDiscountApplies: false } : {};
+}
 
 /** An NxM promo must charge fewer units than it hands over. */
 export function isValidNForM(buy: number, pay: number): boolean {
@@ -41,10 +149,35 @@ export function isValidNForM(buy: number, pay: number): boolean {
   );
 }
 
+/**
+ * A pack promo must hand over at least two units for a whole number of cents,
+ * and charge less for them than the list price does — otherwise it is not a
+ * discount. Needs the list price, unlike {@link isValidNForM}.
+ */
+export function isValidPack(
+  units: number,
+  packPriceCents: number,
+  unitPriceCents: number,
+): boolean {
+  return (
+    Number.isInteger(units) &&
+    units >= 2 &&
+    Number.isInteger(packPriceCents) &&
+    packPriceCents > 0 &&
+    packPriceCents < units * unitPriceCents
+  );
+}
+
 export interface DiscountableLine {
   unitPriceCents: number;
   quantity: number;
   discount?: ProductDiscount;
+  /**
+   * The promotion `discount` came from, when it did (see
+   * {@link applyPromotions}). Lines of one promotion pool their units for an
+   * NxM or pack rule; a product's own discount never pools.
+   */
+  promotionId?: string;
   /**
    * Whether a whole-ticket discount (e.g. for paying cash) also applies to
    * this line on top of its own discount. Absent → it applies; the catalog
@@ -97,6 +230,41 @@ export function assertValidProductDiscount(
         );
       }
       return;
+    case "pack":
+      if (!Number.isInteger(discount.units) || discount.units < 2) {
+        throw new Error("La promo por cantidad debe ser de al menos 2 unidades.");
+      }
+      if (
+        !Number.isInteger(discount.packPriceCents) ||
+        discount.packPriceCents <= 0
+      ) {
+        throw new Error("El precio del pack debe ser mayor a cero.");
+      }
+      if (discount.packPriceCents >= discount.units * unitPriceCents) {
+        throw new Error(
+          "El precio del pack debe ser menor a las unidades al precio de lista.",
+        );
+      }
+      return;
+  }
+}
+
+/**
+ * Whether a stored discount still makes sense against `unitPriceCents`: the
+ * same rules as {@link assertValidProductDiscount}, as a boolean. Used where
+ * the list price changes underneath an existing discount (a catalog import)
+ * to drop a promo that is no longer one, e.g. a 2 x $16.000 pack after the
+ * unit price fell to $7.000.
+ */
+export function isValidProductDiscount(
+  discount: ProductDiscount | undefined,
+  unitPriceCents: number,
+): boolean {
+  try {
+    assertValidProductDiscount(discount, unitPriceCents);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -117,7 +285,12 @@ export function listLineTotalCents(line: DiscountableLine): number {
   return line.unitPriceCents * line.quantity;
 }
 
-/** Line total after the product's own discount, before any global discount. */
+/**
+ * Line total after the product's own discount, before any global discount,
+ * for a line on its own. On a ticket, a promotion may pool this line with
+ * others (see {@link discountedLineTotalsCents}); use that for cart math
+ * and keep this for a single line's own price.
+ */
 export function discountedLineTotalCents(line: DiscountableLine): number {
   const list = listLineTotalCents(line);
   const discount = line.discount;
@@ -133,27 +306,193 @@ export function discountedLineTotalCents(line: DiscountableLine): number {
         groups * discount.pay + (line.quantity % discount.buy);
       return line.unitPriceCents * chargedUnits;
     }
+    case "pack": {
+      const packs = Math.floor(line.quantity / discount.units);
+      const leftover = line.quantity % discount.units;
+      return packs * discount.packPriceCents + leftover * line.unitPriceCents;
+    }
   }
 }
 
 /**
- * The whole-ticket discount taken off this line: a percentage of the already
- * product-discounted total, or zero when the line opted out. Computed per line
+ * The key under which a line pools with other lines: the promotion it was
+ * priced by, and only for the NxM and pack rules, which count units.
+ */
+function promoPoolKey(line: DiscountableLine): string | undefined {
+  const kind = line.discount?.kind;
+  if (line.promotionId === undefined) return undefined;
+  return kind === "nForM" || kind === "pack" ? line.promotionId : undefined;
+}
+
+/**
+ * Splits `total` among `weights` in proportion, in whole cents that add up
+ * to `total` exactly: each cumulative share is floored, so every piece is
+ * within one cent of its ideal and the last one absorbs the remainder.
+ * BigInt because total × weight can pass 2^53 with catalog-sized amounts.
+ */
+function splitProportionally(
+  total: number,
+  weights: readonly number[],
+): number[] {
+  const weightSum = weights.reduce((sum, w) => sum + w, 0);
+  if (weightSum === 0) {
+    return weights.map((_, i) => (i === weights.length - 1 ? total : 0));
+  }
+  const shares: number[] = [];
+  let cumulativeWeight = 0n;
+  let cumulativeShare = 0;
+  for (const weight of weights) {
+    cumulativeWeight += BigInt(weight);
+    const cumulative = Number(
+      (BigInt(total) * cumulativeWeight) / BigInt(weightSum),
+    );
+    shares.push(cumulative - cumulativeShare);
+    cumulativeShare = cumulative;
+  }
+  return shares;
+}
+
+/**
+ * Number of free units among the first `n` units of a sequence grouped in
+ * runs of `buy`, where the last `buy − pay` units of every run are free.
+ */
+function freeUnitsBefore(n: number, buy: number, pay: number): number {
+  return Math.floor(n / buy) * (buy - pay) + Math.max(0, (n % buy) - pay);
+}
+
+/**
+ * Totals of lines that share one promotion, pooled: the rule counts the
+ * units of all of them together. The units are ordered from dearest to
+ * cheapest (ties keep ticket order) and grouped in that order, so the
+ * cheapest units are the leftover that pays list price. Inside an NxM run
+ * the cheapest units of the run are the free ones ("se bonifica la unidad
+ * de menor valor"); a pack is made of the dearest units, and its price is
+ * split among the lines that fed it in proportion to the list value they
+ * put in, so equal prices split evenly and the pieces add up exactly. This
+ * is the grouping that charges the customer least, so pooling never costs
+ * more than pricing each line on its own.
+ */
+function pooledLineTotalsCents(
+  members: readonly DiscountableLine[],
+  discount: PoolableDiscount,
+): number[] {
+  const quantity = members.reduce((sum, line) => sum + line.quantity, 0);
+  const dearestFirst = members
+    .map((_, index) => index)
+    .sort(
+      (a, b) =>
+        members[b]!.unitPriceCents - members[a]!.unitPriceCents || a - b,
+    );
+  const totals = members.map((line) => listLineTotalCents(line));
+
+  if (discount.kind === "nForM") {
+    // Only complete runs discount; the tail of the sequence pays list.
+    const grouped = Math.floor(quantity / discount.buy) * discount.buy;
+    let start = 0;
+    for (const index of dearestFirst) {
+      const line = members[index]!;
+      const end = start + line.quantity;
+      const free =
+        freeUnitsBefore(Math.min(end, grouped), discount.buy, discount.pay) -
+        freeUnitsBefore(Math.min(start, grouped), discount.buy, discount.pay);
+      totals[index] = (line.quantity - free) * line.unitPriceCents;
+      start = end;
+    }
+    return totals;
+  }
+
+  const packs = Math.floor(quantity / discount.units);
+  if (packs === 0) return totals;
+  let packedUnits = packs * discount.units;
+  const packedByLine = members.map(() => 0);
+  for (const index of dearestFirst) {
+    if (packedUnits === 0) break;
+    const take = Math.min(packedUnits, members[index]!.quantity);
+    packedByLine[index] = take;
+    packedUnits -= take;
+  }
+  const shares = splitProportionally(
+    packs * discount.packPriceCents,
+    dearestFirst.map(
+      (index) => packedByLine[index]! * members[index]!.unitPriceCents,
+    ),
+  );
+  dearestFirst.forEach((index, position) => {
+    const line = members[index]!;
+    const leftover = line.quantity - packedByLine[index]!;
+    totals[index] = leftover * line.unitPriceCents + shares[position]!;
+  });
+  return totals;
+}
+
+/**
+ * Line totals after each product's own discount, in ticket order. Unlike
+ * {@link discountedLineTotalCents} this sees the whole ticket: lines priced
+ * by the same promotion pool their units, so two flavours of a 2x1 cookie
+ * count as one pair and four flavours of a 2 x $16.000 pack make two packs.
+ * Lines without a promotion, or alone in theirs, price as on their own.
+ */
+export function discountedLineTotalsCents(
+  lines: readonly DiscountableLine[],
+): number[] {
+  const totals = lines.map((line) => discountedLineTotalCents(line));
+  const pools = new Map<string, number[]>();
+  lines.forEach((line, index) => {
+    const key = promoPoolKey(line);
+    if (key === undefined) return;
+    const members = pools.get(key);
+    if (members) members.push(index);
+    else pools.set(key, [index]);
+  });
+  for (const members of pools.values()) {
+    if (members.length < 2) continue;
+    const pooled = pooledLineTotalsCents(
+      members.map((index) => lines[index]!),
+      lines[members[0]!]!.discount as PoolableDiscount,
+    );
+    members.forEach((index, position) => {
+      totals[index] = pooled[position]!;
+    });
+  }
+  return totals;
+}
+
+/**
+ * The whole-ticket discount on a line already priced at `discountedCents`:
+ * a percentage of it, or zero when the line opted out. Computed per line
  * (not on the cart sum) so lines with different IVA rates keep exact buckets.
+ */
+function globalDiscountOnCents(
+  line: DiscountableLine,
+  discountedCents: number,
+  globalDiscountPercent: number | undefined,
+): number {
+  if (globalDiscountPercent === undefined) return 0;
+  if (line.globalDiscountApplies === false) return 0;
+  return divideHalfEven(discountedCents * globalDiscountPercent, 100);
+}
+
+/**
+ * The whole-ticket discount taken off this line: a percentage of the already
+ * product-discounted total, or zero when the line opted out. For a line on
+ * its own, like {@link discountedLineTotalCents}.
  */
 export function globalDiscountLineCents(
   line: DiscountableLine,
   globalDiscountPercent: number | undefined,
 ): number {
-  if (globalDiscountPercent === undefined) return 0;
-  if (line.globalDiscountApplies === false) return 0;
-  return divideHalfEven(
-    discountedLineTotalCents(line) * globalDiscountPercent,
-    100,
+  return globalDiscountOnCents(
+    line,
+    discountedLineTotalCents(line),
+    globalDiscountPercent,
   );
 }
 
-/** What the customer pays for the line after both discounts. */
+/**
+ * What the customer pays for the line after both discounts, for a line on
+ * its own. Ticket math goes through {@link finalLineTotalsCents}, which
+ * pools promotions across lines.
+ */
 export function finalLineTotalCents(
   line: DiscountableLine,
   globalDiscountPercent: number | undefined,
@@ -161,6 +500,22 @@ export function finalLineTotalCents(
   return (
     discountedLineTotalCents(line) -
     globalDiscountLineCents(line, globalDiscountPercent)
+  );
+}
+
+/**
+ * What the customer pays for each line after both discounts, in ticket
+ * order, with promotions pooled across lines. This is what the recorded
+ * ticket lines and the IVA buckets are built from.
+ */
+export function finalLineTotalsCents(
+  lines: readonly DiscountableLine[],
+  globalDiscountPercent: number | undefined,
+): number[] {
+  return discountedLineTotalsCents(lines).map(
+    (discounted, index) =>
+      discounted -
+      globalDiscountOnCents(lines[index]!, discounted, globalDiscountPercent),
   );
 }
 
@@ -180,13 +535,18 @@ export function cartTotals(
   let listCents = 0;
   let productDiscountCents = 0;
   let globalDiscountCents = 0;
-  for (const line of lines) {
+  const discountedTotals = discountedLineTotalsCents(lines);
+  lines.forEach((line, index) => {
     const list = listLineTotalCents(line);
-    const discounted = discountedLineTotalCents(line);
+    const discounted = discountedTotals[index]!;
     listCents += list;
     productDiscountCents += list - discounted;
-    globalDiscountCents += globalDiscountLineCents(line, globalDiscountPercent);
-  }
+    globalDiscountCents += globalDiscountOnCents(
+      line,
+      discounted,
+      globalDiscountPercent,
+    );
+  });
   return {
     listCents,
     productDiscountCents,
@@ -195,7 +555,10 @@ export function cartTotals(
   };
 }
 
-/** Short badge text for a discount: "-20%", "Oferta $ 99,00", "2x1", "3x2". */
+/**
+ * Short badge text for a discount: "-20%", "Oferta $ 99,00", "2x1", "3x2",
+ * "2 x $ 16.000,00".
+ */
 export function discountLabel(discount: ProductDiscount): string {
   switch (discount.kind) {
     case "percent":
@@ -204,6 +567,8 @@ export function discountLabel(discount: ProductDiscount): string {
       return `Oferta ${formatCents(discount.salePriceCents)}`;
     case "nForM":
       return `${discount.buy}x${discount.pay}`;
+    case "pack":
+      return `${discount.units} x ${formatCents(discount.packPriceCents)}`;
   }
 }
 
@@ -255,6 +620,32 @@ export const INVOICE_CLASS_BY_VOUCHER_TYPE: Record<number, InvoiceClass> = {
   11: "C",
   51: "ALEY",
 };
+
+/** Inverse of {@link CREDIT_NOTE_TYPE_BY_CLASS}: the class an NC belongs to. */
+export const INVOICE_CLASS_BY_CREDIT_NOTE_TYPE: Record<number, InvoiceClass> = {
+  3: "A",
+  8: "B",
+  13: "C",
+  53: "ALEY",
+};
+
+/** True for the CbteTipo of a nota de crédito (3, 8, 13 or 53). */
+export function isCreditNoteType(voucherType: number): boolean {
+  return voucherType in INVOICE_CLASS_BY_CREDIT_NOTE_TYPE;
+}
+
+/**
+ * The class of any voucher the apps emit, factura or nota de crédito;
+ * undefined for a CbteTipo they never emit.
+ */
+export function invoiceClassOfVoucherType(
+  voucherType: number,
+): InvoiceClass | undefined {
+  return (
+    INVOICE_CLASS_BY_VOUCHER_TYPE[voucherType] ??
+    INVOICE_CLASS_BY_CREDIT_NOTE_TYPE[voucherType]
+  );
+}
 
 const VOUCHER_LABELS: Record<number, string> = {
   1: "Factura A",
@@ -352,18 +743,20 @@ export function ivaRateLabel(id: number | undefined): string {
 }
 
 /**
- * Unit price scaled to one kilogram from the product's net weight in grams,
- * half-even to the cent: $50 for 500 g → $100/kg. Shelf labels show it so
- * shoppers can compare pack sizes; it never enters an invoice.
+ * Unit price scaled to the reference unit of the pack's net content, half-
+ * even to the cent: $50 for 500 g → $100/kg, $450 for 2250 ml → $200/L,
+ * $1200 for 12 u → $100/u. Shelf labels show it so shoppers can compare pack
+ * sizes; it never enters an invoice.
  */
-export function pricePerKiloCents(
+export function pricePerReferenceUnitCents(
   unitPriceCents: number,
-  weightGrams: number,
+  content: NetContent,
 ): number {
-  if (!Number.isInteger(weightGrams) || weightGrams <= 0) {
-    throw new Error("El peso debe ser un número entero de gramos mayor a cero.");
+  if (!isValidNetContent(content)) {
+    throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
   }
-  return divideHalfEven(unitPriceCents * 1000, weightGrams);
+  const perReference = content.unit === "u" ? 1 : 1000;
+  return divideHalfEven(unitPriceCents * perReference, content.quantity);
 }
 
 /**
@@ -394,52 +787,51 @@ export interface IvaBucket {
   importeCents: number;
 }
 
+/**
+ * The IVA breakdown of a ticket, the same for every class: A/B send it to
+ * WSFE as ImpNeto/ImpIVA/AlicIva, and every class prints it as the IVA
+ * discriminated on the voucher. See {@link fecaeAmountFields} for what
+ * actually travels to the service per class.
+ */
 export interface InvoiceAmounts {
   totalCents: number;
-  /** ImpNeto. For C this is the whole subtotal; for A/B the derived net. */
+  /** The IVA-excluded net, derived from the gross total. */
   netCents: number;
-  /** ImpIVA. Always 0 for C (§4.4). */
+  /** The IVA contained in the total (total − net). */
   ivaCents: number;
-  /** AlicIva array for A/B; empty for C (the Iva array must not be sent, 1443). */
+  /** One entry per rate (§2.1: totalize per alícuota, ids must not repeat). */
   buckets: IvaBucket[];
 }
 
 /**
- * Computes the FECAESolicitar amount fields for a ticket.
+ * Computes the amounts of a ticket: its total and its IVA breakdown.
  *
  * Prices are gross (IVA included). Discounts — the product's own and the
  * whole-ticket percentage — reduce each line's gross *before* the net is
  * derived, because WSFE only accepts non-negative amounts (§4.1): a discount
- * can never travel as a negative line. For A/B the discounted gross is grouped
- * per rate and each bucket's net is gross / (1 + rate) with half-even
- * rounding; the IVA is the exact remainder, so ImpTotal = ImpNeto + ImpIVA
- * holds to the cent and each Importe differs from BaseImp × rate by at most
- * half a cent — inside the service's 0.01 tolerance (§6). For C there is no
- * IVA breakdown (§4.4).
+ * can never travel as a negative line. The discounted gross is grouped per
+ * rate and each bucket's net is gross / (1 + rate) with half-even rounding;
+ * the IVA is the exact remainder, so total = net + IVA holds to the cent and
+ * each Importe differs from BaseImp × rate by at most half a cent — inside
+ * the service's 0.01 tolerance (§6).
+ *
+ * The breakdown is computed for every class, Factura C included: a
+ * Monotributista's voucher discriminates the IVA contained in its prices just
+ * like A/B do. The class only decides what is sent to WSFE
+ * ({@link fecaeAmountFields}).
  */
 export function computeInvoiceAmounts(
   lines: readonly InvoiceLineAmounts[],
-  invoiceClass: InvoiceClass,
   globalDiscountPercent?: number,
 ): InvoiceAmounts {
-  const totalCents = lines.reduce(
-    (sum, line) => sum + finalLineTotalCents(line, globalDiscountPercent),
-    0,
-  );
-
-  if (invoiceClass === "C") {
-    return { totalCents, netCents: totalCents, ivaCents: 0, buckets: [] };
-  }
+  const lineTotals = finalLineTotalsCents(lines, globalDiscountPercent);
+  const totalCents = lineTotals.reduce((sum, cents) => sum + cents, 0);
 
   const grossByRate = new Map<number, number>();
-  for (const line of lines) {
+  lines.forEach((line, index) => {
     const id = line.ivaRateId ?? DEFAULT_IVA_RATE_ID;
-    grossByRate.set(
-      id,
-      (grossByRate.get(id) ?? 0) +
-        finalLineTotalCents(line, globalDiscountPercent),
-    );
-  }
+    grossByRate.set(id, (grossByRate.get(id) ?? 0) + lineTotals[index]!);
+  });
 
   const buckets: IvaBucket[] = [...grossByRate.entries()]
     // A fully discounted rate contributes nothing, and BaseImp must be > 0.
@@ -452,6 +844,48 @@ export function computeInvoiceAmounts(
   const netCents = buckets.reduce((sum, b) => sum + b.baseCents, 0);
   const ivaCents = buckets.reduce((sum, b) => sum + b.importeCents, 0);
   return { totalCents, netCents, ivaCents, buckets };
+}
+
+/** The amount fields of a FECAEDetRequest (ImpTotal … ImpIVA plus the Iva array). */
+export type FecaeAmountFields = Pick<
+  FEDetRequest,
+  "ImpTotal" | "ImpTotConc" | "ImpNeto" | "ImpOpEx" | "ImpTrib" | "ImpIVA" | "Iva"
+>;
+
+/**
+ * Maps a ticket's amounts to the FECAESolicitar fields the class allows.
+ *
+ * A/B send the breakdown: ImpNeto/ImpIVA plus one AlicIva per rate. C must
+ * send the whole total as ImpNeto with ImpIVA = 0 and no Iva array (§4.4,
+ * rules 1438/1443) — the service rejects any IVA on a class-C voucher — so
+ * its breakdown only lives on the printed ticket and in the history.
+ * ImpTotConc, ImpOpEx and ImpTrib are always 0: the apps sell taxed goods only.
+ */
+export function fecaeAmountFields(
+  amounts: InvoiceAmounts,
+  invoiceClass: InvoiceClass,
+): FecaeAmountFields {
+  const fields: FecaeAmountFields = {
+    ImpTotal: amounts.totalCents / 100,
+    ImpTotConc: 0,
+    ImpNeto: amounts.netCents / 100,
+    ImpOpEx: 0,
+    ImpTrib: 0,
+    ImpIVA: amounts.ivaCents / 100,
+  };
+  if (invoiceClass === "C") {
+    return { ...fields, ImpNeto: amounts.totalCents / 100, ImpIVA: 0 };
+  }
+  if (amounts.buckets.length > 0) {
+    fields.Iva = {
+      AlicIva: amounts.buckets.map((bucket) => ({
+        Id: bucket.id,
+        BaseImp: bucket.baseCents / 100,
+        Importe: bucket.importeCents / 100,
+      })),
+    };
+  }
+  return fields;
 }
 
 /**
@@ -498,6 +932,26 @@ export const DOC_TIPO_OTRO = 99;
 export const DOC_TIPO_CUIT = 80;
 /** DocTipo 96 = DNI (docs §3.3). */
 export const DOC_TIPO_DNI = 96;
+
+/**
+ * The receiver's document as shown to people ("CUIT 20-12345678-9",
+ * "DNI 12345678"), or undefined for an unidentified consumidor final —
+ * the same line on the printed ticket and in the history.
+ */
+export function receptorDocLabel(
+  docTipo: number | undefined,
+  docNro: number | undefined,
+): string | undefined {
+  if (!docNro) return undefined;
+  switch (docTipo) {
+    case DOC_TIPO_CUIT:
+      return `CUIT ${formatCuit(docNro)}`;
+    case DOC_TIPO_DNI:
+      return `DNI ${docNro}`;
+    default:
+      return `Doc. ${docNro}`;
+  }
+}
 
 /** The class-dependent receiver fields of a create-invoice request. */
 export interface ReceptorInput {
@@ -572,4 +1026,249 @@ export function resolveReceptor(
     docNro: 0,
     condicionIVAId: CONSUMIDOR_FINAL,
   };
+}
+
+/* -------------------------------------------------------------------------
+ * Payment methods. ARCA never sees how a ticket was paid; the register
+ * records it so the reports can split the day by cash, cards and transfers
+ * (and so a cash-count at closing time has a figure to match against).
+ * ------------------------------------------------------------------------- */
+
+export const PAYMENT_METHODS = [
+  "cash",
+  "debit",
+  "credit",
+  "transfer",
+  "other",
+] as const;
+
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  cash: "Efectivo",
+  debit: "Débito",
+  credit: "Crédito",
+  transfer: "Transferencia / QR",
+  other: "Otro",
+};
+
+/** The Spanish label of a payment method; "Sin registrar" for a ticket recorded without one. */
+export function paymentMethodLabel(method: PaymentMethod | undefined): string {
+  return method === undefined ? "Sin registrar" : PAYMENT_METHOD_LABELS[method];
+}
+
+export function isPaymentMethod(value: unknown): value is PaymentMethod {
+  return (PAYMENT_METHODS as readonly unknown[]).includes(value);
+}
+
+/* -------------------------------------------------------------------------
+ * Returns. A customer brings back some or all of what a ticket sold: the
+ * shop gives the money back and, when the goods are fit for sale, puts them
+ * back on the shelf. An invoiced ticket is credited with a nota de crédito
+ * that references it (CbtesAsoc); a ticket without invoice gets a
+ * non-fiscal devolución. Either way the return is a row of its own that
+ * points at the ticket it gives back, line by line, so a ticket can be
+ * returned in several visits and never past what it sold.
+ * ------------------------------------------------------------------------- */
+
+/** A stored ticket line, as far as a return cares (see the apps' invoice items). */
+export interface ReturnableLine {
+  quantity: number;
+  unitPriceCents: number;
+  /** What the line actually charged; absent → list price. */
+  totalCents?: number;
+}
+
+/** A line of a recorded return: which line of the ticket it gives back, and how many units. */
+export interface ReturnedLine {
+  /** 0-based index of the line on the returned ticket. */
+  originalLine?: number;
+  quantity: number;
+}
+
+/** What the cashier asks to take back: units per line of the ticket. */
+export interface ReturnRequestLine {
+  /** 0-based index of the line on the ticket. */
+  line: number;
+  quantity: number;
+}
+
+/** A priced line of a return, ready to be recorded. */
+export interface PricedReturnLine extends ReturnRequestLine {
+  /** The money given back for these units. */
+  refundCents: number;
+}
+
+/**
+ * A stored ticket line with its identity, as the apps record it on an
+ * invoice or a sale (a subset of their item validator).
+ */
+export interface ReturnableItem extends ReturnableLine {
+  barcode: string;
+  custom?: boolean | undefined;
+  productBarcode?: string | undefined;
+  name: string;
+  ivaRateId?: number | undefined;
+}
+
+/** A line of a recorded return, in the shape the apps store ticket lines. */
+export interface ReturnedItem extends ReturnableItem {
+  /** The money given back for these units. */
+  totalCents: number;
+  /** The line on the returned ticket these units come from. */
+  originalLine: number;
+}
+
+/**
+ * The lines of a return as they are stored: the identity of each returned
+ * line (code, name, unit price, IVA rate), the units given back, the
+ * refund as the line's total and the line on the ticket it came from. The
+ * pricing rules of the sale (discount, promotion, global-discount opt-out)
+ * are left out on purpose: the refund is a share of what was charged, not
+ * a rule applied again.
+ */
+export function returnedItems(
+  items: readonly ReturnableItem[],
+  priced: readonly PricedReturnLine[],
+): ReturnedItem[] {
+  return priced.map((entry) => {
+    const item = items[entry.line];
+    if (!item) {
+      throw new Error("La devolución apunta a una línea que el ticket no tiene.");
+    }
+    return {
+      barcode: item.barcode,
+      custom: item.custom,
+      productBarcode: item.productBarcode,
+      name: item.name,
+      unitPriceCents: item.unitPriceCents,
+      quantity: entry.quantity,
+      ivaRateId: item.ivaRateId,
+      totalCents: entry.refundCents,
+      originalLine: entry.line,
+    };
+  });
+}
+
+/**
+ * How many units of each line of a ticket its previous returns already gave
+ * back, by line index. A returned line without `originalLine` (there are
+ * none today; the field exists from the first return) is ignored.
+ */
+export function returnedQuantities(
+  lineCount: number,
+  returns: readonly { items: readonly ReturnedLine[] }[],
+): number[] {
+  const returned = Array.from({ length: lineCount }, () => 0);
+  for (const previous of returns) {
+    for (const item of previous.items) {
+      if (item.originalLine === undefined) continue;
+      if (item.originalLine < 0 || item.originalLine >= lineCount) continue;
+      returned[item.originalLine]! += item.quantity;
+    }
+  }
+  return returned;
+}
+
+/**
+ * What giving back `quantity` more units of a line refunds, once `returned`
+ * of its units were refunded before. The refund is the line's charged total
+ * shared out per unit, but cumulatively — the share of `returned + quantity`
+ * units minus the share of `returned` — so the roundings of several partial
+ * returns never drift: returning a line in any number of visits refunds
+ * exactly what it charged, and no unit is worth a cent more or less than
+ * the ones returned before it would make it.
+ */
+export function refundCents(
+  line: ReturnableLine,
+  returned: number,
+  quantity: number,
+): number {
+  const charged = line.totalCents ?? listLineTotalCents(line);
+  const share = (units: number) =>
+    divideHalfEven(charged * units, line.quantity);
+  return share(returned + quantity) - share(returned);
+}
+
+/**
+ * Validates a return request against the ticket's lines and what was already
+ * returned, and prices it. Throws (in the register's words) on a line that
+ * does not exist, a repeated line, a non-positive count, or more units than
+ * the line still has to give back; an empty request is refused too.
+ */
+export function priceReturn(
+  lines: readonly ReturnableLine[],
+  returned: readonly number[],
+  request: readonly ReturnRequestLine[],
+): { lines: PricedReturnLine[]; totalCents: number } {
+  if (request.length === 0) {
+    throw new Error("Elegí al menos un producto para devolver.");
+  }
+  const seen = new Set<number>();
+  const priced = request.map((entry): PricedReturnLine => {
+    const line = lines[entry.line];
+    if (!Number.isInteger(entry.line) || !line) {
+      throw new Error("La devolución apunta a una línea que el ticket no tiene.");
+    }
+    if (seen.has(entry.line)) {
+      throw new Error("La devolución repite una línea del ticket.");
+    }
+    seen.add(entry.line);
+    if (!Number.isInteger(entry.quantity) || entry.quantity <= 0) {
+      throw new Error("La cantidad a devolver debe ser un entero positivo.");
+    }
+    const already = returned[entry.line] ?? 0;
+    const remaining = line.quantity - already;
+    if (entry.quantity > remaining) {
+      throw new Error(
+        remaining <= 0
+          ? "Esa línea ya se devolvió por completo."
+          : `Solo quedan ${remaining} unidad(es) por devolver en esa línea.`,
+      );
+    }
+    return {
+      line: entry.line,
+      quantity: entry.quantity,
+      refundCents: refundCents(line, already, entry.quantity),
+    };
+  });
+  const totalCents = priced.reduce((sum, entry) => sum + entry.refundCents, 0);
+  if (totalCents <= 0) {
+    throw new Error("La devolución no tiene importe a reintegrar.");
+  }
+  return { lines: priced, totalCents };
+}
+
+/** One recorded voucher, as far as telling whose it is goes. */
+export interface RecordedVoucher {
+  status: string;
+  environment: string;
+  cuit: number;
+  pointOfSale: number;
+  voucherType: number;
+  voucherNumber: number;
+  operationId?: string | undefined;
+}
+
+/**
+ * Whether `row` is the approved record of `voucher` for an operation other
+ * than `operationId`. Numbers restart per issuer, environment, point of sale
+ * and type, so all of them count. A retry asks before taking a voucher it
+ * found at ARCA for its own: ARCA only tells the receiver and the total, and
+ * a sale of the same amount emitted meanwhile took that number.
+ */
+export function recordsVoucherOfAnotherOperation(
+  row: RecordedVoucher,
+  voucher: Omit<RecordedVoucher, "status" | "operationId">,
+  operationId: string,
+): boolean {
+  return (
+    row.status === "approved" &&
+    row.environment === voucher.environment &&
+    row.cuit === voucher.cuit &&
+    row.pointOfSale === voucher.pointOfSale &&
+    row.voucherType === voucher.voucherType &&
+    row.voucherNumber === voucher.voucherNumber &&
+    row.operationId !== operationId
+  );
 }

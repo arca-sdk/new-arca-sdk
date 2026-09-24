@@ -41,7 +41,7 @@ Every business method takes an `Auth` element (all three fields **required**):
 | Cuit  | Long(11) | CUIT of the emitting/represented taxpayer |
 
 The TA (token+sign) is obtained by sending a CMS-signed LoginTicketRequest to
-WSAA; reuse it until expiry. Errors 600/601/602 are auth-level failures, e.g.
+WSAA; reuse it until expiry. Errors 600/601 are auth-level failures, e.g.
 `600: ValidacionDeToken: No apareció CUIT en lista de relaciones: <cuit>` (the
 Auth.Cuit is not among the CUITs the token authorizes). `10000`: emitter CUIT
 must be registered and active in ARCA's databases.
@@ -60,6 +60,7 @@ must be registered and active in ARCA's databases.
 6. On timeout/communication failure: re-query with `FECompConsultar` (by
    CbteTipo/PtoVta/CbteNro) to learn whether the invoice was already authorized
    (re-sending an already-authorized number yields a correlativity error).
+   `emitVoucher` in `@arca-sdk/core` implements this.
 
 Batch semantics: if invoice k in a batch is rejected, all subsequent invoices in
 the request are rejected/"not processed" too (correlativity), → fix and resend
@@ -451,7 +452,7 @@ Auth & generic:
 |---|---|
 | 600 | ValidacionDeToken — token/sign invalid or Auth.Cuit not in the token's relation list |
 | 601 | Auth.Cuit invalid/not authorized (representación) |
-| 602 | Auth validation error (ticket de acceso) |
+| 602 | No existen datos en nuestros registros — what FECompConsultar answers for a voucher ARCA does not hold |
 | 10000 | Emitter CUIT must be registered and active in ARCA |
 | 10001 | CantReg must be 1..9998 |
 | 10002 | CantReg must equal number of detail records ("Informado: X, Enviado: Y") |

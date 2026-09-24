@@ -1,0 +1,1047 @@
+import { useEffect, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
+import { Authenticated, usePaginatedQuery } from "convex/react";
+import { Minus, Plus, Printer } from "lucide-react";
+import { api } from "../../convex/_generated/api";
+import type { Doc, Id } from "../../convex/_generated/dataModel";
+import { Button } from "@arca-sdk/ui/components/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@arca-sdk/ui/components/card";
+import { Input } from "@arca-sdk/ui/components/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@arca-sdk/ui/components/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@arca-sdk/ui/components/table";
+import {
+  ivaRateLabel,
+  netFromGrossCents,
+  pricePerReferenceUnitCents,
+} from "@arca-sdk/core/invoice";
+import {
+  formatCents,
+  formatCentsShort,
+  formatNetContent,
+  formatTimestamp,
+  referenceUnitLabel,
+} from "@arca-sdk/core/format";
+import {
+  barcodeFormat,
+  barcodeModules,
+  quietZoneModules,
+} from "#/lib/barcode.ts";
+import { isIsoDate } from "@arca-sdk/core/format";
+import {
+  chunkIntoPages,
+  CUSTOM_PRESET_KEY,
+  type CustomLabelSize,
+  customSheetPreset,
+  customSizeProblem,
+  DEFAULT_CUSTOM_SIZE,
+  DEFAULT_PERIOD_KEY,
+  DEFAULT_PRESET_KEY,
+  formatMm,
+  isLabelPeriodKey,
+  isValidCustomSize,
+  LABEL_PADDING_X_MM,
+  LABEL_PADDING_Y_MM,
+  LABEL_PERIODS,
+  labelLayout,
+  labelFilterFor,
+  type LabelInsets,
+  labelSafeInsets,
+  type LabelPeriodKey,
+  MAX_COPIES,
+  MAX_PICKED_PRODUCTS,
+  type LabelPick,
+  pickOneOfEach,
+  parseMm,
+  PRICE_SIGN_SCALE,
+  setPickCount,
+  SHEET_PRESETS,
+  sheetPresetFor,
+  type SheetPreset,
+} from "#/lib/labels.ts";
+import { netContentOf } from "#/lib/net-content.ts";
+import { useDebounced } from "#/lib/use-debounced.ts";
+import { useToday } from "#/lib/use-today.ts";
+
+export const Route = createFileRoute("/_authed/_admin/labels")({
+  component: LabelsPage,
+});
+
+const PRESET_STORAGE_KEY = "label-sheet-preset";
+const CUSTOM_SIZE_STORAGE_KEY = "label-custom-size";
+const BORDERS_STORAGE_KEY = "label-borders";
+const PERIOD_STORAGE_KEY = "label-period";
+const FROM_STORAGE_KEY = "label-period-from";
+
+/**
+ * Keeps a label preference for the next visit, or drops it with `null`.
+ * A full or blocked storage (private windows, some kiosks) only loses the
+ * memory of the choice: the page keeps working with the value in state.
+ */
+function storePreference(key: string, value: string | null) {
+  try {
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch (error) {
+    console.warn(`No se pudo guardar la preferencia ${key} de etiquetas.`, error);
+  }
+}
+
+function storedPresetKey(): string {
+  if (typeof window === "undefined") return DEFAULT_PRESET_KEY;
+  return window.localStorage.getItem(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
+}
+
+/** The custom label size last printed from this browser, if it still reads as one. */
+function storedCustomSize(): CustomLabelSize {
+  if (typeof window === "undefined") return DEFAULT_CUSTOM_SIZE;
+  try {
+    const stored: unknown = JSON.parse(
+      window.localStorage.getItem(CUSTOM_SIZE_STORAGE_KEY) ?? "null",
+    );
+    if (
+      typeof stored === "object" &&
+      stored !== null &&
+      "widthMm" in stored &&
+      "heightMm" in stored &&
+      typeof stored.widthMm === "number" &&
+      typeof stored.heightMm === "number"
+    ) {
+      const size = { widthMm: stored.widthMm, heightMm: stored.heightMm };
+      if (isValidCustomSize(size)) return size;
+    }
+  } catch {
+    // Not JSON: fall through to the default.
+  }
+  return DEFAULT_CUSTOM_SIZE;
+}
+
+/**
+ * Cut guides default to on: plain A4 paper is the common case and the lines
+ * show where to cut. Adhesive sheets are pre-cut, so there they're turned off.
+ */
+function storedBorders(): boolean {
+  if (typeof window === "undefined") return true;
+  return window.localStorage.getItem(BORDERS_STORAGE_KEY) !== "off";
+}
+
+function storedPeriodKey(): LabelPeriodKey {
+  if (typeof window === "undefined") return DEFAULT_PERIOD_KEY;
+  const stored = window.localStorage.getItem(PERIOD_STORAGE_KEY);
+  return stored !== null && isLabelPeriodKey(stored) ? stored : DEFAULT_PERIOD_KEY;
+}
+
+function storedFromDate(): string {
+  if (typeof window === "undefined") return "";
+  const stored = window.localStorage.getItem(FROM_STORAGE_KEY);
+  return stored !== null && isIsoDate(stored) ? stored : "";
+}
+
+const presetItems = [
+  ...SHEET_PRESETS.map((preset) => ({ label: preset.name, value: preset.key })),
+  { label: "Otra medida (ancho × alto en mm)", value: CUSTOM_PRESET_KEY },
+];
+
+const periodItems = LABEL_PERIODS.map((period) => ({
+  label: period.label,
+  value: period.key,
+}));
+
+/** Products per page of the picker. */
+const PAGE_SIZE = 50;
+/** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
+const SEARCH_LIMIT = 50;
+type Selection = LabelPick<Doc<"products">>;
+
+/**
+ * "500 g · $ 100,00/kg" — the pack size and the price per kilo, litre or
+ * unit; undefined for a product without a content.
+ */
+function contentSummary(product: Doc<"products">): string | undefined {
+  const content = netContentOf(product);
+  if (content === undefined) return undefined;
+  const perReference = pricePerReferenceUnitCents(product.unitPriceCents, content);
+  return `${formatNetContent(content)} · ${formatCents(perReference)}/${referenceUnitLabel(content.unit)}`;
+}
+
+/** What went to the printer: the picks as printed and the queue entries to clear. */
+type PrintRun = {
+  picks: Selection[];
+  printed: { id: Id<"products">; labelChangedAt?: number }[];
+};
+
+function LabelsPage() {
+  return (
+    /* The product query needs the Clerk identity on the Convex socket. */
+    <Authenticated>
+      <Labels />
+    </Authenticated>
+  );
+}
+
+/**
+ * The catalog is listed by when each product's label data last changed
+ * (newest first) and cut off at a period, so what a price update or a
+ * delivery touched is at the top. The default period is the label queue:
+ * products marked pending since their data changed, until their labels
+ * are printed. The list is browsed a page at a time and searched on the
+ * server, like the catalog page: a migrated catalog holds tens of
+ * thousands of products. The picked products travel with their counts so
+ * the sheets can be built without the whole catalog in memory, and they
+ * survive the list changing under them.
+ */
+function Labels() {
+  const { data: hasProducts } = useQuery(
+    convexQuery(api.products.hasProducts, {}),
+  );
+  const markPrinted = useMutation({
+    mutationFn: useConvexMutation(api.products.markLabelsPrinted),
+  });
+  const today = useToday();
+  const [periodKey, setPeriodKey] = useState(storedPeriodKey);
+  const [fromDate, setFromDate] = useState(storedFromDate);
+  // Null while "desde una fecha" has no date yet, and until the browser has
+  // resolved its day: nothing is queried, so the page never lists the whole
+  // catalog under a period that says a date, nor a period cut at the
+  // server's day.
+  const labelFilter =
+    today === undefined
+      ? null
+      : labelFilterFor(periodKey, { today, from: fromDate });
+  const [filter, setFilter] = useState("");
+  const term = useDebounced(filter.trim(), 250);
+  const searching = term !== "";
+  const page = usePaginatedQuery(
+    api.products.listProductsForLabels,
+    searching || labelFilter === null ? "skip" : labelFilter,
+    { initialNumItems: PAGE_SIZE },
+  );
+  const { data: hits } = useQuery(
+    convexQuery(
+      api.products.searchProducts,
+      searching && labelFilter !== null ? { term, ...labelFilter } : "skip",
+    ),
+  );
+  /** Product → the product and the number of label copies, in pick order. */
+  const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
+    new Map(),
+  );
+  const [presetKey, setPresetKey] = useState(storedPresetKey);
+  const [customSize, setCustomSize] = useState(storedCustomSize);
+  const [borders, setBorders] = useState(storedBorders);
+  const preset = sheetPresetFor(presetKey, customSize);
+
+  /** Takes a size the fields already validated (see CustomSizeFields). */
+  function onCustomSizeChange(size: CustomLabelSize) {
+    setCustomSize(size);
+    storePreference(CUSTOM_SIZE_STORAGE_KEY, JSON.stringify(size));
+  }
+
+  function onPresetChange(value: string | null) {
+    if (!value) return;
+    setPresetKey(value);
+    storePreference(PRESET_STORAGE_KEY, value);
+  }
+
+  function onBordersChange(next: boolean) {
+    setBorders(next);
+    storePreference(BORDERS_STORAGE_KEY, next ? "on" : "off");
+  }
+
+  function onPeriodChange(value: string | null) {
+    if (!value || !isLabelPeriodKey(value)) return;
+    setPeriodKey(value);
+    storePreference(PERIOD_STORAGE_KEY, value);
+  }
+
+  function onFromDateChange(value: string) {
+    setFromDate(value);
+    if (isIsoDate(value)) {
+      storePreference(FROM_STORAGE_KEY, value);
+    } else {
+      storePreference(FROM_STORAGE_KEY, null);
+    }
+  }
+
+  function setCopyCount(product: Doc<"products">, count: number) {
+    setCopies(setPickCount(copies, product, String(count)));
+  }
+
+  // Undefined while the first page (of a new period too) or a new search
+  // term is in flight, so a pending list never reads as an empty one. The
+  // card (and the search input, with its focus) stays mounted meanwhile.
+  const visible = searching
+    ? hits
+    : labelFilter === null || page.status === "LoadingFirstPage"
+      ? undefined
+      : page.results;
+  const loading = hasProducts === undefined || visible === undefined;
+
+  const unpicked = visible?.filter((product) => !copies.has(product._id)) ?? [];
+  const pickedAll = copies.size >= MAX_PICKED_PRODUCTS;
+
+  /**
+   * The picks with their current data, from a subscription on their ids:
+   * a product edited after it was picked prints (and previews) as it is
+   * now, not as it was, whether or not it is still on the list, and one
+   * removed from the catalog drops out of the picks. The snapshot taken at
+   * pick time only fills in while the subscription loads.
+   */
+  const pickedIds = Array.from(copies.keys());
+  const { data: picked } = useQuery(
+    convexQuery(
+      api.products.productsByIds,
+      pickedIds.length > 0 ? { ids: pickedIds } : "skip",
+    ),
+  );
+  const live = new Map((picked ?? []).map((product) => [product._id, product]));
+  const selected = Array.from(copies.values(), ({ product, count }) => ({
+    product: live.get(product._id) ?? product,
+    count,
+  })).filter(({ product }) => picked === undefined || live.has(product._id));
+
+  // A pick the subscription no longer returns (the product was removed) is
+  // dropped from the picks themselves, not only from `selected`, so it
+  // doesn't hold a place under the cap or come back as a stale snapshot.
+  useEffect(() => {
+    if (picked === undefined) return;
+    if (Array.from(copies.keys()).every((id) => live.has(id))) return;
+    setCopies(
+      (current) => new Map(Array.from(current).filter(([id]) => live.has(id))),
+    );
+  }, [picked, copies]);
+
+  /**
+   * The run waiting for the cashier to say whether the labels came out.
+   * The browser's print dialog reports neither printing nor cancelling, so
+   * the queue is only cleared on that word; a cancelled dialog or a jammed
+   * printer just answers no, and the picks stay to print again.
+   */
+  const [pendingRun, setPendingRun] = useState<PrintRun | null>(null);
+
+  /** Opens the print dialog and, once it closes, asks how it went. */
+  function print() {
+    const run: PrintRun = {
+      picks: selected,
+      // The timestamps of the data that goes on paper, captured before the
+      // dialog opens (see products.markLabelsPrinted).
+      printed: selected.map(({ product }) => ({
+        id: product._id,
+        labelChangedAt: product.labelChangedAt,
+      })),
+    };
+    window.print();
+    setPendingRun(run);
+  }
+
+  /**
+   * Takes the printed products out of the queue; a product edited meanwhile
+   * stays. The prompt stays open until every batch went through, so a
+   * failed one shows its error and can be retried instead of leaving
+   * products pending behind a closed prompt.
+   */
+  async function confirmPrinted(run: PrintRun) {
+    try {
+      await markPrinted.mutateAsync({ printed: run.printed });
+    } catch {
+      return; // Rendered from markPrinted.error below.
+    }
+    // Refresh the pick-time snapshots of the picks still selected to what
+    // was printed; counts changed or picks added meanwhile stay.
+    setCopies((current) => {
+      const next = new Map(current);
+      for (const { product } of run.picks) {
+        const pick = next.get(product._id);
+        if (pick) next.set(product._id, { ...pick, product });
+      }
+      return next;
+    });
+    setPendingRun(null);
+  }
+
+  /** The selection expanded to one entry per physical label, in pick order. */
+  const labels = selected.flatMap(({ product, count }) =>
+    Array.from({ length: count }, () => product),
+  );
+  const pages = chunkIntoPages(labels, preset.cols * preset.rows);
+
+  const periodLabel = LABEL_PERIODS.find((p) => p.key === periodKey)?.label;
+  /** What the empty list means, in the words of the period picked. */
+  const emptyMessage = searching
+    ? periodKey === "all"
+      ? `Ningún producto coincide con «${term}».`
+      : `Ningún producto del período elegido (${periodLabel?.toLowerCase()}) coincide con «${term}». Probá con «Todo el catálogo».`
+    : periodKey === "pending"
+      ? "No hay etiquetas pendientes: cada producto tiene impresa su última etiqueta. Elegí otro período para reimprimir."
+      : `Ningún producto se modificó en el período elegido (${periodLabel?.toLowerCase()}).`;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <Card className="print:hidden">
+        <CardHeader>
+          <CardTitle>Etiquetas de góndola</CardTitle>
+          <CardDescription>
+            Los productos se listan del modificado más recientemente al más
+            antiguo (cuenta un cambio de nombre, precio, IVA o contenido, no
+            de stock ni descuento) y se pueden acotar a un período; por
+            defecto, los pendientes: los que cambiaron desde la última vez que
+            se imprimió su etiqueta; al cerrarse el diálogo de impresión, la
+            página pregunta si salieron bien y recién entonces los saca de
+            pendientes. Elegí cuántas etiquetas imprimir de cada producto:
+            cada una lleva el nombre, el precio final bien grande, el precio
+            sin impuestos, un código de barras chico y, si el producto tiene
+            contenido cargado, el contenido y el precio por kilo, por litro o
+            por unidad. Se
+            imprimen en hojas A4 comunes o autoadhesivas desde el diálogo de
+            impresión del navegador; imprimí al 100% de escala (&ldquo;sin
+            ajustar a página&rdquo;) para que la grilla coincida con las
+            etiquetas de la hoja. En papel común, los bordes marcan por dónde
+            cortar.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            {hasProducts && (
+              <Input
+                placeholder="Buscar por nombre o inicio del código…"
+                aria-label="Buscar en el catálogo"
+                className="sm:max-w-xs"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+              />
+            )}
+            <Select
+              items={periodItems}
+              value={periodKey}
+              onValueChange={(next) => onPeriodChange(next as string)}
+            >
+              <SelectTrigger className="w-56" aria-label="Modificados">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {periodItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {periodKey === "from" && (
+              <Input
+                type="date"
+                aria-label="Modificados desde"
+                className="w-40"
+                value={fromDate}
+                max={today}
+                onChange={(event) => onFromDateChange(event.target.value)}
+              />
+            )}
+            <Select
+              items={presetItems}
+              value={presetKey}
+              onValueChange={(next) => onPresetChange(next as string)}
+            >
+              <SelectTrigger className="w-56" aria-label="Formato de hoja">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {presetItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {presetKey === CUSTOM_PRESET_KEY && (
+              <CustomSizeFields size={customSize} onChange={onCustomSizeChange} />
+            )}
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={borders}
+                onChange={(event) => onBordersChange(event.target.checked)}
+              />
+              Bordes para cortar
+            </label>
+            <div className="ml-auto flex items-center gap-3">
+              <span className="text-sm text-muted-foreground tabular-nums">
+                {labels.length === 0
+                  ? "Sin etiquetas"
+                  : `${labels.length} etiqueta${labels.length === 1 ? "" : "s"} · ${pages.length} hoja${pages.length === 1 ? "" : "s"}`}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={unpicked.length === 0 || pickedAll}
+                title="Una etiqueta de cada producto listado que todavía no tiene"
+                onClick={() => setCopies(pickOneOfEach(copies, visible ?? []))}
+              >
+                Una a cada uno
+              </Button>
+              {copies.size > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCopies(new Map())}
+                >
+                  Limpiar
+                </Button>
+              )}
+              <Button
+                type="button"
+                disabled={labels.length === 0 || pendingRun !== null}
+                onClick={print}
+              >
+                <Printer /> Imprimir
+              </Button>
+            </div>
+          </div>
+          {pendingRun && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2 text-sm"
+            >
+              <span>
+                ¿Salieron bien las {pendingRun.printed.length === 1 ? "etiquetas del producto" : `etiquetas de los ${pendingRun.printed.length} productos`}?
+                Al confirmar dejan de estar pendientes.
+              </span>
+              <div className="ml-auto flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={markPrinted.isPending}
+                  onClick={() => void confirmPrinted(pendingRun)}
+                >
+                  {markPrinted.isPending ? "Actualizando…" : "Sí, se imprimieron"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={markPrinted.isPending}
+                  onClick={() => setPendingRun(null)}
+                >
+                  No, dejarlas pendientes
+                </Button>
+              </div>
+              {markPrinted.isError && (
+                <p className="w-full text-destructive">
+                  No se pudieron sacar de pendientes:{" "}
+                  {(markPrinted.error as Error).message} Probá de nuevo.
+                </p>
+              )}
+            </div>
+          )}
+          {pickedAll && (
+            <p className="text-sm text-muted-foreground">
+              Se llegó a los {MAX_PICKED_PRODUCTS} productos que entran en
+              una tanda: imprimí estos y seguí con el resto.
+            </p>
+          )}
+          {labelFilter === null && (
+            <p className="text-sm text-muted-foreground">
+              Elegí una fecha para ver los productos modificados desde
+              entonces.
+            </p>
+          )}
+          {searching && visible !== undefined && visible.length >= SEARCH_LIMIT && (
+            <p className="text-sm text-muted-foreground">
+              Se muestran los primeros {SEARCH_LIMIT} resultados; afiná la
+              búsqueda para ver el resto.
+            </p>
+          )}
+          {labelFilter === null ? null : loading ? (
+            <p className="text-sm text-muted-foreground">Cargando…</p>
+          ) : !hasProducts ? (
+            <p className="text-sm text-muted-foreground">
+              Todavía no hay productos. Cargalos desde el catálogo.
+            </p>
+          ) : visible.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{emptyMessage}</p>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-32 text-right">Etiquetas</TableHead>
+                  <TableHead>Producto</TableHead>
+                  <TableHead className="text-right">Precio</TableHead>
+                  <TableHead className="text-right">Contenido</TableHead>
+                  <TableHead className="text-right">IVA</TableHead>
+                  <TableHead className="text-right">Modificado</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visible.map((product) => (
+                  <TableRow key={product._id}>
+                    <TableCell>
+                      <CopiesStepper
+                        name={product.name}
+                        count={copies.get(product._id)?.count ?? 0}
+                        disabled={pickedAll && !copies.has(product._id)}
+                        onChange={(count) => setCopyCount(product, count)}
+                      />
+                    </TableCell>
+                    {/* The only column that wraps, so the table never
+                        outgrows the card whatever the name's length;
+                        wrap-anywhere lets a long unbroken name or code
+                        break too, and lets the column shrink to fit. */}
+                    <TableCell className="whitespace-normal wrap-anywhere">
+                      <div className="font-medium">{product.name}</div>
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {product.barcode}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <div>{formatCents(product.unitPriceCents)}</div>
+                      <div className="text-xs text-muted-foreground">
+                        sin IVA{" "}
+                        {formatCents(
+                          netFromGrossCents(
+                            product.unitPriceCents,
+                            product.ivaRateId,
+                          ),
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
+                      {contentSummary(product) ?? "—"}
+                    </TableCell>
+                    <TableCell className="text-right text-muted-foreground">
+                      {ivaRateLabel(product.ivaRateId)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
+                      {product.labelChangedAt === undefined
+                        ? "—"
+                        : formatTimestamp(product.labelChangedAt)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+          {!searching && page.status === "CanLoadMore" && (
+            <div>
+              <Button
+                variant="outline"
+                onClick={() => page.loadMore(PAGE_SIZE)}
+              >
+                Cargar más
+              </Button>
+            </div>
+          )}
+          {!searching && page.status === "LoadingMore" && (
+            <p className="text-sm text-muted-foreground">Cargando…</p>
+          )}
+        </CardContent>
+      </Card>
+      {pages.length > 0 && (
+        <section className="flex flex-col gap-2 print:contents">
+          <h2 className="text-sm font-medium text-muted-foreground print:hidden">
+            Vista previa (tamaño real)
+          </h2>
+          <div className="overflow-auto rounded-lg border bg-muted/40 p-4 print:contents">
+            <div className="flex w-max flex-col gap-4 print:contents">
+              {pages.map((page, index) => (
+                <LabelSheet
+                  key={index}
+                  page={page}
+                  preset={preset}
+                  borders={borders}
+                  isLast={index === pages.length - 1}
+                />
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+/**
+ * How many labels of one product to print. A product not picked shows a
+ * single "+" that picks it at one label; from there "−"/"+" step the count
+ * and the number in between can be typed for a big run. "−" at one (or
+ * clearing the number) drops the product from the picks. The "+" sits in
+ * the same spot in both states, so a second click adds a second label
+ * instead of landing on "−".
+ */
+function CopiesStepper({
+  name,
+  count,
+  disabled,
+  onChange,
+}: {
+  name: string;
+  /** Labels picked; 0 when the product isn't picked. */
+  count: number;
+  /** No more products fit in the round (a picked one can still change). */
+  disabled: boolean;
+  onChange: (count: number) => void;
+}) {
+  // What's in the box, which may lag `count` while a number is being typed
+  // (an empty box mid-edit keeps the pick until the box loses focus).
+  const [draft, setDraft] = useState(String(count));
+  const [seen, setSeen] = useState(count);
+  if (count !== seen) {
+    setSeen(count);
+    setDraft(String(count));
+  }
+
+  function onDraftChange(raw: string) {
+    setDraft(raw);
+    const value = Number(raw);
+    if (raw.trim() !== "" && Number.isInteger(value) && value > 0) {
+      onChange(value);
+    }
+  }
+
+  function onBlur() {
+    const value = Number(draft);
+    if (draft.trim() === "" || !Number.isInteger(value) || value <= 0) {
+      onChange(0);
+    } else {
+      setDraft(String(count)); // Normalizes "007" or a clamped number.
+    }
+  }
+
+  if (count === 0) {
+    return (
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-xs"
+          aria-label={`Agregar etiqueta de ${name}`}
+          disabled={disabled}
+          onClick={() => onChange(1)}
+        >
+          <Plus />
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center justify-end gap-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-xs"
+        aria-label={`Una etiqueta menos de ${name}`}
+        onClick={() => onChange(count - 1)}
+      >
+        <Minus />
+      </Button>
+      <Input
+        className="h-6 w-12 px-1 text-center text-sm tabular-nums"
+        inputMode="numeric"
+        aria-label={`Etiquetas de ${name}`}
+        value={draft}
+        onChange={(event) => onDraftChange(event.target.value)}
+        onBlur={onBlur}
+      />
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-xs"
+        aria-label={`Una etiqueta más de ${name}`}
+        disabled={count >= MAX_COPIES}
+        onClick={() => onChange(count + 1)}
+      >
+        <Plus />
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * The width and height of a custom label, in millimetres. The boxes hold
+ * what's being typed; the sheet takes a size as soon as both numbers read
+ * as one it can print and keeps the last good one meanwhile, with the
+ * reason next to the boxes in place of the cells per sheet.
+ */
+function CustomSizeFields({
+  size,
+  onChange,
+}: {
+  size: CustomLabelSize;
+  onChange: (size: CustomLabelSize) => void;
+}) {
+  const [width, setWidth] = useState(() => formatMm(size.widthMm));
+  const [height, setHeight] = useState(() => formatMm(size.heightMm));
+
+  const draft = { widthMm: parseMm(width), heightMm: parseMm(height) };
+  const problem =
+    draft.widthMm === undefined || draft.heightMm === undefined
+      ? "Escribí el ancho y el alto en milímetros."
+      : customSizeProblem({ widthMm: draft.widthMm, heightMm: draft.heightMm });
+
+  /** Keeps what's typed and hands the sheet the size once both boxes read as one. */
+  function onDraftChange(nextWidth: string, nextHeight: string) {
+    setWidth(nextWidth);
+    setHeight(nextHeight);
+    const widthMm = parseMm(nextWidth);
+    const heightMm = parseMm(nextHeight);
+    if (widthMm === undefined || heightMm === undefined) return;
+    const next = { widthMm, heightMm };
+    if (isValidCustomSize(next)) onChange(next);
+  }
+
+  const perSheet = customSheetPreset(size);
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <Input
+        className="w-20 text-right tabular-nums"
+        inputMode="decimal"
+        aria-label="Ancho de la etiqueta en milímetros"
+        aria-invalid={problem !== undefined}
+        value={width}
+        onChange={(event) => onDraftChange(event.target.value, height)}
+      />
+      <span aria-hidden="true">×</span>
+      <Input
+        className="w-20 text-right tabular-nums"
+        inputMode="decimal"
+        aria-label="Alto de la etiqueta en milímetros"
+        aria-invalid={problem !== undefined}
+        value={height}
+        onChange={(event) => onDraftChange(width, event.target.value)}
+      />
+      <span className="text-muted-foreground">
+        mm ·{" "}
+        {problem === undefined ? (
+          <>
+            {perSheet.cols} × {perSheet.rows} = {perSheet.cols * perSheet.rows}{" "}
+            por hoja
+          </>
+        ) : (
+          <span className="text-destructive">{problem}</span>
+        )}
+      </span>
+    </div>
+  );
+}
+
+/** One A4 page: a mm-exact grid so the cells land on the sticker positions. */
+function LabelSheet({
+  page,
+  preset,
+  borders,
+  isLast,
+}: {
+  page: Doc<"products">[];
+  preset: SheetPreset;
+  borders: boolean;
+  isLast: boolean;
+}) {
+  return (
+    <div
+      className="label-sheet grid content-start justify-start bg-white text-black shadow-sm print:shadow-none"
+      style={{
+        width: "210mm",
+        height: "297mm",
+        padding: `${preset.marginYMm}mm ${preset.marginXMm}mm`,
+        gridTemplateColumns: `repeat(${preset.cols}, ${preset.labelWidthMm}mm)`,
+        gridAutoRows: `${preset.labelHeightMm}mm`,
+        columnGap: `${preset.gapXMm}mm`,
+        rowGap: `${preset.gapYMm}mm`,
+        breakAfter: isLast ? "auto" : "page",
+      }}
+    >
+      {page.map((product, index) => (
+        <ProductLabel
+          key={index}
+          product={product}
+          preset={preset}
+          insets={labelSafeInsets(preset, index)}
+          border={borders}
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * One shelf label, top to bottom: name (in capitals), the content and the
+ * price per reference unit when the product has a content, the final price
+ * (whole pesos, no ",00") as large as the cell allows, the price without
+ * taxes and a thin barcode with its digits. The price is what the customer
+ * reads from the aisle, so everything else stays small (see labelLayout).
+ */
+function ProductLabel({
+  product,
+  preset,
+  insets,
+  border,
+}: {
+  product: Doc<"products">;
+  preset: SheetPreset;
+  /** Extra padding that keeps the text out of the printer's margin. */
+  insets: LabelInsets;
+  /** Draw a thin cut guide around the cell (for plain, non-adhesive paper). */
+  border: boolean;
+}) {
+  /* "$ 5.900" → "5.900": the sign is set apart, smaller than the digits. */
+  const priceText = formatCentsShort(product.unitPriceCents).replace(
+    /^\$\s*/,
+    "",
+  );
+  const layout = labelLayout(preset, priceText);
+  const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
+  const content = contentSummary(product);
+  return (
+    <div
+      className="flex flex-col items-center overflow-hidden text-center"
+      style={{
+        breakInside: "avoid",
+        padding: [
+          LABEL_PADDING_Y_MM + insets.topMm,
+          LABEL_PADDING_X_MM + insets.rightMm,
+          LABEL_PADDING_Y_MM + insets.bottomMm,
+          LABEL_PADDING_X_MM + insets.leftMm,
+        ]
+          .map((mm) => `${mm}mm`)
+          .join(" "),
+        /* An inset outline, not a border: the guide sits inside the
+           mm-exact cell, so adjacent guides meet on the cut line, and it
+           takes no room from the lines labelLayout sized to the cell. */
+        ...(border
+          ? { outline: "0.2mm solid #a3a3a3", outlineOffset: "-0.2mm" }
+          : {}),
+      }}
+    >
+      <div
+        className="w-full truncate leading-tight uppercase"
+        style={{ fontSize: `${layout.namePt}pt` }}
+      >
+        {product.name}
+      </div>
+      {content !== undefined && (
+        <div
+          className="w-full truncate leading-tight"
+          style={{ fontSize: `${layout.detailPt}pt` }}
+        >
+          {content}
+        </div>
+      )}
+      <div
+        className="flex min-h-0 w-full flex-1 items-center justify-center font-sans font-black leading-none whitespace-nowrap"
+        style={{ fontSize: `${layout.pricePt}pt` }}
+      >
+        {/* The sign and the digits share a baseline, whatever the free
+            height around them: this inner box is what the outer one
+            centres, so the sign never drifts to the cell's bottom. */}
+        <span className="inline-flex items-baseline gap-[0.1em]">
+          <span
+            className="font-bold"
+            style={{ fontSize: `${PRICE_SIGN_SCALE}em` }}
+          >
+            $
+          </span>
+          <span>{priceText}</span>
+        </span>
+      </div>
+      <div
+        className="w-full truncate leading-tight"
+        style={{ fontSize: `${layout.detailPt}pt` }}
+      >
+        Precio sin impuestos {formatCents(net)}
+      </div>
+      <BarcodeSvg
+        value={product.barcode}
+        heightMm={layout.barcodeHeightMm}
+      />
+      <div
+        className="w-full truncate font-mono leading-tight"
+        style={{ fontSize: `${layout.codePt}pt` }}
+      >
+        {product.barcode}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * One module (the narrowest bar) in millimetres. 0.33 mm is GS1's nominal
+ * (100%) EAN-13 magnification. With its quiet zones an EAN-13 is 113
+ * modules ≈ 37,3 mm; in the 65-label sheet's 38,1 mm cells (34,1 mm inside
+ * the padding) `max-w-full` shrinks it to ≈ 0,30 mm modules — 91%, still
+ * above GS1's 80% floor. Longer Code 128 symbols shrink the same way.
+ */
+const BAR_MODULE_MM = 0.33;
+
+/**
+ * Renders the barcode as plain SVG rects from the encoder's module string.
+ * The quiet zones are part of the drawing (a white margin on each side), so
+ * they scale with the bars and can't be eaten by a cut guide or the cell
+ * edge. If the code can't be encoded, the strip stays empty (at its height,
+ * so the layout holds) and the digits ProductLabel prints under it are the
+ * fallback, so the sheet still prints.
+ */
+function BarcodeSvg({ value, heightMm }: { value: string; heightMm: number }) {
+  const modules = barcodeModules(value);
+  if (!modules) {
+    return (
+      <div
+        aria-hidden="true"
+        className="w-full"
+        style={{ height: `${heightMm}mm` }}
+      />
+    );
+  }
+  const quiet = quietZoneModules(barcodeFormat(value));
+  const totalModules = quiet.left + modules.length + quiet.right;
+  const bars: { x: number; width: number }[] = [];
+  for (let x = 0; x < modules.length; x++) {
+    if (modules[x] === "1") {
+      const start = x;
+      while (modules[x + 1] === "1") x++;
+      bars.push({ x: quiet.left + start, width: x - start + 1 });
+    }
+  }
+  return (
+    <svg
+      viewBox={`0 0 ${totalModules} 10`}
+      preserveAspectRatio="none"
+      className="max-w-full"
+      style={{
+        width: `${totalModules * BAR_MODULE_MM}mm`,
+        height: `${heightMm}mm`,
+      }}
+      role="img"
+      aria-label={`Código de barras ${value}`}
+    >
+      <rect x={0} y={0} width={totalModules} height={10} fill="white" />
+      {bars.map((bar) => (
+        <rect
+          key={bar.x}
+          x={bar.x}
+          y={0}
+          width={bar.width}
+          height={10}
+          fill="currentColor"
+        />
+      ))}
+    </svg>
+  );
+}

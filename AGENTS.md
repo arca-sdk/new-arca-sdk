@@ -1,7 +1,7 @@
 
 I'm Alejandro, the maintainer of this repository.
 
-This is a glossary of the terms used in this project.
+## Glossary
 
 Arca: previously known as Afip, it is the tax authority in Argentina. It is responsible for issuing invoices and managing tax-related data.
 Receipt ("Comprobante electrónico" in spanish): this can be:
@@ -14,22 +14,22 @@ Receipt ("Comprobante electrónico" in spanish): this can be:
 - Cancellation of transactions: When a sale or service is canceled entirely.
 4. Debit note ("nota de débito" in spanish, which is a way to increase the amount of a previous invoice. This is either because of billing error, late payment interest or additional expenses like shipping).
 
+Ticket: This is for when we record a sale but didn't emit an invoice. This has nothing to do with Arca, it's just for the app itself.
+
 A lot of features you implement will be related to the receipt creation, printing, etc. Remember to always see if other apps will also need these features when implementing them in an app.
 
-## Shared code
 
-The three apps share one stack and most of their domain logic, so duplication
-is the main thing to avoid:
+## Pull request title and description
 
-- Pure invoice/receipt logic (classes, discounts, IVA, receptor rules,
-  validators) goes in `@arca-sdk/core/invoice`; money/date/voucher formatting
-  and price-input parsing go in `@arca-sdk/core/format`. Both are safe to
-  import from the browser, server functions and Convex functions — do that
-  instead of mirroring a helper inside an app.
-- Thermal ticket rendering lives in `@arca-sdk/print`; UI primitives and
-  receipt-form pieces in `@arca-sdk/ui`; tsconfig/Vite/Vitest presets in
-  `@arca-sdk/config`.
-- Dependency versions used by two or more packages live in the `catalog:` of
-  `pnpm-workspace.yaml`; reference them with `"catalog:"`.
-- Before adding a helper to an app, grep the other apps and `packages/` for
-  it. If two apps need it, it belongs in a package.
+Create a PR with a clear and descriptive title and description.
+
+Example of a bad title: "Issue the invoice of a ticket recorded without one"
+Example of a bad description: "Facturar on every ticket sin factura, in Últimos tickets (F4) and Comprobantes: asks for the class and receiver and emits the factura for the ticket exactly as it was charged. For the wrong shortcut, the customer who asks for the factura after paying, or ARCA having been down."
+
+Example of a good title: "Allow the user to issue an invoice after recording a ticket"
+Example of a good description: "The user should be able to issue an invoice after recording a ticket, in all places where we show the ticket details. This is useful also for when the sale was recorded without an invoice, either because of using the wrong shortcut or because Arca was down"
+
+
+## Non breaking migrations
+
+We deploy to production a lot of times a day. And a lot of our users don't refresh the page frecuently. So we must be careful when making changes to the convex database. Changes to the convex query/mutation's input validator should not cause an error for the old client. The same for the schema. I know that we cannot be backward compatible forever, but we should at least support a day or two.

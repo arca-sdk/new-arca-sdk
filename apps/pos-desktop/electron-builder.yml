@@ -1,0 +1,33 @@
+appId: uno.sur.pos
+productName: POS ARCA
+directories:
+  output: release
+files:
+  - dist/main.cjs
+  - dist/preload.cjs
+  - package.json
+# The bundle is self-contained; there is no node_modules to collect or rebuild.
+npmRebuild: false
+nodeGypRebuild: false
+# The binary only ever runs the bundle it ships with.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+win:
+  target: nsis
+nsis:
+  oneClick: true
+  perMachine: false
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Office
+mac:
+  # The zip is what electron-updater installs from; the dmg is for people.
+  target:
+    - dmg
+    - zip
+  category: public.app-category.business
