@@ -945,16 +945,21 @@ function ProductLabel({
         </div>
       )}
       <div
-        className="flex min-h-0 w-full flex-1 items-center justify-center gap-[0.1em] font-sans font-black leading-none whitespace-nowrap"
+        className="flex min-h-0 w-full flex-1 items-center justify-center font-sans font-black leading-none whitespace-nowrap"
         style={{ fontSize: `${layout.pricePt}pt` }}
       >
-        <span
-          className="self-end pb-[0.12em] font-bold"
-          style={{ fontSize: `${PRICE_SIGN_SCALE}em` }}
-        >
-          $
+        {/* The sign and the digits share a baseline, whatever the free
+            height around them: this inner box is what the outer one
+            centres, so the sign never drifts to the cell's bottom. */}
+        <span className="inline-flex items-baseline gap-[0.1em]">
+          <span
+            className="font-bold"
+            style={{ fontSize: `${PRICE_SIGN_SCALE}em` }}
+          >
+            $
+          </span>
+          <span>{priceText}</span>
         </span>
-        <span>{priceText}</span>
       </div>
       <div
         className="w-full truncate leading-tight"
