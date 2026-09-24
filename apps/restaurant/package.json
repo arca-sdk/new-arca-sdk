@@ -18,6 +18,7 @@
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
     "@arca-sdk/ui": "workspace:*",
+    "@base-ui/react": "^1.6.0",
     "@clerk/tanstack-react-start": "catalog:",
     "@convex-dev/react-query": "catalog:",
     "@fontsource-variable/inter": "catalog:",
