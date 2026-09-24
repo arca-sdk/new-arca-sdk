@@ -41,6 +41,35 @@ una IP y puerto, la ventana le pregunta al operador en un diálogo nativo (que
 la página no puede contestar) y guarda la respuesta de su lado. Sin eso, una
 página alterada podría escribirle a cualquier equipo de la red del comercio.
 
+### La impresora de red no necesita IP fija
+
+La IP se la da el router (DHCP) y puede cambiar. La ventana identifica a la
+impresora por su dirección física (MAC), que es de la impresora y no del
+router: la aprende de la tabla de vecinos (ARP) después de la primera
+impresión y la guarda junto a la IP aprobada en `printer-devices.json`. Desde
+entonces, antes de cada ticket comprueba que en esa IP siga estando esa MAC,
+y si la IP no responde o responde otro equipo, recorre la red del comercio
+(el /24 de la máquina, puerto 9100, unos dos segundos), vuelve a leer la
+tabla ARP y le imprime a la IP que tenga la MAC. Ese cambio no vuelve a
+preguntar: es la misma impresora que el operador ya aprobó. La página se
+entera con la respuesta de `printTcp` y actualiza la IP que muestra en la
+configuración. Con dos impresoras iguales y una MAC guardada, un ticket
+nunca sale por la otra aunque el router les intercambie las IPs.
+
+La ventana solo aprende la MAC de una IP de la propia red: para una
+impresora detrás de otro router la tabla ARP daría la MAC del router, y esa
+no sirve para buscarla.
+
+Para no tener que leer la IP del autotest, **Configuración → Impresora de
+tickets** tiene "Buscar impresoras en la red" (`findLanPrinters`): la ventana
+recorre la red, y para cada equipo que escucha en el puerto muestra la IP,
+la MAC y el nombre si la impresora lo anuncia por mDNS (Epson, Star y
+Bixolon lo hacen; las genéricas casi nunca) o si el router se lo dio.
+"Identificar" (`identifyLanPrinter`) imprime un ticket que dice "Soy la
+impresora <IP>" para saber cuál es cuál cuando hay dos iguales; solo va a
+una impresora que la ventana misma acaba de encontrar, y con un texto que
+fija la ventana.
+
 Para USB y serie, Electron no trae el selector de dispositivos del navegador
 ni recuerda la elección; la ventana muestra el suyo y guarda lo elegido en
 `printer-devices.json` (carpeta de datos del usuario). Solo ese dispositivo
@@ -105,8 +134,8 @@ repositorio es privado, así que los releases de GitHub no sirven tal cual).
 
 ## En Linux y Windows, la impresora
 
-- **Red:** nada que instalar. La impresora necesita IP fija (o reservada en el
-  router).
+- **Red:** nada que instalar, y la IP no hace falta que sea fija (ver
+  "Impresión").
 - **Serie:** en Linux el usuario tiene que estar en el grupo `dialout`. La
   velocidad es la del autotest de la impresora.
 - **USB:** lo mismo que en Chrome: en Linux hace falta la regla udev y liberar

@@ -12,14 +12,33 @@ export interface DesktopBridge {
    * Sends `data` as is to a printer listening on a raw TCP port (9100). The
    * first job for a host and port asks the operator, in a native dialog the
    * page cannot answer, whether that is their printer.
+   *
+   * Resolves with the address that took the job. That is `job.host` unless
+   * the router gave the printer another address since: the shell knows the
+   * printer by its MAC and looks for it on the network when the address
+   * stops answering, so the page can keep up. A shell older than this
+   * contract resolves with nothing.
    */
-  printTcp(job: TcpPrintJob): Promise<void>;
+  printTcp(job: TcpPrintJob): Promise<TcpPrintResult | undefined>;
   /**
    * Drops every printer the shell remembers (USB, serial and network), so
    * the next print asks again. The page cannot do this on its own: the
    * shell's record is what re-grants a device the page has forgotten.
    */
   forgetPrinters(): Promise<void>;
+  /**
+   * Every device on the local network listening on `port`, with what the
+   * network says about each: the hardware (MAC) address and, when the
+   * printer announces one, a name. Takes a couple of seconds. Missing on a
+   * shell older than this contract.
+   */
+  findLanPrinters(port: number): Promise<LanPrinterCandidate[]>;
+  /**
+   * Prints a slip saying "Soy la impresora <address>" on a printer that the
+   * last `findLanPrinters` found, so the operator can tell two identical
+   * printers apart. Missing on a shell older than this contract.
+   */
+  identifyLanPrinter(host: string, port: number): Promise<void>;
 }
 
 export interface TcpPrintJob {
@@ -28,9 +47,25 @@ export interface TcpPrintJob {
   data: Uint8Array;
 }
 
+export interface TcpPrintResult {
+  /** The address that took the job. */
+  host: string;
+}
+
+export interface LanPrinterCandidate {
+  host: string;
+  port: number;
+  /** `aa:bb:cc:dd:ee:ff`; missing when the network gave no answer. */
+  mac?: string;
+  /** The name the printer announces (mDNS) or registered with the router. */
+  name?: string;
+}
+
 export const DESKTOP_BRIDGE_KEY = "arcaDesktop";
 export const PRINT_TCP_CHANNEL = "arca-desktop:print-tcp";
 export const FORGET_PRINTERS_CHANNEL = "arca-desktop:forget-printers";
+export const FIND_LAN_PRINTERS_CHANNEL = "arca-desktop:find-lan-printers";
+export const IDENTIFY_LAN_PRINTER_CHANNEL = "arca-desktop:identify-lan-printer";
 
 /** The raw printing port of practically every network printer. */
 export const DEFAULT_PRINTER_PORT = 9100;
@@ -68,6 +103,29 @@ export function isPrivateIpv4(host: string): boolean {
 
 export function isValidPort(port: unknown): port is number {
   return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+/**
+ * A hardware address as this code writes it everywhere: six lower-case hex
+ * pairs joined by colons. The operating systems write it three ways (dashes
+ * on Windows, unpadded on macOS), hence `normalizeMac`.
+ */
+export function isMacAddress(value: unknown): value is string {
+  return typeof value === "string" && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/.test(value);
+}
+
+/**
+ * `value` in the form `isMacAddress` accepts, or `undefined` if it is not a
+ * hardware address or is one that names no device (all zeros, broadcast).
+ */
+export function normalizeMac(value: string): string | undefined {
+  const parts = value.trim().toLowerCase().split(/[:-]/);
+  if (parts.length !== 6 || parts.some((part) => !/^[0-9a-f]{1,2}$/.test(part))) {
+    return undefined;
+  }
+  const mac = parts.map((part) => part.padStart(2, "0")).join(":");
+  if (mac === "00:00:00:00:00:00" || mac === "ff:ff:ff:ff:ff:ff") return undefined;
+  return mac;
 }
 
 /**

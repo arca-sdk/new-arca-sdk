@@ -21,9 +21,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@arca-sdk/ui/components/select";
-import { isValidPort } from "@arca-sdk/desktop/bridge";
+import { isValidPort, type LanPrinterCandidate } from "@arca-sdk/desktop/bridge";
 import { EscPosBuilder } from "../lib/escpos";
-import { isLanPrintingSupported } from "../lib/lan-printer";
+import {
+  findLanPrinters,
+  identifyLanPrinter,
+  isLanPrintingSupported,
+  isLanSearchSupported,
+} from "../lib/lan-printer";
 import {
   BAUD_RATES,
   lanConfigError,
@@ -71,6 +76,16 @@ type TestState =
   | { status: "idle" | "printing" | "done" }
   | { status: "error"; message: string };
 
+type SearchState =
+  | { status: "idle" | "searching" }
+  | { status: "done"; found: LanPrinterCandidate[] }
+  | { status: "error"; message: string };
+
+type IdentifyState =
+  | { status: "idle" }
+  | { status: "printing"; host: string }
+  | { status: "error"; message: string };
+
 /**
  * How this computer reaches its ticket printer: USB, a serial port, or the
  * network. Kept per computer (localStorage), and used by every
@@ -91,6 +106,9 @@ export function PrinterSettingsCard() {
   // The port as typed: an empty or half-written field is not a port yet, and
   // must not be replaced by the default while the operator is still typing.
   const [portText, setPortText] = useState("");
+  const [searchSupported, setSearchSupported] = useState(false);
+  const [search, setSearch] = useState<SearchState>({ status: "idle" });
+  const [identify, setIdentify] = useState<IdentifyState>({ status: "idle" });
 
   useEffect(() => {
     const stored = loadPrinterConfig();
@@ -101,6 +119,7 @@ export function PrinterSettingsCard() {
       serial: isWebSerialSupported(),
       lan: isLanPrintingSupported(),
     });
+    setSearchSupported(isLanSearchSupported());
   }, []);
 
   if (!config) return null;
@@ -133,12 +152,55 @@ export function PrinterSettingsCard() {
     try {
       await printRaw(testTicket(current), current);
       setTest({ status: "done" });
+      // The shell may have found the printer at another address and moved
+      // the stored config there; show that rather than the stale one.
+      const stored = loadPrinterConfig();
+      if (stored.lan.host !== current.lan.host) setConfig(stored);
     } catch (error) {
       setTest({
         status: "error",
         message: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  async function searchLan(port: number) {
+    setSearch({ status: "searching" });
+    setIdentify({ status: "idle" });
+    try {
+      setSearch({ status: "done", found: await findLanPrinters(port) });
+    } catch (error) {
+      setSearch({
+        status: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async function identifyLan(candidate: LanPrinterCandidate) {
+    setIdentify({ status: "printing", host: candidate.host });
+    try {
+      await identifyLanPrinter(candidate.host, candidate.port);
+      setIdentify({ status: "idle" });
+    } catch (error) {
+      setIdentify({
+        status: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  function useLanPrinter(current: PrinterConfig, candidate: LanPrinterCandidate) {
+    setPortText(String(candidate.port));
+    update({
+      ...current,
+      lan: {
+        host: candidate.host,
+        port: candidate.port,
+        ...(candidate.mac ? { mac: candidate.mac } : {}),
+        ...(candidate.name ? { name: candidate.name } : {}),
+      },
+    });
   }
 
   async function changeDevice() {
@@ -254,44 +316,147 @@ export function PrinterSettingsCard() {
           ) : null}
 
           {config.transport === "lan" ? (
-            <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
-              <Field>
-                <FieldLabel htmlFor="printer-host">IP de la impresora</FieldLabel>
-                <Input
-                  id="printer-host"
-                  inputMode="decimal"
-                  placeholder="192.168.0.50"
-                  value={config.lan.host}
-                  onChange={(event) =>
-                    update({
-                      ...config,
-                      lan: { ...config.lan, host: event.target.value.trim() },
-                    })
-                  }
-                />
-                <FieldDescription>
-                  Tiene que ser fija: si el router se la cambia, la caja deja
-                  de imprimir. Figura en el autotest de la impresora.
-                </FieldDescription>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="printer-port">Puerto</FieldLabel>
-                <Input
-                  id="printer-port"
-                  inputMode="numeric"
-                  value={portText}
-                  onChange={(event) => {
-                    const typed = event.target.value.replace(/\D/g, "");
-                    setPortText(typed);
-                    const port = Number(typed);
-                    if (isValidPort(port)) {
-                      update({ ...config, lan: { ...config.lan, port } });
+            <>
+              <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
+                <Field>
+                  <FieldLabel htmlFor="printer-host">IP de la impresora</FieldLabel>
+                  <Input
+                    id="printer-host"
+                    inputMode="decimal"
+                    placeholder="192.168.0.50"
+                    value={config.lan.host}
+                    onChange={(event) =>
+                      // Typed by hand, so whatever a search said about the
+                      // printer at the previous address no longer applies.
+                      update({
+                        ...config,
+                        lan: { host: event.target.value.trim(), port: config.lan.port },
+                      })
                     }
-                  }}
-                  onBlur={() => setPortText(String(config.lan.port))}
-                />
-              </Field>
-            </div>
+                  />
+                  <FieldDescription>
+                    {config.lan.mac || config.lan.name ? (
+                      <>
+                        {config.lan.name ? `${config.lan.name}, ` : "Impresora "}
+                        {config.lan.mac ? `MAC ${config.lan.mac}. ` : ""}
+                        Si el router le cambia la IP, la aplicación de escritorio la
+                        vuelve a encontrar sola.
+                      </>
+                    ) : searchSupported ? (
+                      "Figura en el autotest de la impresora, o buscala acá abajo. " +
+                      "Desde la primera impresión la aplicación reconoce la impresora " +
+                      "por su dirección física (MAC), así que no hace falta que la IP sea fija."
+                    ) : unsupported ? (
+                      "Figura en el autotest de la impresora."
+                    ) : (
+                      "Figura en el autotest de la impresora. Con esta versión de la " +
+                      "aplicación de escritorio tiene que ser fija: si el router se la " +
+                      "cambia, la caja deja de imprimir."
+                    )}
+                  </FieldDescription>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="printer-port">Puerto</FieldLabel>
+                  <Input
+                    id="printer-port"
+                    inputMode="numeric"
+                    value={portText}
+                    onChange={(event) => {
+                      const typed = event.target.value.replace(/\D/g, "");
+                      setPortText(typed);
+                      const port = Number(typed);
+                      if (isValidPort(port)) {
+                        update({ ...config, lan: { ...config.lan, port } });
+                      }
+                    }}
+                    onBlur={() => setPortText(String(config.lan.port))}
+                  />
+                </Field>
+              </div>
+
+              {searchSupported ? (
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void searchLan(config.lan.port)}
+                      disabled={
+                        search.status === "searching" || !isValidPort(Number(portText))
+                      }
+                    >
+                      {search.status === "searching"
+                        ? "Buscando…"
+                        : "Buscar impresoras en la red"}
+                    </Button>
+                    {search.status === "done" && search.found.length > 0 ? (
+                      <p className="text-sm text-muted-foreground">
+                        «Identificar» imprime un ticket que dice de qué impresora salió.
+                      </p>
+                    ) : null}
+                  </div>
+                  {search.status === "done" && search.found.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      No se encontró ninguna impresora escuchando en el puerto{" "}
+                      {config.lan.port}. Revisá que esté encendida y conectada a la
+                      misma red que esta computadora.
+                    </p>
+                  ) : null}
+                  {search.status === "error" ? (
+                    <p className="text-sm text-destructive">{search.message}</p>
+                  ) : null}
+                  {search.status === "done" && search.found.length > 0 ? (
+                    <ul className="flex flex-col gap-2">
+                      {search.found.map((candidate) => {
+                        const chosen =
+                          candidate.host === config.lan.host &&
+                          candidate.port === config.lan.port;
+                        const identifying =
+                          identify.status === "printing" &&
+                          identify.host === candidate.host;
+                        return (
+                          <li
+                            key={`${candidate.host}:${candidate.port}`}
+                            className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2"
+                          >
+                            <div className="min-w-0 flex-1 text-sm">
+                              <span className="font-medium">
+                                {candidate.name ?? "Impresora"}
+                              </span>{" "}
+                              <span className="text-muted-foreground">
+                                {candidate.host}
+                                {candidate.mac ? ` · MAC ${candidate.mac}` : ""}
+                              </span>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void identifyLan(candidate)}
+                              disabled={identify.status === "printing"}
+                            >
+                              {identifying ? "Imprimiendo…" : "Identificar"}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant={chosen ? "secondary" : "outline"}
+                              size="sm"
+                              onClick={() => useLanPrinter(config, candidate)}
+                              disabled={chosen}
+                            >
+                              {chosen ? "Elegida" : "Usar esta"}
+                            </Button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
+                  {identify.status === "error" ? (
+                    <p className="text-sm text-destructive">{identify.message}</p>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
           ) : null}
 
           <div className="flex flex-wrap items-center gap-2">

@@ -1,36 +1,68 @@
 import net from "node:net";
 import { ipcMain } from "electron";
 import {
+  FIND_LAN_PRINTERS_CHANNEL,
   FORGET_PRINTERS_CHANNEL,
+  IDENTIFY_LAN_PRINTER_CHANNEL,
+  isPrivateIpv4,
+  isValidPort,
   PRINT_TCP_CHANNEL,
   tcpPrintJobError,
+  type LanPrinterCandidate,
+  type TcpPrintResult,
 } from "./bridge.ts";
+import {
+  afterLanPrint,
+  lanPrinterTarget,
+  type LanPrinterRecord,
+} from "./lan-record.ts";
+import {
+  findHostByMac,
+  findLanPrinters,
+  identificationTicket,
+  macOf,
+} from "./printer-finder.ts";
 
 const CONNECT_TIMEOUT_MS = 5_000;
 /** A printer out of paper stops reading; do not wait on it forever. */
 const SEND_TIMEOUT_MS = 20_000;
 
-function describe(error: NodeJS.ErrnoException, target: string): string {
+/** Nothing (or nothing listening) at the address: the printer may have moved. */
+export class PrinterUnreachableError extends Error {}
+/** Something else answers at the address now: the printer has moved. */
+export class PrinterMovedError extends Error {}
+
+function describe(error: NodeJS.ErrnoException, target: string): Error {
   switch (error.code) {
     case "ECONNREFUSED":
-      return `La impresora ${target} rechazó la conexión. Revisá el puerto (suele ser 9100).`;
+      return new PrinterUnreachableError(
+        `La impresora ${target} rechazó la conexión. Revisá el puerto (suele ser 9100).`,
+      );
     case "EHOSTUNREACH":
     case "ENETUNREACH":
     case "EHOSTDOWN":
-      return `No hay camino hasta la impresora ${target}. Revisá la IP y que esté en la misma red.`;
+    case "ETIMEDOUT":
+      return new PrinterUnreachableError(
+        `No hay camino hasta la impresora ${target}. Revisá la IP y que esté en la misma red.`,
+      );
     case "ECONNRESET":
     case "EPIPE":
-      return `La impresora ${target} cortó la conexión mientras se imprimía.`;
+      return new Error(`La impresora ${target} cortó la conexión mientras se imprimía.`);
     default:
-      return `No se pudo imprimir en ${target}: ${error.message}`;
+      return new Error(`No se pudo imprimir en ${target}: ${error.message}`);
   }
 }
 
-/** Opens a socket, writes the job and waits until the printer took all of it. */
+/**
+ * Opens a socket, writes the job and waits until the printer took all of
+ * it. `beforeSend` runs once connected and may throw to call the job off
+ * (nothing has been written yet).
+ */
 export function sendToTcpPrinter(
   host: string,
   port: number,
   data: Uint8Array,
+  beforeSend?: () => Promise<void>,
 ): Promise<void> {
   const target = `${host}:${port}`;
   return new Promise((resolve, reject) => {
@@ -46,7 +78,7 @@ export function sendToTcpPrinter(
     };
     let timer = setTimeout(() => {
       finish(
-        new Error(
+        new PrinterUnreachableError(
           `La impresora ${target} no responde. Revisá que esté encendida y conectada a la red.`,
         ),
       );
@@ -61,15 +93,73 @@ export function sendToTcpPrinter(
           ),
         );
       }, SEND_TIMEOUT_MS);
-      // `end` flushes the job and closes our side; "close" is the printer
-      // (or the network) confirming there is nothing left in flight.
-      socket.end(data);
+      (beforeSend?.() ?? Promise.resolve()).then(
+        // `end` flushes the job and closes our side; "close" is the printer
+        // (or the network) confirming there is nothing left in flight.
+        () => socket.end(data),
+        (error: unknown) => finish(error instanceof Error ? error : new Error(String(error))),
+      );
     });
     socket.once("close", (hadError) => {
       if (!hadError) finish();
     });
-    socket.once("error", (error) => finish(new Error(describe(error, target))));
+    socket.once("error", (error) => finish(describe(error, target)));
   });
+}
+
+/** The network side of `printToLanPrinter`, replaceable in tests. */
+export interface LanPrinterNetwork {
+  send: typeof sendToTcpPrinter;
+  macOf: typeof macOf;
+  findHostByMac: typeof findHostByMac;
+}
+
+const realNetwork: LanPrinterNetwork = { send: sendToTcpPrinter, macOf, findHostByMac };
+
+/**
+ * Prints a job the page addressed to `host` on the operator's printer, which
+ * is at `host` unless the router moved it. Once the printer's MAC is known,
+ * an address that does not answer, or answers with another MAC, is not the
+ * printer, and the printer is looked for on the network by its MAC instead.
+ * Resolves with the address that took the job and the record to keep.
+ */
+export async function printToLanPrinter(
+  input: { host: string; port: number; data: Uint8Array; record: LanPrinterRecord },
+  network: LanPrinterNetwork = realNetwork,
+): Promise<{ usedHost: string; record: LanPrinterRecord }> {
+  const { host, port, data, record } = input;
+  const target = lanPrinterTarget(record, host);
+  let seenMac: string | undefined;
+  const verify = async () => {
+    seenMac = await network.macOf(target);
+    if (record.mac && seenMac && seenMac !== record.mac) {
+      throw new PrinterMovedError(
+        `En ${target}:${port} ahora hay otro equipo, no la impresora de tickets.`,
+      );
+    }
+  };
+  try {
+    await network.send(target, port, data, verify);
+    return {
+      usedHost: target,
+      record: afterLanPrint(record, { host, usedHost: target, mac: seenMac }),
+    };
+  } catch (error) {
+    const lost =
+      error instanceof PrinterUnreachableError || error instanceof PrinterMovedError;
+    if (!lost || !record.mac) throw error;
+    const found = await network.findHostByMac(record.mac, port);
+    if (!found || found === target) {
+      throw new Error(
+        `${error.message} Tampoco se la encontró en otra dirección de la red: revisá que esté encendida y conectada.`,
+      );
+    }
+    await network.send(found, port, data);
+    return {
+      usedHost: found,
+      record: afterLanPrint(record, { host, usedHost: found, mac: record.mac }),
+    };
+  }
 }
 
 /**
@@ -77,11 +167,14 @@ export function sendToTcpPrinter(
  * it, whatever else the window happens to be showing, and even that frame
  * does not get to name the printer: the page is remote content, and a
  * tampered one could otherwise write to any device on the shop's network.
- * `approveLanPrinter` is the operator's say, asked and kept on this side.
+ * `approveLanPrinter` is the operator's say, asked and kept on this side;
+ * an identification slip only goes to a printer this side found itself.
  */
 export function setUpPrinterBridge(input: {
   appOrigin: string;
   approveLanPrinter: (host: string, port: number) => Promise<boolean>;
+  lanPrinter: () => LanPrinterRecord | null;
+  rememberLanPrinter: (record: LanPrinterRecord) => void;
   forgetPrinters: () => void;
 }): void {
   const assertAppFrame = (event: Electron.IpcMainInvokeEvent) => {
@@ -91,7 +184,7 @@ export function setUpPrinterBridge(input: {
     }
   };
 
-  ipcMain.handle(PRINT_TCP_CHANNEL, async (event, job: unknown) => {
+  ipcMain.handle(PRINT_TCP_CHANNEL, async (event, job: unknown): Promise<TcpPrintResult> => {
     assertAppFrame(event);
     const { host, port, data } = (job ?? {}) as Record<string, unknown>;
     const bytes = data instanceof Uint8Array ? data : null;
@@ -100,11 +193,42 @@ export function setUpPrinterBridge(input: {
     if (!(await input.approveLanPrinter(host as string, port as number))) {
       throw new Error("No se autorizó imprimir en esa impresora de red.");
     }
-    await sendToTcpPrinter(host as string, port as number, bytes);
+    const record = input.lanPrinter() ?? { host: host as string, port: port as number };
+    const printed = await printToLanPrinter({
+      host: host as string,
+      port: port as number,
+      data: bytes,
+      record,
+    });
+    input.rememberLanPrinter(printed.record);
+    return { host: printed.usedHost };
   });
 
   ipcMain.handle(FORGET_PRINTERS_CHANNEL, (event) => {
     assertAppFrame(event);
     input.forgetPrinters();
+  });
+
+  // What the last search found: the only printers a slip may go to.
+  let found: LanPrinterCandidate[] = [];
+  // One sweep at a time, however often the button is pressed.
+  let searching: Promise<LanPrinterCandidate[]> | null = null;
+
+  ipcMain.handle(FIND_LAN_PRINTERS_CHANNEL, async (event, port: unknown) => {
+    assertAppFrame(event);
+    if (!isValidPort(port)) throw new Error("El puerto tiene que estar entre 1 y 65535.");
+    searching ??= findLanPrinters(port)
+      .then((candidates) => (found = candidates))
+      .finally(() => (searching = null));
+    return searching;
+  });
+
+  ipcMain.handle(IDENTIFY_LAN_PRINTER_CHANNEL, async (event, host: unknown, port: unknown) => {
+    assertAppFrame(event);
+    const candidate = found.find(
+      (one) => one.host === host && one.port === port && isPrivateIpv4(one.host),
+    );
+    if (!candidate) throw new Error("Esa impresora no está entre las encontradas. Volvé a buscar.");
+    await sendToTcpPrinter(candidate.host, candidate.port, identificationTicket(candidate));
   });
 }
