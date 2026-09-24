@@ -3,6 +3,11 @@ import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
 import { localDayRange } from "@arca-sdk/core/format";
 import {
   chunkIntoPages,
+  CUSTOM_LABEL_LIMITS_MM,
+  CUSTOM_PRESET_KEY,
+  customSheetPreset,
+  customSizeProblem,
+  formatMm,
   isLabelPeriodKey,
   labelDataChanged,
   labelFilterFor,
@@ -11,10 +16,12 @@ import {
   PRINTER_SAFE_MARGIN_MM,
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
+  parseMm,
   pickOneOfEach,
   setPickCount,
   presetByKey,
   SHEET_PRESETS,
+  sheetPresetFor,
 } from "./labels.ts";
 
 describe("chunkIntoPages", () => {
@@ -41,6 +48,93 @@ describe("presets", () => {
   it("falls back to the first preset for an unknown key", () => {
     expect(presetByKey("a4-40").key).toBe("a4-40");
     expect(presetByKey("nope").key).toBe(SHEET_PRESETS[0].key);
+  });
+});
+
+describe("custom sheets", () => {
+  const { minWidth, maxWidth, minHeight, maxHeight } = CUSTOM_LABEL_LIMITS_MM;
+
+  it("reads millimetres with a comma or a point, and nothing else", () => {
+    expect(parseMm("45,5")).toBe(45.5);
+    expect(parseMm(" 45.5 ")).toBe(45.5);
+    expect(parseMm("28")).toBe(28);
+    expect(parseMm("45.55")).toBe(45.6);
+    expect(parseMm("")).toBeUndefined();
+    expect(parseMm("-5")).toBeUndefined();
+    expect(parseMm("4,5,5")).toBeUndefined();
+    expect(parseMm("5 cm")).toBeUndefined();
+    expect(formatMm(45.5)).toBe("45,5");
+    expect(formatMm(28)).toBe("28");
+  });
+
+  it("refuses a label the type or the page can't take", () => {
+    expect(customSizeProblem({ widthMm: 50, heightMm: 30 })).toBeUndefined();
+    expect(customSizeProblem({ widthMm: minWidth, heightMm: minHeight })).toBeUndefined();
+    expect(customSizeProblem({ widthMm: maxWidth, heightMm: maxHeight })).toBeUndefined();
+    expect(customSizeProblem({ widthMm: minWidth - 0.1, heightMm: 30 })).toMatch(/ancho/);
+    expect(customSizeProblem({ widthMm: maxWidth + 0.1, heightMm: 30 })).toMatch(/ancho/);
+    expect(customSizeProblem({ widthMm: 50, heightMm: minHeight - 0.1 })).toMatch(/alto/);
+    expect(customSizeProblem({ widthMm: 50, heightMm: maxHeight + 0.1 })).toMatch(/alto/);
+  });
+
+  it("fits as many cells as the printable area takes, centred", () => {
+    const preset = customSheetPreset({ widthMm: 50, heightMm: 30 });
+    expect(preset.key).toBe(CUSTOM_PRESET_KEY);
+    expect(preset.name).toBe("Personalizado (50 × 30 mm)");
+    expect([preset.cols, preset.rows]).toEqual([4, 9]);
+    expect(preset.marginXMm).toBe(5);
+    expect(preset.marginYMm).toBe(13.5);
+    expect([preset.gapXMm, preset.gapYMm]).toEqual([0, 0]);
+    /* Three 66,6 mm cells are 199,8 mm: float noise must not make them two. */
+    expect(customSheetPreset({ widthMm: 66.6, heightMm: 30 }).cols).toBe(3);
+  });
+
+  it("keeps every cell inside the page and out of the printer's margin", () => {
+    const sizes = [
+      { widthMm: minWidth, heightMm: minHeight },
+      { widthMm: maxWidth, heightMm: maxHeight },
+      { widthMm: 38.1, heightMm: 21.2 },
+      { widthMm: 70, heightMm: 37 },
+      { widthMm: 100.5, heightMm: 143.5 },
+    ];
+    for (const size of sizes) {
+      const p = customSheetPreset(size);
+      const label = `${size.widthMm} × ${size.heightMm}`;
+      expect(p.cols, label).toBeGreaterThanOrEqual(1);
+      expect(p.rows, label).toBeGreaterThanOrEqual(1);
+      expect(p.marginXMm, label).toBeGreaterThanOrEqual(PRINTER_SAFE_MARGIN_MM);
+      expect(p.marginYMm, label).toBeGreaterThanOrEqual(PRINTER_SAFE_MARGIN_MM);
+      expect(2 * p.marginXMm + p.cols * p.labelWidthMm, label).toBeCloseTo(210);
+      expect(2 * p.marginYMm + p.rows * p.labelHeightMm, label).toBeCloseTo(297);
+      for (let i = 0; i < p.cols * p.rows; i++) {
+        expect(labelSafeInsets(p, i), `${label} cell ${i}`).toEqual({
+          topMm: 0,
+          rightMm: 0,
+          bottomMm: 0,
+          leftMm: 0,
+        });
+      }
+    }
+  });
+
+  it("fits every line of the smallest label, price largest", () => {
+    const p = customSheetPreset({ widthMm: minWidth, heightMm: minHeight });
+    const l = labelLayout(p, "5.900");
+    const mm =
+      ((l.namePt + 2 * l.detailPt + l.codePt) * 1.25 + l.pricePt) * (25.4 / 72) +
+      l.barcodeHeightMm +
+      2;
+    expect(mm).toBeLessThanOrEqual(p.labelHeightMm);
+    expect(l.pricePt).toBeGreaterThan(l.namePt);
+    const widthEm = 4 * 0.6 + 0.3 + 0.4 * 0.6 + 0.1;
+    expect(l.pricePt * widthEm * (25.4 / 72)).toBeLessThanOrEqual(p.labelWidthMm - 4);
+  });
+
+  it("names a preset or the custom sheet by the select's value", () => {
+    const custom = { widthMm: 60, heightMm: 40 };
+    expect(sheetPresetFor("a4-40", custom).key).toBe("a4-40");
+    expect(sheetPresetFor(CUSTOM_PRESET_KEY, custom).labelWidthMm).toBe(60);
+    expect(sheetPresetFor("nope", custom).key).toBe(SHEET_PRESETS[0].key);
   });
 });
 

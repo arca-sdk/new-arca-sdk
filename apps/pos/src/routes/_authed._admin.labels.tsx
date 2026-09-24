@@ -50,9 +50,16 @@ import {
 import { isIsoDate } from "@arca-sdk/core/format";
 import {
   chunkIntoPages,
+  CUSTOM_PRESET_KEY,
+  type CustomLabelSize,
+  customSheetPreset,
+  customSizeProblem,
+  DEFAULT_CUSTOM_SIZE,
   DEFAULT_PERIOD_KEY,
   DEFAULT_PRESET_KEY,
+  formatMm,
   isLabelPeriodKey,
+  isValidCustomSize,
   LABEL_PADDING_X_MM,
   LABEL_PADDING_Y_MM,
   LABEL_PERIODS,
@@ -65,10 +72,11 @@ import {
   MAX_PICKED_PRODUCTS,
   type LabelPick,
   pickOneOfEach,
+  parseMm,
   PRICE_SIGN_SCALE,
   setPickCount,
-  presetByKey,
   SHEET_PRESETS,
+  sheetPresetFor,
   type SheetPreset,
 } from "#/lib/labels.ts";
 import { netContentOf } from "#/lib/net-content.ts";
@@ -80,13 +88,52 @@ export const Route = createFileRoute("/_authed/_admin/labels")({
 });
 
 const PRESET_STORAGE_KEY = "label-sheet-preset";
+const CUSTOM_SIZE_STORAGE_KEY = "label-custom-size";
 const BORDERS_STORAGE_KEY = "label-borders";
 const PERIOD_STORAGE_KEY = "label-period";
 const FROM_STORAGE_KEY = "label-period-from";
 
+/**
+ * Keeps a label preference for the next visit, or drops it with `null`.
+ * A full or blocked storage (private windows, some kiosks) only loses the
+ * memory of the choice: the page keeps working with the value in state.
+ */
+function storePreference(key: string, value: string | null) {
+  try {
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch (error) {
+    console.warn(`No se pudo guardar la preferencia ${key} de etiquetas.`, error);
+  }
+}
+
 function storedPresetKey(): string {
   if (typeof window === "undefined") return DEFAULT_PRESET_KEY;
   return window.localStorage.getItem(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
+}
+
+/** The custom label size last printed from this browser, if it still reads as one. */
+function storedCustomSize(): CustomLabelSize {
+  if (typeof window === "undefined") return DEFAULT_CUSTOM_SIZE;
+  try {
+    const stored: unknown = JSON.parse(
+      window.localStorage.getItem(CUSTOM_SIZE_STORAGE_KEY) ?? "null",
+    );
+    if (
+      typeof stored === "object" &&
+      stored !== null &&
+      "widthMm" in stored &&
+      "heightMm" in stored &&
+      typeof stored.widthMm === "number" &&
+      typeof stored.heightMm === "number"
+    ) {
+      const size = { widthMm: stored.widthMm, heightMm: stored.heightMm };
+      if (isValidCustomSize(size)) return size;
+    }
+  } catch {
+    // Not JSON: fall through to the default.
+  }
+  return DEFAULT_CUSTOM_SIZE;
 }
 
 /**
@@ -110,10 +157,10 @@ function storedFromDate(): string {
   return stored !== null && isIsoDate(stored) ? stored : "";
 }
 
-const presetItems = SHEET_PRESETS.map((preset) => ({
-  label: preset.name,
-  value: preset.key,
-}));
+const presetItems = [
+  ...SHEET_PRESETS.map((preset) => ({ label: preset.name, value: preset.key })),
+  { label: "Otra medida (ancho × alto en mm)", value: CUSTOM_PRESET_KEY },
+];
 
 const periodItems = LABEL_PERIODS.map((period) => ({
   label: period.label,
@@ -200,32 +247,39 @@ function Labels() {
     new Map(),
   );
   const [presetKey, setPresetKey] = useState(storedPresetKey);
+  const [customSize, setCustomSize] = useState(storedCustomSize);
   const [borders, setBorders] = useState(storedBorders);
-  const preset = presetByKey(presetKey);
+  const preset = sheetPresetFor(presetKey, customSize);
+
+  /** Takes a size the fields already validated (see CustomSizeFields). */
+  function onCustomSizeChange(size: CustomLabelSize) {
+    setCustomSize(size);
+    storePreference(CUSTOM_SIZE_STORAGE_KEY, JSON.stringify(size));
+  }
 
   function onPresetChange(value: string | null) {
     if (!value) return;
     setPresetKey(value);
-    window.localStorage.setItem(PRESET_STORAGE_KEY, value);
+    storePreference(PRESET_STORAGE_KEY, value);
   }
 
   function onBordersChange(next: boolean) {
     setBorders(next);
-    window.localStorage.setItem(BORDERS_STORAGE_KEY, next ? "on" : "off");
+    storePreference(BORDERS_STORAGE_KEY, next ? "on" : "off");
   }
 
   function onPeriodChange(value: string | null) {
     if (!value || !isLabelPeriodKey(value)) return;
     setPeriodKey(value);
-    window.localStorage.setItem(PERIOD_STORAGE_KEY, value);
+    storePreference(PERIOD_STORAGE_KEY, value);
   }
 
   function onFromDateChange(value: string) {
     setFromDate(value);
     if (isIsoDate(value)) {
-      window.localStorage.setItem(FROM_STORAGE_KEY, value);
+      storePreference(FROM_STORAGE_KEY, value);
     } else {
-      window.localStorage.removeItem(FROM_STORAGE_KEY);
+      storePreference(FROM_STORAGE_KEY, null);
     }
   }
 
@@ -418,6 +472,9 @@ function Labels() {
                 ))}
               </SelectContent>
             </Select>
+            {presetKey === CUSTOM_PRESET_KEY && (
+              <CustomSizeFields size={customSize} onChange={onCustomSizeChange} />
+            )}
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
@@ -713,6 +770,74 @@ function CopiesStepper({
       >
         <Plus />
       </Button>
+    </div>
+  );
+}
+
+/**
+ * The width and height of a custom label, in millimetres. The boxes hold
+ * what's being typed; the sheet takes a size as soon as both numbers read
+ * as one it can print and keeps the last good one meanwhile, with the
+ * reason next to the boxes in place of the cells per sheet.
+ */
+function CustomSizeFields({
+  size,
+  onChange,
+}: {
+  size: CustomLabelSize;
+  onChange: (size: CustomLabelSize) => void;
+}) {
+  const [width, setWidth] = useState(() => formatMm(size.widthMm));
+  const [height, setHeight] = useState(() => formatMm(size.heightMm));
+
+  const draft = { widthMm: parseMm(width), heightMm: parseMm(height) };
+  const problem =
+    draft.widthMm === undefined || draft.heightMm === undefined
+      ? "Escribí el ancho y el alto en milímetros."
+      : customSizeProblem({ widthMm: draft.widthMm, heightMm: draft.heightMm });
+
+  /** Keeps what's typed and hands the sheet the size once both boxes read as one. */
+  function onDraftChange(nextWidth: string, nextHeight: string) {
+    setWidth(nextWidth);
+    setHeight(nextHeight);
+    const widthMm = parseMm(nextWidth);
+    const heightMm = parseMm(nextHeight);
+    if (widthMm === undefined || heightMm === undefined) return;
+    const next = { widthMm, heightMm };
+    if (isValidCustomSize(next)) onChange(next);
+  }
+
+  const perSheet = customSheetPreset(size);
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <Input
+        className="w-20 text-right tabular-nums"
+        inputMode="decimal"
+        aria-label="Ancho de la etiqueta en milímetros"
+        aria-invalid={problem !== undefined}
+        value={width}
+        onChange={(event) => onDraftChange(event.target.value, height)}
+      />
+      <span aria-hidden="true">×</span>
+      <Input
+        className="w-20 text-right tabular-nums"
+        inputMode="decimal"
+        aria-label="Alto de la etiqueta en milímetros"
+        aria-invalid={problem !== undefined}
+        value={height}
+        onChange={(event) => onDraftChange(width, event.target.value)}
+      />
+      <span className="text-muted-foreground">
+        mm ·{" "}
+        {problem === undefined ? (
+          <>
+            {perSheet.cols} × {perSheet.rows} = {perSheet.cols * perSheet.rows}{" "}
+            por hoja
+          </>
+        ) : (
+          <span className="text-destructive">{problem}</span>
+        )}
+      </span>
     </div>
   );
 }
