@@ -490,6 +490,19 @@ el suyo; a quien aceptó invitaciones de varios (el límite de Clerk es solo
 para los que crea), para que elija, porque adivinar sería vender con el CUIT
 de otro.
 
+### Quién puede qué
+
+Quien crea el negocio es su administrador (`admin` en Clerk) e invita a los
+cajeros desde **Equipo** (`/members`, el `<OrganizationProfile>` de Clerk), que
+entran como `member`. Todos venden, facturan y editan el catálogo; solo un
+administrador guarda los datos de ARCA (`requireAdminOrgId` en
+`config.saveConfig`) y ve **Equipo**. La impresora, las teclas de rubro y las
+plantillas de balanza de **Configuración** son de cualquier cajero, porque se
+ajustan en la caja.
+
+Cada venta y cada comprobante guarda en `createdBy` quién lo hizo; es solo
+informativo, el dueño de la fila sigue siendo el negocio.
+
 ### Pasar los datos de un usuario a su negocio
 
 Antes cada usuario de Clerk era su propio negocio y las filas llevaban

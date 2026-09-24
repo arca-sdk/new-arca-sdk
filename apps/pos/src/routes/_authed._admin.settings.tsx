@@ -77,6 +77,7 @@ const issuerConditionItems = [
 ];
 
 function SettingsPage() {
+  const { isAdmin } = Route.useRouteContext();
   const { data: settings } = useQuery(settingsQueryOptions);
 
   if (!settings) {
@@ -85,10 +86,19 @@ function SettingsPage() {
 
   return (
     <div className="flex flex-col gap-8">
-      <SettingsForm
-        key={settings.configured ? "configured" : "empty"}
-        initial={settings}
-      />
+      {/* The printer and the register's keys are the cashier's to set up; the
+          credentials every receipt is issued with are the owner's (saveConfig
+          enforces it). */}
+      {isAdmin ? (
+        <SettingsForm
+          key={settings.configured ? "configured" : "empty"}
+          initial={settings}
+        />
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Los datos de ARCA del negocio los cambia un administrador.
+        </p>
+      )}
       {settings.configured ? <ServiceCheck /> : null}
       <PrinterSettingsCard />
       {/* Templates and department keys live in Convex, read with the Clerk identity. */}

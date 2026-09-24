@@ -7,7 +7,7 @@ import {
   returnedQuantities,
 } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
-import { requireOrgId } from "./auth";
+import { requireOrg, requireOrgId } from "./auth";
 import { creditNotesOf, restoreStock } from "./invoices";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { paymentMethodValidator } from "./schema";
@@ -176,7 +176,7 @@ export const recordSaleReturn = mutation({
     utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
+    const { orgId, userId } = await requireOrg(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
     const existing = await ctx.db
       .query("sales")
@@ -193,6 +193,7 @@ export const recordSaleReturn = mutation({
 
     const returnId = await ctx.db.insert("sales", {
       orgId,
+      createdBy: userId,
       createdAt: args.createdAt,
       totalCents: priced.totalCents,
       paymentMethod: args.paymentMethod,

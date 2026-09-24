@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { requireOrgId } from "./auth";
+import { requireAdminOrgId, requireOrgId } from "./auth";
 import { mutation, query } from "./_generated/server";
 import {
   encryptedValidator,
@@ -78,7 +78,7 @@ export const saveConfig = mutation({
     privateKeyPassphrase: v.optional(encryptedValidator),
   },
   handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
+    const orgId = await requireAdminOrgId(ctx);
     const existing = await configForOrg(ctx, orgId);
 
     if (existing) {

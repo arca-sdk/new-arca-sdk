@@ -483,6 +483,11 @@ export default defineSchema({
      */
     operationId: v.optional(v.string()),
     /**
+     * Clerk user id of who rang it up. The row still belongs to the business;
+     * this only tells its cashiers apart. Absent before businesses had them.
+     */
+    createdBy: v.optional(v.string()),
+    /**
      * When the row was folded into the sales rollups (ms since epoch): set
      * on insert by recordInvoice, and by the backfill for rows recorded
      * before the rollups existed. Absent → not counted yet, which is what
@@ -585,6 +590,11 @@ export default defineSchema({
      * second one; absent only on rows recorded before the key existed.
      */
     operationId: v.optional(v.string()),
+    /**
+     * Clerk user id of who rang it up. The row still belongs to the business;
+     * this only tells its cashiers apart. Absent before businesses had them.
+     */
+    createdBy: v.optional(v.string()),
     /** When the row was folded into the sales rollups (see invoices.rolledUpAt). */
     rolledUpAt: v.optional(v.number()),
   })

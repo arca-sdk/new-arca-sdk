@@ -6,7 +6,11 @@ export interface OrgSession {
   orgId: string;
   /** Clerk user id of the person at the register. */
   userId: string;
+  /** Owners are Clerk's `admin`; whoever they invite is a `member`. */
+  role: OrgRole;
 }
+
+export type OrgRole = "admin" | "member";
 
 /**
  * The active organization of a token. Clerk's Convex integration sends the
@@ -15,12 +19,16 @@ export interface OrgSession {
  * instead. Both are read so that moving between the two setups in the Clerk
  * dashboard does not lock every business out.
  */
-function activeOrgId(identity: Record<string, unknown>): string | null {
+function activeOrg(
+  identity: Record<string, unknown>,
+): { orgId: string; role: OrgRole } | null {
   const o = identity["o"];
-  const nested =
-    typeof o === "object" && o !== null ? (o as Record<string, unknown>)["id"] : undefined;
-  const orgId = nested ?? identity["org_id"];
-  return typeof orgId === "string" && orgId.length > 0 ? orgId : null;
+  const nested = typeof o === "object" && o !== null ? (o as Record<string, unknown>) : {};
+  const orgId = nested["id"] ?? identity["org_id"];
+  if (typeof orgId !== "string" || orgId.length === 0) return null;
+  // `o.rol` drops the `org:` prefix that `org_role` carries.
+  const role = nested["rol"] ?? identity["org_role"];
+  return { orgId, role: role === "admin" || role === "org:admin" ? "admin" : "member" };
 }
 
 /**
@@ -35,14 +43,26 @@ export async function requireOrg(ctx: QueryCtx): Promise<OrgSession> {
   if (!identity) {
     throw new Error("No autenticado.");
   }
-  const orgId = activeOrgId(identity);
-  if (!orgId) {
+  const org = activeOrg(identity);
+  if (!org) {
     throw new Error("Sin negocio activo. Elegí o creá tu negocio para continuar.");
   }
-  return { orgId, userId: identity.subject };
+  return { ...org, userId: identity.subject };
 }
 
 /** The Clerk organization id of the caller's business. */
 export async function requireOrgId(ctx: QueryCtx): Promise<string> {
   return (await requireOrg(ctx)).orgId;
+}
+
+/**
+ * Like requireOrgId, for what only the owner may change: the ARCA
+ * credentials and the fiscal data every receipt of the business carries.
+ */
+export async function requireAdminOrgId(ctx: QueryCtx): Promise<string> {
+  const session = await requireOrg(ctx);
+  if (session.role !== "admin") {
+    throw new Error("Solo un administrador del negocio puede cambiar esto.");
+  }
+  return session.orgId;
 }

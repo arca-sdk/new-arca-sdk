@@ -35,14 +35,20 @@ const navLinks = [
 const navLinkClass =
   "rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground";
 
+/** Where the owner invites cashiers; only admins see it. */
+const teamLink = { to: "/members/$", label: "Equipo" } as const;
+
 function AdminShell() {
+  const { isAdmin } = Route.useRouteContext();
+  const links = isAdmin ? [...navLinks, teamLink] : navLinks;
+
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-4xl flex-col px-4 print:min-h-0 print:max-w-none print:px-0">
       <header className="flex items-center justify-between gap-4 border-b py-4 print:hidden">
         <div className="flex items-center gap-3">
           <MobileNav className="lg:hidden">
             <MobileNavGroup label="Menú">
-              {navLinks.map((link) => (
+              {links.map((link) => (
                 <MobileNavLink key={link.to} render={<Link to={link.to} />}>
                   {link.label}
                 </MobileNavLink>
@@ -59,7 +65,7 @@ function AdminShell() {
         </div>
         <div className="flex items-center gap-3 text-sm">
           <nav className="hidden items-center gap-1 lg:flex">
-            {navLinks.map((link) => (
+            {links.map((link) => (
               <Link key={link.to} to={link.to} className={navLinkClass}>
                 {link.label}
               </Link>

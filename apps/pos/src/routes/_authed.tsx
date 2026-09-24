@@ -10,13 +10,13 @@ import { getAuthState } from "#/server/functions";
  */
 export const Route = createFileRoute("/_authed")({
   beforeLoad: async () => {
-    const { userId, orgId } = await getAuthState();
+    const { userId, orgId, isAdmin } = await getAuthState();
     if (!userId) {
       throw redirect({ href: "/sign-in" });
     }
     if (!orgId) {
       throw redirect({ to: "/business" });
     }
-    return { userId, orgId };
+    return { userId, orgId, isAdmin };
   },
 });
