@@ -15,6 +15,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke(PRINT_TCP_CHANNEL, {
       host: job.host,
       port: job.port,
+      mac: job.mac,
       data: job.data,
     }),
   forgetPrinters: () => ipcRenderer.invoke(FORGET_PRINTERS_CHANNEL),

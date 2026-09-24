@@ -10,23 +10,29 @@ import {
 const data = Uint8Array.from([1, 2, 3]);
 const mac = "00:11:62:aa:bb:cc";
 
-/** A network where `printers` (address → MAC) answer and the rest is silent. */
-function fakeNetwork(printers: Record<string, string>): LanPrinterNetwork & {
-  sent: string[];
-} {
+/**
+ * A network where `devices` (address → MAC) answer and the rest is silent.
+ * Connecting refreshes the neighbour table, so `macOf` answers from
+ * `devices`; the search goes by `arp` when given, which is how a stale
+ * table (an address that changed hands since) is modelled.
+ */
+function fakeNetwork(
+  devices: Record<string, string>,
+  arp: Record<string, string> = devices,
+): LanPrinterNetwork & { sent: string[] } {
   const sent: string[] = [];
   return {
     sent,
     send: vi.fn(async (host, _port, _data, beforeSend) => {
-      if (!(host in printers)) {
+      if (!(host in devices)) {
         throw new PrinterUnreachableError(`La impresora ${host} no responde.`);
       }
       await beforeSend?.();
       sent.push(host);
     }),
-    macOf: vi.fn(async (host) => printers[host]),
+    macOf: vi.fn(async (host) => devices[host]),
     findHostByMac: vi.fn(
-      async (wanted) => Object.entries(printers).find(([, known]) => known === wanted)?.[0],
+      async (wanted) => Object.entries(arp).find(([, known]) => known === wanted)?.[0],
     ),
   };
 }
@@ -118,6 +124,62 @@ describe("printToLanPrinter", () => {
       printToLanPrinter(job({ host: "192.168.0.50", port: 9100, mac }), network),
     ).rejects.toThrow(/cortó/);
     expect(network.findHostByMac).not.toHaveBeenCalled();
+  });
+
+  it("checks the MAC again before writing where the search sent it", async () => {
+    // The search went by a table entry that was stale: by the time of the
+    // write, the address it found holds another device.
+    const network = fakeNetwork(
+      { "192.168.0.73": "de:ad:be:ef:00:01" },
+      { "192.168.0.73": mac },
+    );
+    await expect(
+      printToLanPrinter(job({ host: "192.168.0.50", port: 9100, mac }), network),
+    ).rejects.toThrow(PrinterMovedError);
+    expect(network.sent).toEqual([]);
+  });
+
+  it("refuses the first print when the address no longer holds the printer picked", async () => {
+    const network = fakeNetwork({ "192.168.0.50": "de:ad:be:ef:00:01", "192.168.0.73": mac });
+    await expect(
+      printToLanPrinter(
+        { ...job({ host: "192.168.0.50", port: 9100 }), expectedMac: mac },
+        network,
+      ),
+    ).rejects.toThrow(/otro equipo.*impresora elegida.*Buscala de nuevo/);
+    expect(network.sent).toEqual([]);
+    // Not the shell's own knowledge: it does not go looking for it.
+    expect(network.findHostByMac).not.toHaveBeenCalled();
+  });
+
+  it("pins the identity to the printer picked when the address still holds it", async () => {
+    const network = fakeNetwork({ "192.168.0.50": mac });
+    const result = await printToLanPrinter(
+      { ...job({ host: "192.168.0.50", port: 9100 }), expectedMac: mac },
+      network,
+    );
+    expect(network.sent).toEqual(["192.168.0.50"]);
+    expect(result.record).toEqual({ host: "192.168.0.50", port: 9100, mac });
+  });
+
+  it("does not take the page's word for the MAC when the table has none", async () => {
+    const network = fakeNetwork({ "192.168.0.50": undefined as unknown as string });
+    const result = await printToLanPrinter(
+      { ...job({ host: "192.168.0.50", port: 9100 }), expectedMac: mac },
+      network,
+    );
+    expect(network.sent).toEqual(["192.168.0.50"]);
+    expect(result.record).toEqual({ host: "192.168.0.50", port: 9100 });
+  });
+
+  it("ignores the page's MAC once it knows the printer's own", async () => {
+    const network = fakeNetwork({ "192.168.0.50": mac });
+    const result = await printToLanPrinter(
+      { ...job({ host: "192.168.0.50", port: 9100, mac }), expectedMac: "de:ad:be:ef:00:01" },
+      network,
+    );
+    expect(network.sent).toEqual(["192.168.0.50"]);
+    expect(result.record.mac).toBe(mac);
   });
 
   it("names the intruder when the address answers with another MAC and nothing else is found", async () => {

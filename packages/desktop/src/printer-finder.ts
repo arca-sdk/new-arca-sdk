@@ -55,21 +55,52 @@ async function sweep(port: number): Promise<string[]> {
   });
 }
 
+/** What `findHostByMac` asks of the network, replaceable in tests. */
+export interface NeighbourNetwork {
+  readArpTable: () => Promise<Map<string, string>>;
+  isNeighbour: (host: string) => boolean;
+  isPortOpen: (host: string, port: number) => Promise<boolean>;
+  /** Knocks on every neighbour's `port` and lists those that answered. */
+  sweep: (port: number) => Promise<string[]>;
+}
+
+const realNeighbours: NeighbourNetwork = {
+  readArpTable,
+  isNeighbour,
+  isPortOpen: (host, port) => isPortOpen(host, port, PROBE_TIMEOUT_MS),
+  sweep,
+};
+
 /**
  * Where the printer with `mac` is now, or `undefined` if it is off or gone.
+ *
  * The neighbour table may know already (the printer talked to this machine
- * lately); otherwise knocking on every address fills the table, and the
- * address that both answered on `port` and carries the MAC is the one. An
- * entry the sweep did not confirm can be stale, so it only counts when
- * nothing better turned up.
+ * lately); otherwise knocking on every address fills it in. Either way an
+ * entry can be stale: the address may have gone to another device since the
+ * table last heard from it, and connecting to it is what refreshes the
+ * entry. So an address only counts once it both answered on `port` and, on
+ * a table read after that, still carries the MAC. An address the table
+ * names but nobody answers at is not the printer, whatever the table says.
  */
-export async function findHostByMac(mac: string, port: number): Promise<string | undefined> {
-  for (const host of hostsWithMac(await readArpTable(), mac)) {
-    if (isNeighbour(host) && (await isPortOpen(host, port, PROBE_TIMEOUT_MS))) return host;
+export async function findHostByMac(
+  mac: string,
+  port: number,
+  network: NeighbourNetwork = realNeighbours,
+): Promise<string | undefined> {
+  const stillCarries = async (host: string) =>
+    (await network.readArpTable()).get(host) === mac;
+  for (const host of hostsWithMac(await network.readArpTable(), mac)) {
+    if (
+      network.isNeighbour(host) &&
+      (await network.isPortOpen(host, port)) &&
+      (await stillCarries(host))
+    ) {
+      return host;
+    }
   }
-  const open = new Set(await sweep(port));
-  const carrying = hostsWithMac(await readArpTable(), mac).filter(isNeighbour);
-  return carrying.find((host) => open.has(host)) ?? carrying[0];
+  const open = await network.sweep(port);
+  const table = await network.readArpTable();
+  return open.find((host) => network.isNeighbour(host) && table.get(host) === mac);
 }
 
 async function reverseName(host: string): Promise<string | undefined> {
@@ -123,6 +154,12 @@ function ascii(text: string): number[] {
  * A slip that says which printer it came out of. Two printers of the same
  * model look the same on the network and on the shelf; this is how the
  * operator learns which address is the one by the register.
+ *
+ * Built here rather than with `@arca-sdk/print`'s builder on purpose: the
+ * slip goes to a printer the operator has not approved, so the page must
+ * not get to choose the bytes, and the shell cannot import the print
+ * package (which depends on this one) without a cycle. ESC/POS for a few
+ * lines of text is short enough to spell out.
  */
 export function identificationTicket(candidate: LanPrinterCandidate): Uint8Array {
   const lines: number[] = [];

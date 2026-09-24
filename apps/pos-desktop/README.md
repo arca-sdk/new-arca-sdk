@@ -58,7 +58,10 @@ nunca sale por la otra aunque el router les intercambie las IPs.
 
 La ventana solo aprende la MAC de una IP de la propia red: para una
 impresora detrás de otro router la tabla ARP daría la MAC del router, y esa
-no sirve para buscarla.
+no sirve para buscarla. Y la aprende sola, de la tabla ARP: si la impresora
+se eligió con la búsqueda, la página manda la MAC que vio en esa IP, pero la
+ventana solo la usa para rechazar la primera impresión cuando en esa IP ya
+hay otro equipo, nunca para salir a buscarla.
 
 Para no tener que leer la IP del autotest, **Configuración → Impresora de
 tickets** tiene "Buscar impresoras en la red" (`findLanPrinters`): la ventana

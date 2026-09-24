@@ -4,6 +4,7 @@ import {
   FIND_LAN_PRINTERS_CHANNEL,
   FORGET_PRINTERS_CHANNEL,
   IDENTIFY_LAN_PRINTER_CHANNEL,
+  isMacAddress,
   isPrivateIpv4,
   isValidPort,
   PRINT_TCP_CHANNEL,
@@ -121,25 +122,46 @@ const realNetwork: LanPrinterNetwork = { send: sendToTcpPrinter, macOf, findHost
  * is at `host` unless the router moved it. Once the printer's MAC is known,
  * an address that does not answer, or answers with another MAC, is not the
  * printer, and the printer is looked for on the network by its MAC instead.
+ * Every write, there or at the address found, is preceded by that MAC check
+ * on a neighbour table the connection itself just refreshed.
+ *
+ * Before the MAC is known, `expectedMac` (what the page saw at the address
+ * when the operator picked the printer) only serves to refuse an address
+ * that meanwhile went to another device; the shell does not look for a MAC
+ * it did not read itself.
+ *
  * Resolves with the address that took the job and the record to keep.
  */
 export async function printToLanPrinter(
-  input: { host: string; port: number; data: Uint8Array; record: LanPrinterRecord },
+  input: {
+    host: string;
+    port: number;
+    data: Uint8Array;
+    record: LanPrinterRecord;
+    expectedMac?: string;
+  },
   network: LanPrinterNetwork = realNetwork,
 ): Promise<{ usedHost: string; record: LanPrinterRecord }> {
   const { host, port, data, record } = input;
   const target = lanPrinterTarget(record, host);
   let seenMac: string | undefined;
-  const verify = async () => {
-    seenMac = await network.macOf(target);
-    if (record.mac && seenMac && seenMac !== record.mac) {
+  const verify = (address: string) => async () => {
+    seenMac = await network.macOf(address);
+    if (!seenMac) return;
+    if (record.mac && seenMac !== record.mac) {
       throw new PrinterMovedError(
-        `En ${target}:${port} ahora hay otro equipo, no la impresora de tickets.`,
+        `En ${address}:${port} ahora hay otro equipo, no la impresora de tickets.`,
+      );
+    }
+    if (!record.mac && input.expectedMac && seenMac !== input.expectedMac) {
+      throw new Error(
+        `En ${address}:${port} hay otro equipo, no la impresora elegida (MAC ${input.expectedMac}). ` +
+          "Buscala de nuevo en la configuración de la impresora.",
       );
     }
   };
   try {
-    await network.send(target, port, data, verify);
+    await network.send(target, port, data, verify(target));
     return {
       usedHost: target,
       record: afterLanPrint(record, { host, usedHost: target, mac: seenMac }),
@@ -154,7 +176,7 @@ export async function printToLanPrinter(
         `${error.message} Tampoco se la encontró en otra dirección de la red: revisá que esté encendida y conectada.`,
       );
     }
-    await network.send(found, port, data);
+    await network.send(found, port, data, verify(found));
     return {
       usedHost: found,
       record: afterLanPrint(record, { host, usedHost: found, mac: record.mac }),
@@ -186,7 +208,7 @@ export function setUpPrinterBridge(input: {
 
   ipcMain.handle(PRINT_TCP_CHANNEL, async (event, job: unknown): Promise<TcpPrintResult> => {
     assertAppFrame(event);
-    const { host, port, data } = (job ?? {}) as Record<string, unknown>;
+    const { host, port, mac, data } = (job ?? {}) as Record<string, unknown>;
     const bytes = data instanceof Uint8Array ? data : null;
     const problem = tcpPrintJobError({ host, port, byteLength: bytes?.byteLength });
     if (problem || !bytes) throw new Error(problem ?? "No hay nada para imprimir.");
@@ -199,6 +221,7 @@ export function setUpPrinterBridge(input: {
       port: port as number,
       data: bytes,
       record,
+      ...(isMacAddress(mac) ? { expectedMac: mac } : {}),
     });
     input.rememberLanPrinter(printed.record);
     return { host: printed.usedHost };

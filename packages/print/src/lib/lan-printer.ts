@@ -51,7 +51,12 @@ export async function printLan(
   if (problem) throw new Error(problem);
   let result;
   try {
-    result = await bridge.printTcp({ host: options.host, port: options.port, data: bytes });
+    result = await bridge.printTcp({
+      host: options.host,
+      port: options.port,
+      ...(options.mac ? { mac: options.mac } : {}),
+      data: bytes,
+    });
   } catch (error) {
     throw unwrap(error);
   }

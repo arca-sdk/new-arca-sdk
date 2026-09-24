@@ -167,6 +167,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function closeQuietly(socket: dgram.Socket): void {
+  try {
+    socket.close();
+  } catch {
+    // Already closed: an error closes it, and so does the end of the search.
+  }
+}
+
 /**
  * Asks on every interface and listens for `timeoutMs`. Printers answer this
  * socket directly (the query asks them to), and the group is joined as well
@@ -184,27 +192,33 @@ export async function discoverPrinterNames(timeoutMs: number): Promise<Map<strin
     .filter((entry) => entry?.family === "IPv4" && !entry.internal)
     .map((entry) => entry!.address);
 
+  // A socket that cannot bind, or whose interface goes away mid-search, is
+  // closed and left out; the others carry on. Nothing here may throw: an
+  // uncaught error in the main process takes the whole window down.
   const open = (bind: (socket: dgram.Socket) => Promise<void>) =>
     new Promise<dgram.Socket | null>((resolve) => {
       const socket = dgram.createSocket({ type: "udp4", reuseAddr: true });
-      socket.on("error", () => resolve(null));
+      const drop = () => {
+        closeQuietly(socket);
+        resolve(null);
+      };
+      socket.on("error", drop);
       socket.on("message", onMessage);
-      bind(socket).then(
-        () => resolve(socket),
-        () => {
-          socket.close();
-          resolve(null);
-        },
-      );
+      bind(socket).then(() => resolve(socket), drop);
     });
 
   for (const address of addresses) {
     const socket = await open(
       (socket) =>
-        new Promise((resolve) => {
+        new Promise((resolve, reject) => {
+          socket.once("error", reject);
           socket.bind(0, address, () => {
-            socket.setMulticastInterface(address);
-            resolve();
+            try {
+              socket.setMulticastInterface(address);
+              resolve();
+            } catch (error) {
+              reject(error);
+            }
           });
         }),
     );
@@ -239,6 +253,6 @@ export async function discoverPrinterNames(timeoutMs: number): Promise<Map<strin
   const again = setTimeout(ask, Math.min(400, timeoutMs / 2));
   await sleep(timeoutMs);
   clearTimeout(again);
-  for (const socket of sockets) socket.close();
+  for (const socket of sockets) closeQuietly(socket);
   return printerNames(records);
 }

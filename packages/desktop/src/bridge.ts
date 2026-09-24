@@ -44,6 +44,14 @@ export interface DesktopBridge {
 export interface TcpPrintJob {
   host: string;
   port: number;
+  /**
+   * The MAC the page expects at `host`, from a `findLanPrinters` pick. Until
+   * the shell has learned the printer's MAC for itself, a job is refused
+   * when the address holds another device, rather than printed there and
+   * that device taken for the printer. The shell never goes looking for
+   * this MAC: the page's word is not the operator's.
+   */
+  mac?: string;
   data: Uint8Array;
 }
 
