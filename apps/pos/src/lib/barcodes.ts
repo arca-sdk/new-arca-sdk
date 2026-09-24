@@ -1,3 +1,4 @@
+import { formatCentsShort } from "@arca-sdk/core/format";
 import type { ProductDiscount } from "@arca-sdk/core/invoice";
 
 /**
@@ -17,6 +18,12 @@ import type { ProductDiscount } from "@arca-sdk/core/invoice";
  *    digit, e.g. `200PPPIIII00`: fixed digits, the article's PLU (P), the
  *    total amount (I) or the quantity (C). The catalog stores such an article
  *    under header + PLU (`200209`), which is what the legacy POS did too.
+ *
+ * 3. Migrating the scale to a new layout while labels printed with the old
+ *    one are still on the shelves: both layouts stay active, so
+ *    `templateConflict` checks that no label can be read by both with
+ *    different results, and `planScaleMigration` keeps the new layout keyed
+ *    in the catalog like the old one (`catalogPrefix`).
  */
 
 /** A scale label layout, as shown in the scale's "Configuración EAN-13" menu. */
@@ -31,6 +38,12 @@ export interface ScaleTemplate {
   amountDecimals: number;
   /** Decimal places inside the C field (0–3; 3 = kg with grams). */
   quantityDecimals: number;
+  /**
+   * The digits the catalog key starts with, when they are not this layout's
+   * own header: a layout that replaced an older one inherits its header so
+   * the articles stay under the same code (`200` + PLU) while both print.
+   */
+  catalogPrefix?: string;
 }
 
 export const TEMPLATE_LENGTH = 12;
@@ -58,7 +71,38 @@ export function validateScaleTemplate(
   if (!isDecimals(template.quantityDecimals, 3)) {
     return "Los decimales de la cantidad deben estar entre 0 y 3.";
   }
+  // Empty is a real value: a layout that starts with P has no header, so a
+  // layout migrated from it keys the catalog by the bare PLU.
+  if (
+    template.catalogPrefix !== undefined &&
+    !/^\d*$/.test(template.catalogPrefix)
+  ) {
+    return "La cabecera del catálogo solo admite dígitos.";
+  }
   return undefined;
+}
+
+/** The fixed digits before the PLU: what a label's catalog key starts with. */
+export function templateHeader(template: ScaleTemplate): string {
+  const text = template.template;
+  const plu = text.indexOf("P");
+  return text.slice(0, plu === -1 ? text.length : plu).replace(/\D/g, "");
+}
+
+/** The digits the catalog key starts with: the inherited prefix or the header. */
+export function catalogPrefix(template: ScaleTemplate): string {
+  return template.catalogPrefix ?? templateHeader(template);
+}
+
+/** How many digits the PLU field has. */
+export function pluDigits(template: ScaleTemplate): number {
+  return template.template.split("P").length - 1;
+}
+
+/** A catalog code this layout would produce, for explanations: `200209`. */
+export function catalogExample(template: ScaleTemplate): string {
+  const digits = pluDigits(template);
+  return catalogPrefix(template) + "209".slice(-digits).padStart(digits, "0");
 }
 
 function contiguous(text: string, letter: string): boolean {
@@ -146,7 +190,6 @@ function matchTemplate(
   code: string,
   template: ScaleTemplate,
 ): ScaleScan | undefined {
-  let header = "";
   let plu = "";
   let amount = "";
   let quantity = "";
@@ -155,13 +198,12 @@ function matchTemplate(
     const digit = code[i]!;
     if (/\d/.test(expected)) {
       if (expected !== digit) return undefined;
-      // Only the fixed digits before the PLU make up the catalog key.
-      if (plu === "") header += digit;
     } else if (expected === "P") plu += digit;
     else if (expected === "I") amount += digit;
     else if (expected === "C") quantity += digit;
   }
-  const scan: ScaleScan = { template, catalogBarcode: header + plu };
+  // Only the fixed digits before the PLU (or the inherited ones) key the catalog.
+  const scan: ScaleScan = { template, catalogBarcode: catalogPrefix(template) + plu };
   if (amount !== "") {
     scan.amountCents = Number(amount) * 10 ** (2 - template.amountDecimals);
   }
@@ -169,6 +211,176 @@ function matchTemplate(
     scan.quantity = Number(quantity) / 10 ** template.quantityDecimals;
   }
   return scan;
+}
+
+/** A label two layouts both accept but read differently. */
+export interface TemplateConflict {
+  /** The 13-digit label, check digit included. */
+  code: string;
+  /** What each layout makes of it, in the order they were passed. */
+  first: ScaleScan;
+  second: ScaleScan;
+}
+
+/**
+ * Digits to fill the free positions of a witness label with. Two labels
+ * built from one pattern read the same under two layouts only when the
+ * fields sit in the same place, unless the fields are a whole period apart
+ * (9 with the first pattern); the second pattern has period 5, so no shift
+ * under 12 fools both.
+ */
+const WITNESS_FILLS = ["123456789123", "135791357913", "246813579024"];
+
+/**
+ * Whether a label printed by either layout could be read by the other with
+ * a different result, with an example label when so. Layouts that disagree
+ * on some fixed digit never match the same label; layouts that only differ
+ * in digits the POS ignores read every shared label alike. Anything else is
+ * a collision: with both active, first match wins and the loser's labels
+ * come out as another article or another price.
+ */
+export function templateConflict(
+  a: ScaleTemplate,
+  b: ScaleTemplate,
+): TemplateConflict | undefined {
+  if (validateScaleTemplate(a) || validateScaleTemplate(b)) return undefined;
+  const fixedA = fixedDigits(a);
+  const fixedB = fixedDigits(b);
+  for (let i = 0; i < TEMPLATE_LENGTH; i++) {
+    const digitA = fixedA[i];
+    const digitB = fixedB[i];
+    if (digitA !== undefined && digitB !== undefined && digitA !== digitB) {
+      return undefined;
+    }
+  }
+  for (const fill of WITNESS_FILLS) {
+    let body = "";
+    for (let i = 0; i < TEMPLATE_LENGTH; i++) {
+      body += fixedA[i] ?? fixedB[i] ?? fill[i]!;
+    }
+    const code = body + gs1CheckDigit(body);
+    const first = matchTemplate(code, a)!;
+    const second = matchTemplate(code, b)!;
+    if (!sameReading(first, second)) return { code, first, second };
+  }
+  return undefined;
+}
+
+/** Each position's fixed digit, or undefined where the layout has a field. */
+function fixedDigits(template: ScaleTemplate): (string | undefined)[] {
+  return template.template
+    .split("")
+    .map((char) => (/\d/.test(char) ? char : undefined));
+}
+
+function sameReading(a: ScaleScan, b: ScaleScan): boolean {
+  return (
+    a.catalogBarcode === b.catalogBarcode &&
+    a.amountCents === b.amountCents &&
+    a.quantity === b.quantity
+  );
+}
+
+/** A reading in words, for explanations: `artículo 200450 a $ 7.891`. */
+export function describeScan(scan: ScaleScan): string {
+  let text = `artículo ${scan.catalogBarcode}`;
+  if (scan.amountCents !== undefined) {
+    text += ` a ${formatCentsShort(scan.amountCents)}`;
+  }
+  if (scan.quantity !== undefined) {
+    text += ` × ${formatQuantity(scan.quantity, scan.template.quantityDecimals)}`;
+  }
+  return text;
+}
+
+/** The pairs of active layouts that collide, for the settings page. */
+export function templateConflicts(
+  templates: readonly ScaleTemplate[],
+): TemplateConflict[] {
+  const conflicts: TemplateConflict[] = [];
+  for (let i = 0; i < templates.length; i++) {
+    for (let j = i + 1; j < templates.length; j++) {
+      const conflict = templateConflict(templates[i]!, templates[j]!);
+      if (conflict) conflicts.push(conflict);
+    }
+  }
+  return conflicts;
+}
+
+/**
+ * The outcome of changing the scale from one layout to another while
+ * labels printed with the old one are still around:
+ *
+ * - `compatible`: both layouts can stay active; the new one is `template`,
+ *   keyed in the catalog like the old one.
+ * - `reprint`: the new layout collides only with the one it replaces, so it
+ *   can be used once every old label is reprinted and the old layout is
+ *   dropped.
+ * - `incompatible`: it collides with another active layout; no reprinting
+ *   of the old one helps.
+ * - `invalid`: the new layout itself is unusable or would change the codes
+ *   the catalog is loaded with.
+ */
+export type ScaleMigration =
+  | { kind: "compatible"; template: ScaleTemplate }
+  | { kind: "reprint"; template: ScaleTemplate; problem: string }
+  | { kind: "incompatible"; template: ScaleTemplate; problem: string }
+  | { kind: "invalid"; problem: string };
+
+/**
+ * Checks whether the scale can move from `from` to `to` without touching
+ * the labels already printed, given every layout in `active` (which
+ * includes `from`). The new layout inherits the old one's catalog prefix
+ * when its own header differs, so the articles keep their codes.
+ */
+export function planScaleMigration(
+  from: ScaleTemplate,
+  to: ScaleTemplate,
+  active: readonly ScaleTemplate[],
+): ScaleMigration {
+  const problem = validateScaleTemplate(to);
+  if (problem) return { kind: "invalid", problem };
+  if (active.some((t) => t.template === to.template)) {
+    return { kind: "invalid", problem: "Esa plantilla ya está cargada." };
+  }
+  const oldDigits = pluDigits(from);
+  const newDigits = pluDigits(to);
+  if (oldDigits !== newDigits) {
+    return {
+      kind: "invalid",
+      problem:
+        `El PLU pasa de ${oldDigits} a ${newDigits} dígitos: los artículos ` +
+        `están cargados en el catálogo con ${oldDigits} (${catalogExample(from)}) ` +
+        "y habría que volver a cargarlos.",
+    };
+  }
+  const prefix = catalogPrefix(from);
+  const { catalogPrefix: _own, ...bare } = to;
+  const template: ScaleTemplate =
+    prefix === templateHeader(to) ? bare : { ...bare, catalogPrefix: prefix };
+  let reprint: string | undefined;
+  for (const other of active) {
+    const conflict = templateConflict(other, template);
+    if (!conflict) continue;
+    const example =
+      `la etiqueta ${conflict.code} se lee como ${describeScan(conflict.first)} ` +
+      `con ${other.template} y como ${describeScan(conflict.second)} con ${to.template}`;
+    if (other.template === from.template) {
+      reprint =
+        `Se confunde con las etiquetas ya impresas con ${from.template}: ${example}. ` +
+        "Para usarla hay que reemplazar la plantilla anterior y reimprimir todas sus etiquetas.";
+      continue;
+    }
+    return {
+      kind: "incompatible",
+      template,
+      problem:
+        `Se confunde con las etiquetas de ${other.template}: ${example}. ` +
+        "Elegí una plantilla con algún dígito fijo distinto en una posición donde esa también tenga un dígito fijo.",
+    };
+  }
+  if (reprint) return { kind: "reprint", template, problem: reprint };
+  return { kind: "compatible", template };
 }
 
 /** The catalog fields a scan needs; satisfied by `Doc<"products">`. */

@@ -78,4 +78,31 @@ describe("parseScanEntry", () => {
       quantity: 2,
     });
   });
+
+  it("reads a minus in front as a removal", () => {
+    expect(parseScanEntry("-7790001234567", DEFAULT_DEPARTMENTS)).toEqual({
+      kind: "code",
+      code: "7790001234567",
+      quantity: 1,
+      remove: true,
+    });
+    expect(parseScanEntry("- 3*1234", DEFAULT_DEPARTMENTS)).toEqual({
+      kind: "code",
+      code: "1234",
+      quantity: 3,
+      remove: true,
+    });
+    expect(parseScanEntry("-2*a1500", DEFAULT_DEPARTMENTS)).toEqual({
+      kind: "department",
+      department: almacen,
+      unitPriceCents: 150_000,
+      quantity: 2,
+      remove: true,
+    });
+  });
+
+  it("leaves a minus without anything after it, or inside the code, alone", () => {
+    expect(parseScanEntry("-", DEFAULT_DEPARTMENTS)).toEqual({ kind: "code", code: "-", quantity: 1 });
+    expect(parseScanEntry("AB-12", DEFAULT_DEPARTMENTS)).toEqual({ kind: "code", code: "AB-12", quantity: 1 });
+  });
 });

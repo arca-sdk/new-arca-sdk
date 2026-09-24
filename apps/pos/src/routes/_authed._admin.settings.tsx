@@ -3,9 +3,17 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
-import { Trash2 } from "lucide-react";
+import { ArrowRightLeft, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
-import { validateScaleTemplate, type ScaleTemplate } from "#/lib/barcodes";
+import {
+  catalogExample,
+  describeScan,
+  planScaleMigration,
+  templateConflicts,
+  templateHeader,
+  validateScaleTemplate,
+  type ScaleTemplate,
+} from "#/lib/barcodes";
 import {
   MAX_DEPARTMENT_KEY_LENGTH,
   MAX_DEPARTMENT_NAME_LENGTH,
@@ -23,6 +31,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@arca-sdk/ui/components/dialog";
 import {
   Field,
   FieldDescription,
@@ -572,6 +588,30 @@ interface TemplateRow {
   template: string;
   amountDecimals: string;
   quantityDecimals: string;
+  /** Inherited from the layout this one replaced (see ScaleMigrationDialog). */
+  catalogPrefix?: string;
+}
+
+function toRow(template: ScaleTemplate): TemplateRow {
+  return {
+    template: template.template,
+    amountDecimals: String(template.amountDecimals),
+    quantityDecimals: String(template.quantityDecimals),
+    ...(template.catalogPrefix === undefined
+      ? {}
+      : { catalogPrefix: template.catalogPrefix }),
+  };
+}
+
+function fromRow(row: TemplateRow): ScaleTemplate {
+  return {
+    template: row.template.trim().toUpperCase(),
+    amountDecimals: Number(row.amountDecimals),
+    quantityDecimals: Number(row.quantityDecimals),
+    ...(row.catalogPrefix === undefined
+      ? {}
+      : { catalogPrefix: row.catalogPrefix }),
+  };
 }
 
 const amountDecimalsItems = ["0", "1", "2"].map((value) => ({
@@ -619,29 +659,43 @@ function OptionSelect({
  * mirrors one entry of the scale's "Configuración EAN-13" menu.
  */
 function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
-  const [rows, setRows] = useState<TemplateRow[]>(
-    initial.map((t) => ({
-      template: t.template,
-      amountDecimals: String(t.amountDecimals),
-      quantityDecimals: String(t.quantityDecimals),
-    })),
-  );
+  const [rows, setRows] = useState<TemplateRow[]>(initial.map(toRow));
+  /** Index of the row whose scale is being migrated to a new layout. */
+  const [migrating, setMigrating] = useState<number>();
   const save = useMutation({
     mutationFn: useConvexMutation(api.settings.saveScaleTemplates),
   });
 
-  const parsed: ScaleTemplate[] = rows.map((row) => ({
-    template: row.template.trim().toUpperCase(),
-    amountDecimals: Number(row.amountDecimals),
-    quantityDecimals: Number(row.quantityDecimals),
-  }));
+  const parsed: ScaleTemplate[] = rows.map(fromRow);
   const problems = parsed.map(validateScaleTemplate);
   const canSave = problems.every((p) => p === undefined) && !save.isPending;
+  // Compared as rows: Convex hands back the saved objects with sorted keys.
+  const dirty = JSON.stringify(rows) !== JSON.stringify(initial.map(toRow));
+  // Layouts that read some label differently: first match wins, so the
+  // lower one loses those labels. A warning, not an error, since it may be
+  // on purpose (a superset layout below a stricter one).
+  const conflicts = templateConflicts(
+    parsed.filter((_, i) => problems[i] === undefined),
+  );
 
   function update(index: number, patch: Partial<TemplateRow>) {
     setRows((current) =>
       current.map((row, i) => (i === index ? { ...row, ...patch } : row)),
     );
+  }
+
+  /** Puts the migrated layout after the old one, or in its place. */
+  function applyMigration(
+    index: number,
+    template: ScaleTemplate,
+    replace: boolean,
+  ) {
+    setRows((current) => [
+      ...current.slice(0, replace ? index : index + 1),
+      toRow(template),
+      ...current.slice(index + 1),
+    ]);
+    setMigrating(undefined);
   }
 
   return (
@@ -658,7 +712,11 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
           200PPPIIII00 el PLU 209 es el código 200209). Al escanear una
           etiqueta, el precio de la línea sale del importe impreso (con los
           decimales indicados) o, si la plantilla lleva cantidad, del precio
-          por kilo del catálogo multiplicado por la cantidad.
+          por kilo del catálogo multiplicado por la cantidad. Para cambiar la
+          configuración de la balanza sin reimprimir las etiquetas que ya
+          están en góndola, usá <strong>Migrar</strong> en la plantilla
+          actual: comprueba que ninguna etiqueta se confunda entre las dos y
+          deja las dos activas hasta que quites la vieja.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -718,22 +776,59 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                       ariaLabel={`Decimales de la cantidad de la plantilla ${index + 1}`}
                     />
                   </Field>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Quitar plantilla ${index + 1}`}
-                    onClick={() =>
-                      setRows((current) => current.filter((_, i) => i !== index))
-                    }
-                  >
-                    <Trash2 />
-                  </Button>
+                  <div className="flex gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Migrar plantilla ${index + 1}`}
+                      title="Migrar a otra plantilla"
+                      disabled={problems[index] !== undefined}
+                      onClick={() => setMigrating(index)}
+                    >
+                      <ArrowRightLeft />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Quitar plantilla ${index + 1}`}
+                      onClick={() =>
+                        setRows((current) =>
+                          current.filter((_, i) => i !== index),
+                        )
+                      }
+                    >
+                      <Trash2 />
+                    </Button>
+                  </div>
                 </div>
                 {row.template !== "" && problems[index] && (
                   <p className="text-sm text-destructive">{problems[index]}</p>
                 )}
+                {problems[index] === undefined &&
+                  parsed[index]!.catalogPrefix !== undefined &&
+                  parsed[index]!.catalogPrefix !==
+                    templateHeader(parsed[index]!) && (
+                    <p className="text-sm text-muted-foreground">
+                      En el catálogo los artículos siguen con la cabecera{" "}
+                      {parsed[index]!.catalogPrefix} de la plantilla que
+                      reemplaza (por ejemplo {catalogExample(parsed[index]!)}).
+                    </p>
+                  )}
               </div>
+            ))}
+            {conflicts.map((conflict) => (
+              <p
+                key={conflict.code}
+                className="text-sm text-amber-700 dark:text-amber-400"
+              >
+                Las plantillas {conflict.first.template.template} y{" "}
+                {conflict.second.template.template} se confunden: la etiqueta{" "}
+                {conflict.code} se lee como {describeScan(conflict.first)} con
+                la primera y como {describeScan(conflict.second)} con la
+                segunda. Gana la que está más arriba.
+              </p>
             ))}
             <div className="flex flex-wrap gap-2">
               <Button
@@ -752,6 +847,11 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                 {save.isPending ? "Guardando…" : "Guardar plantillas"}
               </Button>
             </div>
+            {dirty && (
+              <p className="text-sm text-muted-foreground">
+                Cambios sin guardar.
+              </p>
+            )}
             {save.isSuccess && (
               <p className="text-sm text-muted-foreground">Plantillas guardadas.</p>
             )}
@@ -762,8 +862,153 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
             )}
           </FieldGroup>
         </form>
+        {migrating !== undefined && parsed[migrating] && (
+          <ScaleMigrationDialog
+            key={migrating}
+            from={parsed[migrating]}
+            active={parsed.filter((_, i) => problems[i] === undefined)}
+            onClose={() => setMigrating(undefined)}
+            onApply={(template, replace) =>
+              applyMigration(migrating, template, replace)
+            }
+          />
+        )}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Checks a new scale layout against the one it replaces and every other
+ * active one (see planScaleMigration in src/lib/barcodes.ts) as the user
+ * types it, and adds it next to the old one when both can coexist, or in
+ * its place when the old labels have to be reprinted anyway.
+ */
+function ScaleMigrationDialog({
+  from,
+  active,
+  onClose,
+  onApply,
+}: {
+  from: ScaleTemplate;
+  active: ScaleTemplate[];
+  onClose: () => void;
+  onApply: (template: ScaleTemplate, replace: boolean) => void;
+}) {
+  const [row, setRow] = useState<TemplateRow>({
+    template: from.template,
+    amountDecimals: String(from.amountDecimals),
+    quantityDecimals: String(from.quantityDecimals),
+  });
+  const to = fromRow(row);
+  const untouched = to.template === from.template;
+  const plan = planScaleMigration(from, to, active);
+  const inheritsPrefix =
+    plan.kind !== "invalid" &&
+    plan.template.catalogPrefix !== undefined &&
+    plan.template.catalogPrefix !== templateHeader(plan.template);
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <ArrowRightLeft className="size-4" />
+            Migrar la plantilla {from.template}
+          </DialogTitle>
+          <DialogDescription>
+            Escribí la nueva configuración EAN-13 de la balanza. Si ninguna
+            etiqueta puede confundirse entre las dos, las dos quedan activas
+            y los artículos siguen con el mismo código en el catálogo (
+            {catalogExample(from)}); cuando no queden etiquetas viejas en
+            góndola, quitá la plantilla anterior.
+          </DialogDescription>
+        </DialogHeader>
+        <FieldGroup>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_8rem_8rem]">
+            <Field>
+              <FieldLabel htmlFor="scale-migration-template">
+                Nueva plantilla
+              </FieldLabel>
+              <Input
+                id="scale-migration-template"
+                className="font-mono"
+                maxLength={12}
+                autoComplete="off"
+                autoFocus
+                value={row.template}
+                onChange={(event) =>
+                  setRow({ ...row, template: event.target.value })
+                }
+                aria-invalid={!untouched && plan.kind === "invalid"}
+              />
+            </Field>
+            <Field>
+              <FieldLabel>Decimales importe</FieldLabel>
+              <OptionSelect
+                items={amountDecimalsItems}
+                value={row.amountDecimals}
+                onChange={(value) => setRow({ ...row, amountDecimals: value })}
+                ariaLabel="Decimales del importe de la nueva plantilla"
+              />
+            </Field>
+            <Field>
+              <FieldLabel>Decimales cantidad</FieldLabel>
+              <OptionSelect
+                items={quantityDecimalsItems}
+                value={row.quantityDecimals}
+                onChange={(value) =>
+                  setRow({ ...row, quantityDecimals: value })
+                }
+                ariaLabel="Decimales de la cantidad de la nueva plantilla"
+              />
+            </Field>
+          </div>
+          {untouched ? (
+            <p className="text-sm text-muted-foreground">
+              Cambiá la plantilla tal como la muestra la balanza.
+            </p>
+          ) : plan.kind === "compatible" ? (
+            <p className="text-sm text-emerald-700 dark:text-emerald-400">
+              Se puede migrar: ninguna etiqueta impresa con {from.template} se
+              confunde con una de {to.template}, ni con las demás plantillas.
+              {inheritsPrefix &&
+                ` Los artículos siguen cargados con la cabecera ${plan.template.catalogPrefix} (${catalogExample(plan.template)}).`}
+            </p>
+          ) : plan.kind === "reprint" ? (
+            <p className="text-sm text-amber-700 dark:text-amber-400">
+              No se puede migrar sin reimprimir. {plan.problem}
+            </p>
+          ) : (
+            <p className="text-sm text-destructive">{plan.problem}</p>
+          )}
+        </FieldGroup>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancelar
+          </Button>
+          {plan.kind === "reprint" ? (
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => onApply(plan.template, true)}
+            >
+              Reemplazar y reimprimir las etiquetas
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              disabled={untouched || plan.kind !== "compatible"}
+              onClick={() =>
+                plan.kind === "compatible" && onApply(plan.template, false)
+              }
+            >
+              Sumar la nueva plantilla
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

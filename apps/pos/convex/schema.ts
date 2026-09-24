@@ -99,6 +99,12 @@ export const scaleTemplateValidator = v.object({
   template: v.string(),
   amountDecimals: v.number(),
   quantityDecimals: v.number(),
+  /**
+   * Digits the catalog key starts with when they differ from the layout's
+   * header: set when the layout replaced an older one whose labels still
+   * circulate, so both resolve to the same articles.
+   */
+  catalogPrefix: v.optional(v.string()),
 });
 
 /**

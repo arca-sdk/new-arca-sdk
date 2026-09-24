@@ -23,6 +23,17 @@ export interface AppConfigOptions {
  * It also stamps the build with a version (`__APP_VERSION__`, read through
  * `APP_VERSION` in `@arca-sdk/ui/lib/app-update`) so a running page can
  * tell whether the server has moved on to a newer deploy.
+ *
+ * One rule the apps' package.json files follow because of this build: a
+ * dependency of a workspace package (`@arca-sdk/ui` and its `@base-ui/react`)
+ * that is CommonJS and requires `react` at runtime must also be declared by
+ * the app itself. Vite decides what the SSR bundle leaves external by
+ * resolving each package from the app's root, so one that only lives under
+ * `packages/ui/node_modules` gets inlined while `react` stays external; the
+ * inlined CommonJS then keeps a runtime `require("react")` that the deployed
+ * function cannot satisfy, since nitro bundles react instead of shipping
+ * `node_modules`. Declared by the app, the package is resolvable from the
+ * root, stays external, and nitro bundles it with react wired in.
  */
 export function defineAppConfig({ port }: AppConfigOptions): UserConfigExport {
   return defineConfig(({ mode }) => {
