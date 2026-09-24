@@ -6,8 +6,10 @@ import {
   lookupCandidates,
   parseScaleBarcode,
   planScaleMigration,
+  predecessorOf,
   resolveScan,
   scannedLine,
+  successorOf,
   templateConflict,
   templateConflicts,
   validateScaleTemplate,
@@ -171,26 +173,55 @@ describe("planScaleMigration", () => {
     const to: ScaleTemplate = { template: "22PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
     expect(planScaleMigration(weighed, to, active)).toEqual({
       kind: "compatible",
-      template: { ...to, catalogPrefix: "200" },
+      template: { ...to, catalogPrefix: "200", replaces: "200PPPIIII00" },
     });
   });
 
   it("drops the prefix when the new header is the old one", () => {
     const to: ScaleTemplate = { template: "200PPPIIIIS0", amountDecimals: 0, quantityDecimals: 0 };
-    expect(planScaleMigration(weighed, to, active)).toEqual({ kind: "compatible", template: to });
+    expect(planScaleMigration(weighed, to, active)).toEqual({
+      kind: "compatible",
+      template: { ...to, replaces: "200PPPIIII00" },
+    });
   });
 
-  it("carries an inherited prefix through a second migration", () => {
+  it("carries an inherited prefix through a later migration", () => {
     const to: ScaleTemplate = { template: "23PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
     const plan = planScaleMigration(widened, to, [unit, widened]);
-    expect(plan).toEqual({ kind: "compatible", template: { ...to, catalogPrefix: "200" } });
+    expect(plan).toEqual({
+      kind: "compatible",
+      template: { ...to, catalogPrefix: "200", replaces: "22PPPIIIIIII" },
+    });
+  });
+
+  it("allows one migration per layout while the pair is active", () => {
+    const migrated: ScaleTemplate = { ...widened, replaces: weighed.template };
+    const pair = [weighed, migrated, unit];
+    expect(successorOf(weighed, pair)).toBe(migrated);
+    expect(predecessorOf(migrated, pair)).toBe(weighed);
+    expect(successorOf(unit, pair)).toBeUndefined();
+    const next: ScaleTemplate = { template: "24PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    expect(planScaleMigration(weighed, next, pair)).toMatchObject({
+      kind: "invalid",
+      problem: expect.stringMatching(/ya fue migrada a 22PPPIIIIIII/),
+    });
+    expect(planScaleMigration(migrated, next, pair)).toMatchObject({
+      kind: "invalid",
+      problem: expect.stringMatching(/reemplaza a 200PPPIIII00/),
+    });
+    // Once the old layout is gone, the new one is free to move again.
+    expect(predecessorOf(migrated, [migrated, unit])).toBeUndefined();
+    expect(planScaleMigration(migrated, next, [migrated, unit]).kind).toBe("compatible");
   });
 
   it("keeps an empty prefix when the old layout had no header", () => {
     const bare: ScaleTemplate = { template: "PPPIIIIII000", amountDecimals: 0, quantityDecimals: 0 };
     const to: ScaleTemplate = { template: "22PPPIIIII01", amountDecimals: 0, quantityDecimals: 0 };
     const plan = planScaleMigration(bare, to, [bare]);
-    expect(plan).toEqual({ kind: "compatible", template: { ...to, catalogPrefix: "" } });
+    expect(plan).toEqual({
+      kind: "compatible",
+      template: { ...to, catalogPrefix: "", replaces: "PPPIIIIII000" },
+    });
     const migrated = (plan as { template: ScaleTemplate }).template;
     expect(parseScaleBarcode(ean13("222321234501"), [migrated])?.catalogBarcode).toBe("232");
   });

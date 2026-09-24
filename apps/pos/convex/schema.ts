@@ -105,6 +105,8 @@ export const scaleTemplateValidator = v.object({
    * circulate, so both resolve to the same articles.
    */
   catalogPrefix: v.optional(v.string()),
+  /** The layout this one was migrated from, while both are active. */
+  replaces: v.optional(v.string()),
 });
 
 /**

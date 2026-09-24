@@ -44,6 +44,12 @@ export interface ScaleTemplate {
    * the articles stay under the same code (`200` + PLU) while both print.
    */
   catalogPrefix?: string;
+  /**
+   * The layout this one was migrated from. While that one is still active
+   * the two are one migration in progress, and neither can start another
+   * until the old layout is removed.
+   */
+  replaces?: string;
 }
 
 export const TEMPLATE_LENGTH = 12;
@@ -103,6 +109,23 @@ export function pluDigits(template: ScaleTemplate): number {
 export function catalogExample(template: ScaleTemplate): string {
   const digits = pluDigits(template);
   return catalogPrefix(template) + "209".slice(-digits).padStart(digits, "0");
+}
+
+/** The active layout that was migrated from `template`, if any. */
+export function successorOf(
+  template: ScaleTemplate,
+  active: readonly ScaleTemplate[],
+): ScaleTemplate | undefined {
+  return active.find((t) => t.replaces === template.template);
+}
+
+/** The active layout `template` was migrated from, if it is still active. */
+export function predecessorOf(
+  template: ScaleTemplate,
+  active: readonly ScaleTemplate[],
+): ScaleTemplate | undefined {
+  if (template.replaces === undefined) return undefined;
+  return active.find((t) => t.template === template.replaces);
 }
 
 function contiguous(text: string, letter: string): boolean {
@@ -318,8 +341,8 @@ export function templateConflicts(
  *   dropped.
  * - `incompatible`: it collides with another active layout; no reprinting
  *   of the old one helps.
- * - `invalid`: the new layout itself is unusable or would change the codes
- *   the catalog is loaded with.
+ * - `invalid`: the new layout itself is unusable, would change the codes
+ *   the catalog is loaded with, or `from` is already in a migration.
  */
 export type ScaleMigration =
   | { kind: "compatible"; template: ScaleTemplate }
@@ -331,13 +354,30 @@ export type ScaleMigration =
  * Checks whether the scale can move from `from` to `to` without touching
  * the labels already printed, given every layout in `active` (which
  * includes `from`). The new layout inherits the old one's catalog prefix
- * when its own header differs, so the articles keep their codes.
+ * when its own header differs, so the articles keep their codes, and points
+ * back at the old one (`replaces`). One migration per layout at a time: a
+ * layout already paired with its successor or predecessor cannot move again
+ * until the old layout is removed.
  */
 export function planScaleMigration(
   from: ScaleTemplate,
   to: ScaleTemplate,
   active: readonly ScaleTemplate[],
 ): ScaleMigration {
+  const successor = successorOf(from, active);
+  if (successor) {
+    return {
+      kind: "invalid",
+      problem: `${from.template} ya fue migrada a ${successor.template}; quitá una de las dos antes de migrar otra vez.`,
+    };
+  }
+  const predecessor = predecessorOf(from, active);
+  if (predecessor) {
+    return {
+      kind: "invalid",
+      problem: `${from.template} reemplaza a ${predecessor.template}; hasta que no quites esa plantilla no se puede volver a migrar.`,
+    };
+  }
   const problem = validateScaleTemplate(to);
   if (problem) return { kind: "invalid", problem };
   if (active.some((t) => t.template === to.template)) {
@@ -355,9 +395,12 @@ export function planScaleMigration(
     };
   }
   const prefix = catalogPrefix(from);
-  const { catalogPrefix: _own, ...bare } = to;
-  const template: ScaleTemplate =
-    prefix === templateHeader(to) ? bare : { ...bare, catalogPrefix: prefix };
+  const { catalogPrefix: _own, replaces: _link, ...bare } = to;
+  const template: ScaleTemplate = {
+    ...bare,
+    ...(prefix === templateHeader(to) ? {} : { catalogPrefix: prefix }),
+    replaces: from.template,
+  };
   let reprint: string | undefined;
   for (const other of active) {
     const conflict = templateConflict(other, template);
