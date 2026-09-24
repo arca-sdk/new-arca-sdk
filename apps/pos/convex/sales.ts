@@ -11,6 +11,7 @@ import {
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import {
   invoiceItemValidator,
+  paymentInfoValidator,
   paymentMethodValidator,
   pendingInvoiceValidator,
 } from "./schema";
@@ -65,6 +66,8 @@ export const recordSale = mutation({
     totalCents: v.number(),
     globalDiscountPercent: v.optional(v.number()),
     paymentMethod: v.optional(paymentMethodValidator),
+    /** What the payment terminal reported, when one charged the ticket (see the schema). */
+    payment: v.optional(paymentInfoValidator),
     items: v.array(invoiceItemValidator),
     operationId: v.string(),
     /** The factura whose emission ended without ARCA's answer (see the schema). */

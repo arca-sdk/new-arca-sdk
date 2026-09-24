@@ -84,7 +84,10 @@ import {
   type IssuerIvaCondition,
   type PaymentMethod,
 } from "@arca-sdk/core/invoice";
-import { settingsQueryOptions } from "#/lib/queries";
+import {
+  settingsQueryOptions,
+  terminalSettingsQueryOptions,
+} from "#/lib/queries";
 import {
   lookupCandidates,
   resolveScan,
@@ -127,6 +130,15 @@ import {
   type CreateSaleResult,
   type SettingsView,
 } from "#/server/functions";
+import {
+  cancelTerminalPayment,
+  dismissTerminalPayment,
+  startTerminalPayment,
+  syncTerminalPayment,
+} from "#/server/mercadopago";
+import { TerminalPaymentList } from "@arca-sdk/payments/components/terminal-payment-list";
+import { TerminalPaymentPanel } from "@arca-sdk/payments/components/terminal-payment-panel";
+import { describePaymentMethod } from "@arca-sdk/payments/lib/terminal-payment";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
 
@@ -268,6 +280,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: departments = EMPTY_DEPARTMENTS } = useQuery(
     convexQuery(api.settings.getDepartments, {}),
   );
+  const { data: terminal } = useQuery(terminalSettingsQueryOptions);
+  /** A Point terminal is linked, so the ticket can be charged on it. */
+  const pointReady =
+    terminal?.configured === true && terminal.terminalId !== undefined;
   // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
   // resets the history so nothing can be walked back past a recorded sale.
   const cart = useHistoryState<CartLine[]>([]);
@@ -331,6 +347,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [invoicePending, setInvoicePending] = useState(false);
   /** Whether the approved invoice or recorded sale goes straight to print. */
   const [printRequested, setPrintRequested] = useState(false);
+  /**
+   * The charge currently on the terminal. `fromList` marks one reopened from
+   * the unfinished list, whose factura must not clear the cart on screen.
+   */
+  const [activePayment, setActivePayment] = useState<
+    { reference: string; print: boolean; fromList: boolean } | undefined
+  >();
   /* classes[0] is the issuer's default: C for Monotributo, B for RI. */
   const [invoiceClass, setInvoiceClass] = useState<InvoiceClass>(classes[0]!);
   const [receptorCuit, setReceptorCuit] = useState("");
@@ -401,6 +424,37 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // hanging, and the cashier gets the cart back to keep scanning.
   const { offline, send } = useServerRequest();
 
+  /**
+   * The ticket is done (its factura emitted, or the cart saved as a ticket
+   * waiting on it): the cart, the receiver and the idempotency key go, so
+   * nothing can be walked back past a recorded sale. The global discount
+   * and the payment method are per ticket (they depend on how this
+   * customer pays), so neither carries over.
+   */
+  function clearTicket() {
+    invoiceOperation.clear();
+    cart.reset([]);
+    setLastRemoved(undefined);
+    setReceptorCuit("");
+    setReceptorDoc("");
+    setGlobalDiscount("");
+    setPaymentMethod("cash");
+  }
+
+  /** The receiver exactly as the server functions expect it for the class. */
+  const receptorData = () => ({
+    receptorCuit: isFacturaAFamily(invoiceClass)
+      ? receptorCuit.trim()
+      : undefined,
+    receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+      ? Number(receptorCondicionIVAId)
+      : undefined,
+    receptorDoc:
+      invoiceClass === "B" && receptorDoc.trim() !== ""
+        ? receptorDoc.trim()
+        : undefined,
+  });
+
   const mutation = useMutation({
     mutationFn: ({
       items,
@@ -421,16 +475,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               operationId,
               // The rollup day is the register's local day, not the server's.
               utcOffsetMinutes: localUtcOffsetMinutes(),
-              receptorCuit: isFacturaAFamily(invoiceClass)
-                ? receptorCuit.trim()
-                : undefined,
-              receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
-                ? Number(receptorCondicionIVAId)
-                : undefined,
-              receptorDoc:
-                invoiceClass === "B" && receptorDoc.trim() !== ""
-                  ? receptorDoc.trim()
-                  : undefined,
+              ...receptorData(),
             },
           }),
         FISCAL_DEADLINE_MS,
@@ -447,17 +492,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       } else {
         setResult(invoice);
       }
-      if (invoice.status !== "rejected") {
-        invoiceOperation.clear();
-        cart.reset([]);
-        setLastRemoved(undefined);
-        setReceptorCuit("");
-        setReceptorDoc("");
-        // The global discount and the payment method are per ticket (they
-        // depend on how this customer pays), so neither carries over.
-        setGlobalDiscount("");
-        setPaymentMethod("cash");
-      }
+      if (invoice.status !== "rejected") clearTicket();
     },
     onSettled: () => inputRef.current?.focus(),
   });
@@ -499,6 +534,49 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     onSettled: () => inputRef.current?.focus(),
   });
 
+  // The terminal path: the same cart and fiscal data go to the server, which
+  // prices the lines, sends the total to the Point and freezes the request;
+  // the factura follows once the charge is approved (ActiveTerminalPayment).
+  const pointMutation = useMutation({
+    mutationFn: ({
+      items,
+      operationId,
+    }: {
+      items: CartRequestItem[];
+      print: boolean;
+      operationId: string;
+    }) =>
+      send(
+        () =>
+          startTerminalPayment({
+            data: {
+              items,
+              invoiceClass,
+              globalDiscountPercent,
+              operationId,
+              utcOffsetMinutes: localUtcOffsetMinutes(),
+              ...receptorData(),
+            },
+          }),
+        FISCAL_DEADLINE_MS,
+      ),
+    onSuccess: (payment, { print }) => {
+      setActivePayment({ reference: payment.reference, print, fromList: false });
+    },
+    onSettled: () => inputRef.current?.focus(),
+  });
+
+  /**
+   * The cart is frozen while it is being billed, and while a charge for it
+   * is on the terminal: the server froze the lines when it sent the total,
+   * so an edit here would show a ticket other than the factura to come.
+   */
+  const cartLocked =
+    mutation.isPending ||
+    saleMutation.isPending ||
+    pointMutation.isPending ||
+    activePayment !== undefined;
+
   /** The A family needs an identified receiver before the button enables. */
   const receptorReady =
     !isFacturaAFamily(invoiceClass) ||
@@ -522,7 +600,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   function addByCode(code: string, quantity = 1): Promise<void> {
     // A cart being billed must not change under the request; a lookup in
     // flight likewise keeps billing disabled (see busy) until it lands.
-    if (mutation.isPending || saleMutation.isPending) return Promise.resolve();
+    if (cartLocked) return Promise.resolve();
     setPendingScans((count) => count + 1);
     // Lookups run one after another, so two quick scans reach the cart in
     // the order they were read and the feedback is always the latest one's.
@@ -607,7 +685,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     label: string,
     remove: (current: readonly CartLine[]) => Removal | undefined,
   ): Promise<void> {
-    if (mutation.isPending || saleMutation.isPending) return Promise.resolve();
+    if (cartLocked) return Promise.resolve();
     const next = scanQueue.current.then(() => {
       const removal = remove(linesRef.current);
       if (!removal) {
@@ -643,7 +721,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * wiped with the cart when the request lands.
    */
   function handleCustomItem(item: CustomItem) {
-    if (mutation.isPending || saleMutation.isPending) return;
+    if (cartLocked) return;
     setLines((current) => addCustomLine(current, item));
     noteAdded(item.quantity);
     startNewTicketView();
@@ -737,8 +815,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     void addByCode(entry.barcode);
   }
 
-  const busy =
-    mutation.isPending || saleMutation.isPending || pendingScans > 0;
+  const busy = cartLocked || pendingScans > 0;
   // Nothing is billed while the server is unreachable: the request could
   // only fail, and the cashier is better told before pressing than after.
   // Scanning is not held back by it, only by `busy`.
@@ -751,6 +828,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // A sale without invoice needs no receiver, only a non-empty cart.
   const canSell =
     lines.length > 0 && !globalDiscountInvalid && !busy && !offline;
+  const canCharge = canInvoice && pointReady;
 
   // Catalog lines travel as code + count (the server prices them); custom
   // lines travel with the name and price the cashier typed.
@@ -796,6 +874,49 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       print,
       operationId: saleOperation.acquire(),
     });
+  }
+
+  function handlePoint(print: boolean) {
+    if (!canCharge) return;
+    setResult(undefined);
+    setSaleResult(undefined);
+    setInvoicePending(false);
+    mutation.reset();
+    saleMutation.reset();
+    // The factura keeps the cart's key (so it can never be emitted twice for
+    // this ticket); each charge gets its own reference on the server.
+    pointMutation.mutate({
+      items: cartItems(),
+      print,
+      operationId: invoiceOperation.acquire(),
+    });
+  }
+
+  /** The factura the terminal charge turned into (approved or rejected). */
+  function handleTerminalInvoice(invoice: CreateInvoiceResult) {
+    setResult(invoice);
+    setPrintRequested(activePayment?.print ?? false);
+    if (invoice.status === "approved") {
+      if (!activePayment?.fromList) clearTicket();
+      setActivePayment(undefined);
+      inputRef.current?.focus();
+    }
+  }
+
+  /**
+   * The charge was paid but ARCA could not answer: the cart was saved as a
+   * ticket waiting on its factura, exactly as when the register asks for a
+   * factura itself, so the customer leaves with that ticket and the next
+   * one is not held up. The charge stays in the unfinished list for the
+   * retry (or it is retried from the latest tickets).
+   */
+  function handleTerminalPendingSale(sale: CreateSaleResult) {
+    setSaleResult(sale);
+    setInvoicePending(true);
+    setPrintRequested(activePayment?.print ?? false);
+    if (!activePayment?.fromList) clearTicket();
+    setActivePayment(undefined);
+    inputRef.current?.focus();
   }
 
   // The search, the manual item form, the help and the latest tickets are
@@ -867,7 +988,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     void submitEntry(text);
   }, scannerEnabled);
 
-  const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
+  const rowControlsDisabled = cartLocked;
   const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
   const hasDiscounts =
     totals.productDiscountCents > 0 || totals.globalDiscountCents > 0;
@@ -1208,6 +1329,35 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </Button>
           </div>
 
+          {pointReady && (
+            <div className="flex flex-col gap-2">
+              <span className="text-sm text-muted-foreground">
+                Mercado Pago Point
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  size="lg"
+                  className="h-auto min-h-11 min-w-0 py-1.5 text-center whitespace-normal"
+                  disabled={!canCharge}
+                  onClick={() => handlePoint(false)}
+                >
+                  {pointMutation.isPending
+                    ? "Enviando a la terminal…"
+                    : "Cobrar con Point"}
+                </Button>
+                <Button
+                  size="lg"
+                  variant="outline"
+                  className="h-auto min-h-11 min-w-0 py-1.5 text-center whitespace-normal"
+                  disabled={!canCharge}
+                  onClick={() => handlePoint(true)}
+                >
+                  Cobrar con Point e imprimir
+                </Button>
+              </div>
+            </div>
+          )}
+
           {offline && lines.length > 0 && (
             <p className="text-sm text-muted-foreground">
               Sin conexión: facturar y registrar la venta se habilitan cuando
@@ -1219,6 +1369,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           )}
           {saleMutation.isError && (
             <BillingError error={saleMutation.error} />
+          )}
+          {pointMutation.isError && (
+            <BillingError error={pointMutation.error} />
           )}
 
           {result && (
@@ -1235,6 +1388,29 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               invoicePending={invoicePending}
               business={businessInfo(settings)}
               printOnMount={printRequested}
+            />
+          )}
+
+          {activePayment && (
+            <ActiveTerminalPayment
+              key={activePayment.reference}
+              reference={activePayment.reference}
+              onInvoice={handleTerminalInvoice}
+              onPendingSale={handleTerminalPendingSale}
+              onClose={() => setActivePayment(undefined)}
+            />
+          )}
+
+          {pointReady && (
+            <UnfinishedTerminalPayments
+              exclude={activePayment?.reference}
+              disabled={busy}
+              onResume={(reference) => {
+                setResult(undefined);
+                setSaleResult(undefined);
+                setInvoicePending(false);
+                setActivePayment({ reference, print: false, fromList: true });
+              }}
             />
           )}
         </aside>
@@ -1564,6 +1740,67 @@ function CustomItemForm({
 }
 
 /**
+ * Follows the charge on the terminal through its live Convex row and hands
+ * the shared panel the server functions that poll, emit and cancel. A sync
+ * that left the cart saved as a ticket waiting on its factura (ARCA silent
+ * after the customer paid) is reported through `onPendingSale`.
+ */
+function ActiveTerminalPayment({
+  reference,
+  onInvoice,
+  onPendingSale,
+  onClose,
+}: {
+  reference: string;
+  onInvoice: (invoice: CreateInvoiceResult) => void;
+  onPendingSale: (sale: CreateSaleResult) => void;
+  onClose: () => void;
+}) {
+  const { data: payment } = useQuery(
+    convexQuery(api.terminalPayments.getByReference, { reference }),
+  );
+  return (
+    <TerminalPaymentPanel
+      payment={payment}
+      sync={async () => {
+        const result = await syncTerminalPayment({ data: { reference } });
+        if (result.sale) onPendingSale(result.sale);
+        return result;
+      }}
+      cancel={() => cancelTerminalPayment({ data: { reference } })}
+      onInvoice={onInvoice}
+      onClose={onClose}
+    />
+  );
+}
+
+/** Charges sent to the terminal that still lack their factura. */
+function UnfinishedTerminalPayments({
+  exclude,
+  disabled,
+  onResume,
+}: {
+  exclude?: string;
+  disabled: boolean;
+  onResume: (reference: string) => void;
+}) {
+  const { data } = useQuery(
+    convexQuery(api.terminalPayments.listUnfinished, {}),
+  );
+  const payments = (data ?? []).filter(
+    (payment) => payment.reference !== exclude,
+  );
+  return (
+    <TerminalPaymentList
+      payments={payments}
+      disabled={disabled}
+      onResume={onResume}
+      onDismiss={(reference) => dismissTerminalPayment({ data: { reference } })}
+    />
+  );
+}
+
+/**
  * Assembles the thermal-ticket payload from the invoice result plus the ARCA
  * config. Server amounts are cents; the ticket (and the ARCA QR) use pesos.
  */
@@ -1593,6 +1830,14 @@ function toPrintable(
       quantity: item.quantity,
       totalAmount: item.totalCents / 100,
     })),
+    payment: result.payment
+      ? {
+          description: describePaymentMethod(result.payment),
+          lastFourDigits: result.payment.lastFourDigits,
+          installments: result.payment.installments,
+          authorizationCode: result.payment.authorizationCode,
+        }
+      : undefined,
   };
 }
 
@@ -1640,6 +1885,16 @@ function InvoiceResult({
             Descuento −{formatCents(result.discountCents)}
             {result.globalDiscountPercent !== undefined &&
               ` (incluye ${result.globalDiscountPercent}% global)`}
+          </p>
+        )}
+        {result.payment && (
+          <p className="text-muted-foreground">
+            Pago: {describePaymentMethod(result.payment)}
+            {result.payment.lastFourDigits &&
+              ` •••• ${result.payment.lastFourDigits}`}
+            {result.payment.installments !== undefined &&
+              result.payment.installments > 1 &&
+              ` · ${result.payment.installments} cuotas`}
           </p>
         )}
         <p className="text-muted-foreground">

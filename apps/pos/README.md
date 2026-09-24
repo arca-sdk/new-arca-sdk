@@ -456,6 +456,50 @@ sin array de IVA, tal como exige el manual (docs/arca-wsfev1-reference.md
 §4.4): el servicio rechaza cualquier IVA en un comprobante C, así que la
 discriminación queda solo en el ticket.
 
+## Cobro con Mercado Pago Point
+
+Con una terminal **Point Smart** vinculada, la caja manda el total del ticket
+al dispositivo y factura sola cuando el pago se acredita:
+
+1. En **Configuración › Mercado Pago Point** cargar el token de acceso de
+   producción de una aplicación de Mercado Pago Developers (se guarda cifrado
+   como el certificado de ARCA), buscar las terminales de la cuenta, elegir
+   una y **activar el modo PDV** (integrado; después hay que reiniciar la
+   terminal). En PDV la terminal ya no acepta importes tipeados a mano: solo
+   cobra lo que manda la caja.
+2. En **Caja**, **Cobrar con Point** (o **… e imprimir**) envía el total a la
+   terminal como una orden de Mercado Pago (`POST /v1/orders`, tipo `point`).
+   El cliente elige tarjeta o QR y las cuotas en el dispositivo. Mientras
+   tanto el ticket queda congelado en el servidor (líneas ya valuadas, clase y
+   receptor) en la tabla `terminalPayments`.
+3. Cuando Mercado Pago informa el pago aprobado, la caja emite la factura con
+   el mismo `operationId` del ticket (misma idempotencia que **Facturar**), la
+   registra con marca, últimos 4 dígitos, cuotas y código de autorización, y
+   la imprime si se pidió. Si ARCA no responde, la venta queda guardada como
+   ticket a la espera de la factura, igual que con **Facturar**: el cliente
+   se va con ese ticket y la factura se reintenta desde **Cobros con Point
+   sin terminar** o desde **Últimos tickets**. Un rechazo de ARCA deja el
+   cobro en **Cobros con Point sin terminar** para corregir y reintentar.
+
+Cómo se entera la caja del resultado:
+
+- **Webhook** (recomendado): en Mercado Pago Developers › Webhooks registrar
+  `https://<deployment>.convex.site/webhooks/mercadopago` para el tema
+  *Order (Mercado Pago)* y guardar la clave secreta con
+  `npx convex env set MERCADOPAGO_WEBHOOK_SECRET …`. `convex/http.ts` valida
+  la firma HMAC (`x-signature`) y actualiza la fila; la caja, suscripta a
+  ella, factura al instante.
+- **Consulta**: además, mientras el cobro está pendiente, la caja consulta el
+  estado cada 5 s (`GET /v1/orders/{id}`), así que sin webhook —por ejemplo
+  en desarrollo local— igual funciona, solo unos segundos más lento.
+
+Para probar sin hardware: token de prueba de la aplicación, terminal
+`NEWLAND_N950__SBX0000001` y simular el pago con
+`POST /v1/orders/{id}/events` (`{"status":"processed","payment_method_type":"credit_card","payment_method_id":"visa"}`).
+
+Los pagos tipeados directamente en la terminal (modo STANDALONE) no pasan por
+la caja y no generan factura.
+
 ## Setup
 
 1. `npx convex dev` (crea el deployment, escribe `VITE_CONVEX_URL` en
@@ -466,6 +510,8 @@ discriminación queda solo en el ticket.
    (con la integración de Convex activada) y `CONFIG_ENCRYPTION_KEY`
    (`openssl rand -base64 32`).
 4. En Clerk, activar **Organizations** (ver "Negocios").
+5. Opcional, para los webhooks de Mercado Pago Point:
+   `npx convex env set MERCADOPAGO_WEBHOOK_SECRET <clave>`.
 
 ## Negocios
 

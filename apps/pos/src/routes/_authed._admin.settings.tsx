@@ -56,8 +56,19 @@ import {
 import { Textarea } from "@arca-sdk/ui/components/textarea";
 import type { PadronPersonaResult } from "@arca-sdk/core";
 import { PrinterSettingsCard } from "@arca-sdk/print/components/printer-settings";
-import { settingsQueryOptions } from "#/lib/queries";
+import { MercadoPagoSettings } from "@arca-sdk/payments/components/mercadopago-settings";
+import { env } from "#/env";
+import {
+  settingsQueryOptions,
+  terminalSettingsQueryOptions,
+} from "#/lib/queries";
 import { checkService, lookupCuit, saveSettings } from "#/server/functions";
+import {
+  listTerminals,
+  removeTerminalSettings,
+  saveTerminalSettings,
+  setTerminalOperatingMode,
+} from "#/server/mercadopago";
 
 export const Route = createFileRoute("/_authed/_admin/settings")({
   component: SettingsPage,
@@ -100,6 +111,7 @@ function SettingsPage() {
         </p>
       )}
       {settings.configured ? <ServiceCheck /> : null}
+      {settings.configured ? <TerminalSettings /> : null}
       <PrinterSettingsCard />
       {/* Templates and department keys live in Convex, read with the Clerk identity. */}
       <Authenticated>
@@ -112,6 +124,36 @@ function SettingsPage() {
         <ScaleTemplatesCard />
       </Authenticated>
     </div>
+  );
+}
+
+/** The Mercado Pago Point card, wired to this app's server functions. */
+function TerminalSettings() {
+  const queryClient = useQueryClient();
+  const { data: terminal } = useQuery(terminalSettingsQueryOptions);
+  // Mounted only once the saved state is known, so the form starts from it.
+  if (!terminal) return null;
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: ["terminal-settings"] });
+  return (
+    <MercadoPagoSettings
+      settings={terminal}
+      webhookUrl={
+        env.VITE_CONVEX_SITE_URL
+          ? `${env.VITE_CONVEX_SITE_URL}/webhooks/mercadopago`
+          : undefined
+      }
+      onSave={async (input) => {
+        await saveTerminalSettings({ data: input });
+        await refresh();
+      }}
+      onListTerminals={(input) => listTerminals({ data: input })}
+      onSetOperatingMode={(input) => setTerminalOperatingMode({ data: input })}
+      onRemove={async () => {
+        await removeTerminalSettings();
+        await refresh();
+      }}
+    />
   );
 }
 

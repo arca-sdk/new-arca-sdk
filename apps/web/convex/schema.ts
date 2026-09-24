@@ -27,6 +27,53 @@ export const encryptedValidator = v.object({
   authTag: v.string(),
 });
 
+
+/** Where an app-initiated terminal charge stands (see @arca-sdk/payments). */
+export const terminalPaymentStatusValidator = v.union(
+  v.literal("pending"),
+  v.literal("approved"),
+  v.literal("failed"),
+  v.literal("canceled"),
+  v.literal("expired"),
+  v.literal("action_required"),
+  v.literal("refunded"),
+);
+
+/** How the customer paid, as the terminal vendor reported it. */
+export const paymentInfoValidator = v.object({
+  provider: v.literal("mercadopago_point"),
+  /** The vendor's order id (Mercado Pago: ORD…), for reconciliation. */
+  orderId: v.string(),
+  /** Brand / wallet id as the vendor names it (visa, debmaster, account_money…). */
+  methodId: v.optional(v.string()),
+  /** credit_card, debit_card, account_money, qr… */
+  methodType: v.optional(v.string()),
+  installments: v.optional(v.number()),
+  /** Acquirer authorization code. */
+  authorizationCode: v.optional(v.string()),
+  lastFourDigits: v.optional(v.string()),
+});
+
+export const invoiceClassValidator = v.union(
+  v.literal("A"),
+  v.literal("ALEY"),
+  v.literal("B"),
+  v.literal("C"),
+);
+
+/**
+ * The factura a terminal charge will become, frozen when the charge is sent,
+ * so the emission (which may run later, from another tab) invoices exactly
+ * what was charged.
+ */
+export const terminalInvoiceRequestValidator = v.object({
+  amountCents: v.number(),
+  invoiceClass: invoiceClassValidator,
+  receptorCuit: v.optional(v.string()),
+  receptorCondicionIVAId: v.optional(v.number()),
+  receptorDoc: v.optional(v.string()),
+});
+
 export default defineSchema({
   /**
    * One row per user (the Clerk subject) with the ARCA credentials + emission
@@ -111,6 +158,8 @@ export default defineSchema({
      * rows recorded before the key existed and on notas de crédito.
      */
     operationId: v.optional(v.string()),
+    /** How the customer paid, when an integrated terminal charged the amount. */
+    payment: v.optional(paymentInfoValidator),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_annuls", ["userId", "annulsId"])
@@ -172,4 +221,64 @@ export default defineSchema({
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_operation", ["userId", "operationId"]),
+
+  /**
+   * One row per user with the Mercado Pago credentials the register uses to
+   * drive a Point terminal. The access token is ciphertext (same scheme as
+   * the ARCA key material); only the Start server can use it.
+   */
+  mercadoPagoConfig: defineTable({
+    userId: v.string(),
+    accessToken: encryptedValidator,
+    /** The terminal the register sends charges to ("<type>__<serial>"). */
+    terminalId: v.optional(v.string()),
+    /** Whether the terminal prints its own voucher too; absent → no. */
+    printOnTerminal: v.optional(v.boolean()),
+  }).index("by_user", ["userId"]),
+
+  /**
+   * Every charge the register pushed to a payment terminal. The row is what
+   * the browser follows live: the webhook (convex/http.ts) and the server's
+   * polls both land here, and once the charge is approved the factura is
+   * emitted from the frozen `request` under the same `operationId` claim as
+   * a manual emission, so it can never be issued twice.
+   */
+  terminalPayments: defineTable({
+    userId: v.string(),
+    /** Our id for the charge; sent to the vendor as its external reference. */
+    reference: v.string(),
+    /** Idempotency key of the factura this charge turns into. */
+    operationId: v.string(),
+    provider: v.literal("mercadopago_point"),
+    /**
+     * The vendor's order id. Absent while the order is being created: the row
+     * is written first so a charge can never exist without the row that
+     * follows it, and a retry finishes the creation under the same reference.
+     */
+    orderId: v.optional(v.string()),
+    terminalId: v.string(),
+    amountCents: v.number(),
+    status: terminalPaymentStatusValidator,
+    /** Vendor detail behind the status (accredited, cc_rejected_…). */
+    statusDetail: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    /** When the vendor stops accepting the payment. */
+    expiresAt: v.number(),
+    request: terminalInvoiceRequestValidator,
+    payment: v.optional(paymentInfoValidator),
+    /** The invoices row emitted for this charge (approved or rejected). */
+    invoiceId: v.optional(v.id("invoices")),
+    invoiceStatus: v.optional(
+      v.union(v.literal("approved"), v.literal("rejected")),
+    ),
+    /** Why the emission could not run (WSFE down…); cleared on retry. */
+    invoiceError: v.optional(v.string()),
+    /** Set when the cashier hid the charge from the unfinished list. */
+    dismissedAt: v.optional(v.number()),
+  })
+    .index("by_user_reference", ["userId", "reference"])
+    .index("by_user_operation", ["userId", "operationId"])
+    .index("by_order", ["orderId"])
+    .index("by_user_createdAt", ["userId", "createdAt"]),
 });

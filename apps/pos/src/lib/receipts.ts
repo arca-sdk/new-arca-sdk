@@ -18,6 +18,7 @@ import {
   receptorDocLabel,
 } from "@arca-sdk/core/invoice";
 import { formatTimestamp, formatVoucher } from "@arca-sdk/core/format";
+import { describePaymentMethod } from "@arca-sdk/payments/lib/terminal-payment";
 
 /**
  * A stored ticket as the screens list it, whether it came from `invoices`
@@ -139,6 +140,14 @@ export function invoiceReceipt(
           ivaAmount: row.ivaAmount,
           items: printableItems(items),
           asociado: annulled,
+          payment: row.payment
+            ? {
+                description: describePaymentMethod(row.payment),
+                lastFourDigits: row.payment.lastFourDigits,
+                installments: row.payment.installments,
+                authorizationCode: row.payment.authorizationCode,
+              }
+            : undefined,
         }
       : undefined;
   return {

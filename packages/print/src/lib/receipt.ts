@@ -42,6 +42,18 @@ export interface PrintableInvoice {
    * ("Asociado: Factura B 0002-00000005") under the receiver block.
    */
   asociado?: { label: string; voucher: string };
+  /** How the customer paid, when a terminal reported it; printed under the total. */
+  payment?: PrintablePayment;
+}
+
+/** Card / wallet facts of a payment made through an integrated terminal. */
+export interface PrintablePayment {
+  /** "Tarjeta de débito Visa", "Dinero en cuenta", … */
+  description: string;
+  lastFourDigits?: string;
+  installments?: number;
+  /** Acquirer authorization code. */
+  authorizationCode?: string;
 }
 
 /** Emitter data shown on the ticket header, all optional. */
@@ -280,6 +292,31 @@ function totalLine(
 }
 
 /**
+ * "Pago: Tarjeta de débito Visa **** 3704" plus "3 cuotas · Aut. 123456" and
+ * a separator; nothing when the payment was not reported by a terminal.
+ */
+function paymentLines(
+  p: EscPosBuilder,
+  payment: PrintablePayment | undefined,
+  cols: number,
+): void {
+  if (!payment) return;
+  const method = payment.lastFourDigits
+    ? `${payment.description} **** ${payment.lastFourDigits}`
+    : payment.description;
+  for (const line of wrap(`Pago: ${method}`, cols)) p.line(line);
+  const details: string[] = [];
+  if (payment.installments !== undefined && payment.installments > 1) {
+    details.push(`${payment.installments} cuotas`);
+  }
+  if (payment.authorizationCode) {
+    details.push(`Aut. ${payment.authorizationCode}`);
+  }
+  if (details.length > 0) p.line(details.join(" - "));
+  p.line("-".repeat(cols));
+}
+
+/**
  * Renders the full Factura ticket (header, emitter, totals, CAE, ARCA QR and
  * legal footer) as an ESC/POS byte stream ready for `printRaw`.
  */
@@ -364,6 +401,7 @@ export function buildFacturaTicket(
   }
 
   totalLine(p, invoice.amount, cols, paperWidth);
+  paymentLines(p, invoice.payment, cols);
 
   for (const line of pair(
     `CAE: ${invoice.cae}`,

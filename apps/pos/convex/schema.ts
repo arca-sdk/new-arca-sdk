@@ -1,4 +1,5 @@
 import { PAYMENT_METHODS } from "@arca-sdk/core/invoice";
+import { TERMINAL_PAYMENT_STATUSES } from "@arca-sdk/payments/lib/terminal-payment";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
@@ -131,17 +132,18 @@ export const paymentMethodValidator = v.union(
 /** Tickets and money in one slot of a rollup (an hour, a payment method). */
 const slotValidator = v.object({ tickets: v.number(), cents: v.number() });
 
-/** A line of the ticket as invoiced, denormalized so history survives catalog edits. */
+export const invoiceClassValidator = v.union(
+  v.literal("A"),
+  v.literal("ALEY"),
+  v.literal("B"),
+  v.literal("C"),
+);
+
 /** The factura a sale is waiting on (see sales.pendingInvoice). */
 export const pendingInvoiceValidator = v.object({
   /** The key of the invoiceOperations claim the emission ran under. */
   operationId: v.string(),
-  invoiceClass: v.union(
-    v.literal("A"),
-    v.literal("ALEY"),
-    v.literal("B"),
-    v.literal("C"),
-  ),
+  invoiceClass: invoiceClassValidator,
   /** The receiver as the cashier entered it (see resolveReceptor). */
   receptorCuit: v.optional(v.string()),
   receptorCondicionIVAId: v.optional(v.number()),
@@ -188,6 +190,50 @@ export const invoiceItemValidator = v.object({
    * Absent on the lines of a sale.
    */
   originalLine: v.optional(v.number()),
+});
+
+/** Where an app-initiated terminal charge stands (see @arca-sdk/payments). */
+export const terminalPaymentStatusValidator = v.union(
+  ...TERMINAL_PAYMENT_STATUSES.map((status) => v.literal(status)),
+);
+
+/**
+ * How the customer paid, as the terminal vendor reported it. Mirrors
+ * `PaymentInfo` in @arca-sdk/payments.
+ */
+export const paymentInfoValidator = v.object({
+  provider: v.literal("mercadopago_point"),
+  /** The vendor's order id (Mercado Pago: ORD…), for reconciliation. */
+  orderId: v.string(),
+  /** Brand / wallet id as the vendor names it (visa, debmaster, account_money…). */
+  methodId: v.optional(v.string()),
+  /** credit_card, debit_card, account_money, qr… */
+  methodType: v.optional(v.string()),
+  installments: v.optional(v.number()),
+  /** Acquirer authorization code. */
+  authorizationCode: v.optional(v.string()),
+  lastFourDigits: v.optional(v.string()),
+});
+
+/**
+ * The factura a terminal charge will become, frozen when the charge is sent:
+ * the lines are already priced from the catalog, each with its charged
+ * total, so the emission (which may run minutes later, from another tab)
+ * invoices exactly what was charged. The class and receiver are the same
+ * shape a sale waiting on its factura keeps (see pendingInvoiceValidator).
+ */
+export const terminalInvoiceRequestValidator = v.object({
+  items: v.array(invoiceItemValidator),
+  invoiceClass: invoiceClassValidator,
+  globalDiscountPercent: v.optional(v.number()),
+  receptorCuit: v.optional(v.string()),
+  receptorCondicionIVAId: v.optional(v.number()),
+  receptorDoc: v.optional(v.string()),
+  /**
+   * The register's timezone offset when the charge was sent, which decides
+   * the rollup day of the factura (see localUtcOffsetMinutes).
+   */
+  utcOffsetMinutes: v.number(),
 });
 
 /**
@@ -446,6 +492,12 @@ export default defineSchema({
     /** How the customer paid; absent on rows recorded before it was asked. */
     paymentMethod: v.optional(paymentMethodValidator),
     /**
+     * What the payment terminal reported about the card or wallet, when an
+     * integrated terminal charged the ticket (see terminalPayments); printed
+     * under the total. Absent otherwise.
+     */
+    payment: v.optional(paymentInfoValidator),
+    /**
      * The ticket lines behind the total (WSFE itself only sees the sum). On
      * a nota de crédito, the lines given back, each pointing at its line
      * on the annulled invoice (`originalLine`).
@@ -558,6 +610,12 @@ export default defineSchema({
      * absent on rows recorded before it was asked.
      */
     paymentMethod: v.optional(paymentMethodValidator),
+    /**
+     * What the payment terminal reported, when an integrated terminal charged
+     * the ticket and ARCA could not answer (see terminalPayments): the
+     * factura issued for the sale later prints it. Absent otherwise.
+     */
+    payment: v.optional(paymentInfoValidator),
     /** The ticket lines; on a devolución, the lines given back (`originalLine`). */
     items: v.array(invoiceItemValidator),
     /**
@@ -662,4 +720,66 @@ export default defineSchema({
   })
     .index("by_org_period_key", ["orgId", "period", "key"])
     .index("by_org_period", ["orgId", "period"]),
+
+  /**
+   * One row per business with the Mercado Pago credentials the register
+   * uses to drive a Point terminal. The access token is ciphertext (same
+   * scheme as the ARCA key material); only the Start server can use it.
+   * Written only since businesses existed, so `orgId` is never absent.
+   */
+  mercadoPagoConfig: defineTable({
+    orgId: v.string(),
+    accessToken: encryptedValidator,
+    /** The terminal the register sends charges to ("<type>__<serial>"). */
+    terminalId: v.optional(v.string()),
+    /** Whether the terminal prints its own voucher too; absent → no. */
+    printOnTerminal: v.optional(v.boolean()),
+  }).index("by_org", ["orgId"]),
+
+  /**
+   * Every charge the register pushed to a payment terminal. The row is what
+   * the browser follows live: the webhook (convex/http.ts) and the server's
+   * polls both land here, and once the charge is approved the factura is
+   * emitted from the frozen `request` under the same `operationId` claim as
+   * a manual emission, so it can never be issued twice. Written only since
+   * businesses existed, so `orgId` is never absent.
+   */
+  terminalPayments: defineTable({
+    orgId: v.string(),
+    /** Our id for the charge; sent to the vendor as its external reference. */
+    reference: v.string(),
+    /** Idempotency key of the factura this charge turns into. */
+    operationId: v.string(),
+    provider: v.literal("mercadopago_point"),
+    /**
+     * The vendor's order id. Absent while the order is being created: the row
+     * is written first so a charge can never exist without the row that
+     * follows it, and a retry finishes the creation under the same reference.
+     */
+    orderId: v.optional(v.string()),
+    terminalId: v.string(),
+    amountCents: v.number(),
+    status: terminalPaymentStatusValidator,
+    /** Vendor detail behind the status (accredited, cc_rejected_…). */
+    statusDetail: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    /** When the vendor stops accepting the payment. */
+    expiresAt: v.number(),
+    request: terminalInvoiceRequestValidator,
+    payment: v.optional(paymentInfoValidator),
+    /** The invoices row emitted for this charge (approved or rejected). */
+    invoiceId: v.optional(v.id("invoices")),
+    invoiceStatus: v.optional(
+      v.union(v.literal("approved"), v.literal("rejected")),
+    ),
+    /** Why the emission could not run (WSFE down…); cleared on retry. */
+    invoiceError: v.optional(v.string()),
+    /** Set when the cashier hid the charge from the unfinished list. */
+    dismissedAt: v.optional(v.number()),
+  })
+    .index("by_org_reference", ["orgId", "reference"])
+    .index("by_org_operation", ["orgId", "operationId"])
+    .index("by_order", ["orderId"])
+    .index("by_org_createdAt", ["orgId", "createdAt"]),
 });

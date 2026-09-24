@@ -26,13 +26,14 @@ import {
   todayInBuenosAires,
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
+import type { PaymentInfo } from "@arca-sdk/payments/lib/terminal-payment";
 import { auth } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { getArcaClient, getPadronClient, loadArcaConfig } from "./arca";
-import { requireSession } from "./auth";
+import { requireSession, type UserSession } from "./auth";
 import { callConvex } from "./convex";
 import { encrypt } from "./crypto";
 
@@ -41,7 +42,10 @@ import { encrypt } from "./crypto";
  * fetch reports every network problem as a bare "fetch failed" — so log the
  * full error here and rethrow with the flattened cause chain in the message.
  */
-function withErrorDetail<T>(stage: string, run: () => Promise<T>): Promise<T> {
+export function withErrorDetail<T>(
+  stage: string,
+  run: () => Promise<T>,
+): Promise<T> {
   return run().catch((error: unknown) => {
     console.error(`[${stage}]`, error);
     throw new Error(`${stage}: ${describeErrorChain(error)}`, { cause: error });
@@ -75,6 +79,8 @@ export interface CreateInvoiceResult {
   caeExpiration?: string;
   errors: InvoiceDetailMessage[];
   observations: InvoiceDetailMessage[];
+  /** How the customer paid, when an integrated terminal charged the amount. */
+  payment?: PaymentInfo;
 }
 
 /**
@@ -248,17 +254,23 @@ const amountCentsSchema = z
   .positive("El importe debe ser mayor a cero")
   .max(MAX_AMOUNT_CENTS, "El importe supera el máximo permitido");
 
-const createInvoiceSchema = z.object({
+/** The amount and fiscal choices of a factura, shared by manual emission and terminal charges. */
+export const invoiceRequestSchema = z.object({
   amountCents: amountCentsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
-  /** Per-submission idempotency key; a retry with the same key replays the result. */
-  operationId: z.string().uuid(),
   /** Class-A family (A/ALEY): receiver CUIT (required). */
   receptorCuit: z.string().trim().optional(),
   /** Class-A family: receiver's IVA condition (defaults to Responsable Inscripto). */
   receptorCondicionIVAId: z.number().int().optional(),
   /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
   receptorDoc: z.string().trim().optional(),
+});
+
+export type InvoiceRequest = z.infer<typeof invoiceRequestSchema>;
+
+export const createInvoiceSchema = invoiceRequestSchema.extend({
+  /** Per-submission idempotency key; a retry with the same key replays the result. */
+  operationId: z.string().uuid(),
 });
 
 export type CreateInvoiceInput = z.input<typeof createInvoiceSchema>;
@@ -279,8 +291,8 @@ export type CreateInvoiceInput = z.input<typeof createInvoiceSchema>;
  * frees the claim; once ARCA answered, only recordInvoice may resolve it —
  * if persisting fails, the claim stays pending until a retry reconciles it.
  */
-function underOperationClaim<T>(
-  session: Awaited<ReturnType<typeof requireSession>>,
+export function underOperationClaim<T>(
+  session: UserSession,
   operationId: string,
   onRecorded: (row: Doc<"invoices">) => T,
   run: (emit: ClaimedEmit) => Promise<T>,
@@ -330,7 +342,7 @@ function underOperationClaim<T>(
  * Rebuilds the createInvoice result from the row a previous attempt recorded,
  * so a replay describes exactly what ARCA authorized.
  */
-function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
+export function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
   const invoiceClass = INVOICE_CLASS_BY_VOUCHER_TYPE[row.voucherType];
   if (!invoiceClass) {
     throw new Error(
@@ -352,18 +364,127 @@ function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
     caeExpiration: row.caeExpiration,
     errors: row.errors ?? [],
     observations: row.observations ?? [],
+    payment: row.payment,
+  };
+}
+
+/**
+ * Emits the factura of one amount under the claim `emit` belongs to — the
+ * form's (createInvoice) or that of a charge paid on a payment terminal
+ * (see src/server/mercadopago.ts) — and records ARCA's answer.
+ *
+ * The amount is gross (IVA included). For A/B the whole amount is treated as
+ * carrying the standard 21% rate and the net/IVA split is derived with the
+ * shared half-even arithmetic; for C there is no IVA breakdown and the Iva
+ * array must not be sent (ARCA errors 1438/1443).
+ *
+ * `payment` is what an integrated terminal reported about how the customer
+ * paid; WSFE does not carry it, so it only goes to the row and the ticket.
+ */
+export async function emitAmountFactura(
+  session: UserSession,
+  data: InvoiceRequest,
+  operationId: string,
+  emit: ClaimedEmit,
+  payment?: PaymentInfo,
+): Promise<CreateInvoiceResult> {
+  const config = await loadArcaConfig(session);
+  const client = getArcaClient(session, config);
+
+  const allowedClasses = availableInvoiceClasses(
+    config.issuerIvaCondition,
+    config.facturaALeyenda,
+  );
+  if (!allowedClasses.includes(data.invoiceClass)) {
+    throw new Error(
+      config.issuerIvaCondition === "monotributo"
+        ? "Un Monotributista solo puede emitir Factura C."
+        : `Según la configuración del emisor solo se puede emitir ${allowedClasses
+            .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
+            .join(" o ")}.`,
+    );
+  }
+  const receptor = resolveReceptor(data, config.cuit);
+
+  const amountCents = data.amountCents;
+  const amount = amountCents / 100;
+  // A single gross line at the standard rate.
+  const amounts = computeInvoiceAmounts([
+    { unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID },
+  ]);
+
+  const emission = await emit(client.wsfe, {
+    pointOfSale: config.pointOfSale,
+    voucherType: VOUCHER_TYPE_BY_CLASS[data.invoiceClass],
+    detail: {
+      Concepto: 1, // Productos
+      DocTipo: receptor.docTipo,
+      DocNro: receptor.docNro,
+      CbteFch: todayInBuenosAires(),
+      ...fecaeAmountFields(amounts, data.invoiceClass),
+      MonId: "PES",
+      MonCotiz: 1,
+      CondicionIVAReceptorId: receptor.condicionIVAId,
+    },
+  });
+  // The voucher ARCA answered about: a reconciled retry gets back
+  // the one its first attempt requested.
+  const { pointOfSale, voucherType, voucherNumber } = emission.voucher;
+  const { status, cae, caeExpiration, errors, observations } = emission;
+
+  const netAmount = amounts.netCents / 100;
+  const ivaAmount = amounts.ivaCents / 100;
+
+  await callConvex(session.convex, (convex) =>
+    convex.mutation(api.invoices.recordInvoice, {
+      createdAt: Date.now(),
+      environment: config.environment,
+      cuit: config.cuit,
+      pointOfSale,
+      voucherType,
+      voucherNumber,
+      amount,
+      currency: "PES",
+      status,
+      cae,
+      caeExpiration,
+      netAmount,
+      ivaAmount,
+      receptorDocTipo:
+        receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
+      receptorDocNro:
+        receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
+      receptorCondicionIVAId: receptor.condicionIVAId,
+      observations: observations.length > 0 ? observations : undefined,
+      errors: errors.length > 0 ? errors : undefined,
+      operationId,
+      payment,
+    }),
+  );
+
+  return {
+    status,
+    invoiceClass: data.invoiceClass,
+    voucherType,
+    voucherNumber,
+    totalCents: amountCents,
+    docTipo: receptor.docTipo,
+    docNro: receptor.docNro,
+    condicionIVAId: receptor.condicionIVAId,
+    netAmount,
+    ivaAmount,
+    cae,
+    caeExpiration,
+    errors,
+    observations,
+    payment,
   };
 }
 
 /**
  * Creates a Factura A, B or C for the typed amount: asks WSFE for the last
  * authorized voucher number, requests a CAE for the next one, records the
- * outcome in Convex and returns a typed summary.
- *
- * The amount is gross (IVA included). For A/B the whole amount is treated as
- * carrying the standard 21% rate and the net/IVA split is derived with the
- * shared half-even arithmetic; for C there is no IVA breakdown and the Iva
- * array must not be sent (ARCA errors 1438/1443).
+ * outcome in Convex and returns a typed summary (see emitAmountFactura).
  *
  * Idempotent on `operationId` (see underOperationClaim).
  */
@@ -376,97 +497,7 @@ export const createInvoice = createServerFn({ method: "POST" })
         session,
         data.operationId,
         resultFromRecorded,
-        async (emit) => {
-          const config = await loadArcaConfig(session);
-          const client = getArcaClient(session, config);
-
-          const allowedClasses = availableInvoiceClasses(
-            config.issuerIvaCondition,
-            config.facturaALeyenda,
-          );
-          if (!allowedClasses.includes(data.invoiceClass)) {
-            throw new Error(
-              config.issuerIvaCondition === "monotributo"
-                ? "Un Monotributista solo puede emitir Factura C."
-                : `Según la configuración del emisor solo se puede emitir ${allowedClasses
-                    .map((c) => invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[c]))
-                    .join(" o ")}.`,
-            );
-          }
-          const receptor = resolveReceptor(data, config.cuit);
-
-          const amountCents = data.amountCents;
-          const amount = amountCents / 100;
-          // A single gross line at the standard rate.
-          const amounts = computeInvoiceAmounts([
-            { unitPriceCents: amountCents, quantity: 1, ivaRateId: DEFAULT_IVA_RATE_ID },
-          ]);
-
-          const emission = await emit(client.wsfe, {
-            pointOfSale: config.pointOfSale,
-            voucherType: VOUCHER_TYPE_BY_CLASS[data.invoiceClass],
-            detail: {
-              Concepto: 1, // Productos
-              DocTipo: receptor.docTipo,
-              DocNro: receptor.docNro,
-              CbteFch: todayInBuenosAires(),
-              ...fecaeAmountFields(amounts, data.invoiceClass),
-              MonId: "PES",
-              MonCotiz: 1,
-              CondicionIVAReceptorId: receptor.condicionIVAId,
-            },
-          });
-          // The voucher ARCA answered about: a reconciled retry gets back
-          // the one its first attempt requested.
-          const { pointOfSale, voucherType, voucherNumber } = emission.voucher;
-          const { status, cae, caeExpiration, errors, observations } = emission;
-
-          const netAmount = amounts.netCents / 100;
-          const ivaAmount = amounts.ivaCents / 100;
-
-          await callConvex(session.convex, (convex) =>
-            convex.mutation(api.invoices.recordInvoice, {
-              createdAt: Date.now(),
-              environment: config.environment,
-              cuit: config.cuit,
-              pointOfSale,
-              voucherType,
-              voucherNumber,
-              amount,
-              currency: "PES",
-              status,
-              cae,
-              caeExpiration,
-              netAmount,
-              ivaAmount,
-              receptorDocTipo:
-                receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
-              receptorDocNro:
-                receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
-              receptorCondicionIVAId: receptor.condicionIVAId,
-              observations: observations.length > 0 ? observations : undefined,
-              errors: errors.length > 0 ? errors : undefined,
-              operationId: data.operationId,
-            }),
-          );
-
-          return {
-            status,
-            invoiceClass: data.invoiceClass,
-            voucherType,
-            voucherNumber,
-            totalCents: amountCents,
-            docTipo: receptor.docTipo,
-            docNro: receptor.docNro,
-            condicionIVAId: receptor.condicionIVAId,
-            netAmount,
-            ivaAmount,
-            cae,
-            caeExpiration,
-            errors,
-            observations,
-          };
-        },
+        (emit) => emitAmountFactura(session, data, data.operationId, emit),
       );
     }),
   );

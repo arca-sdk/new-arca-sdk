@@ -102,6 +102,7 @@ describe("buildFacturaTicket", () => {
         ivaAmount: undefined,
         items: undefined,
         asociado: undefined,
+        payment: undefined,
       },
       { name: "Almacen" },
       80,
@@ -112,6 +113,33 @@ describe("buildFacturaTicket", () => {
     expect(text).not.toContain("Neto Gravado");
     // "IVA:" alone would match "Cond. Ante IVA:", so anchor to a line start.
     expect(text).not.toContain("\nIVA:");
+  });
+
+  it("prints how the customer paid when a terminal reported it", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      payment: {
+        description: "Tarjeta de débito Visa",
+        lastFourDigits: "3704",
+        installments: 3,
+        authorizationCode: "123456",
+      },
+    });
+    expect(text).toContain("Pago: Tarjeta de debito Visa **** 3704");
+    expect(text).toContain("3 cuotas - Aut. 123456");
+    // Printed under the total, before the CAE.
+    expect(text.indexOf("TOTAL:")).toBeLessThan(text.indexOf("Pago:"));
+    expect(text.indexOf("Pago:")).toBeLessThan(text.indexOf("CAE:"));
+  });
+
+  it("omits the installments line for a single payment without authorization", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      payment: { description: "Dinero en cuenta", installments: 1 },
+    });
+    expect(text).toContain("Pago: Dinero en cuenta");
+    expect(text).not.toContain("cuotas");
+    expect(text).not.toContain("Aut.");
   });
 
   it("defaults the emitter condition to Monotributo", () => {

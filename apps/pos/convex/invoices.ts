@@ -20,8 +20,10 @@ import {
 import {
   environmentValidator,
   invoiceItemValidator,
+  paymentInfoValidator,
   paymentMethodValidator,
 } from "./schema";
+import { linkChargeToInvoice } from "./terminalPayments";
 import type { Doc, Id } from "./_generated/dataModel";
 
 /** The invoiceOperations row for one (business, operationId), if any. */
@@ -272,6 +274,8 @@ export const recordInvoice = mutation({
     receptorCondicionIVAId: v.optional(v.number()),
     globalDiscountPercent: v.optional(v.number()),
     paymentMethod: v.optional(paymentMethodValidator),
+    /** What the payment terminal reported, when one charged the ticket (see the schema). */
+    payment: v.optional(paymentInfoValidator),
     items: v.optional(v.array(invoiceItemValidator)),
     observations: v.optional(detailValidator),
     errors: v.optional(detailValidator),
@@ -436,6 +440,13 @@ export const recordInvoice = mutation({
           invoiceId,
         });
       }
+      // A charge paid on a terminal under this key was waiting on this
+      // voucher: it is linked here, in the same transaction, whichever path
+      // emitted it (the register's panel or the latest tickets).
+      await linkChargeToInvoice(ctx, orgId, args.operationId, {
+        invoiceId,
+        invoiceStatus: args.status,
+      });
     }
 
     return invoiceId;
