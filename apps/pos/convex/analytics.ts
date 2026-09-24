@@ -336,16 +336,11 @@ export const backfill = internalMutation({
         table === "invoices"
           ? (row as Doc<"invoices">).annulsId !== undefined
           : (row as Doc<"sales">).returnedSaleId !== undefined;
-      // A row still owned by a user has no business to count for yet.
-      const orgId = row.orgId;
-      if (!orgId) {
-        throw new Error(`${table} ${row._id}: corré migrations:moveUserToOrg antes del backfill.`);
-      }
       if (ticket && isReturn) {
-        await applyRollups(ctx, orgId, ticket, -1, { countTicket: false });
+        await applyRollups(ctx, row.orgId, ticket, -1, { countTicket: false });
       } else if (ticket) {
-        await applyRollups(ctx, orgId, ticket);
-        await stampLastSold(ctx, orgId, ticket);
+        await applyRollups(ctx, row.orgId, ticket);
+        await stampLastSold(ctx, row.orgId, ticket);
       }
       // Stamped in the same transaction as the rollup writes, so a ticket
       // is either counted and marked or neither.

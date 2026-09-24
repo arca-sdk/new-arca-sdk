@@ -190,24 +190,13 @@ export const invoiceItemValidator = v.object({
   originalLine: v.optional(v.number()),
 });
 
-/**
- * Who owns a row: the Clerk organization of the business. Rows written while
- * every Clerk user was their own business carry `userId` instead, until
- * `migrations:moveUserToOrg` hands them to that user's organization. Both
- * are optional only for that handover: every write sets `orgId`.
- */
-const ownerFields = {
-  orgId: v.optional(v.string()),
-  userId: v.optional(v.string()),
-};
-
 export default defineSchema({
   /**
    * One row per business (the Clerk organization) with the ARCA credentials +
    * emission settings.
    */
   arcaConfig: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     cuit: v.number(),
     environment: environmentValidator,
     pointOfSale: v.number(),
@@ -231,7 +220,7 @@ export default defineSchema({
 
   /** Cached WSAA login tickets (roughly 12h lifetime each). */
   wsaaTickets: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     environment: environmentValidator,
     service: v.string(),
     certificateFingerprint: v.string(),
@@ -253,7 +242,7 @@ export default defineSchema({
    * Prices are integer cents of ARS so cart math stays exact.
    */
   products: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     barcode: v.string(),
     name: v.string(),
     unitPriceCents: v.number(),
@@ -354,7 +343,7 @@ export default defineSchema({
    * it changes, instead of holding the whole catalog in a live subscription.
    */
   catalogVersions: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     version: v.number(),
   }).index("by_org", ["orgId"]),
 
@@ -368,7 +357,7 @@ export default defineSchema({
    * @arca-sdk/core/invoice.
    */
   promotions: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     name: v.string(),
     discount: productDiscountValidator,
     /**
@@ -386,7 +375,7 @@ export default defineSchema({
 
   /** Per-business POS preferences that are not ARCA credentials. */
   posSettings: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     /** Scale label layouts the cash register recognises, first match wins. */
     scaleTemplates: v.array(scaleTemplateValidator),
     /**
@@ -403,7 +392,7 @@ export default defineSchema({
    * source of truth for display.
    */
   stockMovements: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     productId: v.id("products"),
     /** Signed units applied to stockQuantity; corrections store counted − previous. */
     delta: v.number(),
@@ -422,7 +411,7 @@ export default defineSchema({
 
   /** Every FECAESolicitar attempt, approved or rejected. */
   invoices: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     createdAt: v.number(),
     environment: environmentValidator,
     cuit: v.number(),
@@ -515,7 +504,7 @@ export default defineSchema({
    * reconciled with ARCA (FECompConsultar) instead of emitted twice.
    */
   invoiceOperations: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     operationId: v.string(),
     /**
      * "pending" from the claim until recordInvoice persists the outcome;
@@ -547,7 +536,7 @@ export default defineSchema({
    * invoice, a sale consumes stock; a devolución restores it.
    */
   sales: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     createdAt: v.number(),
     /** Final amount in integer ARS cents; on a devolución, what was refunded. */
     totalCents: v.number(),
@@ -613,7 +602,7 @@ export default defineSchema({
    * write with the opposite sign.
    */
   dailyTotals: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     /** `YYYY-MM-DD` in the register's timezone, not the server's. */
     day: v.string(),
     tickets: v.number(),
@@ -648,7 +637,7 @@ export default defineSchema({
    * looked up by exact key: the two formats interleave under a range scan.
    */
   productSales: defineTable({
-    ...ownerFields,
+    orgId: v.string(),
     period: v.string(),
     /** The catalog barcode, or `custom:<description>` for a hand-typed line. */
     key: v.string(),
