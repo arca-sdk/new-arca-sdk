@@ -162,8 +162,110 @@ export function labelSafeInsets(
 
 export const DEFAULT_PRESET_KEY = "a4-plain-36";
 
+/** The format select's value for a sheet of cells sized by the cashier. */
+export const CUSTOM_PRESET_KEY = "custom";
+
 export function presetByKey(key: string): SheetPreset {
   return SHEET_PRESETS.find((p) => p.key === key) ?? SHEET_PRESETS[0];
+}
+
+/* -------------------------------------------------------------------------
+ * Custom sheets: the cashier types the size of one label and the grid is
+ * derived from it (for sticker sheets no preset covers, or paper cut to a
+ * size of their own).
+ * ------------------------------------------------------------------------- */
+
+/** One label's size, in millimetres. */
+export type CustomLabelSize = { widthMm: number; heightMm: number };
+
+/**
+ * The sizes a custom label accepts. The floor keeps every line legible:
+ * 17 mm is the shortest cell where the small type of labelLayout plus a
+ * price at MIN_PRICE_PT still fit, and 25 mm the narrowest where a
+ * five-character price does (the barcode shrinks below GS1's floor under
+ * ≈ 38 mm, but its digits stay). The ceiling is the printable area of the
+ * page: one label per sheet, inside the printer's margin.
+ */
+export const CUSTOM_LABEL_LIMITS_MM = {
+  minWidth: 25,
+  maxWidth: A4_WIDTH_MM - 2 * PRINTER_SAFE_MARGIN_MM,
+  minHeight: 17,
+  maxHeight: A4_HEIGHT_MM - 2 * PRINTER_SAFE_MARGIN_MM,
+};
+
+/** A common roll-label size, as the starting point of the custom inputs. */
+export const DEFAULT_CUSTOM_SIZE: CustomLabelSize = { widthMm: 50, heightMm: 30 };
+
+/**
+ * Reads a millimetre field as typed ("45,5" or "45.5", with or without
+ * spaces), to a tenth of a millimetre, which is as fine as a sticker sheet
+ * is cut; undefined when it's empty or not a number.
+ */
+export function parseMm(raw: string): number | undefined {
+  const text = raw.trim().replace(",", ".");
+  if (text === "" || !/^\d+(\.\d+)?$/.test(text)) return undefined;
+  const value = Number(text);
+  return Number.isFinite(value) ? Math.round(value * 10) / 10 : undefined;
+}
+
+/** Millimetres as the presets' names print them: "45,5", "28". */
+export function formatMm(mm: number): string {
+  return String(Math.round(mm * 10) / 10).replace(".", ",");
+}
+
+/** Why `size` can't be printed, in the cashier's words; undefined when it can. */
+export function customSizeProblem(size: CustomLabelSize): string | undefined {
+  const { minWidth, maxWidth, minHeight, maxHeight } = CUSTOM_LABEL_LIMITS_MM;
+  if (size.widthMm < minWidth || size.widthMm > maxWidth) {
+    return `El ancho tiene que estar entre ${minWidth} y ${maxWidth} mm.`;
+  }
+  if (size.heightMm < minHeight || size.heightMm > maxHeight) {
+    return `El alto tiene que estar entre ${minHeight} y ${maxHeight} mm.`;
+  }
+  return undefined;
+}
+
+/** Whether `size` is one the page can print (see customSizeProblem). */
+export function isValidCustomSize(size: CustomLabelSize): boolean {
+  return customSizeProblem(size) === undefined;
+}
+
+/**
+ * The A4 sheet for labels of `size`, which must pass customSizeProblem: as
+ * many cells as fit the page inside the printer's margin, no gaps between
+ * them (the cut guides meet on the cut line, and the padding inside each
+ * cell keeps the text off it), and the room left over split into equal
+ * margins so the grid is centred. The margins are never under
+ * PRINTER_SAFE_MARGIN_MM, so no cell needs labelSafeInsets and every label
+ * on the sheet is typeset the same.
+ */
+export function customSheetPreset(size: CustomLabelSize): SheetPreset {
+  const cols = cellsAlong(A4_WIDTH_MM, size.widthMm);
+  const rows = cellsAlong(A4_HEIGHT_MM, size.heightMm);
+  return {
+    key: CUSTOM_PRESET_KEY,
+    name: `Personalizado (${formatMm(size.widthMm)} × ${formatMm(size.heightMm)} mm)`,
+    cols,
+    rows,
+    labelWidthMm: size.widthMm,
+    labelHeightMm: size.heightMm,
+    marginXMm: (A4_WIDTH_MM - cols * size.widthMm) / 2,
+    marginYMm: (A4_HEIGHT_MM - rows * size.heightMm) / 2,
+    gapXMm: 0,
+    gapYMm: 0,
+  };
+}
+
+/** How many cells of `sizeMm` fit `pageMm` inside the printer's margin, at least one. */
+function cellsAlong(pageMm: number, sizeMm: number): number {
+  const printable = pageMm - 2 * PRINTER_SAFE_MARGIN_MM;
+  /* The epsilon absorbs float noise: three 66,6 mm cells are three, not two. */
+  return Math.max(1, Math.floor(printable / sizeMm + 1e-9));
+}
+
+/** The sheet the format `key` names: a preset, or the custom one at `custom`. */
+export function sheetPresetFor(key: string, custom: CustomLabelSize): SheetPreset {
+  return key === CUSTOM_PRESET_KEY ? customSheetPreset(custom) : presetByKey(key);
 }
 
 export function chunkIntoPages<T>(items: T[], perPage: number): T[][] {

@@ -45,7 +45,13 @@ import {
   formatYyyymmdd,
   localUtcOffsetMinutes,
 } from "@arca-sdk/core/format";
-import { requestErrorMessage } from "#/lib/connection.ts";
+import {
+  FISCAL_DEADLINE_MS,
+  SALE_DEADLINE_MS,
+  isConnectionError,
+  requestErrorMessage,
+  useServerRequest,
+} from "#/lib/connection.ts";
 import type { Receipt } from "#/lib/receipts.ts";
 import {
   createReturn,
@@ -191,6 +197,10 @@ function ReturnForm({
   // refund method is not fiscal, so changing it keeps the key.
   const operation = useOperationId([receipt.key, quantities, restock]);
 
+  // Bounded like the register's own billing: the request fails once the
+  // link is known to be down instead of leaving the dialog waiting on it.
+  const { offline, send } = useServerRequest();
+
   const mutation = useMutation({
     mutationFn: ({
       operationId,
@@ -198,19 +208,25 @@ function ReturnForm({
       operationId: string;
       print: boolean;
     }) =>
-      createReturn({
-        data: {
-          ref,
-          lines: chosen.map((line) => ({
-            line: line.index,
-            quantity: line.quantity,
-          })),
-          restock,
-          paymentMethod: method,
-          operationId,
-          utcOffsetMinutes: localUtcOffsetMinutes(),
-        },
-      }),
+      send(
+        () =>
+          createReturn({
+            data: {
+              ref,
+              lines: chosen.map((line) => ({
+                line: line.index,
+                quantity: line.quantity,
+              })),
+              restock,
+              paymentMethod: method,
+              operationId,
+              utcOffsetMinutes: localUtcOffsetMinutes(),
+            },
+          }),
+        // Only the return of a factura goes through ARCA (its nota de
+        // crédito); the return of a ticket is answered by the server alone.
+        receipt.kind === "invoice" ? FISCAL_DEADLINE_MS : SALE_DEADLINE_MS,
+      ),
     onSuccess: (recorded, { print }) => {
       setResult(recorded);
       setPrintRequested(print);
@@ -242,7 +258,7 @@ function ReturnForm({
 
   /** Sends the return; with `print`, its ticket prints as soon as it lands. */
   function submit(print: boolean) {
-    if (chosen.length === 0 || mutation.isPending) return;
+    if (chosen.length === 0 || mutation.isPending || offline) return;
     setResult(undefined);
     mutation.mutate({ operationId: operation.acquire(), print });
   }
@@ -278,7 +294,16 @@ function ReturnForm({
   // sent again (under a new key) without reopening the dialog.
   const locked =
     result !== undefined && result.creditNote?.status !== "rejected";
-  const canSubmit = chosen.length > 0 && !mutation.isPending && !locked;
+  // A request that failed on the link may have been recorded all the same.
+  // Sent again as it is, it carries the same key and the server replays it;
+  // edited, it would carry a new key and be recorded as a second return,
+  // refunded on top of the first. So what makes up the key stays as it was
+  // sent until the retry lands, or until the dialog is reopened and shows
+  // what the ticket has already given back.
+  const unconfirmed = mutation.isError && isConnectionError(mutation.error);
+  const frozen = locked || mutation.isPending || unconfirmed;
+  const canSubmit =
+    chosen.length > 0 && !mutation.isPending && !locked && !offline;
 
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -321,7 +346,7 @@ function ReturnForm({
                       variant="outline"
                       size="icon-xs"
                       aria-label={`Una unidad menos de ${item.name}`}
-                      disabled={quantity <= 0 || locked}
+                      disabled={quantity <= 0 || frozen}
                       onClick={() => setQuantity(index, remaining, quantity - 1)}
                     >
                       <Minus />
@@ -333,7 +358,7 @@ function ReturnForm({
                       variant="outline"
                       size="icon-xs"
                       aria-label={`Una unidad más de ${item.name}`}
-                      disabled={quantity >= remaining || locked}
+                      disabled={quantity >= remaining || frozen}
                       onClick={() => setQuantity(index, remaining, quantity + 1)}
                     >
                       <Plus />
@@ -358,7 +383,7 @@ function ReturnForm({
           <Button
             variant="outline"
             size="sm"
-            disabled={locked || mutation.isPending}
+            disabled={frozen}
             onClick={returnEverything}
           >
             Devolver todo
@@ -376,7 +401,7 @@ function ReturnForm({
               type="checkbox"
               className="size-4 accent-primary"
               checked={restock}
-              disabled={locked || mutation.isPending}
+              disabled={frozen}
               onChange={(event) => setRestock(event.target.checked)}
             />
             <span>
@@ -436,9 +461,17 @@ function ReturnForm({
       )}
 
       {mutation.isError && (
-        <p className="break-words text-destructive">
-          {requestErrorMessage(mutation.error)}
-        </p>
+        <div className="space-y-1 break-words text-destructive" role="alert">
+          <p>{requestErrorMessage(mutation.error)}</p>
+          {unconfirmed && (
+            <p>
+              La devolución pudo haberse registrado igual. Reintentala así
+              como está: si ya estaba registrada, no se duplica. Para
+              cambiarla, cerrá esta ventana y volvé a abrirla cuando haya
+              conexión: va a mostrar lo que ya se devolvió.
+            </p>
+          )}
+        </div>
       )}
 
       {result && (

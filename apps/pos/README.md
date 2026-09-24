@@ -99,9 +99,27 @@ Argentina puede durar varios minutos:
   servidor (se combina el estado de red del sistema con el WebSocket de
   Convex, con 2 segundos de gracia para no parpadear en una reconexión).
 - Facturar y registrar ventas necesitan el servidor (y, para la factura,
-  ARCA). Si el pedido no sale, el ticket queda armado y se muestra un
-  mensaje claro; reintentar es seguro porque cada operación lleva una clave
-  de idempotencia.
+  ARCA). Mientras el cartel de "sin conexión" está a la vista, esos botones
+  quedan deshabilitados y lo dicen; escanear y consultar precios sigue
+  andando.
+- Todo corte se ve igual, sea cual sea su causa. El pedido se manda siempre
+  en el momento (`networkMode: "always"`): React Query, por defecto, retiene
+  una mutación mientras el navegador dice estar sin red y la manda solo
+  cuando vuelve, es decir, una factura emitida minutos después sin que nadie
+  la pida, con la caja trabada en "Facturando…" hasta entonces.
+- La espera de un pedido está acotada, porque mientras dura no se puede
+  tocar el carrito: falla apenas se detecta que no hay conexión, y a más
+  tardar a los 10 segundos (ticket, devolución de un ticket) o 30 segundos
+  (factura, nota de crédito, que dependen de ARCA). Sin ese límite, detrás de
+  un router que perdió su salida a internet la caja quedaría trabada hasta
+  que el navegador se rindiera, varios minutos después.
+- Un pedido que falla por la conexión puede haber llegado igual al servidor.
+  Reintentar el mismo ticket es seguro porque cada operación lleva una clave
+  de idempotencia; si el ticket se cambia, la clave es otra, y por eso el
+  mensaje pide revisar antes los últimos tickets.
+- El carrito vive solo en la página: no se guarda en ningún lado, y una
+  recarga lo pierde. El mensaje de error lo dice así, sin prometer que el
+  ticket "queda" en algún lugar.
 - La copia del catálogo puede quedar desactualizada durante el corte (un
   precio cambiado desde otra terminal, por ejemplo): eso solo afecta lo que
   muestra la pantalla, porque al facturar o registrar la venta el servidor
@@ -358,8 +376,11 @@ guardar.
 
 ## Etiquetas de góndola
 
-**Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24) con el
-nombre, el precio final (lo más grande de la etiqueta: ocupa todo el lugar
+**Etiquetas** arma hojas A4 (comunes o autoadhesivas de 65, 40 o 24, u
+otra medida: el cajero escribe el ancho y el alto de la etiqueta en mm y la
+página arma la grilla con las que entran en la hoja, centrada y a por lo
+menos 5 mm del borde para que la impresora no corte nada; la medida queda guardada en el
+navegador) con el nombre, el precio final (lo más grande de la etiqueta: ocupa todo el lugar
 que dejan las demás líneas), el precio sin impuestos, un código de barras
 chico y, si hay contenido cargado, el contenido y el precio por kilo, litro o
 unidad. La lista sale ordenada del producto **modificado
@@ -395,6 +416,25 @@ cantidad). El servidor vuelve a leer el código con las mismas plantillas al
 facturar, así que el importe nunca viene del navegador. La lógica está en
 `src/lib/barcodes.ts`, que también tolera códigos cortos que el lector
 entrega rellenados con ceros o con dígito de control.
+
+Para cambiar la configuración de la balanza (por ejemplo, pasar a un importe
+de 6 dígitos) sin reimprimir las etiquetas que ya están en góndola, la
+plantilla vieja y la nueva tienen que convivir un tiempo. El botón **Migrar**
+de cada plantilla pide la nueva y comprueba que ninguna etiqueta pueda leerse
+con las dos plantillas dando otro artículo u otro importe: eso pasa siempre
+que las dos tengan un dígito fijo distinto en la misma posición
+(`200PPPIIII00` y `22PPPIIIIIII`), y nunca cuando comparten la cabecera y
+solo cambia el ancho de un campo (`200PPPIIII00` y `200PPPIIIIII`: la
+etiqueta de $1.234 se leería como $123.400). Si son compatibles, la nueva
+plantilla se suma con la cabecera del catálogo heredada de la vieja
+(`catalogPrefix`), así el PLU 209 sigue siendo el artículo `200209` con las
+dos; cuando no queden etiquetas viejas se quita la plantilla anterior. Si
+chocan solo entre ellas, la nueva puede reemplazar a la vieja reimprimiendo
+todas sus etiquetas; si chocan con otra plantilla activa, no se acepta. Un
+cambio en la cantidad de dígitos del PLU tampoco se migra, porque cambiaría
+los códigos con los que está cargado el catálogo. La lista de plantillas
+también avisa cuando dos de las cargadas se confunden (gana la que está más
+arriba).
 
 ## Tipos de comprobante
 

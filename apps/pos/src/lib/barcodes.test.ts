@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  catalogExample,
+  describeScan,
   gs1CheckDigit,
   lookupCandidates,
   parseScaleBarcode,
+  planScaleMigration,
   resolveScan,
   scannedLine,
+  templateConflict,
+  templateConflicts,
   validateScaleTemplate,
   type ScaleTemplate,
 } from "./barcodes.ts";
@@ -16,6 +21,13 @@ const unit: ScaleTemplate = { template: "210PPPIIII00", amountDecimals: 0, quant
 const factory: ScaleTemplate = { template: "20PPPPIIIIII", amountDecimals: 2, quantityDecimals: 0 };
 /** A weight label: 4-digit PLU, 5-digit quantity in grams. */
 const byWeight: ScaleTemplate = { template: "27PPPPCCCCC0", amountDecimals: 0, quantityDecimals: 3 };
+/** The store's next layout: 6-digit amount, still keyed 200 + PLU in the catalog. */
+const widened: ScaleTemplate = {
+  template: "22PPPIIIIIII",
+  amountDecimals: 0,
+  quantityDecimals: 0,
+  catalogPrefix: "200",
+};
 
 /** Appends the EAN-13 check digit to a 12-digit body. */
 const ean13 = (body: string) => body + gs1CheckDigit(body);
@@ -45,6 +57,7 @@ describe("validateScaleTemplate", () => {
     expect(validateScaleTemplate({ ...unit, template: "210pppiiii00" })).toMatch(/mayúsculas/);
     expect(validateScaleTemplate({ ...unit, amountDecimals: 3 })).toMatch(/importe/);
     expect(validateScaleTemplate({ ...unit, quantityDecimals: 4 })).toMatch(/cantidad/);
+    expect(validateScaleTemplate({ ...unit, catalogPrefix: "20A" })).toMatch(/cabecera/);
   });
 });
 
@@ -79,6 +92,140 @@ describe("parseScaleBarcode", () => {
   it("skips an invalid template instead of failing the scan", () => {
     const broken: ScaleTemplate = { template: "PPP", amountDecimals: 0, quantityDecimals: 0 };
     expect(parseScaleBarcode(ean13("210232345000"), [broken, unit])?.catalogBarcode).toBe("210232");
+  });
+
+  it("keys a migrated layout's labels by the inherited catalog prefix", () => {
+    // PLU 232, $12.345 in the widened layout: same article as 200232.
+    const scan = parseScaleBarcode(ean13("222320012345"), [weighed, widened]);
+    expect(scan).toMatchObject({ template: widened, catalogBarcode: "200232", amountCents: 1_234_500 });
+    expect(catalogExample(widened)).toBe("200209");
+    expect(catalogExample(factory)).toBe("200209");
+  });
+});
+
+describe("templateConflict", () => {
+  it("clears layouts that disagree on a fixed digit", () => {
+    expect(templateConflict(weighed, unit)).toBeUndefined();
+    expect(templateConflict(weighed, widened)).toBeUndefined();
+    expect(templateConflict(unit, widened)).toBeUndefined();
+    expect(templateConflicts([weighed, unit, widened])).toEqual([]);
+  });
+
+  it("clears layouts that read every shared label alike", () => {
+    // The last two digits are ignored instead of fixed: same article, same amount.
+    const loose: ScaleTemplate = { ...weighed, template: "200PPPIIIISS" };
+    expect(templateConflict(weighed, loose)).toBeUndefined();
+  });
+
+  it("finds a label that a wider amount field reads as another price", () => {
+    const sixDigits: ScaleTemplate = { ...weighed, template: "200PPPIIIIII" };
+    const conflict = templateConflict(weighed, sixDigits);
+    expect(conflict).toBeDefined();
+    expect(parseScaleBarcode(conflict!.code, [weighed])).toEqual(conflict!.first);
+    expect(parseScaleBarcode(conflict!.code, [sixDigits])).toEqual(conflict!.second);
+    expect(conflict!.first.catalogBarcode).toBe(conflict!.second.catalogBarcode);
+    expect(conflict!.first.amountCents).not.toBe(conflict!.second.amountCents);
+  });
+
+  it("finds a label that a shifted PLU reads as another article", () => {
+    // Same header digits "20": an old label for PLU xy0 is a new label for PLU 0xy.
+    const shifted: ScaleTemplate = { ...weighed, template: "20PPP0IIIIII" };
+    const conflict = templateConflict(weighed, shifted);
+    expect(conflict).toBeDefined();
+    expect(conflict!.code).toMatch(/^200..0....00.$/);
+    expect(conflict!.first.catalogBarcode).not.toBe(conflict!.second.catalogBarcode);
+  });
+
+  it("clears a wider layout that reads the store's labels alike, but not with other decimals", () => {
+    // 20 + PLU 0456 is the same code as 200 + PLU 456, and cents ending in
+    // 00 are the same whole pesos, so the factory layout is a superset.
+    expect(templateConflict(weighed, factory)).toBeUndefined();
+    expect(templateConflicts([weighed, unit, factory])).toEqual([]);
+    const wholePesos: ScaleTemplate = { ...factory, amountDecimals: 0 };
+    const conflict = templateConflict(weighed, wholePesos)!;
+    expect(conflict.first.catalogBarcode).toBe(conflict.second.catalogBarcode);
+    expect(conflict.second.amountCents).toBe(conflict.first.amountCents! * 100);
+  });
+
+  it("finds a collision when only the decimals differ", () => {
+    const cents: ScaleTemplate = { ...weighed, amountDecimals: 2 };
+    const conflict = templateConflict(weighed, cents)!;
+    expect(conflict.first.amountCents).toBe(conflict.second.amountCents! * 100);
+  });
+
+  it("describes a reading for the explanation", () => {
+    const plain = (text: string) => text.replace(/\u00a0/g, " ");
+    expect(plain(describeScan(parseScaleBarcode(ean13("210232345000"), [unit])!))).toBe(
+      "artículo 210232 a $ 3.450",
+    );
+    expect(plain(describeScan(parseScaleBarcode(ean13("270123002500"), [byWeight])!))).toBe(
+      "artículo 270123 × 0,250 kg",
+    );
+  });
+});
+
+describe("planScaleMigration", () => {
+  const active = [weighed, unit];
+
+  it("accepts a layout with a different header and keeps the catalog prefix", () => {
+    const to: ScaleTemplate = { template: "22PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    expect(planScaleMigration(weighed, to, active)).toEqual({
+      kind: "compatible",
+      template: { ...to, catalogPrefix: "200" },
+    });
+  });
+
+  it("drops the prefix when the new header is the old one", () => {
+    const to: ScaleTemplate = { template: "200PPPIIIIS0", amountDecimals: 0, quantityDecimals: 0 };
+    expect(planScaleMigration(weighed, to, active)).toEqual({ kind: "compatible", template: to });
+  });
+
+  it("carries an inherited prefix through a second migration", () => {
+    const to: ScaleTemplate = { template: "23PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    const plan = planScaleMigration(widened, to, [unit, widened]);
+    expect(plan).toEqual({ kind: "compatible", template: { ...to, catalogPrefix: "200" } });
+  });
+
+  it("keeps an empty prefix when the old layout had no header", () => {
+    const bare: ScaleTemplate = { template: "PPPIIIIII000", amountDecimals: 0, quantityDecimals: 0 };
+    const to: ScaleTemplate = { template: "22PPPIIIII01", amountDecimals: 0, quantityDecimals: 0 };
+    const plan = planScaleMigration(bare, to, [bare]);
+    expect(plan).toEqual({ kind: "compatible", template: { ...to, catalogPrefix: "" } });
+    const migrated = (plan as { template: ScaleTemplate }).template;
+    expect(parseScaleBarcode(ean13("222321234501"), [migrated])?.catalogBarcode).toBe("232");
+  });
+
+  it("asks for a reprint when the new layout only collides with the old one", () => {
+    const to: ScaleTemplate = { template: "200PPPIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    const plan = planScaleMigration(weighed, to, active);
+    expect(plan.kind).toBe("reprint");
+    expect(plan).toMatchObject({ template: to });
+    expect((plan as { problem: string }).problem).toMatch(/reimprimir/);
+    expect((plan as { problem: string }).problem).toMatch(/200PPPIIII00/);
+  });
+
+  it("rejects a layout that collides with another active one", () => {
+    // Header "21": a 210 label for PLU xy0 reads as PLU 0xy under this layout.
+    const to: ScaleTemplate = { template: "21PPP0IIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    const plan = planScaleMigration(weighed, to, active);
+    expect(plan.kind).toBe("incompatible");
+    expect((plan as { problem: string }).problem).toMatch(/210PPPIIII00/);
+  });
+
+  it("rejects a layout that changes the PLU width or duplicates an active one", () => {
+    const to: ScaleTemplate = { template: "22PPPPIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    expect(planScaleMigration(weighed, to, active)).toMatchObject({
+      kind: "invalid",
+      problem: expect.stringMatching(/PLU pasa de 3 a 4/),
+    });
+    expect(planScaleMigration(weighed, unit, active)).toMatchObject({
+      kind: "invalid",
+      problem: expect.stringMatching(/ya está cargada/),
+    });
+    expect(planScaleMigration(weighed, { ...unit, template: "22PPP" }, active)).toMatchObject({
+      kind: "invalid",
+      problem: expect.stringMatching(/12 caracteres/),
+    });
   });
 });
 

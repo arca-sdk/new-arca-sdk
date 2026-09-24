@@ -13,6 +13,15 @@ export function getRouter() {
         queryKeyHashFn: convexQueryClient.hashFn(),
         queryFn: convexQueryClient.queryFn(),
       },
+      /**
+       * React Query's default holds a mutation back while the browser says
+       * it is offline and sends it by itself when the network returns. For
+       * a factura or a sale that is a request nobody is waiting for any
+       * more, fired minutes later, and a screen stuck on "Facturando…" in
+       * the meantime. Sent at once, it fails at once and the user decides
+       * whether to retry.
+       */
+      mutations: { networkMode: "always" },
     },
   });
   convexQueryClient.connect(queryClient);
