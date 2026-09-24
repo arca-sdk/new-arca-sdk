@@ -4,9 +4,11 @@ Punto de venta (caja de supermercado) multiusuario que emite Factura C
 electrónica vía `@arca-sdk/core` (WSAA + WSFEv1). Autenticación con Clerk,
 datos en su propio deployment de Convex (independiente del de `apps/web`).
 
-Cada usuario (sujeto de Clerk) tiene su propio catálogo de productos, su
-configuración de ARCA (CUIT, punto de venta, certificado y clave privada,
-cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
+Cada negocio es una organización de Clerk, y es el dueño de todo: su catálogo
+de productos, su configuración de ARCA (CUIT, punto de venta, certificado y
+clave privada, cifrados con AES-256-GCM antes de llegar a Convex) y su
+historial de facturas. Los usuarios que pertenecen al negocio comparten esos
+datos; un usuario trabaja para un solo negocio (ver "Negocios").
 
 ## Flujo
 
@@ -461,8 +463,49 @@ discriminación queda solo en el ticket.
 2. En el deployment de Convex:
    `npx convex env set CLERK_FRONTEND_API_URL https://tu-app.clerk.accounts.dev`
 3. Completar `.env.local` a partir de `.env.example`: claves de Clerk
-   (con una plantilla JWT llamada `convex`) y `CONFIG_ENCRYPTION_KEY`
+   (con la integración de Convex activada) y `CONFIG_ENCRYPTION_KEY`
    (`openssl rand -base64 32`).
+4. En Clerk, activar **Organizations** (ver "Negocios").
+
+## Negocios
+
+Toda fila de Convex pertenece a un negocio, que es una organización de Clerk:
+`requireOrg` (`convex/auth.ts`) saca el `orgId` del token verificado, nunca de
+un argumento. Con la integración de Convex de Clerk el token es el de la
+sesión, que trae la organización activa en el claim `o.id`; también se lee
+`org_id`, el nombre que tendría con una plantilla JWT.
+
+En el dashboard de Clerk:
+
+- **Organizations** activado, con membresía opcional (la aplicación es la que
+  exige un negocio: `_authed` manda a `/business` a la sesión que no tiene
+  uno activo).
+- Límite de organizaciones que puede crear un usuario: **1**. La aplicación
+  no tiene selector de negocio una vez adentro.
+
+`/business` entra solo al negocio de quien pertenece a uno solo (Clerk abre
+cada sesión sin organización activa). A los demás les muestra la lista de
+Clerk: a quien no tiene negocio, sus invitaciones y el formulario para crear
+el suyo; a quien aceptó invitaciones de varios (el límite de Clerk es solo
+para los que crea), para que elija, porque adivinar sería vender con el CUIT
+de otro.
+
+### Pasar los datos de un usuario a su negocio
+
+Antes cada usuario de Clerk era su propio negocio y las filas llevaban
+`userId`. Para cada uno, con la caja cerrada:
+
+1. Crear su organización en Clerk con él como administrador (dashboard, o
+   `createOrganization({ name, createdBy })` de la Backend API).
+2. `npx convex export --prod --path antes-de-negocios.zip`. La migración no
+   se puede deshacer volviendo al código anterior (que busca por `userId`,
+   y la migración lo borra): la vuelta atrás es importar esta copia.
+3. `npx convex run migrations:moveUserToOrg '{"userId": "user_…", "orgId": "org_…"}'`
+   (con `--prod` en producción). Se reprograma sola tabla por tabla; termina
+   cuando el log dice `moveUserToOrg: terminado.`
+4. El usuario recarga la página (o reabre la aplicación de escritorio).
+
+Mientras quede alguna fila con `userId`, el esquema lo mantiene opcional.
 
 ## Comandos
 

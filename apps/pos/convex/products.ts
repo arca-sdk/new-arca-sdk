@@ -6,7 +6,7 @@ import {
 import { detectNetContent, isValidNetContent } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import { assertDiscountFitsProduct, requirePromotion } from "./promotions";
 import { netContentValidator } from "./schema";
 import { labelDataChanged, MAX_PICKED_PRODUCTS } from "../src/lib/labels";
@@ -32,27 +32,27 @@ function isActive(q: FilterBuilder<DataModel["products"]>) {
  */
 async function productRowForBarcode(
   ctx: QueryCtx,
-  userId: string,
+  orgId: string,
   barcode: string,
 ) {
   return await ctx.db
     .query("products")
-    .withIndex("by_user_barcode", (q) =>
-      q.eq("userId", userId).eq("barcode", barcode),
+    .withIndex("by_org_barcode", (q) =>
+      q.eq("orgId", orgId).eq("barcode", barcode),
     )
     .unique();
 }
 
 /** The product on sale under this barcode, or null when unknown or removed. */
-export async function productForBarcode(ctx: QueryCtx, userId: string, barcode: string) {
-  const product = await productRowForBarcode(ctx, userId, barcode);
+export async function productForBarcode(ctx: QueryCtx, orgId: string, barcode: string) {
+  const product = await productRowForBarcode(ctx, orgId, barcode);
   return product !== null && product.deletedAt === undefined ? product : null;
 }
 
 /** The catalog fields a product is created or revived with. */
 type ProductFields = Omit<
   WithoutSystemFields<Doc<"products">>,
-  | "userId"
+  | "orgId"
   | "barcode"
   | "stockQuantity"
   | "deletedAt"
@@ -74,13 +74,13 @@ function labelChangedNow() {
  */
 async function createProduct(
   ctx: MutationCtx,
-  userId: string,
+  orgId: string,
   barcode: string,
   fields: ProductFields,
   stockQuantity: number | undefined,
   removed: Doc<"products"> | null,
 ): Promise<Id<"products">> {
-  const row = { userId, barcode, ...fields, stockQuantity, ...labelChangedNow() };
+  const row = { orgId, barcode, ...fields, stockQuantity, ...labelChangedNow() };
   let productId: Id<"products">;
   if (removed) {
     productId = removed._id;
@@ -90,7 +90,7 @@ async function createProduct(
   }
   if (stockQuantity !== undefined) {
     await ctx.db.insert("stockMovements", {
-      userId,
+      orgId,
       productId,
       delta: stockQuantity,
       reason: "initial",
@@ -100,7 +100,7 @@ async function createProduct(
 }
 
 /**
- * The calling user's catalog, one page at a time in creation order. A
+ * The calling business's catalog, one page at a time in creation order. A
  * migrated catalog holds tens of thousands of products, more than a single
  * query result may return, so nothing loads the whole list anymore: the POS
  * looks barcodes up one by one and the catalog page pages and searches.
@@ -108,10 +108,10 @@ async function createProduct(
 export const listProducts = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     return await ctx.db
       .query("products")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
       .filter(isActive)
       .paginate(args.paginationOpts);
   },
@@ -160,21 +160,21 @@ function matchesLabelFilter(
 export const listProductsForLabels = query({
   args: { ...labelFilterArgs, paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     checkLabelFilter(args);
     const { since } = args;
     const products = args.pendingOnly
       ? ctx.db
           .query("products")
-          .withIndex("by_user_label_pending", (q) =>
-            q.eq("userId", userId).eq("labelPending", true),
+          .withIndex("by_org_label_pending", (q) =>
+            q.eq("orgId", orgId).eq("labelPending", true),
           )
       : ctx.db
           .query("products")
-          .withIndex("by_user_label_changed", (q) =>
+          .withIndex("by_org_label_changed", (q) =>
             since === undefined
-              ? q.eq("userId", userId)
-              : q.eq("userId", userId).gte("labelChangedAt", since),
+              ? q.eq("orgId", orgId)
+              : q.eq("orgId", orgId).gte("labelChangedAt", since),
           );
     return await products
       .order("desc")
@@ -207,14 +207,14 @@ export const markLabelsPrinted = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     checkPickedCount(args.printed.length);
     let cleared = 0;
     for (const { id, labelChangedAt } of args.printed) {
       const product = await ctx.db.get(id);
       if (
         !product ||
-        product.userId !== userId ||
+        product.orgId !== orgId ||
         product.deletedAt !== undefined ||
         product.labelPending !== true ||
         product.labelChangedAt !== labelChangedAt
@@ -242,10 +242,10 @@ export const markLabelsPrinted = mutation({
 export const searchEntries = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const page = await ctx.db
       .query("products")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
       .filter(isActive)
       .paginate(args.paginationOpts);
     return {
@@ -267,42 +267,42 @@ export const searchEntries = query({
 export const catalogVersion = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const row = await ctx.db
       .query("catalogVersions")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
       .unique();
     return row?.version ?? 0;
   },
 });
 
 /** Call after any change to a name, barcode, price or promotion (not stock). */
-export async function bumpCatalogVersion(ctx: MutationCtx, userId: string) {
+export async function bumpCatalogVersion(ctx: MutationCtx, orgId: string) {
   const row = await ctx.db
     .query("catalogVersions")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
     .unique();
   if (row) {
     await ctx.db.patch(row._id, { version: row.version + 1 });
   } else {
-    await ctx.db.insert("catalogVersions", { userId, version: 1 });
+    await ctx.db.insert("catalogVersions", { orgId, version: 1 });
   }
 }
 
-/** Whether the calling user has any product on sale (for the empty states). */
+/** Whether the calling business has any product on sale (for the empty states). */
 export const hasProducts = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    return (await hasActiveProducts(ctx, userId)) !== null;
+    const orgId = await requireOrgId(ctx);
+    return (await hasActiveProducts(ctx, orgId)) !== null;
   },
 });
 
 /** The first product still on sale, or null for an empty (or fully removed) catalog. */
-async function hasActiveProducts(ctx: QueryCtx, userId: string) {
+async function hasActiveProducts(ctx: QueryCtx, orgId: string) {
   return await ctx.db
     .query("products")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
     .filter(isActive)
     .first();
 }
@@ -311,10 +311,10 @@ async function hasActiveProducts(ctx: QueryCtx, userId: string) {
 export const productByBarcode = query({
   args: { barcode: v.string() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const barcode = args.barcode.trim();
     if (barcode === "") return null;
-    return await productForBarcode(ctx, userId, barcode);
+    return await productForBarcode(ctx, orgId, barcode);
   },
 });
 
@@ -325,10 +325,10 @@ export const productByBarcode = query({
 export const productsByBarcodes = query({
   args: { barcodes: v.array(v.string()) },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const found = await Promise.all(
       [...new Set(args.barcodes)].map((barcode) =>
-        productForBarcode(ctx, userId, barcode),
+        productForBarcode(ctx, orgId, barcode),
       ),
     );
     return found.filter((product) => product !== null);
@@ -344,7 +344,7 @@ export const productsByBarcodes = query({
 export const productsByIds = query({
   args: { ids: v.array(v.id("products")) },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     checkPickedCount(args.ids.length);
     const found = await Promise.all(
       [...new Set(args.ids)].map((id) => ctx.db.get(id)),
@@ -352,7 +352,7 @@ export const productsByIds = query({
     return found.filter(
       (product): product is Doc<"products"> =>
         product !== null &&
-        product.userId === userId &&
+        product.orgId === orgId &&
         product.deletedAt === undefined,
     );
   },
@@ -363,7 +363,7 @@ const SEARCH_LIMIT = 50;
 
 /**
  * Catalog search for the catalog page. A term made only of digits is
- * treated as the start of a barcode (index range on by_user_barcode); any
+ * treated as the start of a barcode (index range on by_org_barcode); any
  * other term is a full-text search on the name, where the last word may be
  * a prefix ("garrap" finds GARRAPINADAS).
  */
@@ -374,15 +374,15 @@ export const searchProducts = query({
     ...labelFilterArgs,
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const term = args.term.trim();
     checkLabelFilter(args);
     if (term === "") return [];
     if (/^\d+$/.test(term)) {
       return await ctx.db
         .query("products")
-        .withIndex("by_user_barcode", (q) =>
-          q.eq("userId", userId).gte("barcode", term).lt("barcode", `${term}\uffff`),
+        .withIndex("by_org_barcode", (q) =>
+          q.eq("orgId", orgId).gte("barcode", term).lt("barcode", `${term}\uffff`),
         )
         .filter((q) => matchesLabelFilter(q, args))
         .take(SEARCH_LIMIT);
@@ -390,7 +390,7 @@ export const searchProducts = query({
     return await ctx.db
       .query("products")
       .withSearchIndex("search_name", (q) =>
-        q.search("name", term).eq("userId", userId),
+        q.search("name", term).eq("orgId", orgId),
       )
       .filter((q) => matchesLabelFilter(q, args))
       .take(SEARCH_LIMIT);
@@ -420,7 +420,7 @@ function validateProductFields(args: {
 
 /**
  * Creates or updates the product with the given barcode. The barcode is the
- * natural key within a user's catalog, so saving an existing code edits that
+ * natural key within a business's catalog, so saving an existing code edits that
  * product instead of duplicating it; a code that was removed is created
  * again from scratch (the register and the form both treat it as unknown).
  */
@@ -448,11 +448,11 @@ export const upsertProduct = mutation({
     stockQuantity: v.optional(v.union(v.number(), v.null())),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
 
     const { barcode, name, ivaRateId } = validateProductFields(args);
     if (args.promotionId) {
-      const promotion = await requirePromotion(ctx, userId, args.promotionId);
+      const promotion = await requirePromotion(ctx, orgId, args.promotionId);
       assertDiscountFitsProduct(promotion.discount, {
         name,
         unitPriceCents: args.unitPriceCents,
@@ -483,8 +483,8 @@ export const upsertProduct = mutation({
         : { promotionId: args.promotionId ?? undefined }),
     };
 
-    const row = await productRowForBarcode(ctx, userId, barcode);
-    await bumpCatalogVersion(ctx, userId);
+    const row = await productRowForBarcode(ctx, orgId, barcode);
+    await bumpCatalogVersion(ctx, orgId);
     if (row && row.deletedAt === undefined) {
       // Only a change to what the label prints asks for a new label: saving
       // a discount or a stock correction leaves the shelf as it is.
@@ -497,7 +497,7 @@ export const upsertProduct = mutation({
     }
     return await createProduct(
       ctx,
-      userId,
+      orgId,
       barcode,
       fields,
       args.stockQuantity ?? undefined,
@@ -528,7 +528,7 @@ async function correctStock(
   if (wasTracked && delta === 0) return;
   await ctx.db.patch(product._id, { stockQuantity: total });
   await ctx.db.insert("stockMovements", {
-    userId: product.userId,
+    orgId: product.orgId,
     productId: product._id,
     delta,
     reason: wasTracked ? "correction" : "initial",
@@ -571,7 +571,7 @@ export const importProducts = mutation({
     ),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     if (args.products.length > IMPORT_BATCH_LIMIT) {
       throw new Error(
         `Cada lote admite hasta ${IMPORT_BATCH_LIMIT} productos.`,
@@ -598,7 +598,7 @@ export const importProducts = mutation({
       // The legacy names carry the pack size ("Yerba mate 1kg"); a row that
       // already has a content keeps it, since it may have been set by hand.
       const detected = detectNetContent(name);
-      const row = await productRowForBarcode(ctx, userId, barcode);
+      const row = await productRowForBarcode(ctx, orgId, barcode);
       if (row && row.deletedAt === undefined) {
         const fields = { name, unitPriceCents: item.unitPriceCents, ivaRateId };
         const hasContent =
@@ -623,7 +623,7 @@ export const importProducts = mutation({
       }
       await createProduct(
         ctx,
-        userId,
+        orgId,
         barcode,
         {
           name,
@@ -636,7 +636,7 @@ export const importProducts = mutation({
       );
       created++;
     }
-    if (created + updated > 0) await bumpCatalogVersion(ctx, userId);
+    if (created + updated > 0) await bumpCatalogVersion(ctx, orgId);
     return { created, updated, discountsCleared };
   },
 });
@@ -650,14 +650,14 @@ export const importProducts = mutation({
 export const removeProduct = mutation({
   args: { id: v.id("products") },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const product = await ctx.db.get(args.id);
-    if (!product || product.userId !== userId) {
+    if (!product || product.orgId !== orgId) {
       throw new Error("Producto inexistente.");
     }
     if (product.deletedAt !== undefined) return;
     await ctx.db.patch(args.id, { deletedAt: Date.now() });
-    await bumpCatalogVersion(ctx, userId);
+    await bumpCatalogVersion(ctx, orgId);
   },
 });
 
@@ -705,13 +705,13 @@ const DEMO_PROMOTIONS: {
 export const seedDemoProducts = mutation({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    if ((await hasActiveProducts(ctx, userId)) !== null) {
+    const orgId = await requireOrgId(ctx);
+    if ((await hasActiveProducts(ctx, orgId)) !== null) {
       throw new Error("El catálogo ya tiene productos.");
     }
     const existing = await ctx.db
       .query("promotions")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
       .collect();
     const promotionIds = new Map<string, Id<"promotions">>();
     for (const promotion of DEMO_PROMOTIONS) {
@@ -722,7 +722,7 @@ export const seedDemoProducts = mutation({
         kept
           ? kept._id
           : await ctx.db.insert("promotions", {
-              userId,
+              orgId,
               name: promotion.name,
               discount: promotion.discount,
               globalDiscountApplies:
@@ -732,10 +732,10 @@ export const seedDemoProducts = mutation({
     }
     for (const { barcode, stockQuantity, promotion, ...fields } of DEMO_PRODUCTS) {
       // A demo code removed earlier is revived rather than duplicated.
-      const removed = await productRowForBarcode(ctx, userId, barcode);
+      const removed = await productRowForBarcode(ctx, orgId, barcode);
       await createProduct(
         ctx,
-        userId,
+        orgId,
         barcode,
         {
           ...fields,
@@ -746,7 +746,7 @@ export const seedDemoProducts = mutation({
         removed,
       );
     }
-    await bumpCatalogVersion(ctx, userId);
+    await bumpCatalogVersion(ctx, orgId);
     return DEMO_PRODUCTS.length;
   },
 });
@@ -772,10 +772,10 @@ export const seedDemoProducts = mutation({
 export const migrateLegacyWeights = mutation({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const page = await ctx.db
       .query("products")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
       .paginate(args.paginationOpts);
     let converted = 0;
     for (const product of page.page) {

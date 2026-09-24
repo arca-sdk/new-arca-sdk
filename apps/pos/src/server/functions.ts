@@ -105,14 +105,15 @@ export interface CreateInvoiceResult {
 }
 
 /**
- * Whether the request carries a Clerk session. Used by the `_authed` layout to
- * decide, on the server during SSR and over RPC on client navigations, whether
- * to render or bounce to /sign-in.
+ * Whether the request carries a Clerk session, and the business active on it.
+ * Used by the `_authed` layout to decide, on the server during SSR and over
+ * RPC on client navigations, whether to render, bounce to /sign-in or send
+ * the user to pick their business.
  */
 export const getAuthState = createServerFn({ method: "GET" }).handler(
   async () => {
-    const { userId } = await auth();
-    return { userId };
+    const { userId, orgId } = await auth();
+    return { userId, orgId: orgId ?? null };
   },
 );
 

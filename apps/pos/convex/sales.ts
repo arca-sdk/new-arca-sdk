@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import {
   consumeStock,
   HISTORY_DAY_LIMIT,
@@ -17,11 +17,11 @@ import {
 import type { Doc } from "./_generated/dataModel";
 
 /** The sale (or devolución) recorded under one idempotency key, if any. */
-function saleByOperationId(ctx: QueryCtx, userId: string, operationId: string) {
+function saleByOperationId(ctx: QueryCtx, orgId: string, operationId: string) {
   return ctx.db
     .query("sales")
-    .withIndex("by_user_operation", (q) =>
-      q.eq("userId", userId).eq("operationId", operationId),
+    .withIndex("by_org_operation", (q) =>
+      q.eq("orgId", orgId).eq("operationId", operationId),
     )
     .first();
 }
@@ -73,9 +73,9 @@ export const recordSale = mutation({
     utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
-    const existing = await saleByOperationId(ctx, userId, args.operationId);
+    const existing = await saleByOperationId(ctx, orgId, args.operationId);
     if (existing) return existing;
 
     if (!Number.isInteger(args.totalCents) || args.totalCents <= 0) {
@@ -93,12 +93,12 @@ export const recordSale = mutation({
 
     const { utcOffsetMinutes, ...row } = args;
     const saleId = await ctx.db.insert("sales", {
-      userId,
+      orgId,
       ...row,
       rolledUpAt: Date.now(),
     });
-    await consumeStock(ctx, userId, args.items, { saleId }, args.createdAt);
-    await applyRollups(ctx, userId, {
+    await consumeStock(ctx, orgId, args.items, { saleId }, args.createdAt);
+    await applyRollups(ctx, orgId, {
       createdAt: args.createdAt,
       utcOffsetMinutes,
       items: args.items,
@@ -119,8 +119,8 @@ export const recordSale = mutation({
 export const getSaleByOperation = query({
   args: { operationId: v.string() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    return await saleByOperationId(ctx, userId, args.operationId);
+    const orgId = await requireOrgId(ctx);
+    return await saleByOperationId(ctx, orgId, args.operationId);
   },
 });
 
@@ -128,8 +128,8 @@ export const getSaleByOperation = query({
 export const getInvoiceable = query({
   args: { saleId: v.id("sales") },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    return await invoiceableSale(ctx, userId, args.saleId);
+    const orgId = await requireOrgId(ctx);
+    return await invoiceableSale(ctx, orgId, args.saleId);
   },
 });
 
@@ -145,8 +145,8 @@ export const getInvoiceable = query({
 export const markPendingInvoice = mutation({
   args: { saleId: v.id("sales"), pendingInvoice: pendingInvoiceValidator },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const sale = await invoiceableSale(ctx, userId, args.saleId);
+    const orgId = await requireOrgId(ctx);
+    const sale = await invoiceableSale(ctx, orgId, args.saleId);
     if (!sale) throw new Error("Esa venta no admite una factura.");
     const pending = sale.pendingInvoice;
     if (!pending) {
@@ -173,19 +173,19 @@ export const markPendingInvoice = mutation({
 export const clearPendingInvoice = mutation({
   args: { saleId: v.id("sales"), operationId: v.string() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const sale = await ctx.db.get(args.saleId);
     if (
       !sale ||
-      sale.userId !== userId ||
+      sale.orgId !== orgId ||
       sale.pendingInvoice?.operationId !== args.operationId
     ) {
       return;
     }
     const claim = await ctx.db
       .query("invoiceOperations")
-      .withIndex("by_user_operation", (q) =>
-        q.eq("userId", userId).eq("operationId", args.operationId),
+      .withIndex("by_org_operation", (q) =>
+        q.eq("orgId", orgId).eq("operationId", args.operationId),
       )
       .first();
     if (claim?.attempt) return;
@@ -194,17 +194,17 @@ export const clearPendingInvoice = mutation({
 });
 
 /**
- * The calling user's latest RECENT_LIMIT non-invoiced sales (devoluciones
+ * The calling business's latest RECENT_LIMIT non-invoiced sales (devoluciones
  * included), newest first; the sales half of the register's dialog (see
  * `listRecentInvoices`).
  */
 export const listRecentSales = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const rows = await ctx.db
       .query("sales")
-      .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
+      .withIndex("by_org_createdAt", (q) => q.eq("orgId", orgId))
       .order("desc")
       // A sale that got its factura afterwards is listed as that factura.
       .filter((q) => q.eq(q.field("invoiceId"), undefined))
@@ -214,18 +214,18 @@ export const listRecentSales = query({
 });
 
 /**
- * The calling user's non-invoiced sales (devoluciones included) with
+ * The calling business's non-invoiced sales (devoluciones included) with
  * `from <= createdAt < to`, newest first; the sales half of the history
  * page (see `listInvoices`).
  */
 export const listSales = query({
   args: { from: v.number(), to: v.number() },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const rows = await ctx.db
       .query("sales")
-      .withIndex("by_user_createdAt", (q) =>
-        q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
+      .withIndex("by_org_createdAt", (q) =>
+        q.eq("orgId", orgId).gte("createdAt", args.from).lt("createdAt", args.to),
       )
       .order("desc")
       .filter((q) => q.eq(q.field("invoiceId"), undefined))

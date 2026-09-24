@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { requireUserId } from "./auth";
+import { requireOrgId } from "./auth";
 import { departmentValidator, scaleTemplateValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
 import { validateScaleTemplate, type ScaleTemplate } from "../src/lib/barcodes";
@@ -10,10 +10,10 @@ import {
 } from "../src/lib/departments";
 import type { QueryCtx } from "./_generated/server";
 
-async function settingsForUser(ctx: QueryCtx, userId: string) {
+async function settingsForOrg(ctx: QueryCtx, orgId: string) {
   return await ctx.db
     .query("posSettings")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
     .unique();
 }
 
@@ -21,8 +21,8 @@ async function settingsForUser(ctx: QueryCtx, userId: string) {
 export const getScaleTemplates = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    const settings = await settingsForUser(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const settings = await settingsForOrg(ctx, orgId);
     return settings?.scaleTemplates ?? [];
   },
 });
@@ -31,7 +31,7 @@ export const getScaleTemplates = query({
 export const saveScaleTemplates = mutation({
   args: { templates: v.array(scaleTemplateValidator) },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const templates = args.templates.map(
       ({ catalogPrefix, ...t }): ScaleTemplate => ({
         ...t,
@@ -48,12 +48,12 @@ export const saveScaleTemplates = mutation({
     if (new Set(templates.map((t) => t.template)).size !== templates.length) {
       throw new Error("Hay plantillas repetidas.");
     }
-    const existing = await settingsForUser(ctx, userId);
+    const existing = await settingsForOrg(ctx, orgId);
     if (existing) {
       await ctx.db.patch(existing._id, { scaleTemplates: templates });
       return existing._id;
     }
-    return await ctx.db.insert("posSettings", { userId, scaleTemplates: templates });
+    return await ctx.db.insert("posSettings", { orgId, scaleTemplates: templates });
   },
 });
 
@@ -64,8 +64,8 @@ export const saveScaleTemplates = mutation({
 export const getDepartments = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await requireUserId(ctx);
-    const settings = await settingsForUser(ctx, userId);
+    const orgId = await requireOrgId(ctx);
+    const settings = await settingsForOrg(ctx, orgId);
     return settings?.departments ?? [...DEFAULT_DEPARTMENTS];
   },
 });
@@ -74,7 +74,7 @@ export const getDepartments = query({
 export const saveDepartments = mutation({
   args: { departments: v.array(departmentValidator) },
   handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
+    const orgId = await requireOrgId(ctx);
     const departments = args.departments.map((d) => ({
       key: normalizeDepartmentKey(d.key),
       name: d.name.trim(),
@@ -82,13 +82,13 @@ export const saveDepartments = mutation({
     }));
     const problem = validateDepartments(departments);
     if (problem) throw new Error(problem);
-    const existing = await settingsForUser(ctx, userId);
+    const existing = await settingsForOrg(ctx, orgId);
     if (existing) {
       await ctx.db.patch(existing._id, { departments });
       return existing._id;
     }
     return await ctx.db.insert("posSettings", {
-      userId,
+      orgId,
       scaleTemplates: [],
       departments,
     });

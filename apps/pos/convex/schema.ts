@@ -190,13 +190,24 @@ export const invoiceItemValidator = v.object({
   originalLine: v.optional(v.number()),
 });
 
+/**
+ * Who owns a row: the Clerk organization of the business. Rows written while
+ * every Clerk user was their own business carry `userId` instead, until
+ * `migrations:moveUserToOrg` hands them to that user's organization. Both
+ * are optional only for that handover: every write sets `orgId`.
+ */
+const ownerFields = {
+  orgId: v.optional(v.string()),
+  userId: v.optional(v.string()),
+};
+
 export default defineSchema({
   /**
-   * One row per user (the Clerk subject) with the ARCA credentials + emission
-   * settings.
+   * One row per business (the Clerk organization) with the ARCA credentials +
+   * emission settings.
    */
   arcaConfig: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     cuit: v.number(),
     environment: environmentValidator,
     pointOfSale: v.number(),
@@ -216,11 +227,11 @@ export default defineSchema({
     certificatePem: encryptedValidator,
     privateKeyPem: encryptedValidator,
     privateKeyPassphrase: v.optional(encryptedValidator),
-  }).index("by_user", ["userId"]),
+  }).index("by_org", ["orgId"]),
 
   /** Cached WSAA login tickets (roughly 12h lifetime each). */
   wsaaTickets: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     environment: environmentValidator,
     service: v.string(),
     certificateFingerprint: v.string(),
@@ -229,20 +240,20 @@ export default defineSchema({
     generationTime: v.string(),
     expirationTime: v.string(),
   }).index("by_key", [
-    "userId",
+    "orgId",
     "environment",
     "service",
     "certificateFingerprint",
   ]),
 
   /**
-   * Per-user product catalog; the barcode is unique within a user's catalog,
+   * Per-business product catalog; the barcode is unique within a business's catalog,
    * removed rows included (enforced by every write through the
-   * by_user_barcode index).
+   * by_org_barcode index).
    * Prices are integer cents of ARS so cart math stays exact.
    */
   products: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     barcode: v.string(),
     name: v.string(),
     unitPriceCents: v.number(),
@@ -317,35 +328,35 @@ export default defineSchema({
      */
     labelPending: v.optional(v.literal(true)),
   })
-    .index("by_user", ["userId"])
-    .index("by_user_barcode", ["userId", "barcode"])
+    .index("by_org", ["orgId"])
+    .index("by_org_barcode", ["orgId", "barcode"])
     /**
      * A promotion's members (products with that promotionId); deletedAt
      * last, so the ones on sale are an index range (deletedAt undefined)
      * and a removed member is never even scanned when listing or checking
      * them. Removing the promotion walks the whole prefix instead.
      */
-    .index("by_user_promotion", ["userId", "promotionId", "deletedAt"])
-    .index("by_user_lastSoldAt", ["userId", "lastSoldAt"])
-    .index("by_user_label_changed", ["userId", "labelChangedAt"])
+    .index("by_org_promotion", ["orgId", "promotionId", "deletedAt"])
+    .index("by_org_lastSoldAt", ["orgId", "lastSoldAt"])
+    .index("by_org_label_changed", ["orgId", "labelChangedAt"])
     /** The label queue: pending products, most recently changed first. */
-    .index("by_user_label_pending", ["userId", "labelPending", "labelChangedAt"])
-    /** Catalog search by name; a numeric term goes through by_user_barcode instead. */
+    .index("by_org_label_pending", ["orgId", "labelPending", "labelChangedAt"])
+    /** Catalog search by name; a numeric term goes through by_org_barcode instead. */
     .searchIndex("search_name", {
       searchField: "name",
-      filterFields: ["userId"],
+      filterFields: ["orgId"],
     }),
 
   /**
-   * One row per user, bumped by every mutation that changes what the
+   * One row per business, bumped by every mutation that changes what the
    * register searches by (names, barcodes, prices). The register subscribes
    * to this one small document and reloads its in-memory search index when
    * it changes, instead of holding the whole catalog in a live subscription.
    */
   catalogVersions: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     version: v.number(),
-  }).index("by_user", ["userId"]),
+  }).index("by_org", ["orgId"]),
 
   /**
    * The only place a discount lives: a rule stored once and applied to
@@ -357,7 +368,7 @@ export default defineSchema({
    * @arca-sdk/core/invoice.
    */
   promotions: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     name: v.string(),
     discount: productDiscountValidator,
     /**
@@ -368,14 +379,14 @@ export default defineSchema({
     /** Legacy target (see legacyPromotionTargetValidator); absent once migrated. */
     target: v.optional(legacyPromotionTargetValidator),
   })
-    .index("by_user", ["userId"])
+    .index("by_org", ["orgId"])
     /** Legacy lookups, only used by the migration. */
-    .index("by_user_tag", ["userId", "target.tag"])
-    .index("by_user_barcode", ["userId", "target.barcode"]),
+    .index("by_org_tag", ["orgId", "target.tag"])
+    .index("by_org_barcode", ["orgId", "target.barcode"]),
 
-  /** Per-user POS preferences that are not ARCA credentials. */
+  /** Per-business POS preferences that are not ARCA credentials. */
   posSettings: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     /** Scale label layouts the cash register recognises, first match wins. */
     scaleTemplates: v.array(scaleTemplateValidator),
     /**
@@ -383,7 +394,7 @@ export default defineSchema({
      * src/lib/departments.ts (an empty list is a choice and is kept).
      */
     departments: v.optional(v.array(departmentValidator)),
-  }).index("by_user", ["userId"]),
+  }).index("by_org", ["orgId"]),
 
   /**
    * Audit trail of every stockQuantity change, appended in the same mutation
@@ -392,7 +403,7 @@ export default defineSchema({
    * source of truth for display.
    */
   stockMovements: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     productId: v.id("products"),
     /** Signed units applied to stockQuantity; corrections store counted − previous. */
     delta: v.number(),
@@ -411,7 +422,7 @@ export default defineSchema({
 
   /** Every FECAESolicitar attempt, approved or rejected. */
   invoices: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     createdAt: v.number(),
     environment: environmentValidator,
     cuit: v.number(),
@@ -479,13 +490,13 @@ export default defineSchema({
      */
     rolledUpAt: v.optional(v.number()),
   })
-    .index("by_user_createdAt", ["userId", "createdAt"])
+    .index("by_org_createdAt", ["orgId", "createdAt"])
     /** One voucher by its number (see isVoucherRecordedElsewhere). */
-    .index("by_user_voucher", ["userId", "voucherType", "voucherNumber"])
-    .index("by_user_operation", ["userId", "operationId"])
+    .index("by_org_voucher", ["orgId", "voucherType", "voucherNumber"])
+    .index("by_org_operation", ["orgId", "operationId"])
     /** The notas de crédito issued against one invoice. */
-    .index("by_user_annuls", ["userId", "annulsId"])
-    /** The backfill's queue: rows without the stamp, across users. */
+    .index("by_org_annuls", ["orgId", "annulsId"])
+    /** The backfill's queue: rows without the stamp, across businesses. */
     .index("by_rolledUpAt", ["rolledUpAt"]),
 
   /**
@@ -499,7 +510,7 @@ export default defineSchema({
    * reconciled with ARCA (FECompConsultar) instead of emitted twice.
    */
   invoiceOperations: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     operationId: v.string(),
     /**
      * "pending" from the claim until recordInvoice persists the outcome;
@@ -522,7 +533,7 @@ export default defineSchema({
     ),
     /** The invoices row of the recorded outcome (approved or rejected). */
     invoiceId: v.optional(v.id("invoices")),
-  }).index("by_user_operation", ["userId", "operationId"]),
+  }).index("by_org_operation", ["orgId", "operationId"]),
 
   /**
    * Sales recorded without an ARCA invoice (e.g. while WSFE is down) and
@@ -531,7 +542,7 @@ export default defineSchema({
    * invoice, a sale consumes stock; a devolución restores it.
    */
   sales: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     createdAt: v.number(),
     /** Final amount in integer ARS cents; on a devolución, what was refunded. */
     totalCents: v.number(),
@@ -577,14 +588,14 @@ export default defineSchema({
     /** When the row was folded into the sales rollups (see invoices.rolledUpAt). */
     rolledUpAt: v.optional(v.number()),
   })
-    .index("by_user_createdAt", ["userId", "createdAt"])
-    .index("by_user_operation", ["userId", "operationId"])
+    .index("by_org_createdAt", ["orgId", "createdAt"])
+    .index("by_org_operation", ["orgId", "operationId"])
     /** The devoluciones recorded against one sale. */
-    .index("by_user_returned", ["userId", "returnedSaleId"])
+    .index("by_org_returned", ["orgId", "returnedSaleId"])
     .index("by_rolledUpAt", ["rolledUpAt"]),
 
   /**
-   * Sales rollup, one row per user and register day, kept in the same
+   * Sales rollup, one row per business and register day, kept in the same
    * transaction that records each ticket (see convex/analytics.ts). The
    * reports page reads a date range of these instead of the tickets
    * themselves, which a Convex query could not scan past a few busy days.
@@ -592,7 +603,7 @@ export default defineSchema({
    * write with the opposite sign.
    */
   dailyTotals: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     /** `YYYY-MM-DD` in the register's timezone, not the server's. */
     day: v.string(),
     tickets: v.number(),
@@ -615,10 +626,10 @@ export default defineSchema({
         cents: v.number(),
       }),
     ),
-  }).index("by_user_day", ["userId", "day"]),
+  }).index("by_org_day", ["orgId", "day"]),
 
   /**
-   * Per-product sales rollup, one row per user, period and product, where
+   * Per-product sales rollup, one row per business, period and product, where
    * the period is a register day (`YYYY-MM-DD`) or a whole month
    * (`YYYY-MM`); every ticket updates both. A report covers its date range
    * with month rows for the whole months and day rows for the rest, so a
@@ -627,7 +638,7 @@ export default defineSchema({
    * looked up by exact key: the two formats interleave under a range scan.
    */
   productSales: defineTable({
-    userId: v.string(),
+    ...ownerFields,
     period: v.string(),
     /** The catalog barcode, or `custom:<description>` for a hand-typed line. */
     key: v.string(),
@@ -639,6 +650,6 @@ export default defineSchema({
     revenueCents: v.number(),
     tickets: v.number(),
   })
-    .index("by_user_period_key", ["userId", "period", "key"])
-    .index("by_user_period", ["userId", "period"]),
+    .index("by_org_period_key", ["orgId", "period", "key"])
+    .index("by_org_period", ["orgId", "period"]),
 });

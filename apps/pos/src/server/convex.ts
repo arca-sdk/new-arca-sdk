@@ -11,7 +11,7 @@ import type { EncryptedValue } from "./crypto";
 export interface ArcaConfigRow {
   _id: string;
   _creationTime: number;
-  userId: string;
+  orgId: string;
   cuit: number;
   environment: "production" | "homologacion";
   pointOfSale: number;
@@ -27,7 +27,7 @@ export interface ArcaConfigRow {
 export interface WsaaTicketRow {
   _id: string;
   _creationTime: number;
-  userId: string;
+  orgId: string;
   environment: "production" | "homologacion";
   service: string;
   certificateFingerprint: string;

@@ -19,7 +19,7 @@ function invoice(overrides: Partial<InvoiceRow> = {}): InvoiceRow {
   return {
     _id: "inv1" as InvoiceRow["_id"],
     _creationTime: 0,
-    userId: "u",
+    orgId: "o",
     createdAt: 1_000,
     environment: "homologacion",
     cuit: 20111111112,
@@ -40,7 +40,7 @@ function sale(overrides: Partial<SaleRow> = {}): SaleRow {
   return {
     _id: "sale1" as SaleRow["_id"],
     _creationTime: 0,
-    userId: "u",
+    orgId: "o",
     createdAt: 2_000,
     totalCents: 3000,
     items: [item],
