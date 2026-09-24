@@ -6,6 +6,7 @@ import {
   PrinterMovedError,
   PrinterUnreachableError,
   printToLanPrinter,
+  sendIdentification,
   sendToTcpPrinter,
   type LanPrinterNetwork,
 } from "./tcp-print.ts";
@@ -308,5 +309,30 @@ describe("oneSearchAtATime", () => {
     const next = search(515);
     await expect(failing).rejects.toThrow("boom");
     expect(await next).toEqual([515]);
+  });
+});
+
+describe("sendIdentification", () => {
+  const candidate = { host: "192.168.0.73", port: 9100, mac, name: "EPSON TM-T20III" };
+
+  it("prints the slip on the printer the search found", async () => {
+    const network = fakeNetwork({ "192.168.0.73": mac });
+    await sendIdentification(candidate, network);
+    expect(network.sent).toEqual(["192.168.0.73"]);
+    const bytes = (network.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[2] as Uint8Array;
+    expect(Buffer.from(bytes).toString("latin1")).toContain("Soy la impresora");
+    expect(Buffer.from(bytes).toString("latin1")).toContain("192.168.0.73");
+  });
+
+  it("does not print on whatever took the address since the search", async () => {
+    const network = fakeNetwork({ "192.168.0.73": "de:ad:be:ef:00:01" });
+    await expect(sendIdentification(candidate, network)).rejects.toThrow(/otro equipo.*Volvé a buscar/);
+    expect(network.sent).toEqual([]);
+  });
+
+  it("goes unverified for a candidate the search could not put a MAC to", async () => {
+    const network = fakeNetwork({ "192.168.0.73": "de:ad:be:ef:00:01" });
+    await sendIdentification({ host: "192.168.0.73", port: 9100 }, network);
+    expect(network.sent).toEqual(["192.168.0.73"]);
   });
 });

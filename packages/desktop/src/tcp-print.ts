@@ -234,6 +234,27 @@ export function oneSearchAtATime<T>(
 }
 
 /**
+ * Prints the identification slip on `candidate`. The search that found it
+ * may be minutes old, so once connected the address is checked against the
+ * MAC the search saw there; a candidate the search could not put a MAC to
+ * goes unverified, as does an address the table cannot name.
+ */
+export async function sendIdentification(
+  candidate: LanPrinterCandidate,
+  network: Pick<LanPrinterNetwork, "send" | "macOf"> = realNetwork,
+): Promise<void> {
+  await network.send(candidate.host, candidate.port, identificationTicket(candidate), async () => {
+    if (!candidate.mac) return;
+    const seen = await network.macOf(candidate.host);
+    if (seen && seen !== candidate.mac) {
+      throw new Error(
+        `En ${candidate.host}:${candidate.port} ahora hay otro equipo, no el que encontró la búsqueda. Volvé a buscar.`,
+      );
+    }
+  });
+}
+
+/**
  * The main-process end of the bridge. Only the app's own top frame may use
  * it, whatever else the window happens to be showing, and even that frame
  * does not get to name the printer: the page is remote content, and a
@@ -286,15 +307,19 @@ export function setUpPrinterBridge(input: {
     input.forgetPrinters();
   });
 
-  // What the last search found: the only printers a slip may go to.
+  // What the last search found: the only printers a slip may go to. Gone
+  // the moment a new search is asked for, and again when it starts: a slip
+  // may not go by an answer that is being replaced.
   let found: LanPrinterCandidate[] = [];
-  const search = oneSearchAtATime((port) =>
-    findLanPrinters(port).then((candidates) => (found = candidates)),
-  );
+  const search = oneSearchAtATime((port) => {
+    found = [];
+    return findLanPrinters(port).then((candidates) => (found = candidates));
+  });
 
   ipcMain.handle(FIND_LAN_PRINTERS_CHANNEL, async (event, port: unknown) => {
     assertAppFrame(event);
     if (!isValidPort(port)) throw new Error("El puerto tiene que estar entre 1 y 65535.");
+    found = [];
     return search(port);
   });
 
@@ -304,6 +329,6 @@ export function setUpPrinterBridge(input: {
       (one) => one.host === host && one.port === port && isPrivateIpv4(one.host),
     );
     if (!candidate) throw new Error("Esa impresora no está entre las encontradas. Volvé a buscar.");
-    await sendToTcpPrinter(candidate.host, candidate.port, identificationTicket(candidate));
+    await sendIdentification(candidate);
   });
 }
