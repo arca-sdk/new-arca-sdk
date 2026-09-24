@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { requireUserId } from "./auth";
 import { departmentValidator, scaleTemplateValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
-import { validateScaleTemplate } from "../src/lib/barcodes";
+import { validateScaleTemplate, type ScaleTemplate } from "../src/lib/barcodes";
 import {
   DEFAULT_DEPARTMENTS,
   normalizeDepartmentKey,
@@ -32,10 +32,15 @@ export const saveScaleTemplates = mutation({
   args: { templates: v.array(scaleTemplateValidator) },
   handler: async (ctx, args) => {
     const userId = await requireUserId(ctx);
-    const templates = args.templates.map((t) => ({
-      ...t,
-      template: t.template.trim().toUpperCase(),
-    }));
+    const templates = args.templates.map(
+      ({ catalogPrefix, ...t }): ScaleTemplate => ({
+        ...t,
+        template: t.template.trim().toUpperCase(),
+        ...(catalogPrefix === undefined
+          ? {}
+          : { catalogPrefix: catalogPrefix.trim() }),
+      }),
+    );
     for (const template of templates) {
       const problem = validateScaleTemplate(template);
       if (problem) throw new Error(`${template.template}: ${problem}`);
