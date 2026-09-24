@@ -559,58 +559,10 @@ describe("applyPromotions", () => {
     });
   });
 
-  it("honours a legacy own discount on a product without a promotion", () => {
-    const own: ProductDiscount = { kind: "percent", percent: 5 };
-    expect(
-      applyPromotions({ ...product(undefined), discount: own }, promotions),
-    ).toEqual({ discount: own });
-    expect(
-      applyPromotions(
-        { ...product(undefined), discount: own, globalDiscountApplies: false },
-        promotions,
-      ),
-    ).toEqual({ discount: own, globalDiscountApplies: false });
-    // The promotion wins over the legacy copy once the product has one.
-    expect(
-      applyPromotions({ ...product("promo-brand"), discount: own }, promotions),
-    ).toEqual({
-      discount: brand.discount,
-      promotionId: "promo-brand",
-      globalDiscountApplies: false,
-    });
-  });
-
   it("skips a promotion that is not a discount at this list price", () => {
     // 2 x $16.000 on a $7.000 item would charge more than list: list price.
     expect(
       applyPromotions(product("promo-cookies", 700_000), promotions),
     ).toEqual({});
-    // ...and falls back to the legacy own discount if there is one.
-    const own: ProductDiscount = { kind: "percent", percent: 5 };
-    expect(
-      applyPromotions(
-        { ...product("promo-cookies", 700_000), discount: own },
-        promotions,
-      ),
-    ).toEqual({ discount: own });
-  });
-
-  it("keeps the product's legacy opt-out when a promotion prices it", () => {
-    expect(
-      applyPromotions(
-        { ...product("promo-cookies"), globalDiscountApplies: false },
-        promotions,
-      ),
-    ).toEqual({
-      discount: cookies.discount,
-      promotionId: "promo-cookies",
-      globalDiscountApplies: false,
-    });
-    expect(
-      applyPromotions(
-        { ...product(undefined), globalDiscountApplies: false },
-        promotions,
-      ),
-    ).toEqual({ globalDiscountApplies: false });
   });
 });

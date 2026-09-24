@@ -1,9 +1,5 @@
-import {
-  DEFAULT_IVA_RATE_ID,
-  isValidIvaRateId,
-  isValidProductDiscount,
-} from "@arca-sdk/core/invoice";
-import { detectNetContent, isValidNetContent } from "@arca-sdk/core/format";
+import { DEFAULT_IVA_RATE_ID, isValidIvaRateId } from "@arca-sdk/core/invoice";
+import { isValidNetContent } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { requireUserId } from "./auth";
@@ -69,7 +65,7 @@ function labelChangedNow() {
  * Puts a product on sale under a barcode nobody sells right now. When the
  * barcode belonged to a removed product (`removed`), that row is revived in
  * place so its id, and with it the stock ledger, stays the same; the fields
- * and the stock are still those of a brand-new product (the old discount,
+ * and the stock are still those of a brand-new product (the old promotion,
  * weight or count do not leak back) and the opening count is journaled.
  */
 async function createProduct(
@@ -230,8 +226,7 @@ export const markLabelsPrinted = mutation({
 
 /**
  * The compact projection the register keeps in memory: id, barcode, name,
- * price, promotion (and a legacy own discount) of every product, one page
- * at a time. The register
+ * price and promotion of every product, one page at a time. The register
  * loads the pages once (one-shot queries, not subscriptions), builds the
  * typo-tolerant name index plus a barcode map from them and reloads both
  * when catalogVersion changes. Scans and name hits resolve against this copy
@@ -255,8 +250,6 @@ export const searchEntries = query({
         barcode: product.barcode,
         name: product.name,
         unitPriceCents: product.unitPriceCents,
-        discount: product.discount,
-        globalDiscountApplies: product.globalDiscountApplies,
         promotionId: product.promotionId,
       })),
     };
@@ -473,11 +466,7 @@ export const upsertProduct = mutation({
       unitPriceCents: args.unitPriceCents,
       ivaRateId,
       // Undefined deletes on patch, so saving without a content clears it.
-      // The legacy weight field is dropped as well: the form loaded it as
-      // grams, so it is already in netContent. A legacy own discount is not
-      // touched here: promotions.migrateLegacyPromotions converts it.
       netContent: args.netContent,
-      weightGrams: undefined,
       ...(args.promotionId === undefined
         ? {}
         : { promotionId: args.promotionId ?? undefined }),
@@ -534,112 +523,6 @@ async function correctStock(
     reason: wasTracked ? "correction" : "initial",
   });
 }
-
-/**
- * Largest slice the browser may send per importProducts call: 500 products
- * stay far below Convex's per-mutation write and argument limits even when
- * every one is new and also journals an opening stock movement.
- */
-const IMPORT_BATCH_LIMIT = 500;
-
-/**
- * Bulk upsert used to migrate a catalog from another system (see
- * src/lib/legacy-catalog.ts). A barcode already in the catalog gets its name,
- * price and IVA rate overwritten but keeps its promotion and stock (the
- * count in the POS is the live one); a new barcode is created with the
- * imported count as its opening stock. Re-running an import is therefore
- * safe: it converges instead of duplicating.
- *
- * A legacy own discount still on the row is re-checked against the imported
- * price: a sale price or a pack that is no longer below the new list price
- * would charge *more* than list, so it is cleared instead (reported in
- * `discountsCleared`) — the import must not fail on one stale promo among
- * hundreds of rows. (The promotion a product belongs to is not touched:
- * the register skips it on its own while it is not a discount, and the
- * promotions page flags the product.)
- */
-export const importProducts = mutation({
-  args: {
-    products: v.array(
-      v.object({
-        barcode: v.string(),
-        name: v.string(),
-        unitPriceCents: v.number(),
-        ivaRateId: v.optional(v.number()),
-        stockQuantity: v.optional(v.number()),
-      }),
-    ),
-  },
-  handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    if (args.products.length > IMPORT_BATCH_LIMIT) {
-      throw new Error(
-        `Cada lote admite hasta ${IMPORT_BATCH_LIMIT} productos.`,
-      );
-    }
-
-    let created = 0;
-    let updated = 0;
-    let discountsCleared = 0;
-    const seen = new Set<string>();
-    for (const item of args.products) {
-      const { barcode, name, ivaRateId } = validateProductFields(item);
-      if (seen.has(barcode)) {
-        throw new Error(`Código de barras repetido en el lote: ${barcode}.`);
-      }
-      seen.add(barcode);
-      if (
-        item.stockQuantity !== undefined &&
-        !Number.isInteger(item.stockQuantity)
-      ) {
-        throw new Error(`El stock de ${barcode} debe ser un número entero.`);
-      }
-
-      // The legacy names carry the pack size ("Yerba mate 1kg"); a row that
-      // already has a content keeps it, since it may have been set by hand.
-      const detected = detectNetContent(name);
-      const row = await productRowForBarcode(ctx, userId, barcode);
-      if (row && row.deletedAt === undefined) {
-        const fields = { name, unitPriceCents: item.unitPriceCents, ivaRateId };
-        const hasContent =
-          row.netContent !== undefined || row.weightGrams !== undefined;
-        const content = hasContent || !detected ? {} : { netContent: detected };
-        const staleDiscount =
-          row.discount !== undefined &&
-          !isValidProductDiscount(row.discount, item.unitPriceCents);
-        if (staleDiscount) discountsCleared++;
-        // A re-run that changes nothing must not queue every product for a
-        // new label, so the timestamp only moves with the data.
-        await ctx.db.patch(row._id, {
-          ...fields,
-          ...content,
-          ...(staleDiscount ? { discount: undefined } : {}),
-          ...(labelDataChanged(row, { ...row, ...fields, ...content })
-            ? labelChangedNow()
-            : {}),
-        });
-        updated++;
-        continue;
-      }
-      await createProduct(
-        ctx,
-        userId,
-        barcode,
-        {
-          name,
-          unitPriceCents: item.unitPriceCents,
-          ivaRateId,
-          netContent: detected,
-        },
-        item.stockQuantity,
-        row,
-      );
-      created++;
-    }
-    if (created + updated > 0) await bumpCatalogVersion(ctx, userId);
-    return { created, updated, discountsCleared };
-  },
-});
 
 /**
  * Takes a product off sale. The row stays, marked with `deletedAt`, so the
@@ -748,52 +631,5 @@ export const seedDemoProducts = mutation({
     }
     await bumpCatalogVersion(ctx, userId);
     return DEMO_PRODUCTS.length;
-  },
-});
-
-/* -------------------------------------------------------------------------
- * Migration of the legacy weight. `weightGrams` is the field `netContent`
- * replaced; a row only moved over when it was saved through the catalog
- * form, so the ones nobody touched since still carry it.
- * ------------------------------------------------------------------------- */
-
-/**
- * One-off conversion of the legacy weight, one page of the catalog per call
- * so a 17k catalog stays under the per-mutation limits; the browser loops
- * on `continueCursor` until `isDone` (see the catalog page). Removed
- * products are converted too, so no row is left with the field. A converted
- * row reads exactly as before (netContentOf already took the weight as
- * grams), so neither the label stamp nor the catalog version changes. A row
- * without the field is left alone, so a second run finds nothing to
- * convert. Idempotent. Once every catalog went through it, `weightGrams`
- * can leave the schema together with its readers (see
- * src/lib/net-content.ts).
- */
-export const migrateLegacyWeights = mutation({
-  args: { paginationOpts: paginationOptsValidator },
-  handler: async (ctx, args) => {
-    const userId = await requireUserId(ctx);
-    const page = await ctx.db
-      .query("products")
-      .withIndex("by_user", (q) => q.eq("userId", userId))
-      .paginate(args.paginationOpts);
-    let converted = 0;
-    for (const product of page.page) {
-      if (product.weightGrams === undefined) continue;
-      const netContent = { quantity: product.weightGrams, unit: "g" as const };
-      if (product.netContent === undefined && isValidNetContent(netContent)) {
-        await ctx.db.patch(product._id, { netContent, weightGrams: undefined });
-        converted++;
-      } else {
-        // The row already has a net content (it wins, as in netContentOf),
-        // or the weight is not a quantity a save would accept.
-        await ctx.db.patch(product._id, { weightGrams: undefined });
-      }
-    }
-    return {
-      converted,
-      isDone: page.isDone,
-      continueCursor: page.continueCursor,
-    };
   },
 });

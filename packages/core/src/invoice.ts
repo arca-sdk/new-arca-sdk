@@ -80,62 +80,43 @@ export interface PromotableProduct {
   unitPriceCents: number;
   /** The promotion the product belongs to, if any. */
   promotionId?: string;
-  /**
-   * A discount stored on the product itself, from before promotions
-   * existed. Honoured until the catalog converts it into a promotion of
-   * its own (the POS offers that conversion); never edited.
-   */
-  discount?: ProductDiscount;
-  /** The legacy opt-out that went with `discount`. */
-  globalDiscountApplies?: boolean;
 }
 
 /** The discount a product sells with, and the promotion it came from. */
 export interface AppliedDiscount {
   discount?: ProductDiscount;
-  /** Set when `discount` came from a promotion (not a legacy own discount). */
   promotionId?: string;
   globalDiscountApplies?: boolean;
 }
 
 /**
- * Decides the discount a product sells with: the promotion it belongs to,
- * else (for a product not yet converted) its legacy own discount. A
- * promotion that is not a real discount at this list price (a sale price
- * or a pack above list, after the price moved) is skipped, like the
- * catalog import drops a stale discount; so is a promotion the list no
- * longer has (deleted while the product still pointed at it). The
- * whole-ticket discount is off for the line if either the product's legacy
- * flag or the promotion opted out.
+ * Decides the discount a product sells with: that of the promotion it
+ * belongs to. A promotion that is not a real discount at this list price (a
+ * sale price or a pack above list, after the price moved) is skipped; so is
+ * a promotion the list no longer has (deleted while the product still
+ * pointed at it).
  */
 export function applyPromotions(
   product: PromotableProduct,
   promotions: readonly Promotion[],
 ): AppliedDiscount {
-  const optedOut = product.globalDiscountApplies === false;
   const promotion =
     product.promotionId === undefined
       ? undefined
       : promotions.find((candidate) => candidate.id === product.promotionId);
   if (
-    promotion &&
-    isValidProductDiscount(promotion.discount, product.unitPriceCents)
+    !promotion ||
+    !isValidProductDiscount(promotion.discount, product.unitPriceCents)
   ) {
-    return {
-      discount: promotion.discount,
-      promotionId: promotion.id,
-      ...(optedOut || promotion.globalDiscountApplies === false
-        ? { globalDiscountApplies: false }
-        : {}),
-    };
+    return {};
   }
-  if (product.discount) {
-    return {
-      discount: product.discount,
-      ...(optedOut ? { globalDiscountApplies: false } : {}),
-    };
-  }
-  return optedOut ? { globalDiscountApplies: false } : {};
+  return {
+    discount: promotion.discount,
+    promotionId: promotion.id,
+    ...(promotion.globalDiscountApplies === false
+      ? { globalDiscountApplies: false }
+      : {}),
+  };
 }
 
 /** An NxM promo must charge fewer units than it hands over. */

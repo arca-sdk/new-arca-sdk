@@ -165,15 +165,6 @@ describe("labelDataChanged", () => {
       labelDataChanged(base, { ...base, netContent: { quantity: 1000, unit: "ml" } }),
     ).toBe(true);
   });
-
-  it("reads the legacy weight as the same content in grams", () => {
-    const { netContent, ...legacy } = base;
-    expect(labelDataChanged({ ...legacy, weightGrams: 1000 }, base)).toBe(false);
-    // The catalog form drops the legacy field on save; that alone is no change.
-    expect(
-      labelDataChanged({ ...legacy, weightGrams: 1000 }, { ...base, weightGrams: undefined }),
-    ).toBe(false);
-  });
 });
 
 describe("labelFilterFor", () => {

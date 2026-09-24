@@ -79,7 +79,6 @@ import {
   sheetPresetFor,
   type SheetPreset,
 } from "#/lib/labels.ts";
-import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 import { useToday } from "#/lib/use-today.ts";
 
@@ -178,7 +177,7 @@ type Selection = LabelPick<Doc<"products">>;
  * unit; undefined for a product without a content.
  */
 function contentSummary(product: Doc<"products">): string | undefined {
-  const content = netContentOf(product);
+  const content = product.netContent;
   if (content === undefined) return undefined;
   const perReference = pricePerReferenceUnitCents(product.unitPriceCents, content);
   return `${formatNetContent(content)} · ${formatCents(perReference)}/${referenceUnitLabel(content.unit)}`;

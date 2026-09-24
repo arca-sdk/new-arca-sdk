@@ -37,9 +37,8 @@ export const issuerIvaConditionValidator = v.union(
  * unit, an NxM promo ("lleva N, paga M": 2x1 is buy 2 / pay 1, 3x2 is buy 3
  * / pay 2; leftover units pay full price) or a pack price ("2 x $16.000":
  * every full group of `units` is charged `packPriceCents`; leftover units
- * pay full price). The rule of a promotion; also found on products written
- * before promotions existed (see `products.discount`). Mirrors
- * `ProductDiscount` in @arca-sdk/core/invoice.
+ * pay full price). The rule of a promotion. Mirrors `ProductDiscount` in
+ * @arca-sdk/core/invoice.
  */
 export const productDiscountValidator = v.union(
   v.object({ kind: v.literal("percent"), percent: v.number() }),
@@ -50,18 +49,6 @@ export const productDiscountValidator = v.union(
     units: v.number(),
     packPriceCents: v.number(),
   }),
-);
-
-/**
- * Legacy: what a promotion applied to before a product pointed at its
- * promotion — every product with a tag, or the one product with the
- * barcode. Still on rows written before the change, until
- * promotions.migrateLegacyPromotions moves the membership onto the
- * products and clears it.
- */
-export const legacyPromotionTargetValidator = v.union(
-  v.object({ kind: v.literal("tag"), tag: v.string() }),
-  v.object({ kind: v.literal("product"), barcode: v.string() }),
 );
 
 /**
@@ -245,34 +232,12 @@ export default defineSchema({
     /** Net content; absent → the pack size is not known. */
     netContent: v.optional(netContentValidator),
     /**
-     * Net weight in whole grams, the field netContent replaced. Rows written
-     * before it still carry it and are read as grams (see
-     * src/lib/net-content.ts); every save moves the row to netContent.
-     */
-    weightGrams: v.optional(v.number()),
-    /**
-     * Legacy: a discount stored on the product from before promotions
-     * existed. Still honoured by the register, never written any more;
-     * promotions.migrateLegacyPromotions turns it into a promotion of its
-     * own, points the product at it and clears it.
-     */
-    discount: v.optional(productDiscountValidator),
-    /** Legacy: the whole-ticket opt-out that went with `discount`. */
-    globalDiscountApplies: v.optional(v.boolean()),
-    /**
      * The promotion the product belongs to, at most one, so there is never
      * a priority to resolve (see the promotions table). Absent → none. May
      * point at a promotion that was since deleted while its members were
      * being cleared: such a product sells at list price.
      */
     promotionId: v.optional(v.id("promotions")),
-    /**
-     * Legacy: free-text tags a promotion could target before products
-     * pointed at their promotion. Never written any more;
-     * promotions.migrateLegacyPromotions turns the first tag with a
-     * promotion into `promotionId` and clears them.
-     */
-    tags: v.optional(v.array(v.string())),
     /**
      * Units on hand; absent → stock is not tracked for this product. Approved
      * invoices and non-invoiced sales subtract the sold quantity, so an
@@ -359,13 +324,7 @@ export default defineSchema({
      * Only stored when opted out (false).
      */
     globalDiscountApplies: v.optional(v.boolean()),
-    /** Legacy target (see legacyPromotionTargetValidator); absent once migrated. */
-    target: v.optional(legacyPromotionTargetValidator),
-  })
-    .index("by_user", ["userId"])
-    /** Legacy lookups, only used by the migration. */
-    .index("by_user_tag", ["userId", "target.tag"])
-    .index("by_user_barcode", ["userId", "target.barcode"]),
+  }).index("by_user", ["userId"]),
 
   /** Per-user POS preferences that are not ARCA credentials. */
   posSettings: defineTable({
@@ -466,10 +425,9 @@ export default defineSchema({
      */
     operationId: v.optional(v.string()),
     /**
-     * When the row was folded into the sales rollups (ms since epoch): set
-     * on insert by recordInvoice, and by the backfill for rows recorded
-     * before the rollups existed. Absent → not counted yet, which is what
-     * the backfill looks for, so running it again never double-counts.
+     * The marker of the one-off backfill of the sales rollups: when the row
+     * was folded into them. Never written or read any more; declared only
+     * because the rows recorded while the backfill existed carry it.
      */
     rolledUpAt: v.optional(v.number()),
   })
@@ -478,9 +436,7 @@ export default defineSchema({
     .index("by_user_voucher", ["userId", "voucherType", "voucherNumber"])
     .index("by_user_operation", ["userId", "operationId"])
     /** The notas de crédito issued against one invoice. */
-    .index("by_user_annuls", ["userId", "annulsId"])
-    /** The backfill's queue: rows without the stamp, across users. */
-    .index("by_rolledUpAt", ["rolledUpAt"]),
+    .index("by_user_annuls", ["userId", "annulsId"]),
 
   /**
    * One row per createInvoice operation id, claimed atomically BEFORE the
@@ -568,14 +524,13 @@ export default defineSchema({
      * second one; absent only on rows recorded before the key existed.
      */
     operationId: v.optional(v.string()),
-    /** When the row was folded into the sales rollups (see invoices.rolledUpAt). */
+    /** Unused backfill marker (see invoices.rolledUpAt). */
     rolledUpAt: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_operation", ["userId", "operationId"])
     /** The devoluciones recorded against one sale. */
-    .index("by_user_returned", ["userId", "returnedSaleId"])
-    .index("by_rolledUpAt", ["rolledUpAt"]),
+    .index("by_user_returned", ["userId", "returnedSaleId"]),
 
   /**
    * Sales rollup, one row per user and register day, kept in the same

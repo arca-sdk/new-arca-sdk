@@ -22,7 +22,7 @@ cifrados con AES-256-GCM antes de llegar a Convex) y su historial de facturas.
    tipeo, palabras en cualquier orden y espacios de menos ("cocacola");
    ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. La caja
    arma en el navegador una copia compacta de todo el catálogo (id, código,
-   nombre, precio y promoción, más el descuento anterior si lo tiene; ~1,3 MB
+   nombre, precio y promoción; ~1,3 MB
    para 17k productos) y se suscribe a la lista de promociones, cargada una vez
    y renovada cuando el catálogo cambia, y tanto la búsqueda por nombre
    como cada lectura del lector se resuelven contra esa copia, sin ir al
@@ -289,33 +289,6 @@ ticket (`utcOffsetMinutes`), no con el del servidor. La lógica pura está en
 `@arca-sdk/core/analytics` y la escritura en `convex/analytics.ts`; los
 comprobantes siguen siendo la fuente de verdad.
 
-Los comprobantes anteriores a que existieran los acumulados se cargan desde
-la CLI, con el huso de la caja (-180 para Argentina):
-
-```sh
-npx convex run analytics:backfill '{"utcOffsetMinutes": -180}'
-```
-
-Recorre facturas y ventas de a unos pocos tickets por transacción, que se
-reprograma sola hasta terminar. Cada fila se cuenta una sola vez: la caja marca con `rolledUpAt` cada comprobante que
-registra, y el backfill solo visita las filas sin la marca y las marca al
-sumarlas, así que correrlo de nuevo no duplica nada.
-
-## Importar el catálogo de otro sistema
-
-**Catálogo → Importar del sistema anterior** acepta el `ARTICULOS.DBF` de un
-punto de venta anterior (tabla Visual FoxPro). El archivo se lee en el
-navegador (`src/lib/dbf.ts` + `src/lib/legacy-catalog.ts`) y se envía a
-Convex en lotes de 500 (`products.importProducts`). Se importan código de
-barras, nombre largo, precio de venta, alícuota de IVA y, opcionalmente, el
-stock; las filas borradas se omiten y un código repetido conserva su fila
-modificada más recientemente. Un código ya existente actualiza nombre, precio
-e IVA y conserva promoción y stock, así que repetir la importación no
-duplica; un descuento anterior (guardado en el producto) que ya no queda
-por debajo del precio de lista nuevo se quita, y la importación lo informa.
-El contenido neto se lee del nombre largo (ver abajo) en los productos
-nuevos y en los que todavía no lo tienen.
-
 ## Promociones
 
 Todos los descuentos se cargan en **Promociones**; el producto no lleva
@@ -343,17 +316,6 @@ lista. Las líneas grabadas en cada factura o venta copian el descuento tal
 como se cobró y el id de la promoción, así el historial no cambia si la
 promoción se edita o se elimina.
 
-Los esquemas anteriores (una promoción que apuntaba a una etiqueta o a un
-código; antes, `discount` y `globalDiscountApplies` en el producto) se
-convierten con el botón "Convertir al esquema actual" de la página de
-promociones, que la muestra arriba, como aviso, mientras quede una promoción
-con destino anterior (hasta convertirla, sus productos se cobran a precio de
-lista). La conversión asigna a cada producto la promoción que le tocaba con
-la prioridad de entonces (la de su código, si no su descuento propio
-convertido en una promo con su nombre, si no la de la primera de sus
-etiquetas con promo), limpia los campos viejos y recorre el catálogo de a
-500; se puede repetir sin efecto.
-
 ## Contenido neto y precio por unidad
 
 Un producto puede llevar su **contenido**: un peso, un volumen o una cantidad
@@ -368,9 +330,7 @@ es un kilo, "Huevos x12" son doce unidades) mientras no se escriba a mano;
 un contenido cargado a mano nunca se pisa. El parser, el detector y el
 formato viven en `@arca-sdk/core/format` (`parseNetContent`,
 `detectNetContent`, `formatNetContent`) y el precio por unidad de referencia
-en `@arca-sdk/core/invoice` (`pricePerReferenceUnitCents`). Las filas
-guardadas antes con `weightGrams` se leen como gramos hasta que se vuelven a
-guardar.
+en `@arca-sdk/core/invoice` (`pricePerReferenceUnitCents`).
 
 ## Etiquetas de góndola
 

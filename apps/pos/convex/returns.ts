@@ -200,7 +200,6 @@ export const recordSaleReturn = mutation({
       returnedSaleId: ticket.row._id,
       restocked: args.restock,
       operationId: args.operationId,
-      rolledUpAt: Date.now(),
     });
     if (args.restock) {
       await restoreStock(ctx, userId, items, { saleId: returnId });

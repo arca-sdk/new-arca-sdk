@@ -22,13 +22,7 @@ export const COUNTED_PRODUCTS_LIMIT = 1000;
 export function withPromotion<P extends PromotableProduct>(
   product: P,
   promotions: readonly Promotion[],
-): Omit<P, "promotionId" | "discount" | "globalDiscountApplies"> &
-  AppliedDiscount {
-  const {
-    promotionId: _promotionId,
-    discount: _discount,
-    globalDiscountApplies: _global,
-    ...rest
-  } = product;
+): Omit<P, "promotionId"> & AppliedDiscount {
+  const { promotionId: _promotionId, ...rest } = product;
   return { ...rest, ...applyPromotions(product, promotions) };
 }
