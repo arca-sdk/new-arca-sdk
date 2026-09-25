@@ -1,8 +1,9 @@
-import { memo, useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, usePaginatedQuery } from "convex/react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Minus, Plus, Printer } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
@@ -169,6 +170,8 @@ const periodItems = LABEL_PERIODS.map((period) => ({
 
 /** Products per request while the picker loads the whole period. */
 const PAGE_SIZE = 200;
+/** A product row's height before it is measured (one line of name). */
+const ROW_HEIGHT_PX = 53;
 /** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
 const SEARCH_LIMIT = 50;
 type Selection = LabelPick<Doc<"products">>;
@@ -291,12 +294,9 @@ function Labels() {
     }
   }
 
-  // Stable, so a row re-renders only when its own product or count changes.
-  const setCopyCount = useCallback(
-    (product: Doc<"products">, count: number) =>
-      setCopies((current) => setPickCount(current, product, String(count))),
-    [],
-  );
+  function setCopyCount(product: Doc<"products">, count: number) {
+    setCopies(setPickCount(copies, product, String(count)));
+  }
 
   // Undefined while the first page (of a new period too) or a new search
   // term is in flight, and while the pages so far came back empty (they
@@ -594,29 +594,12 @@ function Labels() {
           ) : visible.length === 0 ? (
             <p className="text-sm text-muted-foreground">{emptyMessage}</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-32 text-right">Etiquetas</TableHead>
-                  <TableHead>Producto</TableHead>
-                  <TableHead className="text-right">Precio</TableHead>
-                  <TableHead className="text-right">Contenido</TableHead>
-                  <TableHead className="text-right">IVA</TableHead>
-                  <TableHead className="text-right">Modificado</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {visible.map((product) => (
-                  <ProductRow
-                    key={product._id}
-                    product={product}
-                    count={copies.get(product._id)?.count ?? 0}
-                    disabled={pickedAll && !copies.has(product._id)}
-                    onCountChange={setCopyCount}
-                  />
-                ))}
-              </TableBody>
-            </Table>
+            <ProductTable
+              products={visible}
+              copies={copies}
+              pickedAll={pickedAll}
+              onCountChange={setCopyCount}
+            />
           )}
           {loadingMore && visible !== undefined && (
             <p className="text-sm text-muted-foreground">Cargando…</p>
@@ -648,23 +631,92 @@ function Labels() {
 }
 
 /**
- * One product of the picker. Memoized: a period can list thousands of
- * products, and picking one (or a page landing) only renders the rows
- * that changed.
+ * The listed products, in a box that scrolls on its own so the preview
+ * below stays in reach. A period can hold a whole migrated catalog (tens
+ * of thousands of products), so only the rows in view, plus a margin, are
+ * mounted; a spacer row above and one below stand in for the rest and
+ * keep the scrollbar true to the whole list.
  */
-const ProductRow = memo(function ProductRow({
+function ProductTable({
+  products,
+  copies,
+  pickedAll,
+  onCountChange,
+}: {
+  products: Doc<"products">[];
+  copies: Map<Id<"products">, Selection>;
+  pickedAll: boolean;
+  onCountChange: (product: Doc<"products">, count: number) => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const virtualizer = useVirtualizer({
+    count: products.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT_PX,
+    // Keyed by product, so a measured height follows its row when an
+    // edit moves the product to the top.
+    getItemKey: (index) => products[index]._id,
+    overscan: 10,
+  });
+  const rows = virtualizer.getVirtualItems();
+  const spaceBefore = rows.length > 0 ? rows[0].start : 0;
+  const spaceAfter =
+    rows.length > 0 ? virtualizer.getTotalSize() - rows[rows.length - 1].end : 0;
+  return (
+    <Table
+      containerRef={scrollRef}
+      containerClassName="max-h-[70vh] overflow-y-auto"
+    >
+      <TableHeader className="sticky top-0 z-10 bg-card">
+        <TableRow>
+          <TableHead className="w-32 text-right">Etiquetas</TableHead>
+          <TableHead>Producto</TableHead>
+          <TableHead className="text-right">Precio</TableHead>
+          <TableHead className="text-right">Contenido</TableHead>
+          <TableHead className="text-right">IVA</TableHead>
+          <TableHead className="text-right">Modificado</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {spaceBefore > 0 && <tr aria-hidden style={{ height: spaceBefore }} />}
+        {rows.map((row) => {
+          const product = products[row.index];
+          return (
+            <ProductRow
+              key={row.key}
+              ref={virtualizer.measureElement}
+              index={row.index}
+              product={product}
+              count={copies.get(product._id)?.count ?? 0}
+              disabled={pickedAll && !copies.has(product._id)}
+              onCountChange={onCountChange}
+            />
+          );
+        })}
+        {spaceAfter > 0 && <tr aria-hidden style={{ height: spaceAfter }} />}
+      </TableBody>
+    </Table>
+  );
+}
+
+/** One product of the list; `index` and `ref` let the virtualizer measure it. */
+function ProductRow({
+  ref,
+  index,
   product,
   count,
   disabled,
   onCountChange,
 }: {
+  ref: (row: HTMLTableRowElement | null) => void;
+  index: number;
   product: Doc<"products">;
   count: number;
   disabled: boolean;
   onCountChange: (product: Doc<"products">, count: number) => void;
 }) {
   return (
-    <TableRow>
+    <TableRow ref={ref} data-index={index}>
       <TableCell>
         <CopiesStepper
           name={product.name}
@@ -704,7 +756,7 @@ const ProductRow = memo(function ProductRow({
       </TableCell>
     </TableRow>
   );
-});
+}
 
 /**
  * How many labels of one product to print. A product not picked shows a
