@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { useConvex } from "convex/react";
+import { useConvex, type ConvexReactClient } from "convex/react";
 import { createSearchIndex, type SearchIndex } from "@arca-sdk/core/search";
 import type { ProductDiscount } from "@arca-sdk/core/invoice";
 import { api } from "../../convex/_generated/api";
@@ -52,6 +52,150 @@ export interface CatalogIndexState {
   count: number;
 }
 
+/** The copy as the register reads it; replaced whole on every change. */
+export interface CatalogSnapshot {
+  /** The catalog version the copy holds; undefined until the first load. */
+  version: number | undefined;
+  index: SearchIndex<CatalogEntry> | undefined;
+  products: ReadonlyMap<string, CatalogEntry> | undefined;
+  error: string | undefined;
+}
+
+const EMPTY_SNAPSHOT: CatalogSnapshot = {
+  version: undefined,
+  index: undefined,
+  products: undefined,
+  error: undefined,
+};
+
+/** The part of the Convex client the copy loads through. */
+export type CatalogSource = Pick<ConvexReactClient, "query">;
+
+/**
+ * One business's copy of the catalog. It lives outside the register
+ * component, so leaving the register for a back-office page and coming back
+ * finds it loaded: only a new catalog version downloads the catalog again,
+ * which for 17k products means about 5 MB of database reads.
+ */
+export class CatalogCopy {
+  private snapshot = EMPTY_SNAPSHOT;
+  private readonly listeners = new Set<() => void>();
+  /** The version the register asked for last. */
+  private wanted: number | undefined;
+  private running = false;
+  private disposed = false;
+
+  constructor(
+    private readonly source: CatalogSource,
+    readonly orgId: string,
+  ) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getSnapshot = (): CatalogSnapshot => this.snapshot;
+
+  /**
+   * Brings the copy to `version`. A request for another version while a
+   * load runs abandons that load at its next page and starts over.
+   */
+  request(version: number): void {
+    this.wanted = version;
+    if (!this.running) void this.run();
+  }
+
+  /** Stops loading for good: the session moved to another business. */
+  dispose(): void {
+    this.disposed = true;
+  }
+
+  private async run(): Promise<void> {
+    this.running = true;
+    // A failed load (network, session) is retried with backoff until it
+    // succeeds or a newer version supersedes it, so the register never
+    // stays without name search after a transient failure.
+    let attempt = 0;
+    while (
+      !this.disposed &&
+      this.wanted !== undefined &&
+      this.wanted !== this.snapshot.version
+    ) {
+      const version = this.wanted;
+      try {
+        const entries = await this.load(
+          () => this.disposed || this.wanted !== version,
+        );
+        if (entries === undefined) continue;
+        this.publish({
+          version,
+          index: createSearchIndex(entries, {
+            text: (entry) => entry.name,
+            code: (entry) => entry.barcode,
+          }),
+          products: new Map(entries.map((entry) => [entry.barcode, entry])),
+          error: undefined,
+        });
+        attempt = 0;
+      } catch (cause) {
+        console.error("[Índice del catálogo]", cause);
+        if (this.disposed) break;
+        this.publish({
+          ...this.snapshot,
+          error: cause instanceof Error ? cause.message : String(cause),
+        });
+        await delay(Math.min(RETRY_MIN_MS * 2 ** attempt, RETRY_MAX_MS));
+        attempt += 1;
+      }
+    }
+    this.running = false;
+  }
+
+  /** Every product on sale, or undefined once `stale` gives the load up. */
+  private async load(stale: () => boolean): Promise<CatalogEntry[] | undefined> {
+    const entries: CatalogEntry[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: {
+        page: CatalogEntry[];
+        isDone: boolean;
+        continueCursor: string;
+      } = await this.source.query(api.products.searchEntries, {
+        paginationOpts: { numItems: PAGE_SIZE, cursor },
+      });
+      if (stale()) return undefined;
+      entries.push(...page.page);
+      cursor = page.isDone ? null : page.continueCursor;
+    } while (cursor !== null);
+    return entries;
+  }
+
+  private publish(snapshot: CatalogSnapshot): void {
+    this.snapshot = snapshot;
+    for (const listener of this.listeners) listener();
+  }
+}
+
+/**
+ * The copy of each Convex client: one in the browser, kept for as long as
+ * the page is open; one per request on the server, where nothing loads.
+ */
+const copies = new WeakMap<ConvexReactClient, CatalogCopy>();
+
+/** The copy of `orgId`'s catalog; a copy of another business is dropped. */
+function catalogCopy(convex: ConvexReactClient, orgId: string): CatalogCopy {
+  let copy = copies.get(convex);
+  if (copy?.orgId !== orgId) {
+    copy?.dispose();
+    copy = new CatalogCopy(convex, orgId);
+    copies.set(convex, copy);
+  }
+  return copy;
+}
+
 /**
  * The register's copy of the catalog: a typo-tolerant name search plus a
  * barcode map, built in the browser from a compact projection (id, barcode,
@@ -59,7 +203,8 @@ export interface CatalogIndexState {
  * are about 1.3 MB and build in well under a second. Nothing here is a live
  * subscription except the catalogVersion counter, which triggers a
  * background reload after a catalog edit or import, so the register never
- * holds 17k live documents.
+ * holds 17k live documents. The copy outlives the register (see
+ * CatalogCopy), so a visit to another page does not reload it.
  *
  * Scans resolve against this copy, with no round trip, which is what keeps
  * the register ringing up items through a network outage (Argentine links
@@ -68,81 +213,32 @@ export interface CatalogIndexState {
  * affects what the screen shows, because the server prices every line
  * again from the live catalog when the ticket is billed.
  */
-export function useCatalogIndex(): CatalogIndexState {
+export function useCatalogIndex(orgId: string): CatalogIndexState {
   const convex = useConvex();
+  const copy = catalogCopy(convex, orgId);
+  const snapshot = useSyncExternalStore(
+    copy.subscribe,
+    copy.getSnapshot,
+    copy.getSnapshot,
+  );
   const { data: version } = useQuery(
     convexQuery(api.products.catalogVersion, {}),
   );
-  const [state, setState] = useState<
-    | {
-        version: number;
-        index: SearchIndex<CatalogEntry>;
-        products: ReadonlyMap<string, CatalogEntry>;
-      }
-    | undefined
-  >();
-  const [error, setError] = useState<string | undefined>();
   // The first load starts as soon as the version is known; later changes
   // wait for the catalog to settle (an import bumps it once per batch).
   const debouncedVersion = useDebounced(version, RELOAD_DELAY_MS);
-  const settledVersion = state === undefined ? version : debouncedVersion;
+  const settledVersion =
+    snapshot.version === undefined ? version : debouncedVersion;
 
   useEffect(() => {
-    if (settledVersion === undefined) return;
-    const signal = { cancelled: false };
-
-    async function load(): Promise<void> {
-      const entries: CatalogEntry[] = [];
-      let cursor: string | null = null;
-      do {
-        const page: {
-          page: CatalogEntry[];
-          isDone: boolean;
-          continueCursor: string;
-        } = await convex.query(api.products.searchEntries, {
-          paginationOpts: { numItems: PAGE_SIZE, cursor },
-        });
-        entries.push(...page.page);
-        cursor = page.isDone ? null : page.continueCursor;
-      } while (cursor !== null && !signal.cancelled);
-      if (signal.cancelled) return;
-      setState({
-        version: settledVersion!,
-        index: createSearchIndex(entries, {
-          text: (entry) => entry.name,
-          code: (entry) => entry.barcode,
-        }),
-        products: new Map(entries.map((entry) => [entry.barcode, entry])),
-      });
-      setError(undefined);
-    }
-
-    // A failed load (network, session) is retried with backoff until it
-    // succeeds or a newer version supersedes it, so the register never
-    // stays without name search after a transient failure.
-    (async () => {
-      for (let attempt = 0; !signal.cancelled; attempt += 1) {
-        try {
-          await load();
-          return;
-        } catch (cause) {
-          console.error("[Índice del catálogo]", cause);
-          if (signal.cancelled) return;
-          setError(cause instanceof Error ? cause.message : String(cause));
-          await delay(Math.min(RETRY_MIN_MS * 2 ** attempt, RETRY_MAX_MS));
-        }
-      }
-    })();
-    return () => {
-      signal.cancelled = true;
-    };
-  }, [convex, settledVersion]);
+    if (settledVersion !== undefined) copy.request(settledVersion);
+  }, [copy, settledVersion]);
 
   return {
-    index: state?.index,
-    products: state?.products,
-    loading: version === undefined || state?.version !== version,
-    error,
-    count: state?.products.size ?? 0,
+    index: snapshot.index,
+    products: snapshot.products,
+    loading: version === undefined || snapshot.version !== version,
+    error: snapshot.error,
+    count: snapshot.products?.size ?? 0,
   };
 }
