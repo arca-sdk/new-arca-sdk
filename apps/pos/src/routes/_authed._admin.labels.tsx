@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
@@ -167,8 +167,8 @@ const periodItems = LABEL_PERIODS.map((period) => ({
   value: period.key,
 }));
 
-/** Products per page of the picker. */
-const PAGE_SIZE = 50;
+/** Products per request while the picker loads the whole period. */
+const PAGE_SIZE = 200;
 /** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
 const SEARCH_LIMIT = 50;
 type Selection = LabelPick<Doc<"products">>;
@@ -204,11 +204,11 @@ function LabelsPage() {
  * (newest first) and cut off at a period, so what a price update or a
  * delivery touched is at the top. The default period is the label queue:
  * products marked pending since their data changed, until their labels
- * are printed. The list is browsed a page at a time and searched on the
- * server, like the catalog page: a migrated catalog holds tens of
- * thousands of products. The picked products travel with their counts so
- * the sheets can be built without the whole catalog in memory, and they
- * survive the list changing under them.
+ * are printed. The whole period is listed, fetched a page at a time
+ * (one query can't return a catalog of tens of thousands of products), and
+ * searched on the server like the catalog page. The picked products travel
+ * with their counts so the sheets can be built without the whole catalog
+ * in memory, and they survive the list changing under them.
  */
 function Labels() {
   const { data: hasProducts } = useQuery(
@@ -236,6 +236,14 @@ function Labels() {
     searching || labelFilter === null ? "skip" : labelFilter,
     { initialNumItems: PAGE_SIZE },
   );
+  // Each page asks for the next as soon as it lands, so the list ends up
+  // holding the whole period without a "cargar más".
+  useEffect(() => {
+    if (page.status === "CanLoadMore") page.loadMore(PAGE_SIZE);
+  }, [page.status, page.loadMore]);
+  const loadingMore =
+    !searching &&
+    (page.status === "CanLoadMore" || page.status === "LoadingMore");
   const { data: hits } = useQuery(
     convexQuery(
       api.products.searchProducts,
@@ -283,16 +291,23 @@ function Labels() {
     }
   }
 
-  function setCopyCount(product: Doc<"products">, count: number) {
-    setCopies(setPickCount(copies, product, String(count)));
-  }
+  // Stable, so a row re-renders only when its own product or count changes.
+  const setCopyCount = useCallback(
+    (product: Doc<"products">, count: number) =>
+      setCopies((current) => setPickCount(current, product, String(count))),
+    [],
+  );
 
   // Undefined while the first page (of a new period too) or a new search
-  // term is in flight, so a pending list never reads as an empty one. The
-  // card (and the search input, with its focus) stays mounted meanwhile.
+  // term is in flight, and while the pages so far came back empty (they
+  // only held removed products), so a pending list never reads as an empty
+  // one. The card (and the search input, with its focus) stays mounted
+  // meanwhile.
   const visible = searching
     ? hits
-    : labelFilter === null || page.status === "LoadingFirstPage"
+    : labelFilter === null ||
+        page.status === "LoadingFirstPage" ||
+        (loadingMore && page.results.length === 0)
       ? undefined
       : page.results;
   const loading = hasProducts === undefined || visible === undefined;
@@ -592,64 +607,18 @@ function Labels() {
               </TableHeader>
               <TableBody>
                 {visible.map((product) => (
-                  <TableRow key={product._id}>
-                    <TableCell>
-                      <CopiesStepper
-                        name={product.name}
-                        count={copies.get(product._id)?.count ?? 0}
-                        disabled={pickedAll && !copies.has(product._id)}
-                        onChange={(count) => setCopyCount(product, count)}
-                      />
-                    </TableCell>
-                    {/* The only column that wraps, so the table never
-                        outgrows the card whatever the name's length;
-                        wrap-anywhere lets a long unbroken name or code
-                        break too, and lets the column shrink to fit. */}
-                    <TableCell className="whitespace-normal wrap-anywhere">
-                      <div className="font-medium">{product.name}</div>
-                      <div className="font-mono text-xs text-muted-foreground">
-                        {product.barcode}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      <div>{formatCents(product.unitPriceCents)}</div>
-                      <div className="text-xs text-muted-foreground">
-                        sin IVA{" "}
-                        {formatCents(
-                          netFromGrossCents(
-                            product.unitPriceCents,
-                            product.ivaRateId,
-                          ),
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums text-muted-foreground">
-                      {contentSummary(product) ?? "—"}
-                    </TableCell>
-                    <TableCell className="text-right text-muted-foreground">
-                      {ivaRateLabel(product.ivaRateId)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums text-muted-foreground">
-                      {product.labelChangedAt === undefined
-                        ? "—"
-                        : formatTimestamp(product.labelChangedAt)}
-                    </TableCell>
-                  </TableRow>
+                  <ProductRow
+                    key={product._id}
+                    product={product}
+                    count={copies.get(product._id)?.count ?? 0}
+                    disabled={pickedAll && !copies.has(product._id)}
+                    onCountChange={setCopyCount}
+                  />
                 ))}
               </TableBody>
             </Table>
           )}
-          {!searching && page.status === "CanLoadMore" && (
-            <div>
-              <Button
-                variant="outline"
-                onClick={() => page.loadMore(PAGE_SIZE)}
-              >
-                Cargar más
-              </Button>
-            </div>
-          )}
-          {!searching && page.status === "LoadingMore" && (
+          {loadingMore && visible !== undefined && (
             <p className="text-sm text-muted-foreground">Cargando…</p>
           )}
         </CardContent>
@@ -677,6 +646,65 @@ function Labels() {
     </div>
   );
 }
+
+/**
+ * One product of the picker. Memoized: a period can list thousands of
+ * products, and picking one (or a page landing) only renders the rows
+ * that changed.
+ */
+const ProductRow = memo(function ProductRow({
+  product,
+  count,
+  disabled,
+  onCountChange,
+}: {
+  product: Doc<"products">;
+  count: number;
+  disabled: boolean;
+  onCountChange: (product: Doc<"products">, count: number) => void;
+}) {
+  return (
+    <TableRow>
+      <TableCell>
+        <CopiesStepper
+          name={product.name}
+          count={count}
+          disabled={disabled}
+          onChange={(next) => onCountChange(product, next)}
+        />
+      </TableCell>
+      {/* The only column that wraps, so the table never outgrows the card
+          whatever the name's length; wrap-anywhere lets a long unbroken
+          name or code break too, and lets the column shrink to fit. */}
+      <TableCell className="whitespace-normal wrap-anywhere">
+        <div className="font-medium">{product.name}</div>
+        <div className="font-mono text-xs text-muted-foreground">
+          {product.barcode}
+        </div>
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        <div>{formatCents(product.unitPriceCents)}</div>
+        <div className="text-xs text-muted-foreground">
+          sin IVA{" "}
+          {formatCents(
+            netFromGrossCents(product.unitPriceCents, product.ivaRateId),
+          )}
+        </div>
+      </TableCell>
+      <TableCell className="text-right tabular-nums text-muted-foreground">
+        {contentSummary(product) ?? "—"}
+      </TableCell>
+      <TableCell className="text-right text-muted-foreground">
+        {ivaRateLabel(product.ivaRateId)}
+      </TableCell>
+      <TableCell className="text-right tabular-nums text-muted-foreground">
+        {product.labelChangedAt === undefined
+          ? "—"
+          : formatTimestamp(product.labelChangedAt)}
+      </TableCell>
+    </TableRow>
+  );
+});
 
 /**
  * How many labels of one product to print. A product not picked shows a
