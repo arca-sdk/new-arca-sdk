@@ -6,6 +6,7 @@ import {
   type CatalogSnapshot,
   type CatalogSource,
 } from "./catalog-index.ts";
+import type { CatalogStore, StoredCatalog } from "./catalog-storage.ts";
 import type { Id } from "../../convex/_generated/dataModel";
 
 function entry(n: number, name = `Producto ${n}`): CatalogEntry {
@@ -48,6 +49,8 @@ function compareKeys(a: IndexKey, b: IndexKey): number {
  */
 class FakeCatalog {
   version = 0;
+  /** The id of the version counter's row; a database reset makes a new one. */
+  counter: string | null = "c1";
   private readonly rows = new Map<string, FakeRow>();
   private nextSeq = 0;
   gate: () => Promise<void> = () => Promise.resolve();
@@ -117,6 +120,7 @@ class FakeCatalog {
       isDone: ahead.length <= numItems,
       continueCursor: JSON.stringify(taken.at(-1)?.key ?? after),
       version: this.version,
+      counter: this.counter,
     };
   }
 }
@@ -143,6 +147,26 @@ async function syncTo(copy: CatalogCopy, version: number) {
   const done = synced(copy, version);
   copy.request(version);
   return await done;
+}
+
+/** A browser's IndexedDB in memory; `broken` makes it refuse everything. */
+class MemoryStore implements CatalogStore {
+  readonly writes: StoredCatalog[] = [];
+  constructor(
+    private kept?: StoredCatalog,
+    private readonly broken = false,
+  ) {}
+
+  async read() {
+    if (this.broken) throw new Error("QuotaExceededError");
+    return this.kept;
+  }
+
+  async write(catalog: StoredCatalog) {
+    if (this.broken) throw new Error("QuotaExceededError");
+    this.kept = catalog;
+    this.writes.push(catalog);
+  }
 }
 
 afterEach(() => {
@@ -352,10 +376,106 @@ describe("CatalogCopy", () => {
     catalog.gate = () => new Promise((resolve) => (release = resolve));
     const copy = new CatalogCopy(catalog.source, "org");
     copy.request(1);
+    await vi.waitFor(() => expect(catalog.calls).toHaveLength(1));
     copy.dispose();
     release();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(catalog.calls).toHaveLength(1);
     expect(copy.getSnapshot().version).toBeUndefined();
+  });
+});
+
+describe("CatalogCopy kept in the browser", () => {
+  it("opens with the kept copy and fetches only what changed since", async () => {
+    const catalog = catalogOf(10);
+    const store = new MemoryStore({
+      version: 1,
+      counter: "c1",
+      entries: Array.from({ length: 10 }, (_, n) => entry(n)),
+    });
+    catalog.edit(entry(4, "Arroz largo fino 1kg"));
+    const copy = new CatalogCopy(catalog.source, "org", store);
+    const kept = await synced(copy, 1);
+    expect(kept.products?.size).toBe(10);
+    expect(catalog.calls).toEqual([]);
+
+    const snapshot = await syncTo(copy, 2);
+    expect(catalog.calls).toEqual(["products:catalogChanges"]);
+    expect(snapshot.products?.get("7790004")?.name).toBe("Arroz largo fino 1kg");
+    expect(store.writes.map((write) => write.version)).toEqual([2]);
+  });
+
+  it("keeps the copy after the first load and after every change", async () => {
+    const catalog = catalogOf(10);
+    const store = new MemoryStore();
+    const copy = new CatalogCopy(catalog.source, "org", store);
+    await syncTo(copy, 1);
+    catalog.remove("p3");
+    await syncTo(copy, 2);
+    await vi.waitFor(() => expect(store.writes).toHaveLength(2));
+    const [first, second] = store.writes;
+    expect(first).toMatchObject({ version: 1, counter: "c1" });
+    expect(first?.entries).toHaveLength(10);
+    expect(second?.version).toBe(2);
+    expect(second?.entries.map((kept) => kept._id)).not.toContain("p3");
+  });
+
+  it("loads everything when the kept copy counts from another counter", async () => {
+    // A database reset since the copy was kept: its ids are all gone.
+    const catalog = catalogOf(3);
+    catalog.counter = "c2";
+    catalog.edit(entry(40));
+    const store = new MemoryStore({
+      version: 1,
+      counter: "c1",
+      entries: [entry(90), entry(91)],
+    });
+    const copy = new CatalogCopy(catalog.source, "org", store);
+    const snapshot = await syncTo(copy, 2);
+    expect(catalog.calls).toEqual([
+      "products:catalogChanges",
+      "products:searchEntries",
+    ]);
+    expect(snapshot.products?.size).toBe(4);
+    expect(snapshot.products?.has("7790090")).toBe(false);
+  });
+
+  it("downloads the catalog when the browser never answers the read", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const catalog = catalogOf(10);
+      const store: CatalogStore = {
+        read: () => new Promise(() => {}),
+        write: async () => {},
+      };
+      const copy = new CatalogCopy(catalog.source, "org", store);
+      const done = synced(copy, 1);
+      copy.request(1);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(catalog.calls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      const snapshot = await done;
+      expect(snapshot.products?.size).toBe(10);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("works from memory when the browser refuses to keep it", async () => {
+    const catalog = catalogOf(10);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const copy = new CatalogCopy(
+        catalog.source,
+        "org",
+        new MemoryStore(undefined, true),
+      );
+      const snapshot = await syncTo(copy, 1);
+      expect(snapshot.products?.size).toBe(10);
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

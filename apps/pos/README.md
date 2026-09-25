@@ -26,11 +26,14 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    arma en el navegador una copia compacta de todo el catálogo (id, código,
    nombre, precio y promoción, más el descuento anterior si lo tiene; ~1,3 MB
    para 17k productos) y se suscribe a la lista de promociones. La copia se
-   descarga entera una vez; cuando el catálogo cambia, la caja pide solo los
-   productos que cambiaron desde la versión que tiene (cada escritura que
-   cambia lo que la caja guarda de un producto lo marca con la versión nueva
-   del catálogo), y pasar por otra página y volver a la caja no la descarga
-   de nuevo. Tanto la búsqueda por nombre
+   descarga entera una vez por navegador y queda guardada en él (IndexedDB,
+   una por deployment y negocio); cuando el catálogo cambia, la caja pide
+   solo los productos que cambiaron desde la versión que tiene (cada
+   escritura que cambia lo que la caja guarda de un producto lo marca con la
+   versión nueva del catálogo). Así, ni pasar por otra página y volver, ni
+   recargar la página, ni reiniciar la caja la descargan de nuevo. Si la
+   base se reinicia (`pnpm convex:reset`), la caja lo nota y la descarga
+   entera otra vez. Tanto la búsqueda por nombre
    como cada lectura del lector se resuelven contra esa copia, sin ir al
    servidor. El lector se reconoce por el ritmo
    de las teclas (todo el código en milisegundos y Enter al final), así

@@ -267,7 +267,8 @@ function catalogEntry(product: Doc<"products">) {
  * read one after the other, so they may straddle catalog edits; every edit
  * made after the first page was read carries a later version, so the copy
  * holds every change up to the first page's version and asks catalogChanges
- * for the rest.
+ * for the rest. `counter` names the counter behind `version` (see
+ * catalogVersionNow).
  */
 export const searchEntries = query({
   args: { paginationOpts: paginationOptsValidator },
@@ -281,7 +282,7 @@ export const searchEntries = query({
     return {
       ...page,
       page: page.page.map(catalogEntry),
-      version: await currentCatalogVersion(ctx, orgId),
+      ...(await catalogVersionNow(ctx, orgId)),
     };
   },
 });
@@ -290,10 +291,11 @@ export const searchEntries = query({
  * What changed in the register's copy after catalog version `since`: every
  * product stamped past it (see `catalogVersion` in the schema), in version
  * order, one page at a time. A removed product comes as
- * `{ _id, removed: true }` so the copy drops it. `version` works as in
- * searchEntries: a product edited while the pages are read moves past the
- * pages already read and comes again in a later one, so once every page is
- * applied the copy holds every change up to the first page's version.
+ * `{ _id, removed: true }` so the copy drops it. `version` and `counter`
+ * work as in searchEntries: a product edited while the pages are read
+ * moves past the pages already read and comes again in a later one, so
+ * once every page is applied the copy holds every change up to the first
+ * page's version.
  */
 export const catalogChanges = query({
   args: { since: v.number(), paginationOpts: paginationOptsValidator },
@@ -313,7 +315,7 @@ export const catalogChanges = query({
           ? catalogEntry(product)
           : { _id: product._id, removed: true as const },
       ),
-      version: await currentCatalogVersion(ctx, orgId),
+      ...(await catalogVersionNow(ctx, orgId)),
     };
   },
 });
@@ -325,8 +327,15 @@ async function catalogVersionRow(ctx: QueryCtx, orgId: string) {
     .unique();
 }
 
-async function currentCatalogVersion(ctx: QueryCtx, orgId: string) {
-  return (await catalogVersionRow(ctx, orgId))?.version ?? 0;
+/**
+ * The catalog version and the counter it comes from (its row's id, null
+ * before the first edit). A register keeps its copy between visits, so it
+ * may hold versions of a counter that is gone (a database reset starts a
+ * new one from 1): those say nothing about the new one.
+ */
+async function catalogVersionNow(ctx: QueryCtx, orgId: string) {
+  const row = await catalogVersionRow(ctx, orgId);
+  return { version: row?.version ?? 0, counter: row?._id ?? null };
 }
 
 /** Changes whenever searchEntries would (see catalogVersions in the schema). */
@@ -334,7 +343,7 @@ export const catalogVersion = query({
   args: {},
   handler: async (ctx) => {
     const orgId = await requireOrgId(ctx);
-    return await currentCatalogVersion(ctx, orgId);
+    return (await catalogVersionNow(ctx, orgId)).version;
   },
 });
 

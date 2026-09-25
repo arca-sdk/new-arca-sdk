@@ -6,6 +6,8 @@ import { createSearchIndex, type SearchIndex } from "@arca-sdk/core/search";
 import type { ProductDiscount } from "@arca-sdk/core/invoice";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import { browserCatalogStore, type CatalogStore } from "./catalog-storage.ts";
+import { withTimeout } from "./connection.ts";
 import { useDebounced } from "./use-debounced.ts";
 
 /**
@@ -38,6 +40,8 @@ interface CatalogPage<Row> {
   continueCursor: string;
   /** The catalog version as the page was read. */
   version: number;
+  /** The counter `version` comes from (see products.catalogVersionNow). */
+  counter: string | null;
 }
 
 /** Products per one-shot page while the index loads. */
@@ -47,6 +51,12 @@ const RELOAD_DELAY_MS = 1000;
 /** A failed load is retried with backoff between these bounds. */
 const RETRY_MIN_MS = 2000;
 const RETRY_MAX_MS = 30_000;
+/**
+ * How long the copy kept in the browser may take to read before the
+ * register downloads the catalog instead. A read takes milliseconds, but
+ * some Safari versions never answer the first IndexedDB open at all.
+ */
+const RESTORE_TIMEOUT_MS = 3000;
 
 export interface CatalogIndexState {
   /** Undefined until the first load finishes. */
@@ -88,9 +98,11 @@ export type CatalogSource = Pick<ConvexReactClient, "query">;
 /**
  * One business's copy of the catalog. It lives outside the register
  * component, so leaving the register for a back-office page and coming back
- * finds it loaded. The whole catalog is downloaded once (for 17k products,
- * about 5 MB of database reads); after that, a new catalog version only
- * fetches the products that changed since the version the copy holds (see
+ * finds it loaded, and it is kept in the browser (`store`), so reloading the
+ * page or restarting the register opens with the copy of the last visit.
+ * The whole catalog is downloaded once per browser (for 17k products, about
+ * 5 MB of database reads); after that, a new catalog version only fetches
+ * the products that changed since the version the copy holds (see
  * products.catalogChanges), a few hundred bytes each.
  */
 export class CatalogCopy {
@@ -98,6 +110,10 @@ export class CatalogCopy {
   private readonly listeners = new Set<() => void>();
   /** Every product the copy holds, by id: what catalogChanges patches. */
   private entries = new Map<Id<"products">, CatalogEntry>();
+  /** The counter the copy's version comes from. */
+  private counter: string | null = null;
+  /** Settles once the copy kept in the browser, if any, is loaded. */
+  private readonly restored: Promise<void>;
   /** The version the register heard of last. */
   private wanted: number | undefined;
   /** Whether a request came in since the last sync started. */
@@ -110,7 +126,10 @@ export class CatalogCopy {
   constructor(
     private readonly source: CatalogSource,
     readonly orgId: string,
-  ) {}
+    private readonly store?: CatalogStore,
+  ) {
+    this.restored = this.restore();
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -153,6 +172,8 @@ export class CatalogCopy {
 
   private async run(): Promise<void> {
     this.running = true;
+    // The copy kept in the browser saves the download it would start now.
+    await this.restored;
     // A failed sync (network, session) is retried with backoff until it
     // succeeds, so the register never stays without name search, or with
     // an outdated copy, after a transient failure.
@@ -219,9 +240,9 @@ export class CatalogCopy {
       }),
     );
     if (!changes) return;
-    if (changes.version < since) {
-      // The counter went back (a restored backup, a local reset): the copy
-      // cannot tell what changed, so it starts over.
+    if (changes.counter !== this.counter || changes.version < since) {
+      // A new counter (a database reset) or one that went back (a restored
+      // backup): the copy cannot tell what changed, so it starts over.
       await this.loadAll();
       return;
     }
@@ -239,6 +260,7 @@ export class CatalogCopy {
       });
     } else {
       this.publishEntries(changes.version);
+      this.persist(changes.version);
     }
   }
 
@@ -250,28 +272,70 @@ export class CatalogCopy {
     );
     if (!all) return;
     this.entries = new Map(all.rows.map((entry) => [entry._id, entry]));
+    this.counter = all.counter;
     this.publishEntries(all.version);
+    this.persist(all.version);
+  }
+
+  /** Starts from the copy the browser kept on the last visit, if any. */
+  private async restore(): Promise<void> {
+    if (!this.store) return;
+    let stored;
+    try {
+      stored = await withTimeout(
+        this.store.read(),
+        RESTORE_TIMEOUT_MS,
+        "el navegador no respondió a tiempo",
+      );
+    } catch (cause) {
+      // A browser that refuses (a private window, a full disk) or never
+      // answers only costs the download the copy would have saved.
+      console.warn("[Índice del catálogo] No se pudo leer la copia.", cause);
+    }
+    if (!stored || this.disposed) return;
+    this.entries = new Map(stored.entries.map((entry) => [entry._id, entry]));
+    this.counter = stored.counter;
+    this.publishEntries(stored.version);
+  }
+
+  /** Keeps the copy for the next visit. */
+  private persist(version: number): void {
+    this.store
+      ?.write({
+        version,
+        counter: this.counter,
+        entries: [...this.entries.values()],
+      })
+      .catch((cause: unknown) => {
+        console.warn(
+          "[Índice del catálogo] No se pudo guardar la copia.",
+          cause,
+        );
+      });
   }
 
   /**
-   * Every page of a paginated query and the version of the first page: the
-   * copy holds every change up to it once all the pages are applied (see
-   * products.searchEntries). Undefined once the copy is disposed.
+   * Every page of a paginated query and the version (and counter) of the
+   * first page: the copy holds every change up to it once all the pages are
+   * applied (see products.searchEntries). Undefined once the copy is
+   * disposed.
    */
   private async pages<Row>(
     fetchPage: (cursor: string | null) => Promise<CatalogPage<Row>>,
-  ): Promise<{ rows: Row[]; version: number } | undefined> {
+  ): Promise<
+    { rows: Row[]; version: number; counter: string | null } | undefined
+  > {
     const rows: Row[] = [];
-    let version: number | undefined;
+    let first: CatalogPage<Row> | undefined;
     let cursor: string | null = null;
     do {
       const page: CatalogPage<Row> = await fetchPage(cursor);
       if (this.disposed) return undefined;
-      version ??= page.version;
+      first ??= page;
       rows.push(...page.page);
       cursor = page.isDone ? null : page.continueCursor;
     } while (cursor !== null);
-    return { rows, version };
+    return { rows, version: first.version, counter: first.counter };
   }
 
   /** Publishes the copy at `version` with its index built from `entries`. */
@@ -300,12 +364,20 @@ export class CatalogCopy {
  */
 const copies = new WeakMap<ConvexReactClient, CatalogCopy>();
 
-/** The copy of `orgId`'s catalog; a copy of another business is dropped. */
+/**
+ * The copy of `orgId`'s catalog; a copy of another business is dropped. The
+ * browser keeps one per deployment and business, so neither a dev backend
+ * nor another business ever reads it.
+ */
 function catalogCopy(convex: ConvexReactClient, orgId: string): CatalogCopy {
   let copy = copies.get(convex);
   if (copy?.orgId !== orgId) {
     copy?.dispose();
-    copy = new CatalogCopy(convex, orgId);
+    copy = new CatalogCopy(
+      convex,
+      orgId,
+      browserCatalogStore(`${convex.url} ${orgId}`),
+    );
     copies.set(convex, copy);
   }
   return copy;
@@ -319,7 +391,8 @@ function catalogCopy(convex: ConvexReactClient, orgId: string): CatalogCopy {
  * subscription except the catalogVersion counter, which triggers a
  * background fetch of what changed after a catalog edit or import, so the
  * register never holds 17k live documents. The copy outlives the register
- * (see CatalogCopy), so a visit to another page does not reload it.
+ * and is kept in the browser (see CatalogCopy), so neither a visit to
+ * another page nor a reload downloads it again.
  *
  * Scans resolve against this copy, with no round trip, which is what keeps
  * the register ringing up items through a network outage (Argentine links
