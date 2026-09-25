@@ -25,9 +25,24 @@ export interface CatalogEntry {
   globalDiscountApplies?: boolean;
 }
 
+/** A product catalogChanges reports as removed: the copy drops it. */
+interface RemovedEntry {
+  _id: Id<"products">;
+  removed: true;
+}
+
+/** A page of searchEntries or catalogChanges. */
+interface CatalogPage<Row> {
+  page: Row[];
+  isDone: boolean;
+  continueCursor: string;
+  /** The catalog version as the page was read. */
+  version: number;
+}
+
 /** Products per one-shot page while the index loads. */
 const PAGE_SIZE = 2000;
-/** An import bumps the version once per batch; reload once it settles. */
+/** An import bumps the version once per batch; fetch once it settles. */
 const RELOAD_DELAY_MS = 1000;
 /** A failed load is retried with backoff between these bounds. */
 const RETRY_MIN_MS = 2000;
@@ -41,7 +56,7 @@ export interface CatalogIndexState {
    * load finishes, like `index`. This is what a scan resolves against.
    */
   products: ReadonlyMap<string, CatalogEntry> | undefined;
-  /** True while the first load or a reload after a catalog change runs. */
+  /** True while the first load, or the fetch of a catalog change, runs. */
   loading: boolean;
   /** The last load failure while a retry is pending; cleared on success. */
   error: string | undefined;
@@ -50,7 +65,10 @@ export interface CatalogIndexState {
 
 /** The copy as the register reads it; replaced whole on every change. */
 export interface CatalogSnapshot {
-  /** The catalog version the copy holds; undefined until the first load. */
+  /**
+   * The catalog version the copy holds every change up to; undefined until
+   * the first load.
+   */
   version: number | undefined;
   index: SearchIndex<CatalogEntry> | undefined;
   products: ReadonlyMap<string, CatalogEntry> | undefined;
@@ -70,14 +88,20 @@ export type CatalogSource = Pick<ConvexReactClient, "query">;
 /**
  * One business's copy of the catalog. It lives outside the register
  * component, so leaving the register for a back-office page and coming back
- * finds it loaded: only a new catalog version downloads the catalog again,
- * which for 17k products means about 5 MB of database reads.
+ * finds it loaded. The whole catalog is downloaded once (for 17k products,
+ * about 5 MB of database reads); after that, a new catalog version only
+ * fetches the products that changed since the version the copy holds (see
+ * products.catalogChanges), a few hundred bytes each.
  */
 export class CatalogCopy {
   private snapshot = EMPTY_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
-  /** The version the register asked for last. */
+  /** Every product the copy holds, by id: what catalogChanges patches. */
+  private entries = new Map<Id<"products">, CatalogEntry>();
+  /** The version the register heard of last. */
   private wanted: number | undefined;
+  /** Whether a request came in since the last sync started. */
+  private dirty = false;
   private running = false;
   private disposed = false;
   /** Ends the wait before a retry early (see backoff). */
@@ -98,12 +122,15 @@ export class CatalogCopy {
   getSnapshot = (): CatalogSnapshot => this.snapshot;
 
   /**
-   * Brings the copy to `version`. A request for another version while a
-   * load runs abandons that load at its next page and starts over.
+   * Brings the copy to `version`. A request that arrives while a sync runs
+   * waits for it to finish and then fetches what changed meanwhile, so a
+   * burst of edits never throws away a download half done.
    */
   request(version: number): void {
     const changed = version !== this.wanted;
     this.wanted = version;
+    if (!this.outdated()) return;
+    this.dirty = true;
     if (changed) this.wake?.();
     if (!this.running) void this.run();
   }
@@ -114,39 +141,36 @@ export class CatalogCopy {
     this.wake?.();
   }
 
+  /**
+   * Whether the register heard of a version other than the one the copy
+   * holds. A lower one is usually a subscription lagging behind the copy,
+   * and the fetch comes back empty; but it may be a counter that went back
+   * (see sync), which only the server can tell.
+   */
+  private outdated(): boolean {
+    return this.wanted !== undefined && this.wanted !== this.snapshot.version;
+  }
+
   private async run(): Promise<void> {
     this.running = true;
-    // A failed load (network, session) is retried with backoff until it
-    // succeeds or a newer version supersedes it, so the register never
-    // stays without name search after a transient failure.
+    // A failed sync (network, session) is retried with backoff until it
+    // succeeds, so the register never stays without name search, or with
+    // an outdated copy, after a transient failure.
     let attempt = 0;
-    while (
-      !this.disposed &&
-      this.wanted !== undefined &&
-      this.wanted !== this.snapshot.version
-    ) {
-      const version = this.wanted;
+    while (this.dirty && !this.disposed) {
+      this.dirty = false;
+      if (!this.outdated()) continue;
+      const wanted = this.wanted;
       try {
-        const entries = await this.load(
-          () => this.disposed || this.wanted !== version,
-        );
-        if (entries === undefined) continue;
-        this.publish({
-          version,
-          index: createSearchIndex(entries, {
-            text: (entry) => entry.name,
-            code: (entry) => entry.barcode,
-          }),
-          products: new Map(entries.map((entry) => [entry.barcode, entry])),
-          error: undefined,
-        });
+        await this.sync();
         attempt = 0;
       } catch (cause) {
         console.error("[Índice del catálogo]", cause);
         if (this.disposed) break;
-        if (this.wanted !== version) {
-          // A newer version came in while this load was failing: it arrived
-          // through the network, so it is loaded at once (see backoff).
+        this.dirty = true;
+        if (this.wanted !== wanted) {
+          // A newer version came in while this sync was failing: it arrived
+          // through the network, so it is fetched at once (see backoff).
           attempt = 0;
           continue;
         }
@@ -181,23 +205,87 @@ export class CatalogCopy {
     });
   }
 
-  /** Every product on sale, or undefined once `stale` gives the load up. */
-  private async load(stale: () => boolean): Promise<CatalogEntry[] | undefined> {
-    const entries: CatalogEntry[] = [];
+  /** The whole catalog the first time, what changed since then after. */
+  private async sync(): Promise<void> {
+    const since = this.snapshot.version;
+    if (since === undefined) {
+      await this.loadAll();
+      return;
+    }
+    const changes = await this.pages<CatalogEntry | RemovedEntry>((cursor) =>
+      this.source.query(api.products.catalogChanges, {
+        since,
+        paginationOpts: { numItems: PAGE_SIZE, cursor },
+      }),
+    );
+    if (!changes) return;
+    if (changes.version < since) {
+      // The counter went back (a restored backup, a local reset): the copy
+      // cannot tell what changed, so it starts over.
+      await this.loadAll();
+      return;
+    }
+    for (const row of changes.rows) {
+      if ("removed" in row) this.entries.delete(row._id);
+      else this.entries.set(row._id, row);
+    }
+    if (changes.rows.length === 0) {
+      // Nothing the copy holds changed: the index stays the same object, so
+      // the register does not reprice the cart for nothing.
+      this.publish({
+        ...this.snapshot,
+        version: changes.version,
+        error: undefined,
+      });
+    } else {
+      this.publishEntries(changes.version);
+    }
+  }
+
+  private async loadAll(): Promise<void> {
+    const all = await this.pages<CatalogEntry>((cursor) =>
+      this.source.query(api.products.searchEntries, {
+        paginationOpts: { numItems: PAGE_SIZE, cursor },
+      }),
+    );
+    if (!all) return;
+    this.entries = new Map(all.rows.map((entry) => [entry._id, entry]));
+    this.publishEntries(all.version);
+  }
+
+  /**
+   * Every page of a paginated query and the version of the first page: the
+   * copy holds every change up to it once all the pages are applied (see
+   * products.searchEntries). Undefined once the copy is disposed.
+   */
+  private async pages<Row>(
+    fetchPage: (cursor: string | null) => Promise<CatalogPage<Row>>,
+  ): Promise<{ rows: Row[]; version: number } | undefined> {
+    const rows: Row[] = [];
+    let version: number | undefined;
     let cursor: string | null = null;
     do {
-      const page: {
-        page: CatalogEntry[];
-        isDone: boolean;
-        continueCursor: string;
-      } = await this.source.query(api.products.searchEntries, {
-        paginationOpts: { numItems: PAGE_SIZE, cursor },
-      });
-      if (stale()) return undefined;
-      entries.push(...page.page);
+      const page: CatalogPage<Row> = await fetchPage(cursor);
+      if (this.disposed) return undefined;
+      version ??= page.version;
+      rows.push(...page.page);
       cursor = page.isDone ? null : page.continueCursor;
     } while (cursor !== null);
-    return entries;
+    return { rows, version };
+  }
+
+  /** Publishes the copy at `version` with its index built from `entries`. */
+  private publishEntries(version: number): void {
+    const entries = [...this.entries.values()];
+    this.publish({
+      version,
+      index: createSearchIndex(entries, {
+        text: (entry) => entry.name,
+        code: (entry) => entry.barcode,
+      }),
+      products: new Map(entries.map((entry) => [entry.barcode, entry])),
+      error: undefined,
+    });
   }
 
   private publish(snapshot: CatalogSnapshot): void {
@@ -229,9 +317,9 @@ function catalogCopy(convex: ConvexReactClient, orgId: string): CatalogCopy {
  * name, price, promotion) loaded once with one-shot queries: 17k products
  * are about 1.3 MB and build in well under a second. Nothing here is a live
  * subscription except the catalogVersion counter, which triggers a
- * background reload after a catalog edit or import, so the register never
- * holds 17k live documents. The copy outlives the register (see
- * CatalogCopy), so a visit to another page does not reload it.
+ * background fetch of what changed after a catalog edit or import, so the
+ * register never holds 17k live documents. The copy outlives the register
+ * (see CatalogCopy), so a visit to another page does not reload it.
  *
  * Scans resolve against this copy, with no round trip, which is what keeps
  * the register ringing up items through a network outage (Argentine links
@@ -264,7 +352,10 @@ export function useCatalogIndex(orgId: string): CatalogIndexState {
   return {
     index: snapshot.index,
     products: snapshot.products,
-    loading: version === undefined || snapshot.version !== version,
+    loading:
+      version === undefined ||
+      snapshot.version === undefined ||
+      snapshot.version < version,
     error: snapshot.error,
     count: snapshot.products?.size ?? 0,
   };

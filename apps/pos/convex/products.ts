@@ -58,6 +58,7 @@ type ProductFields = Omit<
   | "deletedAt"
   | "labelChangedAt"
   | "labelPending"
+  | "catalogVersion"
 >;
 
 /** The stamp every write that changes what a label prints applies. */
@@ -71,6 +72,8 @@ function labelChangedNow() {
  * place so its id, and with it the stock ledger, stays the same; the fields
  * and the stock are still those of a brand-new product (the old discount,
  * weight or count do not leak back) and the opening count is journaled.
+ * `catalogVersion` is the version the calling mutation bumped the catalog
+ * to (see bumpCatalogVersion).
  */
 async function createProduct(
   ctx: MutationCtx,
@@ -79,8 +82,16 @@ async function createProduct(
   fields: ProductFields,
   stockQuantity: number | undefined,
   removed: Doc<"products"> | null,
+  catalogVersion: number,
 ): Promise<Id<"products">> {
-  const row = { orgId, barcode, ...fields, stockQuantity, ...labelChangedNow() };
+  const row = {
+    orgId,
+    barcode,
+    ...fields,
+    stockQuantity,
+    catalogVersion,
+    ...labelChangedNow(),
+  };
   let productId: Id<"products">;
   if (removed) {
     productId = removed._id;
@@ -228,16 +239,35 @@ export const markLabelsPrinted = mutation({
   },
 });
 
+/** What the register's copy holds of a product on sale. */
+function catalogEntry(product: Doc<"products">) {
+  return {
+    _id: product._id,
+    barcode: product.barcode,
+    name: product.name,
+    unitPriceCents: product.unitPriceCents,
+    discount: product.discount,
+    globalDiscountApplies: product.globalDiscountApplies,
+    promotionId: product.promotionId,
+  };
+}
+
 /**
  * The compact projection the register keeps in memory: id, barcode, name,
  * price, promotion (and a legacy own discount) of every product, one page
- * at a time. The register
- * loads the pages once (one-shot queries, not subscriptions), builds the
- * typo-tolerant name index plus a barcode map from them and reloads both
- * when catalogVersion changes. Scans and name hits resolve against this copy
- * (so the register keeps ringing up items while the network is down); the
- * server prices every line again from the live catalog when the ticket is
- * billed. About 75 bytes per product, so a 17k catalog is roughly 1.3 MB.
+ * at a time. The register loads the pages once (one-shot queries, not
+ * subscriptions), builds the typo-tolerant name index plus a barcode map
+ * from them and, when catalogVersion changes, applies catalogChanges to
+ * both. Scans and name hits resolve against this copy (so the register
+ * keeps ringing up items while the network is down); the server prices
+ * every line again from the live catalog when the ticket is billed. About
+ * 75 bytes per product, so a 17k catalog is roughly 1.3 MB.
+ *
+ * `version` is the catalog version as this page was read. The pages are
+ * read one after the other, so they may straddle catalog edits; every edit
+ * made after the first page was read carries a later version, so the copy
+ * holds every change up to the first page's version and asks catalogChanges
+ * for the rest.
  */
 export const searchEntries = query({
   args: { paginationOpts: paginationOptsValidator },
@@ -250,43 +280,96 @@ export const searchEntries = query({
       .paginate(args.paginationOpts);
     return {
       ...page,
-      page: page.page.map((product) => ({
-        _id: product._id,
-        barcode: product.barcode,
-        name: product.name,
-        unitPriceCents: product.unitPriceCents,
-        discount: product.discount,
-        globalDiscountApplies: product.globalDiscountApplies,
-        promotionId: product.promotionId,
-      })),
+      page: page.page.map(catalogEntry),
+      version: await currentCatalogVersion(ctx, orgId),
     };
   },
 });
+
+/**
+ * What changed in the register's copy after catalog version `since`: every
+ * product stamped past it (see `catalogVersion` in the schema), in version
+ * order, one page at a time. A removed product comes as
+ * `{ _id, removed: true }` so the copy drops it. `version` works as in
+ * searchEntries: a product edited while the pages are read moves past the
+ * pages already read and comes again in a later one, so once every page is
+ * applied the copy holds every change up to the first page's version.
+ */
+export const catalogChanges = query({
+  args: { since: v.number(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    if (!Number.isFinite(args.since)) throw new Error("Versión inválida.");
+    const page = await ctx.db
+      .query("products")
+      .withIndex("by_org_catalog_version", (q) =>
+        q.eq("orgId", orgId).gt("catalogVersion", args.since),
+      )
+      .paginate(args.paginationOpts);
+    return {
+      ...page,
+      page: page.page.map((product) =>
+        product.deletedAt === undefined
+          ? catalogEntry(product)
+          : { _id: product._id, removed: true as const },
+      ),
+      version: await currentCatalogVersion(ctx, orgId),
+    };
+  },
+});
+
+async function catalogVersionRow(ctx: QueryCtx, orgId: string) {
+  return await ctx.db
+    .query("catalogVersions")
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
+    .unique();
+}
+
+async function currentCatalogVersion(ctx: QueryCtx, orgId: string) {
+  return (await catalogVersionRow(ctx, orgId))?.version ?? 0;
+}
 
 /** Changes whenever searchEntries would (see catalogVersions in the schema). */
 export const catalogVersion = query({
   args: {},
   handler: async (ctx) => {
     const orgId = await requireOrgId(ctx);
-    const row = await ctx.db
-      .query("catalogVersions")
-      .withIndex("by_org", (q) => q.eq("orgId", orgId))
-      .unique();
-    return row?.version ?? 0;
+    return await currentCatalogVersion(ctx, orgId);
   },
 });
 
-/** Call after any change to a name, barcode, price or promotion (not stock). */
-export async function bumpCatalogVersion(ctx: MutationCtx, orgId: string) {
-  const row = await ctx.db
-    .query("catalogVersions")
-    .withIndex("by_org", (q) => q.eq("orgId", orgId))
-    .unique();
+/**
+ * Call after any change to a name, barcode, price or promotion (not
+ * stock), and stamp every product the mutation changed that way, removed
+ * ones included, with the version returned (`catalogVersion: version`) so
+ * catalogChanges hands it to the registers. Call it once per mutation.
+ */
+export async function bumpCatalogVersion(
+  ctx: MutationCtx,
+  orgId: string,
+): Promise<number> {
+  const row = await catalogVersionRow(ctx, orgId);
   if (row) {
-    await ctx.db.patch(row._id, { version: row.version + 1 });
-  } else {
-    await ctx.db.insert("catalogVersions", { orgId, version: 1 });
+    const version = row.version + 1;
+    await ctx.db.patch(row._id, { version });
+    return version;
   }
+  await ctx.db.insert("catalogVersions", { orgId, version: 1 });
+  return 1;
+}
+
+/**
+ * bumpCatalogVersion for a batch that may change nothing the register
+ * holds: the returned function bumps the version the first time it is
+ * called and gives every later call the same number, so a batch shares
+ * one version and one that changed nothing bumps none.
+ */
+export function catalogVersionOnce(
+  ctx: MutationCtx,
+  orgId: string,
+): () => Promise<number> {
+  let version: Promise<number> | undefined;
+  return () => (version ??= bumpCatalogVersion(ctx, orgId));
 }
 
 /** Whether the calling business has any product on sale (for the empty states). */
@@ -484,12 +567,13 @@ export const upsertProduct = mutation({
     };
 
     const row = await productRowForBarcode(ctx, orgId, barcode);
-    await bumpCatalogVersion(ctx, orgId);
+    const catalogVersion = await bumpCatalogVersion(ctx, orgId);
     if (row && row.deletedAt === undefined) {
       // Only a change to what the label prints asks for a new label: saving
       // a discount or a stock correction leaves the shelf as it is.
       await ctx.db.patch(row._id, {
         ...fields,
+        catalogVersion,
         ...(labelDataChanged(row, fields) ? labelChangedNow() : {}),
       });
       await correctStock(ctx, row, args.stockQuantity);
@@ -502,6 +586,7 @@ export const upsertProduct = mutation({
       fields,
       args.stockQuantity ?? undefined,
       row,
+      catalogVersion,
     );
   },
 });
@@ -582,6 +667,9 @@ export const importProducts = mutation({
     let updated = 0;
     let discountsCleared = 0;
     const seen = new Set<string>();
+    // A re-run that changes no name or price must not send the catalog to
+    // every register again, so only rows that change for them are stamped.
+    const catalogVersion = catalogVersionOnce(ctx, orgId);
     for (const item of args.products) {
       const { barcode, name, ivaRateId } = validateProductFields(item);
       if (seen.has(barcode)) {
@@ -608,12 +696,17 @@ export const importProducts = mutation({
           row.discount !== undefined &&
           !isValidProductDiscount(row.discount, item.unitPriceCents);
         if (staleDiscount) discountsCleared++;
+        const entryChanged =
+          row.name !== name ||
+          row.unitPriceCents !== item.unitPriceCents ||
+          staleDiscount;
         // A re-run that changes nothing must not queue every product for a
         // new label, so the timestamp only moves with the data.
         await ctx.db.patch(row._id, {
           ...fields,
           ...content,
           ...(staleDiscount ? { discount: undefined } : {}),
+          ...(entryChanged ? { catalogVersion: await catalogVersion() } : {}),
           ...(labelDataChanged(row, { ...row, ...fields, ...content })
             ? labelChangedNow()
             : {}),
@@ -633,10 +726,10 @@ export const importProducts = mutation({
         },
         item.stockQuantity,
         row,
+        await catalogVersion(),
       );
       created++;
     }
-    if (created + updated > 0) await bumpCatalogVersion(ctx, orgId);
     return { created, updated, discountsCleared };
   },
 });
@@ -656,8 +749,8 @@ export const removeProduct = mutation({
       throw new Error("Producto inexistente.");
     }
     if (product.deletedAt !== undefined) return;
-    await ctx.db.patch(args.id, { deletedAt: Date.now() });
-    await bumpCatalogVersion(ctx, orgId);
+    const catalogVersion = await bumpCatalogVersion(ctx, orgId);
+    await ctx.db.patch(args.id, { deletedAt: Date.now(), catalogVersion });
   },
 });
 
@@ -730,6 +823,7 @@ export const seedDemoProducts = mutation({
             }),
       );
     }
+    const catalogVersion = await bumpCatalogVersion(ctx, orgId);
     for (const { barcode, stockQuantity, promotion, ...fields } of DEMO_PRODUCTS) {
       // A demo code removed earlier is revived rather than duplicated.
       const removed = await productRowForBarcode(ctx, orgId, barcode);
@@ -744,9 +838,9 @@ export const seedDemoProducts = mutation({
         },
         stockQuantity,
         removed,
+        catalogVersion,
       );
     }
-    await bumpCatalogVersion(ctx, orgId);
     return DEMO_PRODUCTS.length;
   },
 });
