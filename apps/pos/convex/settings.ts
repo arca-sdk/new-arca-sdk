@@ -3,6 +3,7 @@ import { requireOrgId } from "./auth";
 import { departmentValidator, scaleTemplateValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
 import {
+  migrationLinkProblem,
   planScaleMigration,
   validateScaleTemplate,
   type ScaleTemplate,
@@ -60,6 +61,11 @@ export const saveScaleTemplates = mutation({
     if (new Set(templates.map((t) => t.template)).size !== templates.length) {
       throw new Error("Hay plantillas repetidas.");
     }
+    // A migration pair is only ever undone by removing the old layout (the
+    // client drops the link with it); a link left dangling means the old
+    // layout was edited instead, which would free both sides.
+    const linkProblem = migrationLinkProblem(templates);
+    if (linkProblem) throw new Error(linkProblem);
     const existing = await settingsForOrg(ctx, orgId);
     if (existing) {
       await ctx.db.patch(existing._id, { scaleTemplates: templates });

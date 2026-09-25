@@ -119,6 +119,31 @@ export function successorOf(
   return active.find((t) => t.replaces === template.template);
 }
 
+/**
+ * Why a list of layouts is not a valid set of migrations, or undefined: a
+ * `replaces` link must point at a layout in the same list, since the link
+ * is what keeps a pair from being migrated again. The link only goes away
+ * with the old layout, so an old layout renamed in place is caught here
+ * rather than silently freeing both sides.
+ */
+export function migrationLinkProblem(
+  templates: readonly ScaleTemplate[],
+): string | undefined {
+  for (const template of templates) {
+    if (template.replaces === undefined) continue;
+    if (template.replaces === template.template) {
+      return `${template.template} no puede reemplazarse a sí misma.`;
+    }
+    if (!templates.some((t) => t.template === template.replaces)) {
+      return (
+        `${template.template} reemplaza a ${template.replaces}, que ya no está en la lista: ` +
+        "una plantilla en migración no se edita, solo se quita cuando no quedan etiquetas viejas."
+      );
+    }
+  }
+  return undefined;
+}
+
 /** The active layout `template` was migrated from, if it is still active. */
 export function predecessorOf(
   template: ScaleTemplate,

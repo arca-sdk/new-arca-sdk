@@ -628,17 +628,20 @@ function OptionSelect({
   value,
   onChange,
   ariaLabel,
+  disabled,
 }: {
   items: { value: string; label: string }[];
   value: string;
   onChange: (value: string) => void;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   return (
     <Select
       items={items}
       value={value}
       onValueChange={(next) => onChange(next as string)}
+      disabled={disabled}
     >
       <SelectTrigger className="w-full" aria-label={ariaLabel}>
         <SelectValue />
@@ -686,13 +689,28 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
     );
   }
 
+  /**
+   * Removes a row. Removing the old layout of a migration ends it, so the
+   * new layout drops its link (the server rejects a link left dangling).
+   */
+  function remove(index: number) {
+    setRows((current) => {
+      const removed = current[index]!.template.trim().toUpperCase();
+      return current
+        .filter((_, i) => i !== index)
+        .map(({ replaces, ...row }) =>
+          replaces === removed ? row : { ...row, ...(replaces === undefined ? {} : { replaces }) },
+        );
+    });
+  }
+
   /** The row's place in a migration, if any: shown under its fields. */
   function migrationNote(index: number): string | undefined {
     if (problems[index] !== undefined) return undefined;
     const template = parsed[index]!;
     const successor = successorOf(template, parsed);
     if (successor) {
-      return `Migrada a ${successor.template}. Quitala cuando no queden etiquetas viejas en góndola.`;
+      return `Migrada a ${successor.template}. No se edita: quitala cuando no queden etiquetas viejas en góndola.`;
     }
     const prefix = template.catalogPrefix;
     const keepsPrefix =
@@ -702,7 +720,7 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
       : undefined;
     const predecessor = predecessorOf(template, parsed);
     if (predecessor) {
-      return `Reemplaza a ${predecessor.template}${catalogNote ? `; ${catalogNote}` : ""}.`;
+      return `Reemplaza a ${predecessor.template}${catalogNote ? `; ${catalogNote}` : ""}. No se edita mientras dure la migración.`;
     }
     return catalogNote && `En el catálogo ${catalogNote}.`;
   }
@@ -765,6 +783,9 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                       autoComplete="off"
                       placeholder="200PPPIIII00"
                       value={row.template}
+                      // A layout in a migration is frozen: the old one reads
+                      // the old labels as printed, the new one was checked.
+                      disabled={inMigration(index)}
                       onChange={(event) =>
                         update(index, { template: event.target.value })
                       }
@@ -782,6 +803,7 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                         update(index, { amountDecimals: value })
                       }
                       ariaLabel={`Decimales del importe de la plantilla ${index + 1}`}
+                      disabled={inMigration(index)}
                     />
                   </Field>
                   <Field>
@@ -793,6 +815,7 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                         update(index, { quantityDecimals: value })
                       }
                       ariaLabel={`Decimales de la cantidad de la plantilla ${index + 1}`}
+                      disabled={inMigration(index)}
                     />
                   </Field>
                   <div className="flex items-center gap-2">
@@ -812,11 +835,7 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                       variant="ghost"
                       size="icon"
                       aria-label={`Quitar plantilla ${index + 1}`}
-                      onClick={() =>
-                        setRows((current) =>
-                          current.filter((_, i) => i !== index),
-                        )
-                      }
+                      onClick={() => remove(index)}
                     >
                       <Trash2 />
                     </Button>

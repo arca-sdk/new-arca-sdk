@@ -4,6 +4,7 @@ import {
   describeScan,
   gs1CheckDigit,
   lookupCandidates,
+  migrationLinkProblem,
   parseScaleBarcode,
   planScaleMigration,
   predecessorOf,
@@ -212,6 +213,17 @@ describe("planScaleMigration", () => {
     // Once the old layout is gone, the new one is free to move again.
     expect(predecessorOf(migrated, [migrated, unit])).toBeUndefined();
     expect(planScaleMigration(migrated, next, [migrated, unit]).kind).toBe("compatible");
+  });
+
+  it("rejects a link to a layout that is not in the list", () => {
+    const migrated: ScaleTemplate = { ...widened, replaces: weighed.template };
+    expect(migrationLinkProblem([weighed, migrated, unit])).toBeUndefined();
+    // The old layout removed for good: the link goes with it.
+    expect(migrationLinkProblem([{ ...widened }, unit])).toBeUndefined();
+    // The old layout renamed in place would free both sides.
+    const renamed: ScaleTemplate = { ...weighed, template: "230PPPIIII00" };
+    expect(migrationLinkProblem([renamed, migrated, unit])).toMatch(/reemplaza a 200PPPIIII00, que ya no está/);
+    expect(migrationLinkProblem([{ ...unit, replaces: unit.template }])).toMatch(/a sí misma/);
   });
 
   it("keeps an empty prefix when the old layout had no header", () => {
