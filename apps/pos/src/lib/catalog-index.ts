@@ -305,10 +305,19 @@ export class CatalogCopy {
       console.warn("[Índice del catálogo] No se pudo leer la copia.", cause);
     }
     if (!stored || this.disposed) return;
-    this.entries = new Map(stored.entries.map((entry) => [entry._id, entry]));
-    this.counter = stored.counter;
-    this.unconfirmed = true;
-    this.publishEntries(stored.version);
+    try {
+      this.entries = new Map(stored.entries.map((entry) => [entry._id, entry]));
+      this.counter = stored.counter;
+      this.unconfirmed = true;
+      this.publishEntries(stored.version);
+    } catch (cause) {
+      // A copy the register cannot use must not stop it from loading the
+      // catalog (run waits on this): it is treated as no copy at all.
+      console.warn("[Índice del catálogo] No se pudo usar la copia.", cause);
+      this.entries = new Map();
+      this.counter = null;
+      this.unconfirmed = false;
+    }
   }
 
   /**
