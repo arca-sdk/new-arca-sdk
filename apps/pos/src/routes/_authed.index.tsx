@@ -632,10 +632,16 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * is, so a percent that is not one (`/1o`, `/150`) shows up there with
    * the box's own error and holds the charge until it is fixed, instead of
    * being dropped without a word. Like a correction by hand it is not an
-   * add, so the status line stops describing the last one.
+   * add, so the status line stops describing the last one. A ticket being
+   * billed keeps the discount it was sent with, and the field has already
+   * taken the entry, so a `/10` typed under the request is answered
+   * instead of vanishing.
    */
   function setDiscountByEntry(percent: string) {
-    if (mutation.isPending || saleMutation.isPending) return;
+    if (mutation.isPending || saleMutation.isPending) {
+      setScanError("Esperá a que termine el cobro para cambiar el descuento.");
+      return;
+    }
     setGlobalDiscount(percent);
     setScanError(undefined);
     clearFeedback();
