@@ -120,6 +120,39 @@ export function successorOf(
 }
 
 /**
+ * Carries the migration fields of the stored layouts over to a list saved
+ * without them. A client that predates the fields drops them from every
+ * layout it saves, which would quietly end a migration in progress. The
+ * catalog prefix is never cleared on purpose, so it always comes back; the
+ * link comes back while the layout it points at is still in the list, since
+ * the client only clears it together with that old layout.
+ */
+export function preserveMigrationFields(
+  stored: readonly ScaleTemplate[],
+  incoming: readonly ScaleTemplate[],
+): ScaleTemplate[] {
+  return incoming.map((template) => {
+    const before = stored.find((t) => t.template === template.template);
+    if (!before) return template;
+    const restored: Partial<ScaleTemplate> = {};
+    if (
+      template.catalogPrefix === undefined &&
+      before.catalogPrefix !== undefined
+    ) {
+      restored.catalogPrefix = before.catalogPrefix;
+    }
+    if (
+      template.replaces === undefined &&
+      before.replaces !== undefined &&
+      incoming.some((t) => t.template === before.replaces)
+    ) {
+      restored.replaces = before.replaces;
+    }
+    return { ...template, ...restored };
+  });
+}
+
+/**
  * Why a list of layouts is not a valid set of migrations, or undefined: a
  * `replaces` link must point at a layout in the same list, since the link
  * is what keeps a pair from being migrated again. The link only goes away

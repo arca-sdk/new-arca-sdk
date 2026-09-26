@@ -692,15 +692,21 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
   /**
    * Removes a row. Removing the old layout of a migration ends it, so the
    * new layout drops its link (the server rejects a link left dangling).
+   * A duplicate of that layout typed by hand and removed again is not the
+   * old layout: the link only goes when no row with it is left.
    */
   function remove(index: number) {
     setRows((current) => {
       const removed = current[index]!.template.trim().toUpperCase();
-      return current
-        .filter((_, i) => i !== index)
-        .map(({ replaces, ...row }) =>
-          replaces === removed ? row : { ...row, ...(replaces === undefined ? {} : { replaces }) },
-        );
+      const rest = current.filter((_, i) => i !== index);
+      if (rest.some((row) => row.template.trim().toUpperCase() === removed)) {
+        return rest;
+      }
+      return rest.map(({ replaces, ...row }) =>
+        replaces === removed
+          ? row
+          : { ...row, ...(replaces === undefined ? {} : { replaces }) },
+      );
     });
   }
 

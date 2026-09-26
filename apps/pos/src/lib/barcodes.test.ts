@@ -8,6 +8,7 @@ import {
   parseScaleBarcode,
   planScaleMigration,
   predecessorOf,
+  preserveMigrationFields,
   resolveScan,
   scannedLine,
   successorOf,
@@ -213,6 +214,19 @@ describe("planScaleMigration", () => {
     // Once the old layout is gone, the new one is free to move again.
     expect(predecessorOf(migrated, [migrated, unit])).toBeUndefined();
     expect(planScaleMigration(migrated, next, [migrated, unit]).kind).toBe("compatible");
+  });
+
+  it("restores the migration fields a client that predates them drops", () => {
+    const migrated: ScaleTemplate = { ...widened, replaces: weighed.template };
+    const stored = [weighed, migrated, unit];
+    const plain: ScaleTemplate = { template: widened.template, amountDecimals: 0, quantityDecimals: 0 };
+    // The pair is still there: both the prefix and the link come back.
+    expect(preserveMigrationFields(stored, [weighed, plain, unit])).toEqual(stored);
+    // The old layout is gone: the prefix stays, the link goes with it.
+    expect(preserveMigrationFields(stored, [plain, unit])).toEqual([widened, unit]);
+    // Layouts the store never had are left alone.
+    const fresh: ScaleTemplate = { template: "24PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    expect(preserveMigrationFields(stored, [weighed, migrated, fresh])).toEqual([weighed, migrated, fresh]);
   });
 
   it("rejects a link to a layout that is not in the list", () => {

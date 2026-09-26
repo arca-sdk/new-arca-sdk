@@ -5,6 +5,7 @@ import { mutation, query } from "./_generated/server";
 import {
   migrationLinkProblem,
   planScaleMigration,
+  preserveMigrationFields,
   validateScaleTemplate,
   type ScaleTemplate,
 } from "../src/lib/barcodes";
@@ -53,7 +54,13 @@ export const saveScaleTemplates = mutation({
   args: { templates: v.array(scaleTemplateValidator) },
   handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
-    const templates = args.templates.map(normalizeTemplate);
+    const existing = await settingsForOrg(ctx, orgId);
+    // A client that predates the migration fields saves the list without
+    // them; that must not end a migration in progress.
+    const templates = preserveMigrationFields(
+      existing?.scaleTemplates ?? [],
+      args.templates.map(normalizeTemplate),
+    );
     for (const template of templates) {
       const problem = validateScaleTemplate(template);
       if (problem) throw new Error(`${template.template}: ${problem}`);
@@ -66,7 +73,6 @@ export const saveScaleTemplates = mutation({
     // layout was edited instead, which would free both sides.
     const linkProblem = migrationLinkProblem(templates);
     if (linkProblem) throw new Error(linkProblem);
-    const existing = await settingsForOrg(ctx, orgId);
     if (existing) {
       await ctx.db.patch(existing._id, { scaleTemplates: templates });
       return existing._id;
