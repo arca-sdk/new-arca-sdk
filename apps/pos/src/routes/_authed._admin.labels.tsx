@@ -233,8 +233,8 @@ function Labels() {
   const { data: hits } = useQuery(
     convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
   );
-  /** Why the last scan added nothing, when its lookup failed. */
-  const [scanError, setScanError] = useState<string>();
+  /** Why the last scan added no label: an unknown code, or a failed lookup. */
+  const [scanProblem, setScanProblem] = useState<string>();
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
     new Map(),
@@ -272,7 +272,8 @@ function Labels() {
    * The code is looked up here because a scanner's Enter comes before the
    * debounced search has answered. It stays in the field, selected, so the
    * product's row (with its count) stays on screen and the next scan
-   * replaces it. A code no product has adds nothing, and the list says so.
+   * replaces it. A code no product has adds nothing, and says so: a code
+   * typed by hand may be the start of others, which the list still shows.
    */
   function onSearchKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
     if (event.key !== "Enter") return;
@@ -283,14 +284,20 @@ function Labels() {
   }
 
   async function addScanned(code: string) {
-    setScanError(undefined);
+    setScanProblem(undefined);
     try {
       const product = await convex.query(api.products.productByBarcode, {
         barcode: code,
       });
-      if (product) setCopies((current) => addOneCopy(current, product));
+      if (product) {
+        setCopies((current) => addOneCopy(current, product));
+      } else {
+        setScanProblem(
+          `No se sumó ninguna etiqueta: ningún producto tiene el código «${code}».`,
+        );
+      }
     } catch (error) {
-      setScanError(
+      setScanProblem(
         `No se pudo buscar el código «${code}»: ${(error as Error).message}`,
       );
     }
@@ -442,7 +449,10 @@ function Labels() {
                 aria-label="Buscar en el catálogo"
                 className="sm:max-w-xs"
                 value={filter}
-                onChange={(event) => setFilter(event.target.value)}
+                onChange={(event) => {
+                  setFilter(event.target.value);
+                  setScanProblem(undefined);
+                }}
                 onKeyDown={onSearchKeyDown}
               />
             )}
@@ -548,8 +558,10 @@ function Labels() {
               una tanda: imprimí estos y seguí con el resto.
             </p>
           )}
-          {scanError && (
-            <p className="text-sm text-destructive">{scanError}</p>
+          {scanProblem && (
+            <p role="alert" className="text-sm text-destructive">
+              {scanProblem}
+            </p>
           )}
           {searching && visible !== undefined && visible.length >= SEARCH_LIMIT && (
             <p className="text-sm text-muted-foreground">

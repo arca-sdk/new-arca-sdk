@@ -461,7 +461,8 @@ const SEARCH_LIMIT = 50;
  * Catalog search for the catalog page. A term made only of digits is
  * treated as the start of a barcode (index range on by_org_barcode); any
  * other term is a full-text search on the name, where the last word may be
- * a prefix ("garrap" finds GARRAPINADAS).
+ * a prefix ("garrap" finds GARRAPINADAS), after the product whose whole
+ * barcode it is, so a scanned code with letters finds its product too.
  */
 export const searchProducts = query({
   args: {
@@ -483,13 +484,25 @@ export const searchProducts = query({
         .filter((q) => matchesLabelFilter(q, args))
         .take(SEARCH_LIMIT);
     }
-    return await ctx.db
+    const byCode = await ctx.db
+      .query("products")
+      .withIndex("by_org_barcode", (q) =>
+        q.eq("orgId", orgId).eq("barcode", term),
+      )
+      .filter((q) => matchesLabelFilter(q, args))
+      .first();
+    const byName = await ctx.db
       .query("products")
       .withSearchIndex("search_name", (q) =>
         q.search("name", term).eq("orgId", orgId),
       )
       .filter((q) => matchesLabelFilter(q, args))
       .take(SEARCH_LIMIT);
+    if (byCode === null) return byName;
+    return [
+      byCode,
+      ...byName.filter((product) => product._id !== byCode._id),
+    ].slice(0, SEARCH_LIMIT);
   },
 });
 
