@@ -9,7 +9,11 @@ import { formatCents } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { requireOrgId } from "./auth";
-import { bumpCatalogVersion, productForBarcode } from "./products";
+import {
+  bumpCatalogVersion,
+  catalogVersionOnce,
+  productForBarcode,
+} from "./products";
 import { productDiscountValidator } from "./schema";
 import { COUNTED_PRODUCTS_LIMIT } from "../src/lib/promotions";
 import { mutation, query } from "./_generated/server";
@@ -224,10 +228,12 @@ export const removePromotion = mutation({
         q.eq("orgId", orgId).eq("promotionId", args.id),
       )
       .take(MEMBER_WRITE_BATCH + 1);
-    for (const member of members.slice(0, MEMBER_WRITE_BATCH)) {
-      await ctx.db.patch(member._id, { promotionId: undefined });
+    if (members.length > 0) {
+      const catalogVersion = await bumpCatalogVersion(ctx, orgId);
+      for (const member of members.slice(0, MEMBER_WRITE_BATCH)) {
+        await ctx.db.patch(member._id, { promotionId: undefined, catalogVersion });
+      }
     }
-    if (members.length > 0) await bumpCatalogVersion(ctx, orgId);
     if (members.length > MEMBER_WRITE_BATCH) return { done: false };
     await ctx.db.delete(args.id);
     return { done: true };
@@ -281,8 +287,11 @@ export const addProductToPromotion = mutation({
       // A dangling id (promotion deleted mid-removal) is no conflict.
     }
     assertDiscountFitsProduct(promotion.discount, product);
-    await ctx.db.patch(product._id, { promotionId: promotion._id });
-    await bumpCatalogVersion(ctx, orgId);
+    const catalogVersion = await bumpCatalogVersion(ctx, orgId);
+    await ctx.db.patch(product._id, {
+      promotionId: promotion._id,
+      catalogVersion,
+    });
     return { status: "added", product: summary };
   },
 });
@@ -297,8 +306,8 @@ export const removeProductFromPromotion = mutation({
       throw new Error("Producto inexistente.");
     }
     if (product.promotionId === undefined) return;
-    await ctx.db.patch(product._id, { promotionId: undefined });
-    await bumpCatalogVersion(ctx, orgId);
+    const catalogVersion = await bumpCatalogVersion(ctx, orgId);
+    await ctx.db.patch(product._id, { promotionId: undefined, catalogVersion });
   },
 });
 
@@ -414,11 +423,15 @@ export const migrateLegacyPromotions = mutation({
     // Any patch to a product on sale changes what the register's copy
     // holds (a legacy discount is part of it), so the version bumps once
     // per page that touched one; removed products are not in the copy.
-    let changed = false;
+    const catalogVersion = catalogVersionOnce(ctx, orgId);
     const clearLegacy = async (product: Doc<"products">) => {
       if (!hasLegacyFields(product)) return;
-      await ctx.db.patch(product._id, CLEARED_LEGACY_FIELDS);
-      if (product.deletedAt === undefined) changed = true;
+      await ctx.db.patch(product._id, {
+        ...CLEARED_LEGACY_FIELDS,
+        ...(product.deletedAt === undefined
+          ? { catalogVersion: await catalogVersion() }
+          : {}),
+      });
     };
     for (const product of page.page) {
       if (product.deletedAt !== undefined || product.promotionId !== undefined) {
@@ -430,9 +443,12 @@ export const migrateLegacyPromotions = mutation({
         await clearLegacy(product);
         continue;
       }
-      await ctx.db.patch(product._id, { ...CLEARED_LEGACY_FIELDS, promotionId });
+      await ctx.db.patch(product._id, {
+        ...CLEARED_LEGACY_FIELDS,
+        promotionId,
+        catalogVersion: await catalogVersion(),
+      });
       converted++;
-      changed = true;
     }
     if (page.isDone) {
       for (const row of await promotionRows(ctx, orgId)) {
@@ -441,7 +457,6 @@ export const migrateLegacyPromotions = mutation({
         }
       }
     }
-    if (changed) await bumpCatalogVersion(ctx, orgId);
     return {
       converted,
       isDone: page.isDone,

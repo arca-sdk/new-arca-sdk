@@ -316,6 +316,16 @@ export default defineSchema({
      * pending products. Absent on rows from before the field existed.
      */
     labelPending: v.optional(v.literal(true)),
+    /**
+     * The catalog version (see catalogVersions) of the last write that
+     * changed what the register's copy holds of the product: its name,
+     * price, promotion or legacy discount, its creation or its removal.
+     * The register asks for the rows past the version its copy holds
+     * (products.catalogChanges) instead of downloading the catalog again.
+     * Absent on rows not written that way since the field exists, which is
+     * fine: a register's first load reads every product anyway.
+     */
+    catalogVersion: v.optional(v.number()),
   })
     .index("by_org", ["orgId"])
     .index("by_org_barcode", ["orgId", "barcode"])
@@ -330,6 +340,8 @@ export default defineSchema({
     .index("by_org_label_changed", ["orgId", "labelChangedAt"])
     /** The label queue: pending products, most recently changed first. */
     .index("by_org_label_pending", ["orgId", "labelPending", "labelChangedAt"])
+    /** What changed for the register since a version: see catalogVersion. */
+    .index("by_org_catalog_version", ["orgId", "catalogVersion"])
     /** Catalog search by name; a numeric term goes through by_org_barcode instead. */
     .searchIndex("search_name", {
       searchField: "name",
@@ -338,9 +350,12 @@ export default defineSchema({
 
   /**
    * One row per business, bumped by every mutation that changes what the
-   * register searches by (names, barcodes, prices). The register subscribes
-   * to this one small document and reloads its in-memory search index when
-   * it changes, instead of holding the whole catalog in a live subscription.
+   * register searches by (names, barcodes, prices), which stamps the
+   * products it changed with the new version (`products.catalogVersion`).
+   * The register subscribes to this one small document and, when it
+   * changes, fetches the products stamped past the version its in-memory
+   * copy holds, instead of holding the whole catalog in a live
+   * subscription.
    */
   catalogVersions: defineTable({
     orgId: v.string(),
