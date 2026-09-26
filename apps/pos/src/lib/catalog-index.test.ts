@@ -94,6 +94,14 @@ class FakeCatalog {
     }
   }
 
+  /** A database reset: a new counter, and only `entries` in the catalog. */
+  reset(counter: string, ...entries: CatalogEntry[]): void {
+    this.rows.clear();
+    this.counter = counter;
+    this.version = 0;
+    this.edit(...entries);
+  }
+
   remove(id: string): void {
     this.version += 1;
     const row = this.rows.get(id)!;
@@ -445,6 +453,31 @@ describe("CatalogCopy kept in the browser", () => {
       "products:searchEntries",
     ]);
     expect(copy.getSnapshot().products?.size).toBe(3);
+  });
+
+  it("starts a download over when the database is reset between pages", async () => {
+    const catalog = catalogOf(3000);
+    let release: () => void = () => {};
+    catalog.gate = () => new Promise((resolve) => (release = resolve));
+    const store = new MemoryStore();
+    const copy = new CatalogCopy(catalog.source, "org", store);
+    const done = synced(copy, 1);
+    copy.request(1);
+    await vi.waitFor(() => expect(catalog.calls).toHaveLength(1));
+    release();
+    await vi.waitFor(() => expect(catalog.calls).toHaveLength(2));
+    // Reset before the second page is read, and back at version 1.
+    catalog.reset(
+      "c2",
+      ...Array.from({ length: 2500 }, (_, n) => entry(5000 + n)),
+    );
+    catalog.gate = () => Promise.resolve();
+    release();
+    const snapshot = await done;
+    expect(catalog.calls).toHaveLength(4);
+    expect(snapshot.products?.size).toBe(2500);
+    expect(snapshot.products?.has("7790000")).toBe(false);
+    await vi.waitFor(() => expect(store.writes[0]?.counter).toBe("c2"));
   });
 
   it("keeps the copy after the first load and after every change", async () => {

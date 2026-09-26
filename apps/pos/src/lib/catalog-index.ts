@@ -341,14 +341,24 @@ export class CatalogCopy {
     const rows: Row[] = [];
     let first: CatalogPage<Row> | undefined;
     let cursor: string | null = null;
-    do {
+    for (;;) {
       const page: CatalogPage<Row> = await fetchPage(cursor);
       if (this.disposed) return undefined;
+      if (first !== undefined && page.counter !== first.counter) {
+        // The database was reset between two pages, which then describe two
+        // different catalogs: start over from the first page.
+        rows.length = 0;
+        first = undefined;
+        cursor = null;
+        continue;
+      }
       first ??= page;
       rows.push(...page.page);
-      cursor = page.isDone ? null : page.continueCursor;
-    } while (cursor !== null);
-    return { rows, version: first.version, counter: first.counter };
+      if (page.isDone) {
+        return { rows, version: first.version, counter: first.counter };
+      }
+      cursor = page.continueCursor;
+    }
   }
 
   /** Publishes the copy at `version` with its index built from `entries`. */
