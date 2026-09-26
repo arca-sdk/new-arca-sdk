@@ -93,6 +93,10 @@ export function RegisterHelpDialog({
               Un menos adelante quita del ticket (también antes de escanear;
               -3*1234 quita tres)
             </HelpRow>
+            <HelpRow keys={["/10"]}>
+              Descuento global del 10% (la tecla ÷ del numérico); / sola lo
+              saca
+            </HelpRow>
             {firstKey && (
               <>
                 <HelpRow keys={[`${firstKey}1500`]}>
