@@ -58,16 +58,19 @@ export function CartTable({
   return (
     <Table
       containerClassName="min-h-40 flex-auto overflow-y-auto"
-      className="text-base"
+      // Fixed layout: the numeric columns keep their width and the product
+      // column takes the rest, so a long name or promotion never pushes the
+      // subtotal past the edge of the screen.
+      className="table-fixed text-base"
     >
       <TableHeader className="sticky top-0 z-10 bg-background">
         <TableRow className="text-xs uppercase tracking-wide">
           <TableHead className="w-10 pl-4 text-right">#</TableHead>
           <TableHead>Producto</TableHead>
-          <TableHead className="w-24 text-center">Cant.</TableHead>
+          <TableHead className="w-28 text-center">Cant.</TableHead>
           <TableHead className="w-32 text-right">Precio</TableHead>
           <TableHead className="w-36 text-right">Subtotal</TableHead>
-          <TableHead className="w-12" />
+          <TableHead className="w-10" />
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -94,7 +97,7 @@ export function CartTable({
               <TableCell className="font-medium whitespace-normal break-words">
                 {line.name}
                 {line.custom && (
-                  <Badge variant="outline" className="ml-2">
+                  <Badge variant="outline" className="ml-2 h-auto whitespace-normal">
                     Manual
                     {line.ivaRateId !== undefined &&
                       withIvaRate &&
@@ -102,7 +105,10 @@ export function CartTable({
                   </Badge>
                 )}
                 {line.discount && (
-                  <Badge variant="secondary" className="ml-2">
+                  <Badge
+                    variant="secondary"
+                    className="ml-2 h-auto whitespace-normal"
+                  >
                     {discountLabel(line.discount)}
                     {line.promotionId !== undefined &&
                       promotionNames.has(line.promotionId) &&
@@ -144,13 +150,18 @@ export function CartTable({
               <TableCell className="text-right tabular-nums text-muted-foreground">
                 {formatCents(line.unitPriceCents)}
               </TableCell>
-              <TableCell className="text-right tabular-nums">
+              {/* The list price and the charged one sit side by side while
+                  they fit and stack when they don't; a price never breaks
+                  at its inner space. */}
+              <TableCell className="whitespace-normal text-right tabular-nums">
                 {totalCents !== listCents && (
-                  <span className="mr-1.5 text-sm text-muted-foreground line-through">
-                    {formatCents(listCents)}
-                  </span>
+                  <>
+                    <span className="whitespace-nowrap text-sm text-muted-foreground line-through">
+                      {formatCents(listCents)}
+                    </span>{" "}
+                  </>
                 )}
-                {formatCents(totalCents)}
+                <span className="whitespace-nowrap">{formatCents(totalCents)}</span>
                 {globalDiscountApplied &&
                   line.globalDiscountApplies === false && (
                     <span className="block text-xs text-muted-foreground">
