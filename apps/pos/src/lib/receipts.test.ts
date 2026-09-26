@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   invoiceReceipt,
   mergeReceipts,
+  printableLines,
   saleReceipt,
   sumReceipts,
   type InvoiceRow,
@@ -171,6 +172,78 @@ describe("saleReceipt", () => {
     const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
     expect(text).toContain("DEVOLUCION");
     expect(text).toContain("REINTEGRO:");
+  });
+});
+
+describe("printableLines", () => {
+  // 2 x $ 4.800 at "2 x $ 8.000", a promotion that doesn't stack with the
+  // global discount, and a line at list price that takes it.
+  const silk = {
+    barcode: "7791337007956",
+    name: "SILK LECHE ALMENDRA CHOCOLATE 1 L",
+    unitPriceCents: 480_000,
+    quantity: 2,
+    discount: { kind: "pack" as const, units: 2, packPriceCents: 800_000 },
+    promotionId: "promo-silk",
+    globalDiscountApplies: false,
+    totalCents: 800_000,
+  };
+  const cookies = {
+    barcode: "7622300",
+    name: "GALLETITAS OREO 118 G",
+    unitPriceCents: 150_000,
+    quantity: 1,
+    totalCents: 135_000,
+  };
+
+  it("prints each line at list price with its promotion, and the global discount with what it applied to", () => {
+    expect(printableLines([silk, cookies], 10)).toEqual({
+      items: [
+        {
+          description: silk.name,
+          quantity: 2,
+          totalAmount: 9600,
+          discount: { rule: silk.discount, amount: 1600 },
+          withoutGlobalDiscount: true,
+        },
+        {
+          description: cookies.name,
+          quantity: 1,
+          totalAmount: 1500,
+          discount: undefined,
+          withoutGlobalDiscount: false,
+        },
+      ],
+      globalDiscount: { percent: 10, base: 1500, amount: 150 },
+    });
+  });
+
+  it("prints what each line charged when the stored rules don't account for it", () => {
+    // A returned line: a share of what was charged, without the rules.
+    const returned = { ...cookies, discount: undefined, totalCents: 120_000 };
+    expect(printableLines([returned], undefined)).toEqual({
+      items: [{ description: cookies.name, quantity: 1, totalAmount: 1200 }],
+    });
+  });
+
+  it("reaches the reprinted ticket and the detail on screen", () => {
+    const receipt = saleReceipt(
+      sale({
+        totalCents: 935_000,
+        globalDiscountPercent: 10,
+        items: [silk, cookies],
+      }),
+      { name: "Dietetica" },
+    );
+    expect(receipt.discounts?.globalDiscount).toEqual({
+      percent: 10,
+      baseCents: 150_000,
+      discountCents: 15_000,
+    });
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    expect(text).toContain("  Promo 2 x $ 8000.00 (*)");
+    expect(text).toContain("Desc. 10% s/ $ 1500.00");
+    expect(text).toContain("$ 9350.00");
   });
 });
 

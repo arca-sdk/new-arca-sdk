@@ -8,6 +8,7 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 import { formatCents, formatYyyymmdd } from "@arca-sdk/core/format";
+import { discountLabel } from "@arca-sdk/core/invoice";
 import { isRefund, itemTotalCents, type Receipt } from "#/lib/receipts.ts";
 
 /**
@@ -61,8 +62,28 @@ export function ReceiptStatusBadge({ status }: { status: Receipt["status"] }) {
   );
 }
 
+/**
+ * The whole-ticket discount as the printed ticket shows it: with the amount
+ * it was a percentage of when some line did not take it, so it doesn't read
+ * as the wrong percentage of the lines.
+ */
+function globalDiscountText({
+  globalDiscountPercent: percent,
+  discounts,
+}: Receipt): string | undefined {
+  if (percent === undefined) return undefined;
+  const global = discounts?.globalDiscount;
+  if (!discounts || !global) return `Descuento global ${percent}%`;
+  const partial = discounts.lines.some((line) => !line.globalDiscountApplies);
+  return `Descuento global ${percent}%${
+    partial ? ` sobre ${formatCents(global.baseCents)}` : ""
+  }: −${formatCents(global.discountCents)}`;
+}
+
 /** The ticket lines and the fiscal data behind one stored ticket. */
 export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
+  const discounts = receipt.discounts;
+  const globalDiscount = globalDiscountText(receipt);
   return (
     <div className="flex flex-col gap-3 text-sm">
       {receipt.items.length === 0 ? (
@@ -81,27 +102,59 @@ export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {receipt.items.map((item, index) => (
-              <TableRow key={index}>
-                <TableCell className="font-medium">{item.name}</TableCell>
-                <TableCell className="text-muted-foreground">
-                  {item.custom ? (
-                    <Badge variant="outline">Manual</Badge>
-                  ) : (
-                    item.barcode
-                  )}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {formatCents(item.unitPriceCents)}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {item.quantity}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
-                  {formatCents(itemTotalCents(item))}
-                </TableCell>
-              </TableRow>
-            ))}
+            {receipt.items.map((item, index) => {
+              // With the breakdown, the line after its own discount (the
+              // whole-ticket one is below the table), as the cart shows it;
+              // without it, what the line charged, as the printed ticket does.
+              const line = discounts?.lines[index];
+              return (
+                <TableRow key={index}>
+                  <TableCell className="font-medium whitespace-normal break-words">
+                    {item.name}
+                    {/* Also on a line its promotion didn't discount (not
+                        enough units): it explains "sin desc. global". */}
+                    {item.discount && line && (
+                      <Badge variant="secondary" className="ml-2">
+                        {discountLabel(item.discount)}
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {item.custom ? (
+                      <Badge variant="outline">Manual</Badge>
+                    ) : (
+                      item.barcode
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatCents(item.unitPriceCents)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {item.quantity}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {line ? (
+                      <>
+                        {line.discountCents > 0 && (
+                          <span className="mr-1.5 text-muted-foreground line-through">
+                            {formatCents(line.listCents)}
+                          </span>
+                        )}
+                        {formatCents(line.listCents - line.discountCents)}
+                        {discounts?.globalDiscount &&
+                          !line.globalDiscountApplies && (
+                            <span className="block text-xs text-muted-foreground">
+                              sin desc. global
+                            </span>
+                          )}
+                      </>
+                    ) : (
+                      formatCents(itemTotalCents(item))
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       )}
@@ -121,9 +174,7 @@ export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
               : "Los productos no volvieron al stock."}
           </p>
         )}
-        {receipt.globalDiscountPercent !== undefined && (
-          <p>Descuento global {receipt.globalDiscountPercent}%</p>
-        )}
+        {globalDiscount && <p>{globalDiscount}</p>}
         {receipt.receptor && <p>Receptor: {receipt.receptor}</p>}
         {receipt.cae && (
           <p>

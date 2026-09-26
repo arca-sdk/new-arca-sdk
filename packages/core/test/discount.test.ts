@@ -4,6 +4,7 @@ import {
   assertValidProductDiscount,
   cartTotals,
   computeInvoiceAmounts,
+  discountBreakdown,
   discountedLineTotalCents,
   discountedLineTotalsCents,
   finalLineTotalCents,
@@ -16,6 +17,7 @@ import {
   type DiscountableLine,
   type ProductDiscount,
   type Promotion,
+  type RecordedLine,
 } from "../src/invoice";
 
 describe("isValidDiscountPercent", () => {
@@ -436,6 +438,83 @@ describe("cartTotals", () => {
       globalDiscountCents: 0,
       totalCents: 0,
     });
+  });
+});
+
+describe("discountBreakdown", () => {
+  /** Lines as recorded: each with what finalLineTotalsCents charged. */
+  function recorded(
+    lines: DiscountableLine[],
+    globalDiscountPercent?: number,
+  ): RecordedLine[] {
+    const charged = finalLineTotalsCents(lines, globalDiscountPercent);
+    return lines.map((line, index) => ({
+      ...line,
+      totalCents: charged[index]!,
+    }));
+  }
+  // 2 x $ 4.800 at 2 x $ 8.000, not stacking with the global discount.
+  const silk: DiscountableLine = {
+    unitPriceCents: 480_000,
+    quantity: 2,
+    discount: { kind: "pack", units: 2, packPriceCents: 800_000 },
+    promotionId: "promo-silk",
+    globalDiscountApplies: false,
+  };
+  const cookies: DiscountableLine = { unitPriceCents: 150_000, quantity: 1 };
+
+  it("splits each line's own discount from the global one, which only counts the lines it reached", () => {
+    expect(discountBreakdown(recorded([silk, cookies], 10), 10)).toEqual({
+      lines: [
+        { listCents: 960_000, discountCents: 160_000, globalDiscountApplies: false },
+        { listCents: 150_000, discountCents: 0, globalDiscountApplies: true },
+      ],
+      globalDiscount: { percent: 10, baseCents: 150_000, discountCents: 15_000 },
+    });
+  });
+
+  it("takes the global discount on each line after its own discount", () => {
+    const stacking = { ...silk, globalDiscountApplies: undefined };
+    expect(
+      discountBreakdown(recorded([stacking, cookies], 10), 10)?.globalDiscount,
+    ).toEqual({ percent: 10, baseCents: 950_000, discountCents: 95_000 });
+  });
+
+  it("gives each line of a pooled promotion its own share", () => {
+    // Two flavours of a 2x1: the cheaper one is free, the dearer pays list.
+    const promo = {
+      discount: { kind: "nForM", buy: 2, pay: 1 } as const,
+      promotionId: "promo-cookies",
+    };
+    const breakdown = discountBreakdown(
+      recorded([
+        { unitPriceCents: 100_000, quantity: 1, ...promo },
+        { unitPriceCents: 90_000, quantity: 1, ...promo },
+      ]),
+      undefined,
+    );
+    expect(breakdown?.lines.map((line) => line.discountCents)).toEqual([
+      0, 90_000,
+    ]);
+    expect(breakdown?.globalDiscount).toBeUndefined();
+  });
+
+  it("reports a global discount that reached no line", () => {
+    expect(
+      discountBreakdown(recorded([silk], 10), 10)?.globalDiscount,
+    ).toEqual({ percent: 10, baseCents: 0, discountCents: 0 });
+  });
+
+  it("is undefined when the stored rules don't reproduce what a line charged", () => {
+    // Lines recorded before discounts existed carry no charged total.
+    expect(discountBreakdown([cookies], undefined)).toBeUndefined();
+    // A returned line: a share of what was charged, without the rules.
+    expect(
+      discountBreakdown(
+        [{ unitPriceCents: 480_000, quantity: 1, totalCents: 400_000 }],
+        undefined,
+      ),
+    ).toBeUndefined();
   });
 });
 

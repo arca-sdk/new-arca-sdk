@@ -75,6 +75,36 @@ export interface InvoiceDetailMessage {
   msg: string;
 }
 
+/**
+ * A recorded ticket line as the register prints it: what it charged, and
+ * the list price and discount rules behind that, so the ticket can show
+ * each discount (see printableLines in #/lib/receipts).
+ */
+export interface ResultLine {
+  name: string;
+  quantity: number;
+  unitPriceCents: number;
+  discount?: ProductDiscount;
+  promotionId?: string;
+  globalDiscountApplies?: boolean;
+  totalCents: number;
+}
+
+/** Lines recorded before discounts existed charged list price. */
+function resultLine(
+  item: Omit<ResultLine, "totalCents"> & { totalCents?: number },
+): ResultLine {
+  return {
+    name: item.name,
+    quantity: item.quantity,
+    unitPriceCents: item.unitPriceCents,
+    discount: item.discount,
+    promotionId: item.promotionId,
+    globalDiscountApplies: item.globalDiscountApplies,
+    totalCents: item.totalCents ?? listLineTotalCents(item),
+  };
+}
+
 export interface CreateInvoiceResult {
   status: "approved" | "rejected";
   invoiceClass: InvoiceClass;
@@ -89,8 +119,8 @@ export interface CreateInvoiceResult {
   receptorDocNro: number;
   /** CondicionIVAReceptorId as sent to WSFE. */
   receptorCondicionIVAId: number;
-  /** The ticket lines with their final charged totals, for the printed ticket. */
-  items: { name: string; quantity: number; totalCents: number }[];
+  /** The ticket lines, for the printed ticket. */
+  items: ResultLine[];
   totalCents: number;
   netCents: number;
   ivaCents: number;
@@ -420,8 +450,8 @@ async function resolveLines(
 export interface CreateSaleResult {
   /** Timestamp (ms) recorded in Convex; the ticket prints this date. */
   createdAt: number;
-  /** The ticket lines with their final charged totals, for the printed ticket. */
-  items: { name: string; quantity: number; totalCents: number }[];
+  /** The ticket lines, for the printed ticket. */
+  items: ResultLine[];
   totalCents: number;
   /** List-price total minus every discount; 0 when nothing was discounted. */
   discountCents: number;
@@ -485,11 +515,7 @@ function saleResult(sale: Doc<"sales">): CreateSaleResult {
   );
   return {
     createdAt: sale.createdAt,
-    items: sale.items.map((item) => ({
-      name: item.name,
-      quantity: item.quantity,
-      totalCents: item.totalCents ?? listLineTotalCents(item),
-    })),
+    items: sale.items.map(resultLine),
     totalCents: sale.totalCents,
     discountCents: listCents - sale.totalCents,
     globalDiscountPercent: sale.globalDiscountPercent,
@@ -543,11 +569,7 @@ function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
     receptorDocTipo: row.receptorDocTipo ?? DOC_TIPO_OTRO,
     receptorDocNro: row.receptorDocNro ?? 0,
     receptorCondicionIVAId: row.receptorCondicionIVAId ?? CONSUMIDOR_FINAL,
-    items: items.map((item) => ({
-      name: item.name,
-      quantity: item.quantity,
-      totalCents: item.totalCents,
-    })),
+    items: items.map(resultLine),
     totalCents,
     netCents:
       row.netAmount === undefined ? totalCents : Math.round(row.netAmount * 100),
@@ -875,11 +897,7 @@ async function emitFactura(
     receptorDocTipo: receptor.docTipo,
     receptorDocNro: receptor.docNro,
     receptorCondicionIVAId: receptor.condicionIVAId,
-    items: items.map((item) => ({
-      name: item.name,
-      quantity: item.quantity,
-      totalCents: item.totalCents,
-    })),
+    items: items.map(resultLine),
     totalCents: amounts.totalCents,
     netCents: amounts.netCents,
     ivaCents: amounts.ivaCents,
@@ -1374,11 +1392,7 @@ export const createReturn = createServerFn({ method: "POST" })
             }),
           );
 
-          const printableItems = items.map((item) => ({
-            name: item.name,
-            quantity: item.quantity,
-            totalCents: item.totalCents,
-          }));
+          const printableItems = items.map(resultLine);
           return {
             createdAt,
             items: printableItems,
