@@ -474,7 +474,8 @@ describe("discountBreakdown", () => {
   });
 
   it("takes the global discount on each line after its own discount", () => {
-    const stacking = { ...silk, globalDiscountApplies: undefined };
+    // The same line without its opt-out: absent, the global discount applies.
+    const { globalDiscountApplies: _optOut, ...stacking } = silk;
     expect(
       discountBreakdown(recorded([stacking, cookies], 10), 10)?.globalDiscount,
     ).toEqual({ percent: 10, baseCents: 950_000, discountCents: 95_000 });
