@@ -39,9 +39,12 @@ import {
 import {
   formatCents,
   formatCentsShort,
+  formatIsoDate,
   formatNetContent,
-  formatTimestamp,
+  formatTime,
+  type NetContent,
   referenceUnitLabel,
+  toIsoDate,
 } from "@arca-sdk/core/format";
 import {
   barcodeFormat,
@@ -183,8 +186,13 @@ type Selection = LabelPick<Doc<"products">>;
 function contentSummary(product: Doc<"products">): string | undefined {
   const content = netContentOf(product);
   if (content === undefined) return undefined;
-  const perReference = pricePerReferenceUnitCents(product.unitPriceCents, content);
-  return `${formatNetContent(content)} · ${formatCents(perReference)}/${referenceUnitLabel(content.unit)}`;
+  return `${formatNetContent(content)} · ${referencePrice(product.unitPriceCents, content)}`;
+}
+
+/** "$ 100,00/kg" — the price per kilo, litre or unit of a pack of `content`. */
+function referencePrice(unitPriceCents: number, content: NetContent): string {
+  const perReference = pricePerReferenceUnitCents(unitPriceCents, content);
+  return `${formatCents(perReference)}/${referenceUnitLabel(content.unit)}`;
 }
 
 /** What went to the printer: the picks as printed and the queue entries to clear. */
@@ -667,14 +675,18 @@ function ProductTable({
       containerRef={scrollRef}
       containerClassName="max-h-[70vh] overflow-y-auto"
     >
+      {/* Every column but the name's has a fixed width: the rows mounted
+          change as the list scrolls, and columns sized by their content
+          would shift with them. The widths fit prices, and prices per
+          kilo, of up to eight digits; the name takes the rest. */}
       <TableHeader className="sticky top-0 z-10 bg-card">
         <TableRow>
           <TableHead className="w-32 text-right">Etiquetas</TableHead>
           <TableHead>Producto</TableHead>
-          <TableHead className="text-right">Precio</TableHead>
-          <TableHead className="text-right">Contenido</TableHead>
-          <TableHead className="text-right">IVA</TableHead>
-          <TableHead className="text-right">Modificado</TableHead>
+          <TableHead className="w-40 text-right">Precio</TableHead>
+          <TableHead className="w-36 text-right">Contenido</TableHead>
+          <TableHead className="w-16 text-right">IVA</TableHead>
+          <TableHead className="w-28 text-right">Modificado</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -715,6 +727,7 @@ function ProductRow({
   disabled: boolean;
   onCountChange: (product: Doc<"products">, count: number) => void;
 }) {
+  const content = netContentOf(product);
   return (
     <TableRow ref={ref} data-index={index}>
       <TableCell>
@@ -743,16 +756,32 @@ function ProductRow({
           )}
         </div>
       </TableCell>
+      {/* Content and date take two lines, like the name and the price,
+          so their columns stay narrow. */}
       <TableCell className="text-right tabular-nums text-muted-foreground">
-        {contentSummary(product) ?? "—"}
+        {content === undefined ? (
+          "—"
+        ) : (
+          <>
+            <div>{formatNetContent(content)}</div>
+            <div className="text-xs">
+              {referencePrice(product.unitPriceCents, content)}
+            </div>
+          </>
+        )}
       </TableCell>
       <TableCell className="text-right text-muted-foreground">
         {ivaRateLabel(product.ivaRateId)}
       </TableCell>
       <TableCell className="text-right tabular-nums text-muted-foreground">
-        {product.labelChangedAt === undefined
-          ? "—"
-          : formatTimestamp(product.labelChangedAt)}
+        {product.labelChangedAt === undefined ? (
+          "—"
+        ) : (
+          <>
+            <div>{formatIsoDate(toIsoDate(product.labelChangedAt))}</div>
+            <div className="text-xs">{formatTime(product.labelChangedAt)}</div>
+          </>
+        )}
       </TableCell>
     </TableRow>
   );
