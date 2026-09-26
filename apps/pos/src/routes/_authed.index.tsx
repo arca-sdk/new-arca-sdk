@@ -1452,9 +1452,10 @@ const EMPTY_PROMOTIONS: Promotion[] = [];
  */
 function DiscountRow({ label, cents }: { label: string; cents: number }) {
   return (
-    <div className="flex items-center justify-between rounded-md bg-emerald-600/10 px-2 py-1 text-lg font-semibold text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-400">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 rounded-md bg-emerald-600/10 px-2 py-1 text-lg font-semibold text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-400">
       <span>{label}</span>
-      <span>−{formatCents(cents)}</span>
+      {/* The amount never leaves the row: a long label wraps under it. */}
+      <span className="ml-auto shrink-0">−{formatCents(cents)}</span>
     </div>
   );
 }
