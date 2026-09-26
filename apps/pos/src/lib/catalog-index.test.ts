@@ -405,6 +405,48 @@ describe("CatalogCopy kept in the browser", () => {
     expect(store.writes.map((write) => write.version)).toEqual([2]);
   });
 
+  it("checks the kept copy with the server even at the same version", async () => {
+    const catalog = catalogOf(10);
+    const store = new MemoryStore({
+      version: 1,
+      counter: "c1",
+      entries: Array.from({ length: 10 }, (_, n) => entry(n)),
+    });
+    const copy = new CatalogCopy(catalog.source, "org", store);
+    const kept = await synced(copy, 1);
+    copy.request(1);
+    await vi.waitFor(() =>
+      expect(catalog.calls).toEqual(["products:catalogChanges"]),
+    );
+    // Once confirmed, the same version asks nothing more.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    copy.request(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(catalog.calls).toHaveLength(1);
+    expect(copy.getSnapshot().index).toBe(kept.index);
+  });
+
+  it("loads everything when a reset counter is back at the kept version", async () => {
+    const catalog = catalogOf(3);
+    catalog.counter = "c2";
+    const store = new MemoryStore({
+      version: 1,
+      counter: "c1",
+      entries: [entry(90), entry(91)],
+    });
+    const copy = new CatalogCopy(catalog.source, "org", store);
+    await synced(copy, 1);
+    copy.request(1);
+    await vi.waitFor(() =>
+      expect(copy.getSnapshot().products?.has("7790090")).toBe(false),
+    );
+    expect(catalog.calls).toEqual([
+      "products:catalogChanges",
+      "products:searchEntries",
+    ]);
+    expect(copy.getSnapshot().products?.size).toBe(3);
+  });
+
   it("keeps the copy after the first load and after every change", async () => {
     const catalog = catalogOf(10);
     const store = new MemoryStore();

@@ -114,6 +114,13 @@ export class CatalogCopy {
   private counter: string | null = null;
   /** Settles once the copy kept in the browser, if any, is loaded. */
   private readonly restored: Promise<void>;
+  /**
+   * Whether the copy came from the browser and the server has not been
+   * asked about it yet: a database reset may have started a new counter
+   * that happens to be at the same version, so a matching number alone
+   * does not prove the copy current.
+   */
+  private unconfirmed = false;
   /** The version the register heard of last. */
   private wanted: number | undefined;
   /** Whether a request came in since the last sync started. */
@@ -162,12 +169,16 @@ export class CatalogCopy {
 
   /**
    * Whether the register heard of a version other than the one the copy
-   * holds. A lower one is usually a subscription lagging behind the copy,
-   * and the fetch comes back empty; but it may be a counter that went back
-   * (see sync), which only the server can tell.
+   * holds, or the copy kept in the browser was not checked yet. A lower
+   * version is usually a subscription lagging behind the copy, and the
+   * fetch comes back empty; but it may be a counter that went back (see
+   * sync), which only the server can tell.
    */
   private outdated(): boolean {
-    return this.wanted !== undefined && this.wanted !== this.snapshot.version;
+    return (
+      this.wanted !== undefined &&
+      (this.unconfirmed || this.wanted !== this.snapshot.version)
+    );
   }
 
   private async run(): Promise<void> {
@@ -184,6 +195,7 @@ export class CatalogCopy {
       const wanted = this.wanted;
       try {
         await this.sync();
+        this.unconfirmed = false;
         attempt = 0;
       } catch (cause) {
         console.error("[Índice del catálogo]", cause);
@@ -295,6 +307,7 @@ export class CatalogCopy {
     if (!stored || this.disposed) return;
     this.entries = new Map(stored.entries.map((entry) => [entry._id, entry]));
     this.counter = stored.counter;
+    this.unconfirmed = true;
     this.publishEntries(stored.version);
   }
 
