@@ -136,6 +136,29 @@ describe("CatalogCopy", () => {
     expect(snapshot.error).toBeUndefined();
   });
 
+  it("retries at once when a new version arrives during the backoff", async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    let failures = 1;
+    const { query } = fakeSource(() => catalogOf(5));
+    const source = {
+      query: async (...args: Parameters<typeof query>) => {
+        if (failures-- > 0) throw new Error("Failed to fetch");
+        return await query(...args);
+      },
+    } as unknown as CatalogSource;
+    const copy = new CatalogCopy(source, "org");
+    copy.request(1);
+    await vi.waitFor(() =>
+      expect(copy.getSnapshot().error).toBe("Failed to fetch"),
+    );
+    const done = loaded(copy, 2);
+    copy.request(2);
+    const snapshot = await done;
+    expect(snapshot.products?.size).toBe(5);
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
+
   it("stops loading once disposed", async () => {
     let release: () => void = () => {};
     const { query, source } = fakeSource(

@@ -33,10 +33,6 @@ const RELOAD_DELAY_MS = 1000;
 const RETRY_MIN_MS = 2000;
 const RETRY_MAX_MS = 30_000;
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 export interface CatalogIndexState {
   /** Undefined until the first load finishes. */
   index: SearchIndex<CatalogEntry> | undefined;
@@ -84,6 +80,8 @@ export class CatalogCopy {
   private wanted: number | undefined;
   private running = false;
   private disposed = false;
+  /** Ends the wait before a retry early (see backoff). */
+  private wake: (() => void) | undefined;
 
   constructor(
     private readonly source: CatalogSource,
@@ -104,13 +102,16 @@ export class CatalogCopy {
    * load runs abandons that load at its next page and starts over.
    */
   request(version: number): void {
+    const changed = version !== this.wanted;
     this.wanted = version;
+    if (changed) this.wake?.();
     if (!this.running) void this.run();
   }
 
   /** Stops loading for good: the session moved to another business. */
   dispose(): void {
     this.disposed = true;
+    this.wake?.();
   }
 
   private async run(): Promise<void> {
@@ -147,11 +148,31 @@ export class CatalogCopy {
           ...this.snapshot,
           error: cause instanceof Error ? cause.message : String(cause),
         });
-        await delay(Math.min(RETRY_MIN_MS * 2 ** attempt, RETRY_MAX_MS));
-        attempt += 1;
+        const woken = await this.backoff(
+          Math.min(RETRY_MIN_MS * 2 ** attempt, RETRY_MAX_MS),
+        );
+        attempt = woken ? 0 : attempt + 1;
       }
     }
     this.running = false;
+  }
+
+  /**
+   * Waits `ms` before a retry, or less if a new version is requested
+   * meanwhile: that version reached the register through the network, so
+   * the link that made the load fail is likely back. Resolves to whether it
+   * was cut short.
+   */
+  private backoff(ms: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      const end = (woken: boolean) => {
+        clearTimeout(timer);
+        this.wake = undefined;
+        resolve(woken);
+      };
+      const timer = setTimeout(() => end(false), ms);
+      this.wake = () => end(true);
+    });
   }
 
   /** Every product on sale, or undefined once `stale` gives the load up. */
