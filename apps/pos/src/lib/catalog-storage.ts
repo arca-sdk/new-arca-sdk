@@ -22,15 +22,42 @@ const STORE = "copies";
  * an older format is ignored and the catalog downloaded again.
  */
 const FORMAT = 1;
+/**
+ * How long opening the database may take. Some Safari versions never answer
+ * the first open; without a limit every write would wait on it forever,
+ * each one holding a whole copy of the catalog in memory.
+ */
+const OPEN_TIMEOUT_MS = 3000;
 
+/** The open connection; forgotten when it fails or closes, to open again. */
 let database: Promise<IDBDatabase> | undefined;
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DATABASE, 1);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      reject(new Error("IndexedDB no respondió a tiempo."));
+    }, OPEN_TIMEOUT_MS);
     request.onupgradeneeded = () => request.result.createObjectStore(STORE);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      clearTimeout(timer);
+      const db = request.result;
+      if (timedOut) {
+        db.close();
+        return;
+      }
+      // The browser closes it when the site's storage is cleared, say.
+      db.onclose = () => {
+        database = undefined;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      clearTimeout(timer);
+      reject(request.error);
+    };
   });
 }
 
@@ -39,7 +66,10 @@ async function transact<T>(
   mode: IDBTransactionMode,
   run: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
-  database ??= openDatabase();
+  database ??= openDatabase().catch((error: unknown) => {
+    database = undefined;
+    throw error;
+  });
   const db = await database;
   return await new Promise((resolve, reject) => {
     const transaction = db.transaction(STORE, mode);

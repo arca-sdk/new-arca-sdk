@@ -537,6 +537,19 @@ describe("CatalogCopy kept in the browser", () => {
     }
   });
 
+  it("does not keep a copy of a catalog without a version counter", async () => {
+    // Products from before the counter existed and never edited since: a
+    // reset to an empty database would report the same version and counter.
+    const catalog = catalogOf(10);
+    catalog.counter = null;
+    const store = new MemoryStore();
+    const copy = new CatalogCopy(catalog.source, "org", store);
+    const snapshot = await syncTo(copy, 1);
+    expect(snapshot.products?.size).toBe(10);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(store.writes).toEqual([]);
+  });
+
   it("works from memory when the browser refuses to keep it", async () => {
     const catalog = catalogOf(10);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

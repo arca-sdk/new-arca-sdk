@@ -311,8 +311,14 @@ export class CatalogCopy {
     this.publishEntries(stored.version);
   }
 
-  /** Keeps the copy for the next visit. */
+  /**
+   * Keeps the copy for the next visit. Not before the catalog has a version
+   * counter (its first edit creates it): until then a database reset back to
+   * no counter would look the same, and the check on restore could not tell
+   * the kept copy from the new catalog.
+   */
   private persist(version: number): void {
+    if (this.counter === null) return;
     this.store
       ?.write({
         version,
