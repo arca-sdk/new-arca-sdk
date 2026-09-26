@@ -104,13 +104,16 @@ export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
           <TableBody>
             {receipt.items.map((item, index) => {
               // With the breakdown, the line after its own discount (the
-              // whole-ticket one is below the table), as the cart shows it.
+              // whole-ticket one is below the table), as the cart shows it;
+              // without it, what the line charged, as the printed ticket does.
               const line = discounts?.lines[index];
               return (
                 <TableRow key={index}>
                   <TableCell className="font-medium whitespace-normal break-words">
                     {item.name}
-                    {item.discount && (
+                    {/* Also on a line its promotion didn't discount (not
+                        enough units): it explains "sin desc. global". */}
+                    {item.discount && line && (
                       <Badge variant="secondary" className="ml-2">
                         {discountLabel(item.discount)}
                       </Badge>
