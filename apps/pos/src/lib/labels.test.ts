@@ -345,6 +345,27 @@ describe("nameOnlyLabelPt", () => {
     }
   });
 
+  it("goes below the smallest size of a priced label before cutting a long name", () => {
+    const preset = customSheetPreset({ widthMm: 25, heightMm: 17 });
+    const { widthMm, heightMm } = room(preset);
+    const name = Array.from({ length: 12 }, () => "POLLO").join(" ");
+    const pt = nameOnlyLabelPt(preset, name);
+    expect(pt).toBeLessThan(6);
+    expect(pt).toBeGreaterThanOrEqual(4.5);
+    /* Greedy wrap at the spaces, as the label sets it. */
+    let lines = 1;
+    let line = "";
+    for (const word of name.split(" ")) {
+      const joined = line === "" ? word : `${line} ${word}`;
+      if (lineMm(joined, pt) <= widthMm) line = joined;
+      else {
+        lines++;
+        line = word;
+      }
+    }
+    expect(lines * pt * 1.25 * MM_PER_PT).toBeLessThanOrEqual(heightMm);
+  });
+
   it("breaks a word longer than a line inside the cell", () => {
     const preset = presetByKey("a4-65");
     const { widthMm, heightMm } = room(preset);

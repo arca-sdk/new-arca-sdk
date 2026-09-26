@@ -11,7 +11,7 @@ import { v } from "convex/values";
 import { requireOrgId } from "./auth";
 import { bumpCatalogVersion, productForBarcode } from "./products";
 import { productDiscountValidator } from "./schema";
-import { sellsByScaleLabel } from "../src/lib/barcodes";
+import { keptOnScaleLabel, sellsByScaleLabel } from "../src/lib/barcodes";
 import { COUNTED_PRODUCTS_LIMIT } from "../src/lib/promotions";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -31,21 +31,23 @@ export async function requirePromotion(
 /**
  * Checks that a rule is a real discount for a product at its list price,
  * throwing the reason with the product's name. A percentage or an NxM
- * always is; a sale price or a pack must stay below list. Run whenever a
- * product joins a promotion, is saved with one, or the rule of a promotion
- * with members changes, so a member never sells above list and the owner
- * hears about the clash at the moment it is made instead of at the till.
+ * always is; a sale price or a pack must stay below list. An article
+ * without a price takes a percentage only, the one kind its scale labels
+ * keep (see keptOnScaleLabel). Run whenever a product joins a promotion,
+ * is saved with one, or the rule of a promotion with members changes, so a
+ * member never sells above list and the owner hears about the clash at the
+ * moment it is made instead of at the till.
  */
 export function assertDiscountFitsProduct(
   discount: ProductDiscount,
   product: { name: string; unitPriceCents: number },
 ): void {
-  if (isValidProductDiscount(discount, product.unitPriceCents)) return;
-  if (sellsByScaleLabel(product)) {
+  if (sellsByScaleLabel(product) && !keptOnScaleLabel(discount)) {
     throw new Error(
-      `«${product.name}» no tiene precio en el catálogo (lo pone la etiqueta de la balanza), así que no puede llevar un precio de oferta ni un pack.`,
+      `«${product.name}» no tiene precio en el catálogo: se cobra con el importe de la etiqueta de la balanza, que solo admite promos de porcentaje.`,
     );
   }
+  if (isValidProductDiscount(discount, product.unitPriceCents)) return;
   if (discount.kind === "price") {
     throw new Error(
       `La oferta de ${formatCents(discount.salePriceCents)} no queda por debajo del precio de lista de «${product.name}» (${formatCents(product.unitPriceCents)}).`,
@@ -189,8 +191,10 @@ export const upsertPromotion = mutation({
     };
     if (args.id) {
       await requirePromotion(ctx, orgId, args.id);
-      // Only a sale price or a pack depends on the list price.
-      if (args.discount.kind === "price" || args.discount.kind === "pack") {
+      // A sale price or a pack depends on the list price, and an article
+      // without one takes a percentage only: any rule but a percentage can
+      // clash with a member.
+      if (args.discount.kind !== "percent") {
         const members = await memberQuery(ctx, orgId, args.id).take(
           MAX_VALIDATED_MEMBERS + 1,
         );

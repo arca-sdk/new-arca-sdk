@@ -7,7 +7,11 @@ import type { FunctionArgs } from "convex/server";
 import { Pencil, ScanBarcode, Trash2, X } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
-import { catalogPriceText } from "#/lib/barcodes.ts";
+import {
+  catalogPriceText,
+  keptOnScaleLabel,
+  sellsByScaleLabel,
+} from "#/lib/barcodes.ts";
 import { COUNTED_PRODUCTS_LIMIT } from "#/lib/promotions.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 import { Badge } from "@arca-sdk/ui/components/badge";
@@ -734,14 +738,22 @@ function PromotionProductsCard({ promotion }: { promotion: Promotion }) {
                   <TableCell className="font-mono">{product.barcode}</TableCell>
                   <TableCell className="font-medium">
                     {product.name}
-                    {!isValidProductDiscount(
-                      promotion.discount,
-                      product.unitPriceCents,
-                    ) && (
+                    {sellsByScaleLabel(product) &&
+                    !keptOnScaleLabel(promotion.discount) ? (
                       <span className="block text-xs text-destructive">
-                        la promo no aplica a este precio: se cobra a precio de
-                        lista
+                        la promo no aplica: se cobra con el importe de la
+                        etiqueta de la balanza
                       </span>
+                    ) : (
+                      !isValidProductDiscount(
+                        promotion.discount,
+                        product.unitPriceCents,
+                      ) && (
+                        <span className="block text-xs text-destructive">
+                          la promo no aplica a este precio: se cobra a precio
+                          de lista
+                        </span>
+                      )
                     )}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">

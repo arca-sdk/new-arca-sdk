@@ -10,6 +10,7 @@ import type { Doc, Id } from "../../convex/_generated/dataModel";
 import {
   catalogPriceText,
   isScaleAmountKey,
+  keptOnScaleLabel,
   sellsByScaleLabel,
   type ScaleTemplate,
 } from "#/lib/barcodes.ts";
@@ -833,8 +834,14 @@ function ProductRow({
 
   if (!editing) {
     // What the register would sell it with: its promotion (unless the rule
-    // is not a discount at this price) or a legacy own discount.
-    const applied = applyPromotions(product, promotions);
+    // is not a discount at this price) or a legacy own discount. An article
+    // without a price sells through its scale labels, which keep a
+    // percentage only.
+    const resolved = applyPromotions(product, promotions);
+    const applied =
+      sellsByScaleLabel(product) && !keptOnScaleLabel(resolved.discount)
+        ? { ...resolved, discount: undefined, promotionId: undefined }
+        : resolved;
     const promotion = promotions.find(
       (candidate) => candidate.id === product.promotionId,
     );

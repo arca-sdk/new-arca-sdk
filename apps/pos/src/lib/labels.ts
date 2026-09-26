@@ -507,7 +507,10 @@ function worstInsets(preset: SheetPreset): { insetXMm: number; insetYMm: number 
    wider), rounded up like the digits so a name never overflows. */
 const CAPITAL_EM = 0.78;
 const SPACE_EM = 0.3;
-const MIN_NAME_PT = 6;
+/* The smallest type a label prints already (the code digits on the
+   65-per-sheet cells): a name too long for the cell even at this size is
+   cut at the cell's edge. */
+const MIN_NAME_PT = 4.5;
 
 function charEm(char: string): number {
   if (/\s/.test(char)) return SPACE_EM;

@@ -5,6 +5,7 @@ import {
   describeScan,
   gs1CheckDigit,
   isScaleAmountKey,
+  keptOnScaleLabel,
   lookupCandidates,
   parseScaleBarcode,
   planScaleMigration,
@@ -324,6 +325,15 @@ describe("isScaleAmountKey", () => {
     expect(isScaleAmountKey("270123", [byWeight])).toBe(false);
   });
 
+  it("needs a price when a weight layout also keys the code, whatever the order", () => {
+    const amount: ScaleTemplate = { template: "27PPPPIIIII1", amountDecimals: 0, quantityDecimals: 0 };
+    expect(isScaleAmountKey("270123", [amount])).toBe(true);
+    expect(isScaleAmountKey("270123", [amount, byWeight])).toBe(false);
+    expect(isScaleAmountKey("270123", [byWeight, amount])).toBe(false);
+    /* A weight layout under another header leaves these codes alone. */
+    expect(isScaleAmountKey("200209", [weighed, byWeight])).toBe(true);
+  });
+
   it("keys a migrated layout by its inherited prefix, and a headless one by the bare PLU", () => {
     expect(isScaleAmountKey("200209", [widened])).toBe(true);
     expect(isScaleAmountKey("220209", [widened])).toBe(false);
@@ -353,6 +363,13 @@ describe("articles without a price", () => {
     expect(() => scannedLine("210232", noPrice, undefined)).toThrow(
       /etiqueta de la balanza/,
     );
+  });
+
+  it("take a percentage promotion only, the one kind a label keeps", () => {
+    expect(keptOnScaleLabel({ kind: "percent", percent: 10 })).toBe(true);
+    expect(keptOnScaleLabel({ kind: "nForM", buy: 2, pay: 1 })).toBe(false);
+    expect(keptOnScaleLabel({ kind: "price", salePriceCents: 100 })).toBe(false);
+    expect(keptOnScaleLabel(undefined)).toBe(false);
   });
 
   it("list as Balanza instead of a price", () => {

@@ -106,19 +106,19 @@ export function catalogExample(template: ScaleTemplate): string {
 }
 
 /**
- * Whether `barcode` is the catalog code of an article whose scale labels
- * carry its amount (a layout with I digits keys it: header + PLU, `200209`).
- * Such an article needs no price of its own: every label brings one. A
- * layout that only prints the weight still needs the price per kilo.
+ * Whether every scale label of the article with catalog code `barcode`
+ * carries its amount: some layout keys the code (header + PLU, `200209`)
+ * and every layout that does has I digits. Such an article needs no price
+ * of its own, since any label brings one. A layout that only prints the
+ * weight needs the price per kilo, so one keying the code too (even below
+ * an amount layout, or reading other labels) makes the price required.
  */
 export function isScaleAmountKey(
   barcode: string,
   templates: readonly ScaleTemplate[],
 ): boolean {
-  return templates.some((template) => {
-    if (validateScaleTemplate(template) || !template.template.includes("I")) {
-      return false;
-    }
+  const keying = templates.filter((template) => {
+    if (validateScaleTemplate(template)) return false;
     const prefix = catalogPrefix(template);
     return (
       barcode.length === prefix.length + pluDigits(template) &&
@@ -126,6 +126,10 @@ export function isScaleAmountKey(
       /^\d+$/.test(barcode.slice(prefix.length))
     );
   });
+  return (
+    keying.length > 0 &&
+    keying.every((template) => template.template.includes("I"))
+  );
 }
 
 /**
@@ -511,10 +515,22 @@ export function scannedLine<P extends CatalogProduct>(
     barcode: code,
     name,
     unitPriceCents,
-    discount: product.discount?.kind === "percent" ? product.discount : undefined,
-    promotionId:
-      product.discount?.kind === "percent" ? product.promotionId : undefined,
+    discount: keptOnScaleLabel(product.discount) ? product.discount : undefined,
+    promotionId: keptOnScaleLabel(product.discount)
+      ? product.promotionId
+      : undefined,
   };
+}
+
+/**
+ * Whether a discount survives on a scale label's line: only a percentage
+ * does (see scannedLine). An article without a price sells through its
+ * labels alone, so it takes no other kind of promotion.
+ */
+export function keptOnScaleLabel(
+  discount: ProductDiscount | undefined,
+): boolean {
+  return discount?.kind === "percent";
 }
 
 function formatQuantity(quantity: number, decimals: number): string {
