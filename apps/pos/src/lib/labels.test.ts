@@ -1,16 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
-import { localDayRange } from "@arca-sdk/core/format";
 import {
+  addOneCopy,
   chunkIntoPages,
   CUSTOM_LABEL_LIMITS_MM,
   CUSTOM_PRESET_KEY,
   customSheetPreset,
   customSizeProblem,
   formatMm,
-  isLabelPeriodKey,
   labelDataChanged,
-  labelFilterFor,
   labelLayout,
   labelSafeInsets,
   PRINTER_SAFE_MARGIN_MM,
@@ -176,38 +174,6 @@ describe("labelDataChanged", () => {
   });
 });
 
-describe("labelFilterFor", () => {
-  const today = "2026-09-14";
-  const midnight = (isoDate: string) => localDayRange(isoDate).from;
-
-  it("starts day periods at local midnight, counting today as a day", () => {
-    expect(labelFilterFor("today", { today })).toEqual({ since: midnight("2026-09-14") });
-    expect(labelFilterFor("7d", { today })).toEqual({ since: midnight("2026-09-08") });
-    expect(labelFilterFor("30d", { today })).toEqual({ since: midnight("2026-08-16") });
-  });
-
-  it("asks for the pending queue, or for everything", () => {
-    expect(labelFilterFor("pending", { today })).toEqual({ pendingOnly: true });
-    expect(labelFilterFor("all", { today })).toEqual({});
-  });
-
-  it("starts at the chosen date and is not ready without a valid one", () => {
-    expect(labelFilterFor("from", { today, from: "2026-09-01" })).toEqual({
-      since: midnight("2026-09-01"),
-    });
-    expect(labelFilterFor("from", { today, from: "" })).toBeNull();
-    expect(labelFilterFor("from", { today })).toBeNull();
-    expect(labelFilterFor("from", { today, from: "2026-02-30" })).toBeNull();
-  });
-});
-
-describe("isLabelPeriodKey", () => {
-  it("accepts the listed keys only", () => {
-    expect(isLabelPeriodKey("pending")).toBe(true);
-    expect(isLabelPeriodKey("yesterday")).toBe(false);
-  });
-});
-
 describe("picks", () => {
   const product = (n: number) => ({ _id: `p${n}`, name: `Producto ${n}` });
   const full = pickOneOfEach(
@@ -231,10 +197,18 @@ describe("picks", () => {
     expect([...next.values()].map((pick) => pick.count)).toEqual([4, 1, 1]);
   });
 
+  it("adds one more label per scan, up to the most copies", () => {
+    const twice = addOneCopy(addOneCopy(new Map(), product(1)), product(1));
+    expect(twice.get("p1")?.count).toBe(2);
+    const most = setPickCount(twice, product(1), String(MAX_COPIES));
+    expect(addOneCopy(most, product(1)).get("p1")?.count).toBe(MAX_COPIES);
+  });
+
   it("stops at the most products one round can take", () => {
     expect(full.size).toBe(MAX_PICKED_PRODUCTS);
     expect(pickOneOfEach(full, [product(9999)]).size).toBe(MAX_PICKED_PRODUCTS);
     expect(setPickCount(full, product(9999), "1")).toBe(full);
+    expect(addOneCopy(full, product(9999))).toBe(full);
     // A product already picked can still change or drop its count.
     expect(setPickCount(full, product(0), "2").get("p0")?.count).toBe(2);
     expect(setPickCount(full, product(0), "").size).toBe(MAX_PICKED_PRODUCTS - 1);

@@ -131,7 +131,10 @@ export const listProducts = query({
 /**
  * Which products the labels page lists: the pending ones (the label queue),
  * those whose label data changed at or after `since`, or all of them.
- * `pendingOnly` wins over `since`.
+ * `pendingOnly` wins over `since`. The page now only asks for the queue
+ * (and searches the whole catalog); `since`, the unfiltered list and the
+ * filter on searchProducts are for labels pages loaded before it dropped
+ * its period picker, and can go once those have reloaded.
  */
 const labelFilterArgs = {
   pendingOnly: v.optional(v.boolean()),
@@ -463,7 +466,7 @@ const SEARCH_LIMIT = 50;
 export const searchProducts = query({
   args: {
     term: v.string(),
-    /** The labels page searches inside its period (see listProductsForLabels). */
+    /** Sent by labels pages from before the search spanned the whole catalog (see labelFilterArgs). */
     ...labelFilterArgs,
   },
   handler: async (ctx, args) => {
