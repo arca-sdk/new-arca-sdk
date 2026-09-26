@@ -235,6 +235,11 @@ function Labels() {
   );
   /** Why the last scan added no label: an unknown code, or a failed lookup. */
   const [scanProblem, setScanProblem] = useState<string>();
+  /**
+   * Bumped by every scan and every edit of the field, so a lookup that
+   * answers after either (a slow one) adds its label but keeps its message.
+   */
+  const scanGeneration = useRef(0);
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
     new Map(),
@@ -284,7 +289,11 @@ function Labels() {
   }
 
   async function addScanned(code: string) {
+    const generation = ++scanGeneration.current;
     setScanProblem(undefined);
+    const report = (problem: string) => {
+      if (generation === scanGeneration.current) setScanProblem(problem);
+    };
     try {
       const product = await convex.query(api.products.productByBarcode, {
         barcode: code,
@@ -292,15 +301,19 @@ function Labels() {
       if (product) {
         setCopies((current) => addOneCopy(current, product));
       } else {
-        setScanProblem(
+        report(
           `No se sumó ninguna etiqueta: ningún producto tiene el código «${code}».`,
         );
       }
     } catch (error) {
-      setScanProblem(
-        `No se pudo buscar el código «${code}»: ${(error as Error).message}`,
-      );
+      report(`No se pudo buscar el código «${code}»: ${(error as Error).message}`);
     }
+  }
+
+  function onFilterChange(value: string) {
+    setFilter(value);
+    scanGeneration.current++;
+    setScanProblem(undefined);
   }
 
   // Undefined while the first page or a new search term is in flight, and
@@ -449,10 +462,7 @@ function Labels() {
                 aria-label="Buscar en el catálogo"
                 className="sm:max-w-xs"
                 value={filter}
-                onChange={(event) => {
-                  setFilter(event.target.value);
-                  setScanProblem(undefined);
-                }}
+                onChange={(event) => onFilterChange(event.target.value)}
                 onKeyDown={onSearchKeyDown}
               />
             )}
