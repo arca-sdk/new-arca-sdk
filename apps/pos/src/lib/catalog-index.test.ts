@@ -22,18 +22,34 @@ interface PageArgs {
   paginationOpts: { numItems: number; cursor: string | null };
 }
 
+interface FakeRow {
+  entry: CatalogEntry;
+  /** The catalog version of the row's last change. */
+  stamp: number;
+  removed: boolean;
+  /** Creation order, as `_creationTime` orders the by_org index. */
+  seq: number;
+}
+
+type IndexKey = [number, number];
+
+function compareKeys(a: IndexKey, b: IndexKey): number {
+  return a[0] - b[0] || a[1] - b[1];
+}
+
 /**
  * The server side of the copy: products stamped with the catalog version
  * of their last change, as products.searchEntries and
- * products.catalogChanges serve them. `gate` holds every page until the
- * test lets it through; the next `failures` pages fail like a dropped link.
+ * products.catalogChanges serve them. Like Convex's, a cursor is the index
+ * key of the last row read, so a row that moves ahead in the index while
+ * the pages are read comes again in a later page and none is skipped.
+ * `gate` holds every page until the test lets it through; the next
+ * `failures` pages fail like a dropped link.
  */
 class FakeCatalog {
   version = 0;
-  private readonly rows = new Map<
-    string,
-    { entry: CatalogEntry; stamp: number; removed: boolean }
-  >();
+  private readonly rows = new Map<string, FakeRow>();
+  private nextSeq = 0;
   gate: () => Promise<void> = () => Promise.resolve();
   failures = 0;
   readonly calls: string[] = [];
@@ -46,12 +62,16 @@ class FakeCatalog {
         this.failures -= 1;
         throw new Error("Failed to fetch");
       }
+      const rows = [...this.rows.values()];
       return name === "products:searchEntries"
-        ? this.page([...this.rows.values()].filter((row) => !row.removed), args)
+        ? this.page(
+            rows.filter((row) => !row.removed),
+            (row) => [row.seq, 0],
+            args,
+          )
         : this.page(
-            [...this.rows.values()]
-              .filter((row) => row.stamp > args.since!)
-              .sort((a, b) => a.stamp - b.stamp),
+            rows.filter((row) => row.stamp > args.since!),
+            (row) => [row.stamp, row.seq],
             args,
           );
     }) as unknown as CatalogSource["query"],
@@ -61,7 +81,13 @@ class FakeCatalog {
   edit(...entries: CatalogEntry[]): void {
     this.version += 1;
     for (const entry of entries) {
-      this.rows.set(entry._id, { entry, stamp: this.version, removed: false });
+      const seq = this.rows.get(entry._id)?.seq ?? this.nextSeq++;
+      this.rows.set(entry._id, {
+        entry,
+        stamp: this.version,
+        removed: false,
+        seq,
+      });
     }
   }
 
@@ -71,21 +97,25 @@ class FakeCatalog {
     this.rows.set(id, { ...row, stamp: this.version, removed: true });
   }
 
+  /** The rows after `cursor` in `key` order, `numItems` at most. */
   private page(
-    rows: { entry: CatalogEntry; removed: boolean }[],
+    rows: FakeRow[],
+    key: (row: FakeRow) => IndexKey,
     args: PageArgs,
   ) {
     const { numItems, cursor } = args.paginationOpts;
-    const start = cursor === null ? 0 : Number(cursor);
-    const end = Math.min(start + numItems, rows.length);
+    const after = cursor === null ? null : (JSON.parse(cursor) as IndexKey);
+    const ahead = rows
+      .map((row) => ({ row, key: key(row) }))
+      .filter((keyed) => after === null || compareKeys(keyed.key, after) > 0)
+      .sort((a, b) => compareKeys(a.key, b.key));
+    const taken = ahead.slice(0, numItems);
     return {
-      page: rows
-        .slice(start, end)
-        .map((row) =>
-          row.removed ? { _id: row.entry._id, removed: true } : row.entry,
-        ),
-      isDone: end === rows.length,
-      continueCursor: String(end),
+      page: taken.map(({ row }) =>
+        row.removed ? { _id: row.entry._id, removed: true } : row.entry,
+      ),
+      isDone: ahead.length <= numItems,
+      continueCursor: JSON.stringify(taken.at(-1)?.key ?? after),
       version: this.version,
     };
   }
@@ -145,6 +175,44 @@ describe("CatalogCopy", () => {
     expect(snapshot.products?.has("7794500")).toBe(true);
     expect(snapshot.products?.has("7790008")).toBe(false);
     expect(snapshot.index?.search("yerba")[0]?.barcode).toBe("7790007");
+  });
+
+  it("fetches changes that span pages, with edits between them", async () => {
+    const catalog = catalogOf(4500);
+    const copy = new CatalogCopy(catalog.source, "org");
+    await syncTo(copy, 1);
+    // An import batch that renames 2500 products: two pages of changes.
+    catalog.edit(
+      ...Array.from({ length: 2500 }, (_, n) => entry(n, `Renombrado ${n}`)),
+    );
+    let release: () => void = () => {};
+    catalog.gate = () => new Promise((resolve) => (release = resolve));
+    catalog.calls.length = 0;
+    const done = synced(copy, 4);
+    copy.request(2);
+    await vi.waitFor(() => expect(catalog.calls).toHaveLength(1));
+    release();
+    await vi.waitFor(() => expect(catalog.calls).toHaveLength(2));
+    // Between the two pages: a product the first page brought is edited
+    // again, and one the second page is about to bring is removed.
+    catalog.edit(entry(10, "Yerba mate 1kg"));
+    catalog.remove("p2400");
+    catalog.gate = () => Promise.resolve();
+    copy.request(4);
+    release();
+    const snapshot = await done;
+    expect(catalog.calls).toEqual(Array(3).fill("products:catalogChanges"));
+    expect(snapshot.products?.size).toBe(4499);
+    expect(snapshot.products?.get("7790010")?.name).toBe("Yerba mate 1kg");
+    expect(snapshot.products?.has("7792400")).toBe(false);
+    const stale = Array.from({ length: 2500 }, (_, n) => n).filter(
+      (n) =>
+        n !== 10 &&
+        n !== 2400 &&
+        snapshot.products?.get(String(7_790_000 + n))?.name !==
+          `Renombrado ${n}`,
+    );
+    expect(stale).toEqual([]);
   });
 
   it("does not fetch for the version it already holds", async () => {
