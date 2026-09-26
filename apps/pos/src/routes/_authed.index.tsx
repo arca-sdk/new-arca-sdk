@@ -629,6 +629,26 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     return next;
   }
 
+  /**
+   * The discount typed in the scan field goes into the discount box as it
+   * is, so a percent that is not one (`/1o`, `/150`) shows up there with
+   * the box's own error and holds the charge until it is fixed, instead of
+   * being dropped without a word. Like a correction by hand it is not an
+   * add, so the status line stops describing the last one. A ticket being
+   * billed keeps the discount it was sent with, and the field has already
+   * taken the entry, so a `/10` typed under the request is answered
+   * instead of vanishing.
+   */
+  function setDiscountByEntry(percent: string) {
+    if (mutation.isPending || saleMutation.isPending) {
+      setScanError("Esperá a que termine el cobro para cambiar el descuento.");
+      return;
+    }
+    setGlobalDiscount(percent);
+    setScanError(undefined);
+    clearFeedback();
+  }
+
   /** A new line starts a new ticket view; drop the previous result. */
   function startNewTicketView() {
     setResult(undefined);
@@ -682,7 +702,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * item without a code, added on the spot with the department's name.
    * Either may take a quantity in front (`3*1234`, `3*a1500`), the
    * register's "×" key, and a `-` in front of it all (`-1234`, `-3*a1500`),
-   * the VOID key: the units come off the ticket instead. A hardware scan comes through here as well, with
+   * the VOID key: the units come off the ticket instead. A `/` with a
+   * number (`/10`), the numpad's ÷ key, is the whole-ticket discount as a
+   * percent, and a bare `/` takes it off: the same field the discount box
+   * takes, filled without reaching for the mouse. A hardware scan comes through here as well, with
    * whatever was typed before it in front of the code, so a typed entry
    * and a scanned one are read by the one parser and cannot drift apart.
    * The field never guesses a name: an unknown code says so instead of
@@ -691,6 +714,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    */
   function submitEntry(text: string): Promise<void> {
     const entry = parseScanEntry(text, departments);
+    if (entry.kind === "discount") {
+      setDiscountByEntry(entry.percent);
+      return Promise.resolve();
+    }
     if (entry.kind === "department") {
       const item: CustomItem = {
         name: entry.department.name,

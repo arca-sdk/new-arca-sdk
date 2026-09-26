@@ -48,7 +48,11 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    escaneado quede siempre abajo, junto al total. Una cantidad adelante
    del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
    como la tecla × de una registradora; también vale tipear `3*` en el
-   campo y escanear. La pantalla de la caja la ve también el cliente, así
+   campo y escanear. Una barra adelante de un número (`/10`, la tecla ÷
+   del teclado numérico) pone ese porcentaje de descuento global al
+   ticket, el mismo que el campo **Descuento global** de abajo, y `/` sola
+   lo saca; un porcentaje mal tipeado queda en el campo con su error, no
+   se pierde en silencio. La pantalla de la caja la ve también el cliente, así
    que muestra solo el ticket y el total: las demás páginas
    (**Comprobantes**, **Catálogo**, **Promociones**, **Etiquetas**,
    **Configuración**) y el

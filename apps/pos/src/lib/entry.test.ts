@@ -105,4 +105,33 @@ describe("parseScanEntry", () => {
     expect(parseScanEntry("-", DEFAULT_DEPARTMENTS)).toEqual({ kind: "code", code: "-", quantity: 1 });
     expect(parseScanEntry("AB-12", DEFAULT_DEPARTMENTS)).toEqual({ kind: "code", code: "AB-12", quantity: 1 });
   });
+
+  it("reads a slash in front as the whole-ticket discount", () => {
+    expect(parseScanEntry("/10", DEFAULT_DEPARTMENTS)).toEqual({ kind: "discount", percent: "10" });
+    expect(parseScanEntry("/ 15", DEFAULT_DEPARTMENTS)).toEqual({ kind: "discount", percent: "15" });
+  });
+
+  it("reads a bare slash as clearing the discount", () => {
+    expect(parseScanEntry("/", DEFAULT_DEPARTMENTS)).toEqual({ kind: "discount", percent: "" });
+  });
+
+  it("hands a mistyped discount over as typed, for the field to flag it", () => {
+    expect(parseScanEntry("/1o", DEFAULT_DEPARTMENTS)).toEqual({ kind: "discount", percent: "1o" });
+    // A scan with a `/` left in the field: the code is not a percent, and
+    // the field says so instead of the line landing on the ticket.
+    expect(parseScanEntry("/7790001234567", DEFAULT_DEPARTMENTS)).toEqual({
+      kind: "discount",
+      percent: "7790001234567",
+    });
+  });
+
+  it("leaves a slash inside a code alone", () => {
+    expect(parseScanEntry("AB/12", DEFAULT_DEPARTMENTS)).toEqual({ kind: "code", code: "AB/12", quantity: 1 });
+    expect(parseScanEntry("-AB/12", DEFAULT_DEPARTMENTS)).toEqual({
+      kind: "code",
+      code: "AB/12",
+      quantity: 1,
+      remove: true,
+    });
+  });
 });
