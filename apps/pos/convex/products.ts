@@ -338,7 +338,8 @@ export const productsByBarcodes = query({
 /**
  * The products on sale behind these ids, for the labels page's picks: a
  * pick stays live (current name and price, and the timestamp that goes to
- * markLabelsPrinted) even after it left the list on screen. Ids that are
+ * markLabelsPrinted) even after it left the list on screen. The register's
+ * product search reads its hits' stock through it too. Ids that are
  * unknown, removed or someone else's are simply absent from the result.
  */
 export const productsByIds = query({

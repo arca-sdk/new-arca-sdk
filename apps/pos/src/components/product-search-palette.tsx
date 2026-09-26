@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { convexQuery } from "@convex-dev/react-query";
 import { Search } from "lucide-react";
 import {
   Dialog,
@@ -12,6 +14,8 @@ import { Kbd } from "@arca-sdk/ui/components/kbd";
 import { cn } from "@arca-sdk/ui/lib/utils";
 import { formatCents } from "@arca-sdk/core/format";
 import type { CatalogEntry, CatalogIndexState } from "#/lib/catalog-index.ts";
+import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
 import { useDebounced } from "#/lib/use-debounced.ts";
 
 /** Rows shown at once: enough to disambiguate, few enough to read. */
@@ -25,6 +29,7 @@ const SEARCH_DELAY_MS = 100;
  * is priced by the same server lookup a scan uses. It closes after one pick,
  * like the lookup window of a classic register, and returns the focus to
  * `returnFocusTo` (the scan field) so the next scan lands where it should.
+ * Each row also shows the product's stock, read live for the rows on screen.
  */
 export function ProductSearchPalette({
   open,
@@ -42,7 +47,7 @@ export function ProductSearchPalette({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="top-[15%] -translate-y-0 gap-3 sm:max-w-xl"
+        className="top-[15%] -translate-y-0 gap-3 sm:max-w-2xl"
         finalFocus={returnFocusTo}
       >
         <DialogHeader>
@@ -76,6 +81,7 @@ function PaletteBody({
   const debouncedQuery = useDebounced(query.trim(), SEARCH_DELAY_MS);
   const hits = searchHits(catalog, debouncedQuery);
   const active = Math.min(highlighted, Math.max(hits.length - 1, 0));
+  const stock = useHitsStock(hits);
 
   function pickActive() {
     const text = query.trim();
@@ -148,7 +154,7 @@ function PaletteBody({
               role="option"
               aria-selected={index === active}
               className={cn(
-                "flex cursor-pointer items-center justify-between gap-3 rounded-md px-2 py-2 text-sm",
+                "flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-sm",
                 index === active && "bg-accent text-accent-foreground",
               )}
               // Keep the focus (and the caret) in the input on click.
@@ -157,14 +163,56 @@ function PaletteBody({
               onClick={() => onPick(entry)}
             >
               <span className="truncate font-medium">{entry.name}</span>
-              <span className="shrink-0 text-muted-foreground tabular-nums">
+              <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
                 {entry.barcode} · {formatCents(entry.unitPriceCents)}
               </span>
+              <StockCell quantity={stock.get(entry._id)} />
             </li>
           ))}
         </ul>
       )}
     </div>
+  );
+}
+
+/**
+ * Units on hand of each hit, by id. The catalog index leaves stock out
+ * (every sale changes it), so it comes from a live query over the rows on
+ * screen. A product whose stock is not tracked, or not known yet (loading,
+ * or the register is offline), is absent. The previous hits' stock stays
+ * while the next loads, so narrowing the query doesn't blank the column.
+ */
+function useHitsStock(hits: CatalogEntry[]): Map<Id<"products">, number> {
+  const { data: products } = useQuery({
+    ...convexQuery(
+      api.products.productsByIds,
+      hits.length > 0 ? { ids: hits.map((hit) => hit._id) } : "skip",
+    ),
+    placeholderData: keepPreviousData,
+  });
+  return new Map(
+    (products ?? []).flatMap((product) =>
+      product.stockQuantity === undefined
+        ? []
+        : [[product._id, product.stockQuantity] as const],
+    ),
+  );
+}
+
+/** Fixed width, so the stock lines up across rows; blank when unknown. */
+function StockCell({ quantity }: { quantity: number | undefined }) {
+  return (
+    <span
+      className={cn(
+        "w-24 shrink-0 text-right tabular-nums",
+        quantity !== undefined && quantity <= 0
+          ? "text-destructive"
+          : "text-muted-foreground",
+      )}
+    >
+      {quantity !== undefined &&
+        `Stock ${quantity.toLocaleString("es-AR", { maximumFractionDigits: 3 })}`}
+    </span>
   );
 }
 
