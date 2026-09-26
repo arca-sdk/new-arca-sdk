@@ -7,6 +7,15 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Minus, Plus, Printer } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@arca-sdk/ui/components/alert-dialog";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
@@ -374,6 +383,7 @@ function Labels() {
       })),
     };
     window.print();
+    markPrinted.reset(); // A previous run's error is not this one's.
     setPendingRun(run);
   }
 
@@ -539,42 +549,42 @@ function Labels() {
               </Button>
             </div>
           </div>
-          {pendingRun && (
-            <div
-              role="status"
-              className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2 text-sm"
-            >
-              <span>
-                ¿Salieron bien las {pendingRun.printed.length === 1 ? "etiquetas del producto" : `etiquetas de los ${pendingRun.printed.length} productos`}?
-                Al confirmar dejan de estar pendientes.
-              </span>
-              <div className="ml-auto flex items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={markPrinted.isPending}
-                  onClick={() => void confirmPrinted(pendingRun)}
-                >
-                  {markPrinted.isPending ? "Actualizando…" : "Sí, se imprimieron"}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
+          {/* Controlled without onOpenChange, so neither Escape nor a click
+              outside closes it: the cashier has to answer. */}
+          <AlertDialog open={pendingRun !== null}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>¿Salieron bien las etiquetas?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {pendingRun &&
+                    `Al confirmar, ${pendingRun.printed.length === 1 ? "el producto deja" : `los ${pendingRun.printed.length} productos dejan`} de estar pendientes. `}
+                  Si la impresión se canceló o falló, dejalas pendientes para
+                  imprimirlas de nuevo.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              {markPrinted.isError && (
+                <p role="alert" className="text-sm text-destructive">
+                  No se pudieron sacar de pendientes:{" "}
+                  {(markPrinted.error as Error).message} Probá de nuevo.
+                </p>
+              )}
+              <AlertDialogFooter>
+                <AlertDialogAction
                   variant="outline"
                   disabled={markPrinted.isPending}
                   onClick={() => setPendingRun(null)}
                 >
                   No, dejarlas pendientes
-                </Button>
-              </div>
-              {markPrinted.isError && (
-                <p className="w-full text-destructive">
-                  No se pudieron sacar de pendientes:{" "}
-                  {(markPrinted.error as Error).message} Probá de nuevo.
-                </p>
-              )}
-            </div>
-          )}
+                </AlertDialogAction>
+                <AlertDialogAction
+                  disabled={markPrinted.isPending}
+                  onClick={() => pendingRun && void confirmPrinted(pendingRun)}
+                >
+                  {markPrinted.isPending ? "Actualizando…" : "Sí, se imprimieron"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
           {pickedAll && (
             <p className="text-sm text-muted-foreground">
               Se llegó a los {MAX_PICKED_PRODUCTS} productos que entran en
