@@ -14,6 +14,7 @@ import { Kbd } from "@arca-sdk/ui/components/kbd";
 import { cn } from "@arca-sdk/ui/lib/utils";
 import { formatCents } from "@arca-sdk/core/format";
 import type { CatalogEntry, CatalogIndexState } from "#/lib/catalog-index.ts";
+import { useServerConnection } from "#/lib/connection.ts";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { useDebounced } from "#/lib/use-debounced.ts";
@@ -110,7 +111,9 @@ function PaletteBody({
   }
 
   return (
-    <div className="flex flex-col gap-2">
+    // min-w-0: the dialog is a grid, whose column would otherwise widen to
+    // the longest name and push the list past a narrow screen's edge.
+    <div className="flex min-w-0 flex-col gap-2">
       <Input
         autoFocus
         value={query}
@@ -154,7 +157,7 @@ function PaletteBody({
               role="option"
               aria-selected={index === active}
               className={cn(
-                "flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-sm",
+                "flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded-md px-2 py-2 text-sm sm:flex-nowrap",
                 index === active && "bg-accent text-accent-foreground",
               )}
               // Keep the focus (and the caret) in the input on click.
@@ -162,7 +165,10 @@ function PaletteBody({
               onMouseEnter={() => setHighlighted(index)}
               onClick={() => onPick(entry)}
             >
-              <span className="truncate font-medium">{entry.name}</span>
+              {/* A line of its own on a narrow screen, where the details wrap below. */}
+              <span className="basis-full truncate font-medium sm:basis-auto">
+                {entry.name}
+              </span>
               <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
                 {entry.barcode} · {formatCents(entry.unitPriceCents)}
               </span>
@@ -178,11 +184,13 @@ function PaletteBody({
 /**
  * Units on hand of each hit, by id. The catalog index leaves stock out
  * (every sale changes it), so it comes from a live query over the rows on
- * screen. A product whose stock is not tracked, or not known yet (loading,
- * or the register is offline), is absent. The previous hits' stock stays
- * while the next loads, so narrowing the query doesn't blank the column.
+ * screen. A product whose stock is not tracked, or not known yet, is
+ * absent. The previous hits' stock stays while the next loads, so narrowing
+ * the query doesn't blank the column; but none shows while the register is
+ * offline, where the last result would be a count sales have since moved.
  */
 function useHitsStock(hits: CatalogEntry[]): Map<Id<"products">, number> {
+  const { offline } = useServerConnection();
   const { data: products } = useQuery({
     ...convexQuery(
       api.products.productsByIds,
@@ -190,6 +198,7 @@ function useHitsStock(hits: CatalogEntry[]): Map<Id<"products">, number> {
     ),
     placeholderData: keepPreviousData,
   });
+  if (offline) return new Map();
   return new Map(
     (products ?? []).flatMap((product) =>
       product.stockQuantity === undefined
