@@ -81,6 +81,77 @@ async function transact<T>(
 }
 
 /**
+ * Whether a record read back is a copy in the current format that the
+ * register can use. The format number alone is not proof: a build that
+ * changed CatalogEntry without bumping FORMAT, or a corrupted record, would
+ * otherwise reach the register and break its search index.
+ */
+export function isStoredCatalog(
+  value: unknown,
+): value is StoredCatalog & { format: number } {
+  if (typeof value !== "object" || value === null) return false;
+  const { format, version, counter, entries } = value as Record<
+    string,
+    unknown
+  >;
+  return (
+    format === FORMAT &&
+    Number.isFinite(version) &&
+    (counter === null || typeof counter === "string") &&
+    Array.isArray(entries) &&
+    entries.every(isCatalogEntry)
+  );
+}
+
+function isCatalogEntry(value: unknown): value is CatalogEntry {
+  if (typeof value !== "object" || value === null) return false;
+  const {
+    _id,
+    barcode,
+    name,
+    unitPriceCents,
+    promotionId,
+    discount,
+    globalDiscountApplies,
+  } = value as Record<string, unknown>;
+  return (
+    typeof _id === "string" &&
+    typeof barcode === "string" &&
+    typeof name === "string" &&
+    Number.isFinite(unitPriceCents) &&
+    (promotionId === undefined || typeof promotionId === "string") &&
+    (discount === undefined || isDiscountShaped(discount)) &&
+    (globalDiscountApplies === undefined ||
+      typeof globalDiscountApplies === "boolean")
+  );
+}
+
+/**
+ * Whether `value` has the shape of a ProductDiscount. Not whether it is a
+ * discount at the product's price: a legacy discount gone stale still comes
+ * from the server like that, and the register already knows to skip it.
+ */
+function isDiscountShaped(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const discount = value as Record<string, unknown>;
+  switch (discount["kind"]) {
+    case "percent":
+      return Number.isFinite(discount["percent"]);
+    case "price":
+      return Number.isFinite(discount["salePriceCents"]);
+    case "nForM":
+      return Number.isFinite(discount["buy"]) && Number.isFinite(discount["pay"]);
+    case "pack":
+      return (
+        Number.isFinite(discount["units"]) &&
+        Number.isFinite(discount["packPriceCents"])
+      );
+    default:
+      return false;
+  }
+}
+
+/**
  * The copy of the catalog under `key` in this browser's IndexedDB, or
  * undefined where there is none (the server render). The register then
  * opens with the catalog it had last time, even before the network answers,
@@ -93,10 +164,10 @@ export function browserCatalogStore(key: string): CatalogStore | undefined {
   if (typeof indexedDB === "undefined") return undefined;
   return {
     async read() {
-      const stored = (await transact("readonly", (store) => store.get(key))) as
-        | (StoredCatalog & { format: number })
-        | undefined;
-      if (stored?.format !== FORMAT) return undefined;
+      const stored: unknown = await transact("readonly", (store) =>
+        store.get(key),
+      );
+      if (!isStoredCatalog(stored)) return undefined;
       const { version, counter, entries } = stored;
       return { version, counter, entries };
     },

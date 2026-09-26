@@ -550,6 +550,52 @@ describe("CatalogCopy kept in the browser", () => {
     expect(store.writes).toEqual([]);
   });
 
+  it("downloads the catalog when the kept copy cannot be used", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const catalog = catalogOf(10);
+      // A record that went through as a copy but breaks the name index.
+      const store = new MemoryStore({
+        version: 1,
+        counter: "c1",
+        entries: [{ _id: "p1", barcode: "1" } as unknown as CatalogEntry],
+      });
+      const copy = new CatalogCopy(catalog.source, "org", store);
+      const snapshot = await syncTo(copy, 1);
+      expect(catalog.calls).toEqual(["products:searchEntries"]);
+      expect(snapshot.products?.size).toBe(10);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("downloads the catalog when showing the kept copy fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const catalog = catalogOf(10);
+      const store = new MemoryStore({
+        version: 1,
+        counter: "c1",
+        entries: [entry(90), entry(91)],
+      });
+      const copy = new CatalogCopy(catalog.source, "org", store);
+      let thrown = false;
+      copy.subscribe(() => {
+        if (thrown) return;
+        thrown = true;
+        throw new Error("render failed");
+      });
+      await vi.waitFor(() => expect(thrown).toBe(true));
+      const snapshot = await syncTo(copy, 1);
+      expect(catalog.calls).toEqual(["products:searchEntries"]);
+      expect(snapshot.products?.size).toBe(10);
+      expect(snapshot.products?.has("7790090")).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("works from memory when the browser refuses to keep it", async () => {
     const catalog = catalogOf(10);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
