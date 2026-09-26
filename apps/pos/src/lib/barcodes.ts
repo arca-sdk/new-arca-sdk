@@ -162,6 +162,7 @@ export function preserveMigrationFields(
 export function migrationLinkProblem(
   templates: readonly ScaleTemplate[],
 ): string | undefined {
+  const replaced = new Set<string>();
   for (const template of templates) {
     if (template.replaces === undefined) continue;
     if (template.replaces === template.template) {
@@ -173,6 +174,11 @@ export function migrationLinkProblem(
         "una plantilla en migración no se edita, solo se quita cuando no quedan etiquetas viejas."
       );
     }
+    // One migration per layout: a second successor would be a chain.
+    if (replaced.has(template.replaces)) {
+      return `${template.replaces} ya fue migrada a otra plantilla; no puede tener dos.`;
+    }
+    replaced.add(template.replaces);
   }
   return undefined;
 }

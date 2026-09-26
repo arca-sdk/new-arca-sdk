@@ -673,9 +673,12 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
 
   const parsed: ScaleTemplate[] = rows.map(fromRow);
   const problems = parsed.map(validateScaleTemplate);
-  const canSave = problems.every((p) => p === undefined) && !save.isPending;
   // Compared as rows: Convex hands back the saved objects with sorted keys.
   const dirty = JSON.stringify(rows) !== JSON.stringify(initial.map(toRow));
+  // Nothing to save until something changed; that also keeps a list the
+  // server has since moved past from being written back unchanged.
+  const canSave =
+    dirty && problems.every((p) => p === undefined) && !save.isPending;
   // Layouts that read some label differently: first match wins, so the
   // lower one loses those labels. A warning, not an error, since it may be
   // on purpose (a superset layout below a stricter one).

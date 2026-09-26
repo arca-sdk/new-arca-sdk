@@ -238,6 +238,9 @@ describe("planScaleMigration", () => {
     const renamed: ScaleTemplate = { ...weighed, template: "230PPPIIII00" };
     expect(migrationLinkProblem([renamed, migrated, unit])).toMatch(/reemplaza a 200PPPIIII00, que ya no está/);
     expect(migrationLinkProblem([{ ...unit, replaces: unit.template }])).toMatch(/a sí misma/);
+    // Two successors of the same layout would be two migrations at once.
+    const second: ScaleTemplate = { template: "24PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0, replaces: weighed.template };
+    expect(migrationLinkProblem([weighed, migrated, second])).toMatch(/200PPPIIII00 ya fue migrada a otra/);
   });
 
   it("keeps an empty prefix when the old layout had no header", () => {
