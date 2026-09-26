@@ -38,7 +38,7 @@ import {
   requestErrorMessage,
   useServerRequest,
 } from "#/lib/connection.ts";
-import type { Receipt } from "#/lib/receipts.ts";
+import { printableLines, type Receipt } from "#/lib/receipts.ts";
 import type { Issuer } from "#/components/return-dialog.tsx";
 import { invoiceSale, type CreateInvoiceResult } from "#/server/functions";
 
@@ -297,11 +297,7 @@ function InvoiceSaleResult({
           receptorCondicionIVAId: result.receptorCondicionIVAId,
           netAmount: result.netCents / 100,
           ivaAmount: result.ivaCents / 100,
-          items: result.items.map((item) => ({
-            description: item.name,
-            quantity: item.quantity,
-            totalAmount: item.totalCents / 100,
-          })),
+          ...printableLines(result.items, result.globalDiscountPercent),
         }
       : undefined;
   const authorizationHint = classAAuthorizationHint(

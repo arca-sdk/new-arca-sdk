@@ -6,6 +6,7 @@ import {
   isoDateInBuenosAires,
   type BusinessInfo,
   type PrintableInvoice,
+  type PrintableItem,
   type PrintableSale,
 } from "./receipt";
 
@@ -347,6 +348,169 @@ describe("buildSaleTicket", () => {
     // The reference sits under the date, before the lines.
     expect(text.indexOf("Ticket original:")).toBeGreaterThan(text.indexOf("FECHA:"));
     expect(text.indexOf("Ticket original:")).toBeLessThan(text.indexOf("1 x Medialuna"));
+  });
+});
+
+describe("discounts on the ticket", () => {
+  const separator = "-".repeat(48);
+  // 2 x $ 4800 at "2 x $ 8000", a promotion that doesn't stack with the
+  // global discount.
+  const silk: PrintableItem = {
+    description: "SILK LECHE ALMENDRA CHOCOLATE 1 L",
+    quantity: 2,
+    totalAmount: 9600,
+    discount: {
+      rule: { kind: "pack", units: 2, packPriceCents: 800_000 },
+      amount: 1600,
+    },
+  };
+  const cookies: PrintableItem = {
+    description: "GALLETITAS OREO 118 G",
+    quantity: 1,
+    totalAmount: 1500,
+  };
+
+  it("prints a line at list price with its promotion under it", () => {
+    const text = saleText({ ...baseSale, amount: 8000, items: [silk] });
+    expect(text).toContain(
+      [
+        "2 x SILK LECHE ALMENDRA CHOCOLATE 1 L  $ 9600.00",
+        "  Promo 2 x $ 8000.00                 -$ 1600.00",
+        separator,
+      ].join("\n"),
+    );
+    // Without a global discount the TOTAL follows the lines directly.
+    expect(text).not.toContain("Subtotal:");
+  });
+
+  it("names the amount a partial global discount applied to and marks what it skipped", () => {
+    const text = saleText({
+      ...baseSale,
+      amount: 9350,
+      items: [{ ...silk, withoutGlobalDiscount: true }, cookies],
+      globalDiscount: { percent: 10, base: 1500, amount: 150 },
+    });
+    expect(text).toContain(
+      [
+        "2 x SILK LECHE ALMENDRA CHOCOLATE 1 L  $ 9600.00",
+        "  Promo 2 x $ 8000.00 (*)             -$ 1600.00",
+        "1 x GALLETITAS OREO 118 G              $ 1500.00",
+        separator,
+        "Subtotal:                              $ 9500.00",
+        "Desc. 10% s/ $ 1500.00                 -$ 150.00",
+        "(*) No acumula el desc. 10%",
+        separator,
+      ].join("\n"),
+    );
+    expect(text).toContain("$ 9350.00");
+  });
+
+  it("prints a global discount that reached every line as a plain percentage of the subtotal", () => {
+    const text = saleText({
+      ...baseSale,
+      amount: 8550,
+      items: [silk, cookies],
+      globalDiscount: { percent: 10, base: 9500, amount: 950 },
+    });
+    expect(text).toContain(
+      [
+        "Subtotal:                              $ 9500.00",
+        "Desc. 10%:                             -$ 950.00",
+        separator,
+      ].join("\n"),
+    );
+    expect(text).not.toContain("(*)");
+  });
+
+  it("marks the line itself when the promotion it skipped the global discount for did not discount it", () => {
+    const text = saleText({
+      ...baseSale,
+      amount: 6150,
+      items: [
+        {
+          description: "SILK",
+          quantity: 1,
+          totalAmount: 4800,
+          withoutGlobalDiscount: true,
+        },
+        cookies,
+      ],
+      globalDiscount: { percent: 10, base: 1500, amount: 150 },
+    });
+    expect(text).toContain("1 x SILK (*)");
+    expect(text).toContain("(*) No acumula el desc. 10%");
+  });
+
+  it("ignores the skipped mark without a global discount", () => {
+    const text = saleText({
+      ...baseSale,
+      amount: 8000,
+      items: [{ ...silk, withoutGlobalDiscount: true }],
+    });
+    expect(text).not.toContain("(*)");
+  });
+
+  it("labels every kind of promotion", () => {
+    const text = saleText({
+      ...baseSale,
+      items: [
+        {
+          ...cookies,
+          discount: { rule: { kind: "percent", percent: 20 }, amount: 300 },
+        },
+        {
+          ...cookies,
+          discount: { rule: { kind: "nForM", buy: 3, pay: 2 }, amount: 500 },
+        },
+        {
+          ...cookies,
+          discount: {
+            rule: { kind: "price", salePriceCents: 9_900 },
+            amount: 30,
+          },
+        },
+      ],
+    });
+    expect(text).toContain("  Promo -20%");
+    expect(text).toContain("  Promo 3x2");
+    expect(text).toContain("  Oferta $ 99.00");
+  });
+
+  it("fits the rows on 58 mm paper, wrapping the amount of a long one", () => {
+    const text = new TextDecoder("latin1").decode(
+      buildSaleTicket(
+        {
+          ...baseSale,
+          amount: 9350,
+          items: [{ ...silk, withoutGlobalDiscount: true }, cookies],
+          globalDiscount: { percent: 10, base: 1500, amount: 150 },
+        },
+        {},
+        58,
+      ),
+    );
+    expect(text).toContain("Desc. 10% s/ $ 1500.00 -$ 150.00\n");
+    expect(text).toContain(
+      "  Promo 2 x $ 8000.00 (*)\n                      -$ 1600.00\n",
+    );
+  });
+
+  it("puts the discounts of a factura before Neto Gravado and IVA", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      amount: 9350,
+      netAmount: 7727.27,
+      ivaAmount: 1622.73,
+      items: [{ ...silk, withoutGlobalDiscount: true }, cookies],
+      globalDiscount: { percent: 10, base: 1500, amount: 150 },
+    });
+    expect(text.indexOf("  Promo 2 x $ 8000.00 (*)")).toBeGreaterThan(
+      text.indexOf("Cliente:"),
+    );
+    expect(text.indexOf("Desc. 10% s/ $ 1500.00")).toBeLessThan(
+      text.indexOf("Neto Gravado:"),
+    );
+    expect(text.indexOf("Neto Gravado:")).toBeLessThan(text.indexOf("TOTAL:"));
   });
 });
 

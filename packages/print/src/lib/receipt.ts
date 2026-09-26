@@ -4,11 +4,39 @@ import {
   formatYyyymmdd,
   isoDateInBuenosAires,
 } from "@arca-sdk/core/format";
-import { receptorDocLabel } from "@arca-sdk/core/invoice";
+import { receptorDocLabel, type ProductDiscount } from "@arca-sdk/core/invoice";
 import { EscPosBuilder } from "./escpos";
 
 // Re-exported for callers that reached these through the print package.
 export { formatVoucher, formatYyyymmdd, isoDateInBuenosAires };
+
+/** One ticket line (amounts in pesos). */
+export interface PrintableItem {
+  description: string;
+  quantity: number;
+  /**
+   * The line's amount: before its own `discount` when it has one, and before
+   * the ticket's `globalDiscount` when the ticket has one; otherwise what
+   * the line charged.
+   */
+  totalAmount: number;
+  /** The line's own discount (its promotion) and what it took off, printed under it. */
+  discount?: { rule: ProductDiscount; amount: number };
+  /** The ticket's `globalDiscount` did not reach this line: it is marked "(*)". */
+  withoutGlobalDiscount?: boolean;
+}
+
+/**
+ * A whole-ticket percentage discount (amounts in pesos), printed with the
+ * subtotal it comes off of. When some line did not take it, it also prints
+ * the amount it is a percentage of, so the customer can check it.
+ */
+export interface PrintableGlobalDiscount {
+  percent: number;
+  /** The lines it reached, after their own discounts. */
+  base: number;
+  amount: number;
+}
 
 /** Everything the thermal ticket needs about one approved invoice. */
 export interface PrintableInvoice {
@@ -35,8 +63,9 @@ export interface PrintableInvoice {
   netAmount?: number;
   /** IVA contained in the total, in pesos; printed with netAmount. */
   ivaAmount?: number;
-  /** Ticket lines (amounts in pesos); when present they print above the totals. */
-  items?: Array<{ description: string; quantity: number; totalAmount: number }>;
+  /** Ticket lines; when present they print above the totals. */
+  items?: PrintableItem[];
+  globalDiscount?: PrintableGlobalDiscount;
   /**
    * Notas de crédito: the annulled voucher, printed as a reference line
    * ("Asociado: Factura B 0002-00000005") under the receiver block.
@@ -96,8 +125,9 @@ export interface PrintableSale {
   createdAt: number;
   /** Final amount in pesos. */
   amount: number;
-  /** Ticket lines (amounts in pesos); when present they print above the total. */
-  items?: Array<{ description: string; quantity: number; totalAmount: number }>;
+  /** Ticket lines; when present they print above the total. */
+  items?: PrintableItem[];
+  globalDiscount?: PrintableGlobalDiscount;
   /**
    * Devoluciones: the non-invoiced ticket this one gives back (its emission
    * timestamp). The ticket then titles "DEVOLUCION", names the original
@@ -238,21 +268,100 @@ function pair(left: string, right: string, cols: number): string[] {
   return [left, right.padStart(cols)];
 }
 
-/** "2 x Producto …… $ 300.00" per item, then a separator; nothing when empty. */
+/** "$ 1500.00": the ticket's money format, pesos with two decimals. */
+function pesos(amount: number): string {
+  return `$ ${amount.toFixed(2)}`;
+}
+
+/** "Promo 2x1", "Promo -20%", "Promo 2 x $ 16000.00", "Oferta $ 99.00". */
+function discountRowLabel(rule: ProductDiscount): string {
+  switch (rule.kind) {
+    case "percent":
+      return `Promo -${rule.percent}%`;
+    case "price":
+      return `Oferta ${pesos(rule.salePriceCents / 100)}`;
+    case "nForM":
+      return `Promo ${rule.buy}x${rule.pay}`;
+    case "pack":
+      return `Promo ${rule.units} x ${pesos(rule.packPriceCents / 100)}`;
+  }
+}
+
+/** Marks what the whole-ticket discount did not reach; explained under it. */
+const NO_GLOBAL_MARK = "(*)";
+
+/**
+ * "2 x Producto …… $ 300.00" per item, each with its own discount under it,
+ * then a separator; nothing when empty. A line the whole-ticket discount did
+ * not reach carries the mark on its discount row, the promotion being what
+ * doesn't stack, or on the line itself when it has none.
+ */
 function itemLines(
   p: EscPosBuilder,
   items: PrintableSale["items"],
+  globalDiscount: PrintableGlobalDiscount | undefined,
   cols: number,
 ): void {
   if (!items || items.length === 0) return;
   for (const item of items) {
+    const marked =
+      globalDiscount !== undefined && item.withoutGlobalDiscount === true;
+    const itemMark = marked && !item.discount ? ` ${NO_GLOBAL_MARK}` : "";
     for (const line of pair(
-      `${item.quantity} x ${item.description}`,
-      `$ ${item.totalAmount.toFixed(2)}`,
+      `${item.quantity} x ${item.description}${itemMark}`,
+      pesos(item.totalAmount),
       cols,
     )) {
       p.line(line);
     }
+    if (item.discount) {
+      const discountMark = marked ? ` ${NO_GLOBAL_MARK}` : "";
+      for (const line of pair(
+        `  ${discountRowLabel(item.discount.rule)}${discountMark}`,
+        `-${pesos(item.discount.amount)}`,
+        cols,
+      )) {
+        p.line(line);
+      }
+    }
+  }
+  p.line("-".repeat(cols));
+}
+
+/**
+ * The subtotal and the whole-ticket discount taken off it, then a separator.
+ * When some line did not take it, the row names the amount the percentage
+ * applied to ("Desc. 10% s/ $ 1500.00") and the mark on those lines is
+ * explained under it, so the discount never reads as the wrong percentage
+ * of the subtotal.
+ */
+function globalDiscountLines(
+  p: EscPosBuilder,
+  globalDiscount: PrintableGlobalDiscount | undefined,
+  amount: number,
+  items: PrintableSale["items"],
+  cols: number,
+): void {
+  if (!globalDiscount) return;
+  const label = `Desc. ${globalDiscount.percent}%`;
+  const partial = items?.some((item) => item.withoutGlobalDiscount) ?? false;
+  for (const line of pair(
+    "Subtotal:",
+    pesos(amount + globalDiscount.amount),
+    cols,
+  )) {
+    p.line(line);
+  }
+  for (const line of pair(
+    partial ? `${label} s/ ${pesos(globalDiscount.base)}` : `${label}:`,
+    `-${pesos(globalDiscount.amount)}`,
+    cols,
+  )) {
+    p.line(line);
+  }
+  if (partial) {
+    const legend = `${NO_GLOBAL_MARK} No acumula el desc. ${globalDiscount.percent}%`;
+    for (const l of wrap(legend, cols)) p.line(l);
   }
   p.line("-".repeat(cols));
 }
@@ -348,7 +457,14 @@ export function buildFacturaTicket(
   }
   p.line(separator);
 
-  itemLines(p, invoice.items, cols);
+  itemLines(p, invoice.items, invoice.globalDiscount, cols);
+  globalDiscountLines(
+    p,
+    invoice.globalDiscount,
+    invoice.amount,
+    invoice.items,
+    cols,
+  );
 
   if (invoice.netAmount !== undefined && invoice.ivaAmount !== undefined) {
     for (const line of pair(
@@ -416,7 +532,8 @@ export function buildSaleTicket(
   }
   p.line(separator);
 
-  itemLines(p, sale.items, cols);
+  itemLines(p, sale.items, sale.globalDiscount, cols);
+  globalDiscountLines(p, sale.globalDiscount, sale.amount, sale.items, cols);
   totalLine(p, sale.amount, cols, paperWidth, sale.returnOf ? "REINTEGRO:" : "TOTAL:");
 
   return p.feed(2).cut().build();

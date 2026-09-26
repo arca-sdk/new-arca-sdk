@@ -112,6 +112,7 @@ import { RecentReceiptsDialog } from "#/components/recent-receipts.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
+import { printableLines } from "#/lib/receipts.ts";
 import {
   formatCents,
   formatVoucher,
@@ -1329,11 +1330,7 @@ function SaleResult({
   const printable: PrintableSale = {
     createdAt: sale.createdAt,
     amount: sale.totalCents / 100,
-    items: sale.items.map((item) => ({
-      description: item.name,
-      quantity: item.quantity,
-      totalAmount: item.totalCents / 100,
-    })),
+    ...printableLines(sale.items, sale.globalDiscountPercent),
   };
   return (
     <Card>
@@ -1588,11 +1585,7 @@ function toPrintable(
     receptorCondicionIVAId: result.receptorCondicionIVAId,
     netAmount: result.netCents / 100,
     ivaAmount: result.ivaCents / 100,
-    items: result.items.map((item) => ({
-      description: item.name,
-      quantity: item.quantity,
-      totalAmount: item.totalCents / 100,
-    })),
+    ...printableLines(result.items, result.globalDiscountPercent),
   };
 }
 

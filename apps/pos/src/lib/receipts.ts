@@ -6,16 +6,21 @@ import {
   buildSaleTicket,
   type BusinessInfo,
   type PaperWidth,
+  type PrintableGlobalDiscount,
   type PrintableInvoice,
+  type PrintableItem,
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
 import {
+  discountBreakdown,
   DOC_TIPO_OTRO,
   invoiceClassLabel,
   type InvoiceClass,
   isCreditNoteType,
   listLineTotalCents,
   receptorDocLabel,
+  type DiscountBreakdown,
+  type RecordedLine,
 } from "@arca-sdk/core/invoice";
 import { formatTimestamp, formatVoucher } from "@arca-sdk/core/format";
 
@@ -52,6 +57,12 @@ export interface Receipt {
   receptor?: string;
   globalDiscountPercent?: number;
   items: InvoiceItem[];
+  /**
+   * How the lines got from list price to what they charged; undefined when
+   * the ticket can't show it (see discountBreakdown), and then its lines
+   * show only what they charged.
+   */
+  discounts?: DiscountBreakdown;
   errors: { code: number; msg: string }[];
   /**
    * Returns: the ticket given back, as printed and listed ("Factura C
@@ -101,13 +112,59 @@ export function itemTotalCents(item: InvoiceItem): number {
   return item.totalCents ?? listLineTotalCents(item);
 }
 
-/** The ticket lines as the thermal ticket prints them (amounts in pesos). */
-function printableItems(items: InvoiceItem[]) {
-  return items.map((item) => ({
-    description: item.name,
-    quantity: item.quantity,
-    totalAmount: itemTotalCents(item) / 100,
-  }));
+type NamedLine = RecordedLine & { name: string };
+
+interface PrintableLines {
+  items: PrintableItem[];
+  globalDiscount?: PrintableGlobalDiscount;
+}
+
+/**
+ * The ticket lines as the thermal ticket prints them (amounts in pesos):
+ * with their discounts when the stored rules account for what each line
+ * charged (see discountBreakdown), else just what each line charged.
+ */
+export function printableLines(
+  items: readonly NamedLine[],
+  globalDiscountPercent: number | undefined,
+): PrintableLines {
+  return withDiscounts(items, discountBreakdown(items, globalDiscountPercent));
+}
+
+function withDiscounts(
+  items: readonly NamedLine[],
+  breakdown: DiscountBreakdown | undefined,
+): PrintableLines {
+  if (!breakdown) {
+    return {
+      items: items.map((item) => ({
+        description: item.name,
+        quantity: item.quantity,
+        totalAmount: (item.totalCents ?? listLineTotalCents(item)) / 100,
+      })),
+    };
+  }
+  const global = breakdown.globalDiscount;
+  return {
+    items: items.map((item, index) => {
+      const line = breakdown.lines[index]!;
+      return {
+        description: item.name,
+        quantity: item.quantity,
+        totalAmount: line.listCents / 100,
+        discount:
+          item.discount && line.discountCents > 0
+            ? { rule: item.discount, amount: line.discountCents / 100 }
+            : undefined,
+        withoutGlobalDiscount: global && !line.globalDiscountApplies,
+      };
+    }),
+    globalDiscount: global && {
+      percent: global.percent,
+      base: global.baseCents / 100,
+      amount: global.discountCents / 100,
+    },
+  };
 }
 
 /** An `invoices` row on screen: a factura, or a nota de crédito with its reference. */
@@ -118,6 +175,7 @@ export function invoiceReceipt(
   const items = row.items ?? [];
   const creditNote = isCreditNoteType(row.voucherType);
   const annulled = row.annulled ? annulledLabel(row.annulled) : undefined;
+  const discounts = discountBreakdown(items, row.globalDiscountPercent);
   const printable: PrintableInvoice | undefined =
     row.status === "approved" && row.cae
       ? {
@@ -137,7 +195,7 @@ export function invoiceReceipt(
           receptorCondicionIVAId: row.receptorCondicionIVAId,
           netAmount: row.netAmount,
           ivaAmount: row.ivaAmount,
-          items: printableItems(items),
+          ...withDiscounts(items, discounts),
           asociado: annulled,
         }
       : undefined;
@@ -154,6 +212,7 @@ export function invoiceReceipt(
     receptor: receptorDocLabel(row.receptorDocTipo, row.receptorDocNro),
     globalDiscountPercent: row.globalDiscountPercent,
     items,
+    discounts,
     errors: row.errors ?? [],
     returnOf: annulled && `${annulled.label} ${annulled.voucher}`,
     restocked: creditNote ? (row.restocked ?? false) : undefined,
@@ -172,10 +231,11 @@ export function invoiceReceipt(
 export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
   const isReturn = row.returnedSaleId !== undefined;
   const pending = isReturn ? undefined : row.pendingInvoice;
+  const discounts = discountBreakdown(row.items, row.globalDiscountPercent);
   const printable: PrintableSale = {
     createdAt: row.createdAt,
     amount: row.totalCents / 100,
-    items: printableItems(row.items),
+    ...withDiscounts(row.items, discounts),
     returnOf: isReturn && row.returned ? { createdAt: row.returned.createdAt } : undefined,
   };
   return {
@@ -187,6 +247,7 @@ export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
     status: isReturn ? "return" : pending ? "pendingInvoice" : "sale",
     globalDiscountPercent: row.globalDiscountPercent,
     items: row.items,
+    discounts,
     errors: [],
     returnOf: row.returned && `Ticket del ${formatTimestamp(row.returned.createdAt)}`,
     restocked: isReturn ? (row.restocked ?? false) : undefined,

@@ -555,6 +555,77 @@ export function cartTotals(
   };
 }
 
+/** A line of a recorded ticket: its pricing rules and what it charged. */
+export interface RecordedLine extends DiscountableLine {
+  /** Absent on lines recorded before discounts existed. */
+  totalCents?: number;
+}
+
+/**
+ * How a recorded ticket went from list price to what it charged, so the
+ * ticket can show each discount: per line, what its own discount took off
+ * and whether the whole-ticket discount reached it; per ticket, the
+ * whole-ticket discount and the amount it was a percentage of.
+ */
+export interface DiscountBreakdown {
+  /** In ticket order. */
+  lines: {
+    listCents: number;
+    /** What the line's own discount (its promotion) took off; 0 without one. */
+    discountCents: number;
+    /** Whether the whole-ticket discount reached the line. */
+    globalDiscountApplies: boolean;
+  }[];
+  /** Absent when the ticket had no whole-ticket discount. */
+  globalDiscount?: {
+    percent: number;
+    /** The lines it reached, after their own discounts. */
+    baseCents: number;
+    discountCents: number;
+  };
+}
+
+/**
+ * Rebuilds the {@link DiscountBreakdown} of a recorded ticket from the rules
+ * stored on its lines. Only when those rules reproduce every line's charged
+ * total exactly, so the discounts a ticket shows always add up to what it
+ * charged; undefined otherwise: lines recorded before discounts existed, a
+ * return (its lines carry a share of what was charged, not the rules), or a
+ * ticket priced by rules that have changed since.
+ */
+export function discountBreakdown(
+  lines: readonly RecordedLine[],
+  globalDiscountPercent: number | undefined,
+): DiscountBreakdown | undefined {
+  const charged = finalLineTotalsCents(lines, globalDiscountPercent);
+  if (lines.some((line, index) => line.totalCents !== charged[index])) {
+    return undefined;
+  }
+  const discounted = discountedLineTotalsCents(lines);
+  const breakdown: DiscountBreakdown = {
+    lines: lines.map((line, index) => ({
+      listCents: listLineTotalCents(line),
+      discountCents: listLineTotalCents(line) - discounted[index]!,
+      globalDiscountApplies: line.globalDiscountApplies !== false,
+    })),
+  };
+  if (globalDiscountPercent !== undefined) {
+    let baseCents = 0;
+    let discountCents = 0;
+    breakdown.lines.forEach((line, index) => {
+      if (!line.globalDiscountApplies) return;
+      baseCents += discounted[index]!;
+      discountCents += discounted[index]! - charged[index]!;
+    });
+    breakdown.globalDiscount = {
+      percent: globalDiscountPercent,
+      baseCents,
+      discountCents,
+    };
+  }
+  return breakdown;
+}
+
 /**
  * Short badge text for a discount: "-20%", "Oferta $ 99,00", "2x1", "3x2",
  * "2 x $ 16.000,00".
