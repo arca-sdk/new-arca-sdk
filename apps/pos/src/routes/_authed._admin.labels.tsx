@@ -563,7 +563,7 @@ function Labels() {
                 </AlertDialogDescription>
               </AlertDialogHeader>
               {markPrinted.isError && (
-                <p className="text-sm text-destructive">
+                <p role="alert" className="text-sm text-destructive">
                   No se pudieron sacar de pendientes:{" "}
                   {(markPrinted.error as Error).message} Probá de nuevo.
                 </p>

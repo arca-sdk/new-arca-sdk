@@ -46,7 +46,8 @@ function AlertDialogContent({
   size?: "default" | "sm"
 }) {
   return (
-    <AlertDialogPortal>
+    // Hidden on paper: printing with the dialog open must not print it too.
+    <AlertDialogPortal className="print:hidden">
       <AlertDialogOverlay />
       <AlertDialogPrimitive.Popup
         data-slot="alert-dialog-content"
