@@ -599,12 +599,19 @@ export const importProducts = mutation({
       );
     }
 
+    // A scale article may come without a price, as in upsertProduct.
+    const scaleTemplates = args.products.some((p) => p.unitPriceCents === 0)
+      ? await scaleTemplatesForOrg(ctx, orgId)
+      : [];
     let created = 0;
     let updated = 0;
     let discountsCleared = 0;
     const seen = new Set<string>();
     for (const item of args.products) {
-      const { barcode, name, ivaRateId } = validateProductFields(item);
+      const { barcode, name, ivaRateId } = validateProductFields(
+        item,
+        scaleTemplates,
+      );
       if (seen.has(barcode)) {
         throw new Error(`Código de barras repetido en el lote: ${barcode}.`);
       }

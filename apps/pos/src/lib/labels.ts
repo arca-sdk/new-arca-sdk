@@ -512,11 +512,13 @@ const SPACE_EM = 0.3;
    cut at the cell's edge. */
 const MIN_NAME_PT = 4.5;
 
+/** A character's advance width in em, as the name-only label sizes it. */
 function charEm(char: string): number {
   if (/\s/.test(char)) return SPACE_EM;
   return /\d/.test(char) ? DIGIT_EM : CAPITAL_EM;
 }
 
+/** The width of `text` on one line, in em. */
 function textEm(text: string): number {
   let em = 0;
   for (const char of text) em += charEm(char);
