@@ -281,7 +281,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whether the list of the latest tickets (F4) is open. */
   const [recentOpen, setRecentOpen] = useState(false);
   /** Loaded on mount so the search answers at once when F3 is pressed. */
-  const catalog = useCatalogIndex();
+  const { orgId } = Route.useRouteContext();
+  const catalog = useCatalogIndex(orgId);
   // A line is scanned with the promotions known at that moment. When the
   // list arrives later (a scan before it loaded) or changes while the ticket
   // is open, the lines are priced again from the catalog copy so the screen

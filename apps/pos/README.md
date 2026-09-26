@@ -25,8 +25,15 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. La caja
    arma en el navegador una copia compacta de todo el catálogo (id, código,
    nombre, precio y promoción, más el descuento anterior si lo tiene; ~1,3 MB
-   para 17k productos) y se suscribe a la lista de promociones, cargada una vez
-   y renovada cuando el catálogo cambia, y tanto la búsqueda por nombre
+   para 17k productos) y se suscribe a la lista de promociones. La copia se
+   descarga entera una vez por navegador y queda guardada en él (IndexedDB,
+   una por deployment y negocio); cuando el catálogo cambia, la caja pide
+   solo los productos que cambiaron desde la versión que tiene (cada
+   escritura que cambia lo que la caja guarda de un producto lo marca con la
+   versión nueva del catálogo). Así, ni pasar por otra página y volver, ni
+   recargar la página, ni reiniciar la caja la descargan de nuevo. Si la
+   base se reinicia (`pnpm convex:reset`), la caja lo nota y la descarga
+   entera otra vez. Tanto la búsqueda por nombre
    como cada lectura del lector se resuelven contra esa copia, sin ir al
    servidor. El lector se reconoce por el ritmo
    de las teclas (todo el código en milisegundos y Enter al final), así
@@ -87,8 +94,9 @@ La caja está pensada para seguir operando durante un corte de red, que en
 Argentina puede durar varios minutos:
 
 - Mientras la pestaña siga abierta, escanear y buscar por nombre funcionan
-  igual, porque la copia del catálogo ya está en memoria. Recargar la
-  página sí necesita conexión (Clerk y el servidor).
+  igual, porque la copia del catálogo ya está en memoria, también después
+  de pasar por otra página y volver a la caja. Recargar la página sí
+  necesita conexión (Clerk y el servidor).
 - Si la copia todavía no terminó de cargarse (los primeros segundos después
   de abrir la caja), cada lectura consulta al servidor con un límite de
   5 segundos: si no responde, la caja avisa que el código **no** se agregó
