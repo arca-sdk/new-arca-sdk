@@ -9,6 +9,8 @@ import { v } from "convex/values";
 import { requireOrgId } from "./auth";
 import { assertDiscountFitsProduct, requirePromotion } from "./promotions";
 import { netContentValidator } from "./schema";
+import { scaleTemplatesForOrg } from "./settings";
+import { isScaleAmountKey, type ScaleTemplate } from "../src/lib/barcodes";
 import { labelDataChanged, MAX_PICKED_PRODUCTS } from "../src/lib/labels";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -398,18 +400,30 @@ export const searchProducts = query({
   },
 });
 
-/** Trims and validates the fields every product write shares. */
-function validateProductFields(args: {
-  barcode: string;
-  name: string;
-  unitPriceCents: number;
-  ivaRateId?: number;
-}) {
+/**
+ * Trims and validates the fields every product write shares. A price of
+ * zero means no price (see sellsByScaleLabel): only accepted for a code
+ * whose labels, under one of `scaleTemplates`, bring the amount.
+ */
+function validateProductFields(
+  args: {
+    barcode: string;
+    name: string;
+    unitPriceCents: number;
+    ivaRateId?: number;
+  },
+  scaleTemplates: readonly ScaleTemplate[] = [],
+) {
   const barcode = args.barcode.trim();
   const name = args.name.trim();
   if (barcode === "") throw new Error("El código de barras es obligatorio.");
   if (name === "") throw new Error("El nombre es obligatorio.");
-  if (!Number.isInteger(args.unitPriceCents) || args.unitPriceCents <= 0) {
+  const priceOk =
+    Number.isInteger(args.unitPriceCents) &&
+    (args.unitPriceCents > 0 ||
+      (args.unitPriceCents === 0 &&
+        isScaleAmountKey(barcode, scaleTemplates)));
+  if (!priceOk) {
     throw new Error("El precio debe ser mayor a cero.");
   }
   const ivaRateId = args.ivaRateId ?? DEFAULT_IVA_RATE_ID;
@@ -451,7 +465,13 @@ export const upsertProduct = mutation({
   handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
 
-    const { barcode, name, ivaRateId } = validateProductFields(args);
+    // Only a price of zero depends on the layouts (a scale article's).
+    const scaleTemplates =
+      args.unitPriceCents === 0 ? await scaleTemplatesForOrg(ctx, orgId) : [];
+    const { barcode, name, ivaRateId } = validateProductFields(
+      args,
+      scaleTemplates,
+    );
     if (args.promotionId) {
       const promotion = await requirePromotion(ctx, orgId, args.promotionId);
       assertDiscountFitsProduct(promotion.discount, {
@@ -791,6 +811,55 @@ export const migrateLegacyWeights = mutation({
         await ctx.db.patch(product._id, { weightGrams: undefined });
       }
     }
+    return {
+      converted,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
+/**
+ * The most a scale article was priced at by hand: the catalog used to
+ * require a price, so articles whose labels bring the amount were saved at
+ * "$1" (or less) just to get past it.
+ */
+const PLACEHOLDER_PRICE_CENTS = 100;
+
+/**
+ * One-off: takes that placeholder price off every scale article, so it has
+ * no price, as saving it without one does now (see sellsByScaleLabel). One
+ * page of the catalog per call, like migrateLegacyWeights; the browser
+ * loops on `continueCursor` until `isDone`. Only codes a layout labels with
+ * the amount are touched (see isScaleAmountKey). The price is label data,
+ * so each converted article joins the label queue, to be reprinted with
+ * its name only. Idempotent. Remove it once every catalog went through it.
+ */
+export const clearScalePlaceholderPrices = mutation({
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const scaleTemplates = await scaleTemplatesForOrg(ctx, orgId);
+    const page = await ctx.db
+      .query("products")
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
+      .filter(isActive)
+      .paginate(args.paginationOpts);
+    let converted = 0;
+    for (const product of page.page) {
+      if (
+        product.unitPriceCents > 0 &&
+        product.unitPriceCents <= PLACEHOLDER_PRICE_CENTS &&
+        isScaleAmountKey(product.barcode, scaleTemplates)
+      ) {
+        await ctx.db.patch(product._id, {
+          unitPriceCents: 0,
+          ...labelChangedNow(),
+        });
+        converted++;
+      }
+    }
+    if (converted > 0) await bumpCatalogVersion(ctx, orgId);
     return {
       converted,
       isDone: page.isDone,

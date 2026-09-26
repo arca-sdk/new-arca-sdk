@@ -16,12 +16,14 @@ import {
   PRINTER_SAFE_MARGIN_MM,
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
+  nameOnlyLabelPt,
   parseMm,
   pickOneOfEach,
   setPickCount,
   presetByKey,
   SHEET_PRESETS,
   sheetPresetFor,
+  type SheetPreset,
 } from "./labels.ts";
 
 describe("chunkIntoPages", () => {
@@ -278,6 +280,79 @@ describe("labelLayout", () => {
         2;
       expect(mm, preset.key).toBeLessThanOrEqual(preset.labelHeightMm);
     }
+  });
+});
+
+describe("nameOnlyLabelPt", () => {
+  const MM_PER_PT = 25.4 / 72;
+  /** What a line of bold capitals is sized as: 0,78 em a letter, 0,3 a space. */
+  const lineMm = (text: string, pt: number) =>
+    [...text].reduce((em, char) => em + (char === " " ? 0.3 : 0.78), 0) *
+    pt *
+    MM_PER_PT;
+  /** The room inside the padding of the cell that loses the most to the printer's margin. */
+  const room = (preset: SheetPreset) => {
+    let x = 0;
+    let y = 0;
+    for (let i = 0; i < preset.cols * preset.rows; i++) {
+      const inset = labelSafeInsets(preset, i);
+      x = Math.max(x, inset.leftMm + inset.rightMm);
+      y = Math.max(y, inset.topMm + inset.bottomMm);
+    }
+    return { widthMm: preset.labelWidthMm - 4 - x, heightMm: preset.labelHeightMm - 2 - y };
+  };
+
+  it("sets a one-word name as wide as the cell takes, inside its height", () => {
+    for (const preset of SHEET_PRESETS) {
+      const { widthMm, heightMm } = room(preset);
+      const pt = nameOnlyLabelPt(preset, "POLLO");
+      expect(lineMm("POLLO", pt), preset.key).toBeLessThanOrEqual(widthMm);
+      expect(pt * 1.25 * MM_PER_PT, preset.key).toBeLessThanOrEqual(heightMm);
+      /* Half a point more would not fit the width or the height. */
+      const wider = lineMm("POLLO", pt + 0.5) > widthMm;
+      const taller = (pt + 0.5) * 1.25 * MM_PER_PT > heightMm;
+      expect(wider || taller, preset.key).toBe(true);
+    }
+  });
+
+  it("wraps a longer name onto more lines before shrinking it", () => {
+    const preset = presetByKey("a4-65");
+    const { widthMm, heightMm } = room(preset);
+    const pt = nameOnlyLabelPt(preset, "POLLO ENTERO");
+    /* On one line it could not pass ≈ 11 pt; on two, each fits at 20. */
+    expect(lineMm("POLLO ENTERO", pt)).toBeGreaterThan(widthMm);
+    expect(lineMm("ENTERO", pt)).toBeLessThanOrEqual(widthMm);
+    expect(2 * pt * 1.25 * MM_PER_PT).toBeLessThanOrEqual(heightMm);
+    expect(pt).toBeGreaterThanOrEqual(20);
+  });
+
+  it("is larger than the name on a label with a price, and never grows with the name", () => {
+    for (const preset of SHEET_PRESETS) {
+      const pt = nameOnlyLabelPt(preset, "PECHUGA DE POLLO SIN HUESO");
+      expect(pt, preset.key).toBeGreaterThanOrEqual(
+        2 * labelLayout(preset, "5.900").namePt,
+      );
+      expect(nameOnlyLabelPt(preset, "POLLO"), preset.key).toBeGreaterThanOrEqual(pt);
+    }
+  });
+
+  it("never splits a word to set it larger", () => {
+    for (const preset of SHEET_PRESETS) {
+      const { widthMm } = room(preset);
+      const pt = nameOnlyLabelPt(preset, "ALMENDRA");
+      expect(lineMm("ALMENDRA", pt), preset.key).toBeLessThanOrEqual(widthMm);
+      expect(lineMm("ALMENDRA", pt + 0.5), preset.key).toBeGreaterThan(widthMm);
+    }
+  });
+
+  it("breaks a word longer than a line inside the cell", () => {
+    const preset = presetByKey("a4-65");
+    const { widthMm, heightMm } = room(preset);
+    const word = "X".repeat(60);
+    const pt = nameOnlyLabelPt(preset, word);
+    const perLine = Math.floor(widthMm / (0.78 * pt * MM_PER_PT));
+    const lines = Math.ceil(word.length / perLine);
+    expect(lines * pt * 1.25 * MM_PER_PT).toBeLessThanOrEqual(heightMm);
   });
 });
 

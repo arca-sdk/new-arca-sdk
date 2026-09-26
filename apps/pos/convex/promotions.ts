@@ -11,6 +11,7 @@ import { v } from "convex/values";
 import { requireOrgId } from "./auth";
 import { bumpCatalogVersion, productForBarcode } from "./products";
 import { productDiscountValidator } from "./schema";
+import { sellsByScaleLabel } from "../src/lib/barcodes";
 import { COUNTED_PRODUCTS_LIMIT } from "../src/lib/promotions";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -40,6 +41,11 @@ export function assertDiscountFitsProduct(
   product: { name: string; unitPriceCents: number },
 ): void {
   if (isValidProductDiscount(discount, product.unitPriceCents)) return;
+  if (sellsByScaleLabel(product)) {
+    throw new Error(
+      `«${product.name}» no tiene precio en el catálogo (lo pone la etiqueta de la balanza), así que no puede llevar un precio de oferta ni un pack.`,
+    );
+  }
   if (discount.kind === "price") {
     throw new Error(
       `La oferta de ${formatCents(discount.salePriceCents)} no queda por debajo del precio de lista de «${product.name}» (${formatCents(product.unitPriceCents)}).`,

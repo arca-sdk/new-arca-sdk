@@ -462,8 +462,7 @@ export function labelLayout(
   preset: SheetPreset,
   priceText: string,
 ): LabelLayout {
-  const insetXMm = Math.max(...columnInsets(preset).map(([a, b]) => a + b));
-  const insetYMm = Math.max(...rowInsets(preset).map(([a, b]) => a + b));
+  const { insetXMm, insetYMm } = worstInsets(preset);
 
   /* The 65-per-sheet cells (21,2 mm tall) need tighter type than the rest. */
   const small = preset.labelHeightMm < 26;
@@ -494,4 +493,108 @@ export function labelLayout(
     Math.floor(Math.min(byHeightPt, byWidthPt) * 2) / 2,
   );
   return { namePt, detailPt, codePt, barcodeHeightMm, pricePt };
+}
+
+/** The padding the cell that loses the most to the printer's margin adds, per axis. */
+function worstInsets(preset: SheetPreset): { insetXMm: number; insetYMm: number } {
+  return {
+    insetXMm: Math.max(...columnInsets(preset).map(([a, b]) => a + b)),
+    insetYMm: Math.max(...rowInsets(preset).map(([a, b]) => a + b)),
+  };
+}
+
+/* A bold capital is ≈ 0,72 em wide in Arial/Helvetica Bold (W and M are
+   wider), rounded up like the digits so a name never overflows. */
+const CAPITAL_EM = 0.78;
+const SPACE_EM = 0.3;
+const MIN_NAME_PT = 6;
+
+function charEm(char: string): number {
+  if (/\s/.test(char)) return SPACE_EM;
+  return /\d/.test(char) ? DIGIT_EM : CAPITAL_EM;
+}
+
+function textEm(text: string): number {
+  let em = 0;
+  for (const char of text) em += charEm(char);
+  return em;
+}
+
+/**
+ * The lines `text` takes in a column `lineEm` wide: broken at spaces, and
+ * between any two characters of a word longer than a line (the label sets
+ * the name with `overflow-wrap: anywhere`).
+ */
+function lineCount(text: string, lineEm: number): number {
+  let lines = 1;
+  let used = 0;
+  for (const word of text.split(/\s+/).filter((w) => w !== "")) {
+    const width = textEm(word);
+    const joined = used === 0 ? width : used + SPACE_EM + width;
+    if (joined <= lineEm) {
+      used = joined;
+    } else if (width <= lineEm) {
+      lines++;
+      used = width;
+    } else {
+      // Too long for any line: it starts a line of its own and breaks
+      // wherever a line fills up.
+      if (used > 0) lines++;
+      used = 0;
+      for (const char of word) {
+        const w = charEm(char);
+        if (used > 0 && used + w > lineEm) {
+          lines++;
+          used = 0;
+        }
+        used += w;
+      }
+    }
+  }
+  return lines;
+}
+
+/**
+ * The type size of a label that prints nothing but the product's name
+ * (an article whose price comes on the scale's own label, see
+ * sellsByScaleLabel in barcodes.ts): the largest size, in half points, at
+ * which the name wrapped at its spaces fits the cell. A long name wraps
+ * onto more lines before it shrinks, but a word is never split to grow
+ * larger: only one too long for a line at the smallest size breaks. Like
+ * labelLayout, every cell is sized as the one that loses the most room to
+ * the printer's margin.
+ */
+export function nameOnlyLabelPt(preset: SheetPreset, name: string): number {
+  const { insetXMm, insetYMm } = worstInsets(preset);
+  const widthMm = preset.labelWidthMm - 2 * LABEL_PADDING_X_MM - insetXMm;
+  const heightMm = preset.labelHeightMm - 2 * LABEL_PADDING_Y_MM - insetYMm;
+  const fits = (pt: number) =>
+    lineCount(name, widthMm / (pt * MM_PER_PT)) *
+      pt *
+      TIGHT_LEADING *
+      MM_PER_PT <=
+    heightMm;
+  const longestWordEm = Math.max(
+    0,
+    ...name.split(/\s+/).map((word) => textEm(word)),
+  );
+  /* A larger size never takes fewer lines, so the fit is monotonic:
+     search the half points between the floor and the smaller of one line
+     filling the height and the longest word filling the width. */
+  let low = 2 * MIN_NAME_PT;
+  let high = Math.floor(
+    Math.min(
+      (2 * heightMm) / (TIGHT_LEADING * MM_PER_PT),
+      longestWordEm === 0
+        ? Infinity
+        : (2 * widthMm) / (longestWordEm * MM_PER_PT),
+    ),
+  );
+  if (high <= low || !fits(low / 2)) return MIN_NAME_PT;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(mid / 2)) low = mid;
+    else high = mid - 1;
+  }
+  return low / 2;
 }

@@ -1,4 +1,4 @@
-import { formatCentsShort } from "@arca-sdk/core/format";
+import { formatCents, formatCentsShort } from "@arca-sdk/core/format";
 import type { ProductDiscount } from "@arca-sdk/core/invoice";
 
 /**
@@ -103,6 +103,46 @@ export function pluDigits(template: ScaleTemplate): number {
 export function catalogExample(template: ScaleTemplate): string {
   const digits = pluDigits(template);
   return catalogPrefix(template) + "209".slice(-digits).padStart(digits, "0");
+}
+
+/**
+ * Whether `barcode` is the catalog code of an article whose scale labels
+ * carry its amount (a layout with I digits keys it: header + PLU, `200209`).
+ * Such an article needs no price of its own: every label brings one. A
+ * layout that only prints the weight still needs the price per kilo.
+ */
+export function isScaleAmountKey(
+  barcode: string,
+  templates: readonly ScaleTemplate[],
+): boolean {
+  return templates.some((template) => {
+    if (validateScaleTemplate(template) || !template.template.includes("I")) {
+      return false;
+    }
+    const prefix = catalogPrefix(template);
+    return (
+      barcode.length === prefix.length + pluDigits(template) &&
+      barcode.startsWith(prefix) &&
+      /^\d+$/.test(barcode.slice(prefix.length))
+    );
+  });
+}
+
+/**
+ * Whether the article sells only through its scale labels: it has no
+ * catalog price (stored as zero, which products.upsertProduct only accepts
+ * for an isScaleAmountKey code), so every label brings the amount and the
+ * bare code can't be rung up.
+ */
+export function sellsByScaleLabel(product: { unitPriceCents: number }): boolean {
+  return product.unitPriceCents === 0;
+}
+
+/** The catalog price as the pages list it: "Balanza" when the labels bring it. */
+export function catalogPriceText(product: { unitPriceCents: number }): string {
+  return sellsByScaleLabel(product)
+    ? "Balanza"
+    : formatCents(product.unitPriceCents);
 }
 
 function contiguous(text: string, letter: string): boolean {
@@ -435,14 +475,23 @@ export function resolveScan<P extends CatalogProduct>(
  * Only a percentage discount survives: a fixed sale price or an NxM promo
  * has no meaning for a price the scale already computed (and with it goes
  * the promotion it came from). repriceLines in cart.ts applies the same
- * rule when the promotions change under an open ticket.
+ * rule when the promotions change under an open ticket. An article without
+ * a catalog price (sellsByScaleLabel) is only sold through a label: its
+ * bare code or a name hit is refused instead of ringing up $0.
  */
 export function scannedLine<P extends CatalogProduct>(
   code: string,
   product: P,
   scale: ScaleScan | undefined,
 ): P & { productBarcode?: string } {
-  if (!scale) return product;
+  if (!scale) {
+    if (sellsByScaleLabel(product)) {
+      throw new Error(
+        `«${product.name}» no tiene precio en el catálogo: se cobra escaneando la etiqueta de la balanza.`,
+      );
+    }
+    return product;
+  }
   const { quantity, amountCents } = scale;
   const unitPriceCents =
     amountCents ??

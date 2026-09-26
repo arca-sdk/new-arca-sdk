@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   catalogExample,
+  catalogPriceText,
   describeScan,
   gs1CheckDigit,
+  isScaleAmountKey,
   lookupCandidates,
   parseScaleBarcode,
   planScaleMigration,
   resolveScan,
   scannedLine,
+  sellsByScaleLabel,
   templateConflict,
   templateConflicts,
   validateScaleTemplate,
@@ -298,5 +301,64 @@ describe("resolveScan and scannedLine", () => {
     const code = ean13("210232000000");
     const scale = resolveScan(code, [unit], [almendra])!.scale;
     expect(() => scannedLine(code, almendra, scale)).toThrow(/importe válido/);
+  });
+});
+
+describe("isScaleAmountKey", () => {
+  it("accepts header + PLU of a layout whose labels carry the amount", () => {
+    expect(isScaleAmountKey("200209", [weighed, unit])).toBe(true);
+    expect(isScaleAmountKey("210232", [weighed, unit])).toBe(true);
+    expect(isScaleAmountKey("20209", [factory])).toBe(false);
+    expect(isScaleAmountKey("200209", [factory])).toBe(true);
+  });
+
+  it("rejects another header, another length or a non-digit PLU", () => {
+    expect(isScaleAmountKey("300209", [weighed, unit])).toBe(false);
+    expect(isScaleAmountKey("2002090", [weighed])).toBe(false);
+    expect(isScaleAmountKey("20020", [weighed])).toBe(false);
+    expect(isScaleAmountKey("20020A", [weighed])).toBe(false);
+    expect(isScaleAmountKey("7790001000101", [weighed, unit])).toBe(false);
+  });
+
+  it("needs the price per kilo for a layout that only prints the weight", () => {
+    expect(isScaleAmountKey("270123", [byWeight])).toBe(false);
+  });
+
+  it("keys a migrated layout by its inherited prefix, and a headless one by the bare PLU", () => {
+    expect(isScaleAmountKey("200209", [widened])).toBe(true);
+    expect(isScaleAmountKey("220209", [widened])).toBe(false);
+    const headless: ScaleTemplate = { template: "PPPPIIIIII00", amountDecimals: 0, quantityDecimals: 0 };
+    expect(isScaleAmountKey("0209", [headless])).toBe(true);
+    expect(isScaleAmountKey("209", [headless])).toBe(false);
+  });
+
+  it("ignores an invalid layout and answers no without layouts", () => {
+    expect(isScaleAmountKey("200209", [{ ...weighed, amountDecimals: 5 }])).toBe(false);
+    expect(isScaleAmountKey("200209", [])).toBe(false);
+  });
+});
+
+describe("articles without a price", () => {
+  const noPrice = { ...almendra, unitPriceCents: 0 };
+
+  it("sell through a label at the label's amount", () => {
+    const code = ean13("210232345000");
+    const result = resolveScan(code, [unit], [noPrice]);
+    expect(scannedLine(code, noPrice, result!.scale).unitPriceCents).toBe(345_000);
+  });
+
+  it("refuse the bare code (a scan of it, or a name hit) instead of ringing up $0", () => {
+    const result = resolveScan("210232", [unit], [noPrice]);
+    expect(result).toEqual({ product: noPrice });
+    expect(() => scannedLine("210232", noPrice, undefined)).toThrow(
+      /etiqueta de la balanza/,
+    );
+  });
+
+  it("list as Balanza instead of a price", () => {
+    expect(sellsByScaleLabel(noPrice)).toBe(true);
+    expect(sellsByScaleLabel(almendra)).toBe(false);
+    expect(catalogPriceText(noPrice)).toBe("Balanza");
+    expect(catalogPriceText(honey)).toMatch(/4\.000,00/);
   });
 });

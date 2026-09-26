@@ -7,6 +7,12 @@ import type { FunctionArgs } from "convex/server";
 import { Pencil, Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import {
+  catalogPriceText,
+  isScaleAmountKey,
+  sellsByScaleLabel,
+  type ScaleTemplate,
+} from "#/lib/barcodes.ts";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
@@ -117,6 +123,26 @@ function stockValueOf(stockQuantity: number | undefined): string {
   return stockQuantity === undefined ? "" : String(stockQuantity);
 }
 
+/** The price field text for a stored price; empty for an article without one. */
+function priceValueOf(product: Doc<"products">): string {
+  return sellsByScaleLabel(product)
+    ? ""
+    : centsToPriceInput(product.unitPriceCents);
+}
+
+/**
+ * The price a field saves, or undefined when it can't be saved. Empty is
+ * no price (zero) for an article whose scale labels bring the amount
+ * (`scaleKey`, see isScaleAmountKey), and missing for any other.
+ */
+function priceToSave(raw: string, scaleKey: boolean): number | undefined {
+  if (scaleKey && raw.trim() === "") return 0;
+  return parsePriceToCents(raw);
+}
+
+/** The price field's hint on a code whose scale labels bring the amount. */
+const SCALE_PRICE_PLACEHOLDER = "Balanza";
+
 /** Empty → pack size unknown; otherwise "500 g", "1,5 kg", "900 ml", "12 u". */
 function parseContent(raw: string): NetContent | undefined | "invalid" {
   if (raw.trim() === "") return undefined;
@@ -152,7 +178,7 @@ function followName(
 
 const CONTENT_PLACEHOLDER = "500 g · 1 kg · 900 ml · 12 u";
 
-/** "500 g · $ 100,00/kg" for the catalog list. */
+/** "500 g · $ 100,00/kg" for the catalog list (no price per kilo without a price). */
 function ContentCell({ product }: { product: Doc<"products"> }) {
   const content = netContentOf(product);
   if (content === undefined) {
@@ -161,10 +187,14 @@ function ContentCell({ product }: { product: Doc<"products"> }) {
   return (
     <>
       {formatNetContent(content)}
-      <span className="block text-xs text-muted-foreground">
-        {formatCents(pricePerReferenceUnitCents(product.unitPriceCents, content))}
-        /{referenceUnitLabel(content.unit)}
-      </span>
+      {!sellsByScaleLabel(product) && (
+        <span className="block text-xs text-muted-foreground">
+          {formatCents(
+            pricePerReferenceUnitCents(product.unitPriceCents, content),
+          )}
+          /{referenceUnitLabel(content.unit)}
+        </span>
+      )}
     </>
   );
 }
@@ -282,13 +312,19 @@ function Catalog() {
   const { data: promotions } = useQuery(
     convexQuery(api.promotions.listPromotions, {}),
   );
-  if (promotions === undefined) {
+  // Likewise the layouts: they say which codes may be saved without a
+  // price, so an editor opened before them would ask for one.
+  const { data: scaleTemplates } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
+  );
+  if (promotions === undefined || scaleTemplates === undefined) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
   return (
     <div className="flex flex-col gap-6">
-      <ProductForm promotions={promotions} />
-      <ProductList promotions={promotions} />
+      <ProductForm promotions={promotions} scaleTemplates={scaleTemplates} />
+      <ProductList promotions={promotions} scaleTemplates={scaleTemplates} />
+      <ScalePlaceholderPriceCard />
       <LegacyImportCard />
       <LegacyWeightCard />
     </div>
@@ -300,7 +336,13 @@ function Catalog() {
  * it belongs to (or starts a new one), and saving upserts it and returns the
  * focus to the barcode for the next scan.
  */
-function ProductForm({ promotions }: { promotions: Promotion[] }) {
+function ProductForm({
+  promotions,
+  scaleTemplates,
+}: {
+  promotions: Promotion[];
+  scaleTemplates: ScaleTemplate[];
+}) {
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
@@ -373,7 +415,7 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
     if (!existing || existing.barcode !== barcode.trim()) return;
     if (loadedBarcode === existing.barcode) return;
     setName(existing.name);
-    setPrice(centsToPriceInput(existing.unitPriceCents));
+    setPrice(priceValueOf(existing));
     setContent(contentValueOf(netContentOf(existing)));
     // For an existing product the stock field is a receive delta, not the
     // total, so it starts empty; the current count shows below the form.
@@ -396,7 +438,8 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
     event.currentTarget.select();
   }
 
-  const priceCents = parsePriceToCents(price);
+  const scaleKey = isScaleAmountKey(barcode.trim(), scaleTemplates);
+  const priceCents = priceToSave(price, scaleKey);
   const netContent = parseContent(content);
   const stockInput = parseStock(stock);
   /** For an existing product the field is a receive delta, so 0 says nothing. */
@@ -445,7 +488,11 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
           con los datos guardados y el código queda seleccionado para el
           siguiente escaneo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
-          Facturas A y B. El contenido es opcional: si lo cargás (&ldquo;500
+          Facturas A y B. Un artículo de la balanza (cabecera + PLU, como{" "}
+          <span className="font-mono">200209</span>) puede quedar sin precio
+          cuando la etiqueta de la balanza trae el importe: dejá el precio
+          vacío y se cobra solo escaneando esa etiqueta. El contenido es
+          opcional: si lo cargás (&ldquo;500
           g&rdquo;, &ldquo;1,5 kg&rdquo;, &ldquo;900 ml&rdquo;, &ldquo;2,25
           L&rdquo;, &ldquo;12 u&rdquo;), el catálogo y las etiquetas de
           góndola muestran el contenido y el precio por kilo, por litro o por
@@ -514,7 +561,7 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
                   id="price"
                   inputMode="decimal"
                   autoComplete="off"
-                  placeholder="8450,00"
+                  placeholder={scaleKey ? SCALE_PRICE_PLACEHOLDER : "8450,00"}
                   value={price}
                   onChange={(event) => setPrice(event.target.value)}
                   aria-invalid={price !== "" && priceCents === undefined}
@@ -612,7 +659,13 @@ const SEARCH_LIMIT = 50;
  * migrated catalog has tens of thousands of products, far too many to send
  * to the browser or to filter and render on every keystroke.
  */
-function ProductList({ promotions }: { promotions: Promotion[] }) {
+function ProductList({
+  promotions,
+  scaleTemplates,
+}: {
+  promotions: Promotion[];
+  scaleTemplates: ScaleTemplate[];
+}) {
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
@@ -705,6 +758,7 @@ function ProductList({ promotions }: { promotions: Promotion[] }) {
                   key={product._id}
                   product={product}
                   promotions={promotions}
+                  scaleKey={isScaleAmountKey(product.barcode, scaleTemplates)}
                   onDelete={() => remove.mutate({ id: product._id })}
                   deleting={remove.isPending}
                 />
@@ -736,19 +790,20 @@ function ProductList({ promotions }: { promotions: Promotion[] }) {
 function ProductRow({
   product,
   promotions,
+  scaleKey,
   onDelete,
   deleting,
 }: {
   product: Doc<"products">;
   promotions: Promotion[];
+  /** The scale labels bring the amount, so the price may stay empty. */
+  scaleKey: boolean;
   onDelete: () => void;
   deleting: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(product.name);
-  const [price, setPrice] = useState(
-    centsToPriceInput(product.unitPriceCents),
-  );
+  const [price, setPrice] = useState(priceValueOf(product));
   const [ivaRateId, setIvaRateId] = useState(
     String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
   );
@@ -765,7 +820,7 @@ function ProductRow({
     onSuccess: () => setEditing(false),
   });
 
-  const priceCents = parsePriceToCents(price);
+  const priceCents = priceToSave(price, scaleKey);
   const netContent = parseContent(content);
   const stockInput = parseStock(stock);
   /** An untouched field must not correct stock a concurrent sale moved. */
@@ -788,7 +843,7 @@ function ProductRow({
         <TableCell className="font-mono">{product.barcode}</TableCell>
         <TableCell className="font-medium">{product.name}</TableCell>
         <TableCell className="text-right tabular-nums">
-          {formatCents(product.unitPriceCents)}
+          {catalogPriceText(product)}
         </TableCell>
         <TableCell className="text-right tabular-nums">
           <ContentCell product={product} />
@@ -845,7 +900,7 @@ function ProductRow({
               aria-label={`Editar ${product.name}`}
               onClick={() => {
                 setName(product.name);
-                setPrice(centsToPriceInput(product.unitPriceCents));
+                setPrice(priceValueOf(product));
                 setContent(contentValueOf(netContentOf(product)));
                 setStock(stockValueOf(product.stockQuantity));
                 setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
@@ -887,6 +942,7 @@ function ProductRow({
         <Input
           className="text-right"
           inputMode="decimal"
+          placeholder={scaleKey ? SCALE_PRICE_PLACEHOLDER : undefined}
           value={price}
           aria-label={`Precio de ${product.barcode}`}
           onChange={(event) => setPrice(event.target.value)}
@@ -1221,6 +1277,77 @@ function LegacyWeightCard() {
         {migrate.isError && (
           <p className="text-sm text-destructive">
             {(migrate.error as Error).message}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Products per clearScalePlaceholderPrices call. */
+const PLACEHOLDER_PRICE_PAGE_SIZE = 500;
+
+/**
+ * One-time conversion of the scale articles saved at "$1" back when the
+ * catalog required a price: they lose it, as if saved without one now.
+ * Goes once every catalog went through it.
+ */
+function ScalePlaceholderPriceCard() {
+  const clearPage = useConvexMutation(
+    api.products.clearScalePlaceholderPrices,
+  );
+  const clear = useMutation({
+    mutationFn: async () => {
+      let converted = 0;
+      let cursor: string | null = null;
+      do {
+        const page: {
+          converted: number;
+          isDone: boolean;
+          continueCursor: string;
+        } = await clearPage({
+          paginationOpts: { numItems: PLACEHOLDER_PRICE_PAGE_SIZE, cursor },
+        });
+        converted += page.converted;
+        cursor = page.isDone ? null : page.continueCursor;
+      } while (cursor !== null);
+      return converted;
+    },
+  });
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Artículos de balanza a $1</CardTitle>
+        <CardDescription>
+          Antes el catálogo pedía un precio también para los artículos de la
+          balanza, así que se cargaban a $1. Ahora quedan sin precio: el
+          importe lo pone la etiqueta de la balanza. La conversión le saca el
+          precio a todos los artículos de balanza que están a $1 o menos, de
+          una vez, y los deja pendientes de imprimir en Etiquetas para
+          reponer su etiqueta de góndola, que ahora lleva solo el nombre. Se
+          puede repetir sin efecto.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col items-start gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={clear.isPending}
+          onClick={() => clear.mutate()}
+        >
+          {clear.isPending ? "Convirtiendo…" : "Sacar el precio de $1"}
+        </Button>
+        {clear.isSuccess && (
+          <p className="text-sm text-muted-foreground">
+            {clear.data === 0
+              ? "No había nada que convertir."
+              : `Se sacó el precio a ${clear.data} artículos de balanza.`}
+          </p>
+        )}
+        {clear.isError && (
+          <p className="text-sm text-destructive">
+            {(clear.error as Error).message}
           </p>
         )}
       </CardContent>

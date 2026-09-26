@@ -17,13 +17,21 @@ async function settingsForOrg(ctx: QueryCtx, orgId: string) {
     .unique();
 }
 
+/** The business's scale label layouts; empty when none. */
+export async function scaleTemplatesForOrg(
+  ctx: QueryCtx,
+  orgId: string,
+): Promise<ScaleTemplate[]> {
+  const settings = await settingsForOrg(ctx, orgId);
+  return settings?.scaleTemplates ?? [];
+}
+
 /** The scale label layouts the POS should recognise; empty when none. */
 export const getScaleTemplates = query({
   args: {},
   handler: async (ctx) => {
     const orgId = await requireOrgId(ctx);
-    const settings = await settingsForOrg(ctx, orgId);
-    return settings?.scaleTemplates ?? [];
+    return await scaleTemplatesForOrg(ctx, orgId);
   },
 });
 

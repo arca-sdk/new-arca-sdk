@@ -12,7 +12,7 @@ import {
 import { Input } from "@arca-sdk/ui/components/input";
 import { Kbd } from "@arca-sdk/ui/components/kbd";
 import { cn } from "@arca-sdk/ui/lib/utils";
-import { formatCents } from "@arca-sdk/core/format";
+import { catalogPriceText } from "#/lib/barcodes.ts";
 import type { CatalogEntry, CatalogIndexState } from "#/lib/catalog-index.ts";
 import { useServerConnection } from "#/lib/connection.ts";
 import { api } from "../../convex/_generated/api";
@@ -170,7 +170,7 @@ function PaletteBody({
                 {entry.name}
               </span>
               <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
-                {entry.barcode} · {formatCents(entry.unitPriceCents)}
+                {entry.barcode} · {catalogPriceText(entry)}
               </span>
               <StockCell quantity={stock.get(entry._id)} />
             </li>

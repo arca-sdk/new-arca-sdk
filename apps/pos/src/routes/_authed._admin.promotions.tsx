@@ -7,6 +7,7 @@ import type { FunctionArgs } from "convex/server";
 import { Pencil, ScanBarcode, Trash2, X } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import { catalogPriceText } from "#/lib/barcodes.ts";
 import { COUNTED_PRODUCTS_LIMIT } from "#/lib/promotions.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 import { Badge } from "@arca-sdk/ui/components/badge";
@@ -49,11 +50,7 @@ import {
   type ProductDiscount,
   type Promotion,
 } from "@arca-sdk/core/invoice";
-import {
-  centsToPriceInput,
-  formatCents,
-  parsePriceToCents,
-} from "@arca-sdk/core/format";
+import { centsToPriceInput, parsePriceToCents } from "@arca-sdk/core/format";
 
 export const Route = createFileRoute("/_authed/_admin/promotions")({
   component: PromotionsPage,
@@ -748,7 +745,7 @@ function PromotionProductsCard({ promotion }: { promotion: Promotion }) {
                     )}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {formatCents(product.unitPriceCents)}
+                    {catalogPriceText(product)}
                   </TableCell>
                   <TableCell className="text-right">
                     <Button
@@ -884,7 +881,7 @@ function SearchHits({
                   {product.barcode}
                 </span>
                 <span className="ml-2 tabular-nums text-muted-foreground">
-                  {formatCents(product.unitPriceCents)}
+                  {catalogPriceText(product)}
                 </span>
               </span>
               {inThis ? (
