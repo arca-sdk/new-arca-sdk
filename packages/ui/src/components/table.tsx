@@ -5,6 +5,7 @@ import { cn } from "../lib/utils.ts"
 function Table({
   className,
   containerClassName,
+  containerRef,
   ...props
 }: React.ComponentProps<"table"> & {
   /**
@@ -12,9 +13,12 @@ function Table({
    * height so a long table scrolls on its own instead of growing the page.
    */
   containerClassName?: string
+  /** The scroll container, e.g. for a virtualizer that follows its scroll. */
+  containerRef?: React.Ref<HTMLDivElement>
 }) {
   return (
     <div
+      ref={containerRef}
       data-slot="table-container"
       className={cn("relative w-full overflow-x-auto", containerClassName)}
     >

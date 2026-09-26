@@ -29,6 +29,7 @@
     "@tanstack/react-router": "catalog:",
     "@tanstack/react-router-ssr-query": "catalog:",
     "@tanstack/react-start": "catalog:",
+    "@tanstack/react-virtual": "^3.14.13",
     "@tanstack/router-plugin": "catalog:",
     "convex": "catalog:",
     "lucide-react": "catalog:",
