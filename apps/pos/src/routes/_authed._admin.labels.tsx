@@ -240,6 +240,7 @@ function Labels() {
    * answers after either (a slow one) adds its label but keeps its message.
    */
   const scanGeneration = useRef(0);
+  const searchRef = useRef<HTMLInputElement>(null);
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
     new Map(),
@@ -268,6 +269,11 @@ function Labels() {
 
   function setCopyCount(product: Doc<"products">, count: number) {
     setCopies(setPickCount(copies, product, String(count)));
+    // A "+" or "−" click leaves the focus in the search field (see
+    // keepFocus); selecting what's typed there makes the next scan replace
+    // a name searched by hand instead of appending the code to it.
+    const search = searchRef.current;
+    if (search !== null && document.activeElement === search) search.select();
   }
 
   /**
@@ -456,6 +462,7 @@ function Labels() {
           <div className="flex flex-wrap items-center gap-3">
             {hasProducts && (
               <Input
+                ref={searchRef}
                 autoFocus
                 autoComplete="off"
                 placeholder="Escaneá el código o buscá por nombre…"
