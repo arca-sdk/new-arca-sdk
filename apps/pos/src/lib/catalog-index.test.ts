@@ -159,6 +159,37 @@ describe("CatalogCopy", () => {
     expect(Date.now() - start).toBeLessThan(2000);
   });
 
+  it("loads at once a version requested while a failing load was pending", async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    let release: () => void = () => {};
+    let failures = 1;
+    const { query } = fakeSource(
+      () => catalogOf(5),
+      () => new Promise((resolve) => (release = resolve)),
+    );
+    const source = {
+      query: async (...args: Parameters<typeof query>) => {
+        const page = await query(...args);
+        if (failures-- > 0) throw new Error("Failed to fetch");
+        return page;
+      },
+    } as unknown as CatalogSource;
+    const copy = new CatalogCopy(source, "org");
+    copy.request(1);
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
+    const done = loaded(copy, 2);
+    copy.request(2);
+    // The load of version 1 fails only now, with version 2 already wanted.
+    release();
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2));
+    release();
+    const snapshot = await done;
+    expect(snapshot.products?.size).toBe(5);
+    expect(snapshot.error).toBeUndefined();
+    expect(Date.now() - start).toBeLessThan(2000);
+  });
+
   it("stops loading once disposed", async () => {
     let release: () => void = () => {};
     const { query, source } = fakeSource(

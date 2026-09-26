@@ -144,6 +144,12 @@ export class CatalogCopy {
       } catch (cause) {
         console.error("[Índice del catálogo]", cause);
         if (this.disposed) break;
+        if (this.wanted !== version) {
+          // A newer version came in while this load was failing: it arrived
+          // through the network, so it is loaded at once (see backoff).
+          attempt = 0;
+          continue;
+        }
         this.publish({
           ...this.snapshot,
           error: cause instanceof Error ? cause.message : String(cause),
