@@ -959,23 +959,31 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <p className="text-right text-5xl font-bold tabular-nums tracking-tight">
               {formatCents(totals.totalCents)}
             </p>
+            {/*
+              The customer reads this from the other side of the counter, so
+              a discount is not a grey footnote: the subtotal is struck
+              through and each discount is a green line in the size of the
+              cart's text, with the percent in front for the global one.
+            */}
             {hasDiscounts && (
-              <div className="mt-1 flex flex-col gap-0.5 text-sm text-muted-foreground tabular-nums">
-                <div className="flex items-center justify-between">
+              <div className="mt-1 flex flex-col gap-1 text-base tabular-nums">
+                <div className="flex items-center justify-between text-muted-foreground">
                   <span>Subtotal</span>
-                  <span>{formatCents(totals.listCents)}</span>
+                  <span className="line-through">
+                    {formatCents(totals.listCents)}
+                  </span>
                 </div>
                 {totals.productDiscountCents > 0 && (
-                  <div className="flex items-center justify-between">
-                    <span>Descuentos por producto</span>
-                    <span>−{formatCents(totals.productDiscountCents)}</span>
-                  </div>
+                  <DiscountRow
+                    label="Descuentos por producto"
+                    cents={totals.productDiscountCents}
+                  />
                 )}
                 {totals.globalDiscountCents > 0 && (
-                  <div className="flex items-center justify-between">
-                    <span>Descuento global ({globalDiscountPercent}%)</span>
-                    <span>−{formatCents(totals.globalDiscountCents)}</span>
-                  </div>
+                  <DiscountRow
+                    label={`Descuento ${globalDiscountPercent}%`}
+                    cents={totals.globalDiscountCents}
+                  />
                 )}
               </div>
             )}
@@ -1437,6 +1445,19 @@ const ivaItems = IVA_RATES.map((rate) => ({
 const EMPTY_DEPARTMENTS: readonly Department[] = [];
 /** Stable empty list so the register does not rebuild on every render. */
 const EMPTY_PROMOTIONS: Promotion[] = [];
+
+/**
+ * One discount under the total, for the customer to see: green, bold and
+ * as big as the cart's text, with the amount taken off on the right.
+ */
+function DiscountRow({ label, cents }: { label: string; cents: number }) {
+  return (
+    <div className="flex items-center justify-between rounded-md bg-emerald-600/10 px-2 py-1 text-lg font-semibold text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-400">
+      <span>{label}</span>
+      <span>−{formatCents(cents)}</span>
+    </div>
+  );
+}
 
 /**
  * The description the manual item form starts with when the shop has no
