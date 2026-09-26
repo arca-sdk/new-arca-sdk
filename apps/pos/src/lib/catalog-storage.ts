@@ -105,16 +105,50 @@ export function isStoredCatalog(
 
 function isCatalogEntry(value: unknown): value is CatalogEntry {
   if (typeof value !== "object" || value === null) return false;
-  const { _id, barcode, name, unitPriceCents } = value as Record<
-    string,
-    unknown
-  >;
+  const {
+    _id,
+    barcode,
+    name,
+    unitPriceCents,
+    promotionId,
+    discount,
+    globalDiscountApplies,
+  } = value as Record<string, unknown>;
   return (
     typeof _id === "string" &&
     typeof barcode === "string" &&
     typeof name === "string" &&
-    Number.isFinite(unitPriceCents)
+    Number.isFinite(unitPriceCents) &&
+    (promotionId === undefined || typeof promotionId === "string") &&
+    (discount === undefined || isDiscountShaped(discount)) &&
+    (globalDiscountApplies === undefined ||
+      typeof globalDiscountApplies === "boolean")
   );
+}
+
+/**
+ * Whether `value` has the shape of a ProductDiscount. Not whether it is a
+ * discount at the product's price: a legacy discount gone stale still comes
+ * from the server like that, and the register already knows to skip it.
+ */
+function isDiscountShaped(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const discount = value as Record<string, unknown>;
+  switch (discount["kind"]) {
+    case "percent":
+      return Number.isFinite(discount["percent"]);
+    case "price":
+      return Number.isFinite(discount["salePriceCents"]);
+    case "nForM":
+      return Number.isFinite(discount["buy"]) && Number.isFinite(discount["pay"]);
+    case "pack":
+      return (
+        Number.isFinite(discount["units"]) &&
+        Number.isFinite(discount["packPriceCents"])
+      );
+    default:
+      return false;
+  }
 }
 
 /**

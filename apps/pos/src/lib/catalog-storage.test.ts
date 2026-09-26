@@ -18,6 +18,37 @@ describe("isStoredCatalog", () => {
     ).toBe(true);
   });
 
+  it("accepts the optional fields of an entry when well formed", () => {
+    const promoted = {
+      ...entry,
+      promotionId: "k57promo",
+      discount: { kind: "nForM", buy: 2, pay: 1 },
+      globalDiscountApplies: false,
+    };
+    expect(
+      isStoredCatalog({ format: 1, version: 3, counter: "c1", entries: [promoted] }),
+    ).toBe(true);
+  });
+
+  it("rejects an entry whose optional fields are malformed", () => {
+    for (const bad of [
+      { promotionId: 7 },
+      { globalDiscountApplies: "false" },
+      { discount: "10%" },
+      { discount: { kind: "bogus", percent: 10 } },
+      { discount: { kind: "pack", units: 2 } },
+    ]) {
+      expect(
+        isStoredCatalog({
+          format: 1,
+          version: 3,
+          counter: "c1",
+          entries: [{ ...entry, ...bad }],
+        }),
+      ).toBe(false);
+    }
+  });
+
   it("rejects a copy in another format", () => {
     expect(
       isStoredCatalog({ format: 0, version: 3, counter: "c1", entries: [entry] }),

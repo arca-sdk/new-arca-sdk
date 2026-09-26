@@ -317,6 +317,8 @@ export class CatalogCopy {
       this.entries = new Map();
       this.counter = null;
       this.unconfirmed = false;
+      // publish() may have taken it in before a listener threw.
+      this.snapshot = EMPTY_SNAPSHOT;
     }
   }
 
