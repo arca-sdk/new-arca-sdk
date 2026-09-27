@@ -24,6 +24,7 @@ export interface CatalogEntry {
   promotionId?: Id<"promotions">;
   /** Legacy own discount, until converted (see convex/schema.ts). */
   discount?: ProductDiscount;
+  /** Whether a whole-ticket discount reaches the product at all; absent → yes. */
   globalDiscountApplies?: boolean;
 }
 

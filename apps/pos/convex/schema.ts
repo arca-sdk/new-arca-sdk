@@ -172,8 +172,14 @@ export const invoiceItemValidator = v.object({
   discount: v.optional(productDiscountValidator),
   /** The promotion `discount` came from, when it did; informational. */
   promotionId: v.optional(v.string()),
-  /** Whether the ticket's global discount reached this line; absent → yes. */
+  /** Whether the ticket's global discount reached this line at all; absent → yes. */
   globalDiscountApplies: v.optional(v.boolean()),
+  /**
+   * Whether it also reached the units the line's promotion discounted;
+   * absent → yes. False: only the units the promotion left at list price
+   * took it (one unit of a 2 x $18.000, the leftover of a 2x1).
+   */
+  promotionGlobalDiscountApplies: v.optional(v.boolean()),
   /**
    * What the line actually charged after every discount; absent on rows
    * recorded before discounts existed (then it equals unitPrice × quantity).
@@ -263,7 +269,13 @@ export default defineSchema({
      * own, points the product at it and clears it.
      */
     discount: v.optional(productDiscountValidator),
-    /** Legacy: the whole-ticket opt-out that went with `discount`. */
+    /**
+     * Whether a whole-ticket discount (e.g. for paying cash) reaches the
+     * product at all, with or without a promotion: a product sold at a thin
+     * margin opts out. Only stored when false. Next to a legacy `discount`
+     * it was that discount's opt-out, and the migration moves it to the
+     * promotion the discount becomes.
+     */
     globalDiscountApplies: v.optional(v.boolean()),
     /**
      * The promotion the product belongs to, at most one, so there is never
@@ -376,8 +388,9 @@ export default defineSchema({
     name: v.string(),
     discount: productDiscountValidator,
     /**
-     * Whether a whole-ticket discount stacks on top of this promotion.
-     * Only stored when opted out (false).
+     * Whether a whole-ticket discount stacks on the units this promotion
+     * discounts. Only stored when opted out (false); the units it does not
+     * reach (one of a 2 x $18.000) take the discount either way.
      */
     globalDiscountApplies: v.optional(v.boolean()),
     /** Legacy target (see legacyPromotionTargetValidator); absent once migrated. */

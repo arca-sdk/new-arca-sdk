@@ -43,6 +43,16 @@ describe("withPromotion", () => {
     });
   });
 
+  it("keeps the product's and the promotion's whole-ticket opt-outs apart", () => {
+    const notStacking = { ...cookies, globalDiscountApplies: false };
+    expect(withPromotion(chocolate, [notStacking])).toMatchObject({
+      promotionGlobalDiscountApplies: false,
+    });
+    expect(
+      withPromotion({ ...chocolate, globalDiscountApplies: false }, [cookies]),
+    ).toMatchObject({ discount: cookies.discount, globalDiscountApplies: false });
+  });
+
   it("drops the promotion with the discount on a scale label", () => {
     const scale: ScaleScan = {
       template: { template: "20PPPPPIIIIIX", amountDecimals: 2, quantityDecimals: 3 },
@@ -51,10 +61,16 @@ describe("withPromotion", () => {
     };
     const line = scannedLine(
       "2000123004500",
-      withPromotion(chocolate, [cookies]),
+      withPromotion(
+        { ...chocolate, globalDiscountApplies: false },
+        [{ ...cookies, globalDiscountApplies: false }],
+      ),
       scale,
     );
     expect(line.discount).toBeUndefined();
     expect(line.promotionId).toBeUndefined();
+    // The promotion's opt-out goes with it; the product's stays.
+    expect(line.promotionGlobalDiscountApplies).toBeUndefined();
+    expect(line.globalDiscountApplies).toBe(false);
   });
 });

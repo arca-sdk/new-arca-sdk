@@ -351,19 +351,24 @@ async function legacyPromotionFor(
         .first();
 }
 
-/** The legacy fields a product row may still carry, all cleared together. */
-const CLEARED_LEGACY_FIELDS = {
-  tags: undefined,
-  discount: undefined,
-  globalDiscountApplies: undefined,
-};
+/**
+ * The legacy fields a product row may still carry, cleared together. The
+ * whole-ticket opt-out is the product's own setting, except next to a
+ * legacy discount: there it was that discount's, and it went to the
+ * promotion the discount became (see legacyPromotionIdFor).
+ */
+function clearedLegacyFields(product: Doc<"products">) {
+  return {
+    tags: undefined,
+    discount: undefined,
+    ...(product.discount !== undefined
+      ? { globalDiscountApplies: undefined }
+      : {}),
+  };
+}
 
 function hasLegacyFields(product: Doc<"products">): boolean {
-  return (
-    product.tags !== undefined ||
-    product.discount !== undefined ||
-    product.globalDiscountApplies !== undefined
-  );
+  return product.tags !== undefined || product.discount !== undefined;
 }
 
 /**
@@ -427,7 +432,7 @@ export const migrateLegacyPromotions = mutation({
     const clearLegacy = async (product: Doc<"products">) => {
       if (!hasLegacyFields(product)) return;
       await ctx.db.patch(product._id, {
-        ...CLEARED_LEGACY_FIELDS,
+        ...clearedLegacyFields(product),
         ...(product.deletedAt === undefined
           ? { catalogVersion: await catalogVersion() }
           : {}),
@@ -444,7 +449,7 @@ export const migrateLegacyPromotions = mutation({
         continue;
       }
       await ctx.db.patch(product._id, {
-        ...CLEARED_LEGACY_FIELDS,
+        ...clearedLegacyFields(product),
         promotionId,
         catalogVersion: await catalogVersion(),
       });
