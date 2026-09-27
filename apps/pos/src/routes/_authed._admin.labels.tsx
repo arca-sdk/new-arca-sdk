@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
-import { Authenticated, usePaginatedQuery } from "convex/react";
+import { Authenticated, useConvex, usePaginatedQuery } from "convex/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Minus, Plus, Printer } from "lucide-react";
 import { api } from "../../convex/_generated/api";
@@ -60,27 +60,22 @@ import {
   barcodeModules,
   quietZoneModules,
 } from "#/lib/barcode.ts";
-import { isIsoDate } from "@arca-sdk/core/format";
 import {
+  addOneCopy,
   chunkIntoPages,
   CUSTOM_PRESET_KEY,
   type CustomLabelSize,
   customSheetPreset,
   customSizeProblem,
   DEFAULT_CUSTOM_SIZE,
-  DEFAULT_PERIOD_KEY,
   DEFAULT_PRESET_KEY,
   formatMm,
-  isLabelPeriodKey,
   isValidCustomSize,
   LABEL_PADDING_X_MM,
   LABEL_PADDING_Y_MM,
-  LABEL_PERIODS,
   labelLayout,
-  labelFilterFor,
   type LabelInsets,
   labelSafeInsets,
-  type LabelPeriodKey,
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
   type LabelPick,
@@ -94,7 +89,6 @@ import {
 } from "#/lib/labels.ts";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
-import { useToday } from "#/lib/use-today.ts";
 
 export const Route = createFileRoute("/_authed/_admin/labels")({
   component: LabelsPage,
@@ -103,8 +97,6 @@ export const Route = createFileRoute("/_authed/_admin/labels")({
 const PRESET_STORAGE_KEY = "label-sheet-preset";
 const CUSTOM_SIZE_STORAGE_KEY = "label-custom-size";
 const BORDERS_STORAGE_KEY = "label-borders";
-const PERIOD_STORAGE_KEY = "label-period";
-const FROM_STORAGE_KEY = "label-period-from";
 
 /**
  * Keeps a label preference for the next visit, or drops it with `null`.
@@ -158,29 +150,12 @@ function storedBorders(): boolean {
   return window.localStorage.getItem(BORDERS_STORAGE_KEY) !== "off";
 }
 
-function storedPeriodKey(): LabelPeriodKey {
-  if (typeof window === "undefined") return DEFAULT_PERIOD_KEY;
-  const stored = window.localStorage.getItem(PERIOD_STORAGE_KEY);
-  return stored !== null && isLabelPeriodKey(stored) ? stored : DEFAULT_PERIOD_KEY;
-}
-
-function storedFromDate(): string {
-  if (typeof window === "undefined") return "";
-  const stored = window.localStorage.getItem(FROM_STORAGE_KEY);
-  return stored !== null && isIsoDate(stored) ? stored : "";
-}
-
 const presetItems = [
   ...SHEET_PRESETS.map((preset) => ({ label: preset.name, value: preset.key })),
   { label: "Otra medida (ancho × alto en mm)", value: CUSTOM_PRESET_KEY },
 ];
 
-const periodItems = LABEL_PERIODS.map((period) => ({
-  label: period.label,
-  value: period.key,
-}));
-
-/** Products per request while the picker loads the whole period. */
+/** Products per request while the picker loads the whole queue. */
 const PAGE_SIZE = 200;
 /** A product row's height before it is measured (one line of name). */
 const ROW_HEIGHT_PX = 53;
@@ -220,44 +195,35 @@ function LabelsPage() {
 }
 
 /**
- * The catalog is listed by when each product's label data last changed
- * (newest first) and cut off at a period, so what a price update or a
- * delivery touched is at the top. The default period is the label queue:
- * products marked pending since their data changed, until their labels
- * are printed. The whole period is listed, fetched a page at a time
- * (one query can't return a catalog of tens of thousands of products), and
- * searched on the server like the catalog page. The picked products travel
- * with their counts so the sheets can be built without the whole catalog
- * in memory, and they survive the list changing under them.
+ * The page lists the label queue: the products whose label data changed
+ * since their labels were last printed, the latest change first, so what a
+ * price update or a delivery touched is at the top. Any other product (its
+ * label got lost or torn) is found through the search, which covers the
+ * whole catalog, and scanning its code adds a label of it. The whole queue
+ * is listed, fetched a page at a time (after a big price update it can
+ * hold thousands of products), and the catalog is searched on the server
+ * like on the catalog page. The picked products travel with their counts
+ * so the sheets can be built without the whole catalog in memory, and they
+ * survive the list changing under them.
  */
 function Labels() {
+  const convex = useConvex();
   const { data: hasProducts } = useQuery(
     convexQuery(api.products.hasProducts, {}),
   );
   const markPrinted = useMutation({
     mutationFn: useConvexMutation(api.products.markLabelsPrinted),
   });
-  const today = useToday();
-  const [periodKey, setPeriodKey] = useState(storedPeriodKey);
-  const [fromDate, setFromDate] = useState(storedFromDate);
-  // Null while "desde una fecha" has no date yet, and until the browser has
-  // resolved its day: nothing is queried, so the page never lists the whole
-  // catalog under a period that says a date, nor a period cut at the
-  // server's day.
-  const labelFilter =
-    today === undefined
-      ? null
-      : labelFilterFor(periodKey, { today, from: fromDate });
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
   const page = usePaginatedQuery(
     api.products.listProductsForLabels,
-    searching || labelFilter === null ? "skip" : labelFilter,
+    searching ? "skip" : { pendingOnly: true },
     { initialNumItems: PAGE_SIZE },
   );
   // Each page asks for the next as soon as it lands, so the list ends up
-  // holding the whole period without a "cargar más".
+  // holding the whole queue without a "cargar más".
   useEffect(() => {
     if (page.status === "CanLoadMore") page.loadMore(PAGE_SIZE);
   }, [page.status, page.loadMore]);
@@ -265,11 +231,16 @@ function Labels() {
     !searching &&
     (page.status === "CanLoadMore" || page.status === "LoadingMore");
   const { data: hits } = useQuery(
-    convexQuery(
-      api.products.searchProducts,
-      searching && labelFilter !== null ? { term, ...labelFilter } : "skip",
-    ),
+    convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
   );
+  /** Why the last scan added no label: an unknown code, or a failed lookup. */
+  const [scanProblem, setScanProblem] = useState<string>();
+  /**
+   * Bumped by every scan and every edit of the field, so a lookup that
+   * answers after either (a slow one) adds its label but keeps its message.
+   */
+  const scanGeneration = useRef(0);
+  const searchRef = useRef<HTMLInputElement>(null);
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
     new Map(),
@@ -296,34 +267,68 @@ function Labels() {
     storePreference(BORDERS_STORAGE_KEY, next ? "on" : "off");
   }
 
-  function onPeriodChange(value: string | null) {
-    if (!value || !isLabelPeriodKey(value)) return;
-    setPeriodKey(value);
-    storePreference(PERIOD_STORAGE_KEY, value);
+  function setCopyCount(product: Doc<"products">, count: number) {
+    setCopies(setPickCount(copies, product, String(count)));
+    // A "+" or "−" click leaves the focus in the search field (see
+    // keepFocus); selecting what's typed there makes the next scan replace
+    // a name searched by hand instead of appending the code to it.
+    const search = searchRef.current;
+    if (search !== null && document.activeElement === search) search.select();
   }
 
-  function onFromDateChange(value: string) {
-    setFromDate(value);
-    if (isIsoDate(value)) {
-      storePreference(FROM_STORAGE_KEY, value);
-    } else {
-      storePreference(FROM_STORAGE_KEY, null);
+  /**
+   * A scanner types the code and sends Enter: that adds a label of the
+   * product with exactly that code, and scanning it again adds another, so
+   * the labels missing from a shelf are picked by scanning its products.
+   * The code is looked up here because a scanner's Enter comes before the
+   * debounced search has answered. It stays in the field, selected, so the
+   * product's row (with its count) stays on screen and the next scan
+   * replaces it. A code no product has adds nothing, and says so: a code
+   * typed by hand may be the start of others, which the list still shows.
+   */
+  function onSearchKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    event.currentTarget.select();
+    const code = filter.trim();
+    if (code !== "") void addScanned(code);
+  }
+
+  async function addScanned(code: string) {
+    const generation = ++scanGeneration.current;
+    setScanProblem(undefined);
+    const report = (problem: string) => {
+      if (generation === scanGeneration.current) setScanProblem(problem);
+    };
+    try {
+      const product = await convex.query(api.products.productByBarcode, {
+        barcode: code,
+      });
+      if (product) {
+        setCopies((current) => addOneCopy(current, product));
+      } else {
+        report(
+          `No se sumó ninguna etiqueta: ningún producto tiene el código «${code}».`,
+        );
+      }
+    } catch (error) {
+      report(`No se pudo buscar el código «${code}»: ${(error as Error).message}`);
     }
   }
 
-  function setCopyCount(product: Doc<"products">, count: number) {
-    setCopies(setPickCount(copies, product, String(count)));
+  function onFilterChange(value: string) {
+    setFilter(value);
+    scanGeneration.current++;
+    setScanProblem(undefined);
   }
 
-  // Undefined while the first page (of a new period too) or a new search
-  // term is in flight, and while the pages so far came back empty (they
-  // only held removed products), so a pending list never reads as an empty
-  // one. The card (and the search input, with its focus) stays mounted
-  // meanwhile.
+  // Undefined while the first page or a new search term is in flight, and
+  // while the pages so far came back empty (they only held removed
+  // products), so a pending list never reads as an empty one. The card
+  // (and the search input, with its focus) stays mounted meanwhile.
   const visible = searching
     ? hits
-    : labelFilter === null ||
-        page.status === "LoadingFirstPage" ||
+    : page.status === "LoadingFirstPage" ||
         (loadingMore && page.results.length === 0)
       ? undefined
       : page.results;
@@ -371,18 +376,25 @@ function Labels() {
    */
   const [pendingRun, setPendingRun] = useState<PrintRun | null>(null);
 
-  /** Opens the print dialog and, once it closes, asks how it went. */
+  /**
+   * Opens the print dialog and, once it closes, asks how it went. Only the
+   * pending products are asked about: a label printed again for a product
+   * off the queue (one that got lost or torn) has nothing to clear.
+   */
   function print() {
     const run: PrintRun = {
       picks: selected,
       // The timestamps of the data that goes on paper, captured before the
       // dialog opens (see products.markLabelsPrinted).
-      printed: selected.map(({ product }) => ({
-        id: product._id,
-        labelChangedAt: product.labelChangedAt,
-      })),
+      printed: selected
+        .filter(({ product }) => product.labelPending === true)
+        .map(({ product }) => ({
+          id: product._id,
+          labelChangedAt: product.labelChangedAt,
+        })),
     };
     window.print();
+    if (run.printed.length === 0) return;
     markPrinted.reset(); // A previous run's error is not this one's.
     setPendingRun(run);
   }
@@ -418,15 +430,9 @@ function Labels() {
   );
   const pages = chunkIntoPages(labels, preset.cols * preset.rows);
 
-  const periodLabel = LABEL_PERIODS.find((p) => p.key === periodKey)?.label;
-  /** What the empty list means, in the words of the period picked. */
   const emptyMessage = searching
-    ? periodKey === "all"
-      ? `Ningún producto coincide con «${term}».`
-      : `Ningún producto del período elegido (${periodLabel?.toLowerCase()}) coincide con «${term}». Probá con «Todo el catálogo».`
-    : periodKey === "pending"
-      ? "No hay etiquetas pendientes: cada producto tiene impresa su última etiqueta. Elegí otro período para reimprimir."
-      : `Ningún producto se modificó en el período elegido (${periodLabel?.toLowerCase()}).`;
+    ? `Ningún producto coincide con «${term}».`
+    : "No hay etiquetas pendientes: cada producto tiene impresa su última etiqueta. Para imprimir la de cualquier producto, buscalo o escaneá su código.";
 
   return (
     <div className="flex flex-col gap-6">
@@ -434,59 +440,37 @@ function Labels() {
         <CardHeader>
           <CardTitle>Etiquetas de góndola</CardTitle>
           <CardDescription>
-            Los productos se listan del modificado más recientemente al más
-            antiguo (cuenta un cambio de nombre, precio, IVA o contenido, no
-            de stock ni descuento) y se pueden acotar a un período; por
-            defecto, los pendientes: los que cambiaron desde la última vez que
-            se imprimió su etiqueta; al cerrarse el diálogo de impresión, la
-            página pregunta si salieron bien y recién entonces los saca de
-            pendientes. Elegí cuántas etiquetas imprimir de cada producto:
-            cada una lleva el nombre, el precio final bien grande, el precio
-            sin impuestos, un código de barras chico y, si el producto tiene
-            contenido cargado, el contenido y el precio por kilo, por litro o
-            por unidad. Se
-            imprimen en hojas A4 comunes o autoadhesivas desde el diálogo de
-            impresión del navegador; imprimí al 100% de escala (&ldquo;sin
-            ajustar a página&rdquo;) para que la grilla coincida con las
-            etiquetas de la hoja. En papel común, los bordes marcan por dónde
-            cortar.
+            Se listan los pendientes: los productos que cambiaron de nombre,
+            precio, IVA o contenido (no de stock ni descuento) desde la última
+            vez que se imprimió su etiqueta, del cambio más reciente al más
+            antiguo; al cerrarse el diálogo de impresión, la página pregunta
+            si salieron bien y recién entonces los saca de pendientes. Para
+            reponer la etiqueta de cualquier otro producto (una que se perdió
+            o se rompió), buscalo por nombre o escaneá su código: cada escaneo
+            suma una etiqueta. Elegí cuántas etiquetas imprimir de cada
+            producto: cada una lleva el nombre, el precio final bien grande,
+            el precio sin impuestos, un código de barras chico y, si el
+            producto tiene contenido cargado, el contenido y el precio por
+            kilo, por litro o por unidad. Se imprimen en hojas A4 comunes o
+            autoadhesivas desde el diálogo de impresión del navegador; imprimí
+            al 100% de escala (&ldquo;sin ajustar a página&rdquo;) para que la
+            grilla coincida con las etiquetas de la hoja. En papel común, los
+            bordes marcan por dónde cortar.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-3">
             {hasProducts && (
               <Input
-                placeholder="Buscar por nombre o inicio del código…"
+                ref={searchRef}
+                autoFocus
+                autoComplete="off"
+                placeholder="Escaneá el código o buscá por nombre…"
                 aria-label="Buscar en el catálogo"
                 className="sm:max-w-xs"
                 value={filter}
-                onChange={(event) => setFilter(event.target.value)}
-              />
-            )}
-            <Select
-              items={periodItems}
-              value={periodKey}
-              onValueChange={(next) => onPeriodChange(next as string)}
-            >
-              <SelectTrigger className="w-56" aria-label="Modificados">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {periodItems.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {periodKey === "from" && (
-              <Input
-                type="date"
-                aria-label="Modificados desde"
-                className="w-40"
-                value={fromDate}
-                max={today}
-                onChange={(event) => onFromDateChange(event.target.value)}
+                onChange={(event) => onFilterChange(event.target.value)}
+                onKeyDown={onSearchKeyDown}
               />
             )}
             <Select
@@ -591,10 +575,9 @@ function Labels() {
               una tanda: imprimí estos y seguí con el resto.
             </p>
           )}
-          {labelFilter === null && (
-            <p className="text-sm text-muted-foreground">
-              Elegí una fecha para ver los productos modificados desde
-              entonces.
+          {scanProblem && (
+            <p role="alert" className="text-sm text-destructive">
+              {scanProblem}
             </p>
           )}
           {searching && visible !== undefined && visible.length >= SEARCH_LIMIT && (
@@ -603,7 +586,7 @@ function Labels() {
               búsqueda para ver el resto.
             </p>
           )}
-          {labelFilter === null ? null : loading ? (
+          {loading ? (
             <p className="text-sm text-muted-foreground">Cargando…</p>
           ) : !hasProducts ? (
             <p className="text-sm text-muted-foreground">
@@ -648,9 +631,14 @@ function Labels() {
   );
 }
 
+/** Keeps a click from moving the focus onto the button. */
+function keepFocus(event: React.MouseEvent) {
+  event.preventDefault();
+}
+
 /**
  * The listed products, in a box that scrolls on its own so the preview
- * below stays in reach. A period can hold a whole migrated catalog (tens
+ * below stays in reach. The queue can hold a whole imported catalog (tens
  * of thousands of products), so only the rows in view, plus a margin, are
  * mounted; a spacer row above and one below stand in for the rest and
  * keep the scrollbar true to the whole list.
@@ -803,7 +791,9 @@ function ProductRow({
  * and the number in between can be typed for a big run. "−" at one (or
  * clearing the number) drops the product from the picks. The "+" sits in
  * the same spot in both states, so a second click adds a second label
- * instead of landing on "−".
+ * instead of landing on "−". The buttons leave the focus where it was, so
+ * after a click the next scan still lands in the search field instead of
+ * pressing the button again with the scanner's Enter.
  */
 function CopiesStepper({
   name,
@@ -853,6 +843,7 @@ function CopiesStepper({
           size="icon-xs"
           aria-label={`Agregar etiqueta de ${name}`}
           disabled={disabled}
+          onMouseDown={keepFocus}
           onClick={() => onChange(1)}
         >
           <Plus />
@@ -867,6 +858,7 @@ function CopiesStepper({
         variant="outline"
         size="icon-xs"
         aria-label={`Una etiqueta menos de ${name}`}
+        onMouseDown={keepFocus}
         onClick={() => onChange(count - 1)}
       >
         <Minus />
@@ -885,6 +877,7 @@ function CopiesStepper({
         size="icon-xs"
         aria-label={`Una etiqueta más de ${name}`}
         disabled={count >= MAX_COPIES}
+        onMouseDown={keepFocus}
         onClick={() => onChange(count + 1)}
       >
         <Plus />
