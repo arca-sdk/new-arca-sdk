@@ -273,8 +273,8 @@ export default defineSchema({
      * Whether a whole-ticket discount (e.g. for paying cash) reaches the
      * product at all, with or without a promotion: a product sold at a thin
      * margin opts out. Only stored when false. Next to a legacy `discount`
-     * it was that discount's opt-out, and the migration moves it to the
-     * promotion the discount becomes.
+     * it was that discount's opt-out: the migration copies it to the
+     * promotion the discount becomes and leaves it here.
      */
     globalDiscountApplies: v.optional(v.boolean()),
     /**

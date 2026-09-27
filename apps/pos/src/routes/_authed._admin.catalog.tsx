@@ -315,6 +315,12 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
   const [promotionId, setPromotionId] = useState(NO_PROMOTION);
   const [globalApplies, setGlobalApplies] = useState("yes");
+  /**
+   * Whether the operator picked "Aplica desc. global": only then does the
+   * save send it, so a save that beats the product lookup (the select still
+   * on its default) never clears a stored opt-out.
+   */
+  const [globalAppliesPicked, setGlobalAppliesPicked] = useState(false);
   /** Barcode whose stored values were loaded into the form by a scan. */
   const [loadedBarcode, setLoadedBarcode] = useState<string | undefined>();
   const barcodeRef = useRef<HTMLInputElement>(null);
@@ -327,6 +333,7 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
     setIvaRateId(String(DEFAULT_IVA_RATE_ID));
     setPromotionId(NO_PROMOTION);
     setGlobalApplies("yes");
+    setGlobalAppliesPicked(false);
     setLoadedBarcode(undefined);
   }
 
@@ -389,6 +396,7 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
     setIvaRateId(String(existing.ivaRateId ?? DEFAULT_IVA_RATE_ID));
     setPromotionId(promotionValueOf(existing.promotionId, promotions));
     setGlobalApplies(globalAppliesValueOf(existing));
+    setGlobalAppliesPicked(false);
     setLoadedBarcode(existing.barcode);
   }, [existing, barcode, loadedBarcode, promotions]);
 
@@ -429,7 +437,9 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
       ivaRateId: Number(ivaRateId),
       netContent,
       promotionId: promotionArgOf(promotionId),
-      globalDiscountApplies: globalApplies === "yes",
+      ...(globalAppliesPicked
+        ? { globalDiscountApplies: globalApplies === "yes" }
+        : {}),
       // Only a new product takes its opening count from this form; edits
       // never set totals here (corrections live in the row editor).
       stockQuantity:
@@ -601,7 +611,10 @@ function ProductForm({ promotions }: { promotions: Promotion[] }) {
                 <FieldLabel>Aplica desc. global</FieldLabel>
                 <GlobalDiscountSelect
                   value={globalApplies}
-                  onChange={setGlobalApplies}
+                  onChange={(value) => {
+                    setGlobalApplies(value);
+                    setGlobalAppliesPicked(true);
+                  }}
                   ariaLabel="Aplica el descuento global del ticket al producto"
                 />
               </Field>

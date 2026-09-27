@@ -381,9 +381,10 @@ lista). La conversión asigna a cada producto la promoción que le tocaba con
 la prioridad de entonces (la de su código, si no su descuento propio
 convertido en una promo con su nombre, si no la de la primera de sus
 etiquetas con promo), limpia los campos viejos y recorre el catálogo de a
-500; se puede repetir sin efecto. El `globalDiscountApplies` de un producto
-con descuento propio pasa a la promo en la que se convierte; sin descuento
-propio, queda en el producto como su llave.
+500; se puede repetir sin efecto. El `globalDiscountApplies` del producto
+queda en el producto como su llave (el catálogo puede haberlo guardado
+después); si tenía descuento propio, además se copia a la promo en la que se
+convierte, así la caja cobra lo mismo que antes de convertir.
 
 ## Contenido neto y precio por unidad
 
