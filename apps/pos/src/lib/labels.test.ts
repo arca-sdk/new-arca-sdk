@@ -299,9 +299,13 @@ describe("labelLayout", () => {
       expect(entry.ok, raw).toBe(false);
       if (!entry.ok) expect(entry.problem, raw).toMatch(/puntos/);
     }
-    const small = readPricePt(String(MIN_PRICE_PT - 1));
-    expect(small.ok).toBe(false);
-    if (!small.ok) expect(small.problem).toMatch(/al menos/);
+    /* 7,96 rounds to 8, but what was typed is under the minimum. */
+    for (const raw of [String(MIN_PRICE_PT - 1), "7,96", "7.99"]) {
+      const small = readPricePt(raw);
+      expect(small.ok, raw).toBe(false);
+      if (!small.ok) expect(small.problem, raw).toMatch(/al menos/);
+    }
+    expect(readPricePt("8,04")).toEqual({ ok: true, pt: 8 });
   });
 });
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
@@ -1008,6 +1008,8 @@ function PricePtField({
   const [draft, setDraft] = useState(() =>
     pricePt === undefined ? "" : formatPricePt(pricePt),
   );
+  const id = useId();
+  const problemId = useId();
 
   const entry = readPricePt(draft);
 
@@ -1019,14 +1021,15 @@ function PricePtField({
 
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      <label htmlFor="label-price-pt">Tamaño del precio</label>
+      <label htmlFor={id}>Tamaño del precio</label>
       <Input
-        id="label-price-pt"
+        id={id}
         className="w-20 text-right tabular-nums"
         inputMode="decimal"
         placeholder="Auto"
         title="Vacío: el más grande que entra en la etiqueta"
         aria-invalid={!entry.ok}
+        aria-describedby={entry.ok ? undefined : problemId}
         value={draft}
         onChange={(event) => onDraftChange(event.target.value)}
       />
@@ -1035,7 +1038,9 @@ function PricePtField({
         {!entry.ok && (
           <>
             {" · "}
-            <span className="text-destructive">{entry.problem}</span>
+            <span id={problemId} className="text-destructive">
+              {entry.problem}
+            </span>
           </>
         )}
       </span>

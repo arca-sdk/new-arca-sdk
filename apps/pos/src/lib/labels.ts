@@ -201,7 +201,8 @@ export const DEFAULT_CUSTOM_SIZE: CustomLabelSize = { widthMm: 50, heightMm: 30 
  * is cut; undefined when it's empty or not a number.
  */
 export function parseMm(raw: string): number | undefined {
-  return parseTenths(raw);
+  const mm = parseDecimal(raw);
+  return mm === undefined ? undefined : roundToTenth(mm);
 }
 
 /** Millimetres as the presets' names print them: "45,5", "28". */
@@ -209,17 +210,21 @@ export function formatMm(mm: number): string {
   return formatTenths(mm);
 }
 
-/** A positive decimal as typed, with a comma or a point, to a tenth. */
-function parseTenths(raw: string): number | undefined {
+/** A positive decimal as typed, with a comma or a point, not rounded. */
+function parseDecimal(raw: string): number | undefined {
   const text = raw.trim().replace(",", ".");
   if (text === "" || !/^\d+(\.\d+)?$/.test(text)) return undefined;
   const value = Number(text);
-  return Number.isFinite(value) ? Math.round(value * 10) / 10 : undefined;
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function roundToTenth(value: number): number {
+  return Math.round(value * 10) / 10;
 }
 
 /** A number to a tenth, with a decimal comma: "45,5", "28". */
 function formatTenths(value: number): string {
-  return String(Math.round(value * 10) / 10).replace(".", ",");
+  return String(roundToTenth(value)).replace(".", ",");
 }
 
 /** Why `size` can't be printed, in the cashier's words; undefined when it can. */
@@ -411,20 +416,21 @@ export type PricePtEntry =
  */
 export function readPricePt(raw: string): PricePtEntry {
   if (raw.trim() === "") return { ok: true, pt: undefined };
-  const pt = parseTenths(raw);
+  const pt = parseDecimal(raw);
   if (pt === undefined) {
     return {
       ok: false,
       problem: "Escribí el tamaño en puntos, o dejalo vacío para el automático.",
     };
   }
+  /* The minimum holds for what was typed: 7,96 is refused, not rounded up to 8. */
   if (pt < MIN_PRICE_PT) {
     return {
       ok: false,
       problem: `El precio tiene que tener al menos ${MIN_PRICE_PT} pt.`,
     };
   }
-  return { ok: true, pt };
+  return { ok: true, pt: roundToTenth(pt) };
 }
 
 /** A price size as the field shows it: "24,5", "24". */
