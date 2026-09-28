@@ -1,4 +1,4 @@
-import { formatCentsShort } from "@arca-sdk/core/format";
+import { formatCents, formatCentsShort } from "@arca-sdk/core/format";
 import type { ProductDiscount } from "@arca-sdk/core/invoice";
 
 /**
@@ -109,6 +109,50 @@ export function pluDigits(template: ScaleTemplate): number {
 export function catalogExample(template: ScaleTemplate): string {
   const digits = pluDigits(template);
   return catalogPrefix(template) + "209".slice(-digits).padStart(digits, "0");
+}
+
+/**
+ * Whether every scale label of the article with catalog code `barcode`
+ * carries its amount: some layout keys the code (header + PLU, `200209`)
+ * and every layout that does has I digits. Such an article needs no price
+ * of its own, since any label brings one. A layout that only prints the
+ * weight needs the price per kilo, so one keying the code too (even below
+ * an amount layout, or reading other labels) makes the price required.
+ */
+export function isScaleAmountKey(
+  barcode: string,
+  templates: readonly ScaleTemplate[],
+): boolean {
+  const keying = templates.filter((template) => {
+    if (validateScaleTemplate(template)) return false;
+    const prefix = catalogPrefix(template);
+    return (
+      barcode.length === prefix.length + pluDigits(template) &&
+      barcode.startsWith(prefix) &&
+      /^\d+$/.test(barcode.slice(prefix.length))
+    );
+  });
+  return (
+    keying.length > 0 &&
+    keying.every((template) => template.template.includes("I"))
+  );
+}
+
+/**
+ * Whether the article sells only through its scale labels: it has no
+ * catalog price (stored as zero, which products.upsertProduct only accepts
+ * for an isScaleAmountKey code), so every label brings the amount and the
+ * bare code can't be rung up.
+ */
+export function sellsByScaleLabel(product: { unitPriceCents: number }): boolean {
+  return product.unitPriceCents === 0;
+}
+
+/** The catalog price as the pages list it: "Balanza" when the labels bring it. */
+export function catalogPriceText(product: { unitPriceCents: number }): string {
+  return sellsByScaleLabel(product)
+    ? "Balanza"
+    : formatCents(product.unitPriceCents);
 }
 
 /** The active layout that was migrated from `template`, if any. */
@@ -544,14 +588,23 @@ export function resolveScan<P extends CatalogProduct>(
  * has no meaning for a price the scale already computed (and with it go
  * the promotion it came from and that promotion's whole-ticket opt-out).
  * repriceLines in cart.ts applies the same rule when the promotions change
- * under an open ticket.
+ * under an open ticket. An article without a catalog price
+ * (sellsByScaleLabel) is only sold through a label: its bare code or a
+ * name hit is refused instead of ringing up $0.
  */
 export function scannedLine<P extends CatalogProduct>(
   code: string,
   product: P,
   scale: ScaleScan | undefined,
 ): P & { productBarcode?: string } {
-  if (!scale) return product;
+  if (!scale) {
+    if (sellsByScaleLabel(product)) {
+      throw new Error(
+        `«${product.name}» no tiene precio en el catálogo: se cobra escaneando la etiqueta de la balanza.`,
+      );
+    }
+    return product;
+  }
   const { quantity, amountCents } = scale;
   const unitPriceCents =
     amountCents ??
@@ -571,14 +624,25 @@ export function scannedLine<P extends CatalogProduct>(
     barcode: code,
     name,
     unitPriceCents,
-    discount: product.discount?.kind === "percent" ? product.discount : undefined,
-    promotionId:
-      product.discount?.kind === "percent" ? product.promotionId : undefined,
-    promotionGlobalDiscountApplies:
-      product.discount?.kind === "percent"
-        ? product.promotionGlobalDiscountApplies
-        : undefined,
+    discount: keptOnScaleLabel(product.discount) ? product.discount : undefined,
+    promotionId: keptOnScaleLabel(product.discount)
+      ? product.promotionId
+      : undefined,
+    promotionGlobalDiscountApplies: keptOnScaleLabel(product.discount)
+      ? product.promotionGlobalDiscountApplies
+      : undefined,
   };
+}
+
+/**
+ * Whether a discount survives on a scale label's line: only a percentage
+ * does (see scannedLine). An article without a price sells through its
+ * labels alone, so it takes no other kind of promotion.
+ */
+export function keptOnScaleLabel(
+  discount: ProductDiscount | undefined,
+): boolean {
+  return discount?.kind === "percent";
 }
 
 function formatQuantity(quantity: number, decimals: number): string {

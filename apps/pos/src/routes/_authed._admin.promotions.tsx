@@ -7,6 +7,11 @@ import type { FunctionArgs } from "convex/server";
 import { Pencil, ScanBarcode, Trash2, X } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import {
+  catalogPriceText,
+  keptOnScaleLabel,
+  sellsByScaleLabel,
+} from "#/lib/barcodes.ts";
 import { GlobalDiscountSelect } from "#/components/global-discount-select.tsx";
 import { COUNTED_PRODUCTS_LIMIT } from "#/lib/promotions.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
@@ -50,11 +55,7 @@ import {
   type ProductDiscount,
   type Promotion,
 } from "@arca-sdk/core/invoice";
-import {
-  centsToPriceInput,
-  formatCents,
-  parsePriceToCents,
-} from "@arca-sdk/core/format";
+import { centsToPriceInput, parsePriceToCents } from "@arca-sdk/core/format";
 
 export const Route = createFileRoute("/_authed/_admin/promotions")({
   component: PromotionsPage,
@@ -707,18 +708,26 @@ function PromotionProductsCard({ promotion }: { promotion: Promotion }) {
                   <TableCell className="font-mono">{product.barcode}</TableCell>
                   <TableCell className="font-medium">
                     {product.name}
-                    {!isValidProductDiscount(
-                      promotion.discount,
-                      product.unitPriceCents,
-                    ) && (
+                    {sellsByScaleLabel(product) &&
+                    !keptOnScaleLabel(promotion.discount) ? (
                       <span className="block text-xs text-destructive">
-                        la promo no aplica a este precio: se cobra a precio de
-                        lista
+                        la promo no aplica: se cobra con el importe de la
+                        etiqueta de la balanza
                       </span>
+                    ) : (
+                      !isValidProductDiscount(
+                        promotion.discount,
+                        product.unitPriceCents,
+                      ) && (
+                        <span className="block text-xs text-destructive">
+                          la promo no aplica a este precio: se cobra a precio
+                          de lista
+                        </span>
+                      )
                     )}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {formatCents(product.unitPriceCents)}
+                    {catalogPriceText(product)}
                   </TableCell>
                   <TableCell className="text-right">
                     <Button
@@ -854,7 +863,7 @@ function SearchHits({
                   {product.barcode}
                 </span>
                 <span className="ml-2 tabular-nums text-muted-foreground">
-                  {formatCents(product.unitPriceCents)}
+                  {catalogPriceText(product)}
                 </span>
               </span>
               {inThis ? (

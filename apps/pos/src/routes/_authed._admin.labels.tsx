@@ -60,6 +60,7 @@ import {
   barcodeModules,
   quietZoneModules,
 } from "#/lib/barcode.ts";
+import { catalogPriceText, sellsByScaleLabel } from "#/lib/barcodes.ts";
 import {
   addOneCopy,
   chunkIntoPages,
@@ -79,6 +80,7 @@ import {
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
   type LabelPick,
+  nameOnlyLabelPt,
   pickOneOfEach,
   parseMm,
   PRICE_SIGN_SCALE,
@@ -451,7 +453,9 @@ function Labels() {
             producto: cada una lleva el nombre, el precio final bien grande,
             el precio sin impuestos, un código de barras chico y, si el
             producto tiene contenido cargado, el contenido y el precio por
-            kilo, por litro o por unidad. Se imprimen en hojas A4 comunes o
+            kilo, por litro o por unidad. Los artículos de balanza sin precio
+            en el catálogo llevan solo el nombre, bien grande: el precio lo
+            pone la etiqueta de la balanza. Se imprimen en hojas A4 comunes o
             autoadhesivas desde el diálogo de impresión del navegador; imprimí
             al 100% de escala (&ldquo;sin ajustar a página&rdquo;) para que la
             grilla coincida con las etiquetas de la hoja. En papel común, los
@@ -746,13 +750,15 @@ function ProductRow({
         </div>
       </TableCell>
       <TableCell className="text-right tabular-nums">
-        <div>{formatCents(product.unitPriceCents)}</div>
-        <div className="text-xs text-muted-foreground">
-          sin IVA{" "}
-          {formatCents(
-            netFromGrossCents(product.unitPriceCents, product.ivaRateId),
-          )}
-        </div>
+        <div>{catalogPriceText(product)}</div>
+        {!sellsByScaleLabel(product) && (
+          <div className="text-xs text-muted-foreground">
+            sin IVA{" "}
+            {formatCents(
+              netFromGrossCents(product.unitPriceCents, product.ivaRateId),
+            )}
+          </div>
+        )}
       </TableCell>
       {/* Content and date take two lines, like the name and the price,
           so their columns stay narrow. */}
@@ -762,9 +768,11 @@ function ProductRow({
         ) : (
           <>
             <div>{formatNetContent(content)}</div>
-            <div className="text-xs">
-              {referencePrice(product.unitPriceCents, content)}
-            </div>
+            {!sellsByScaleLabel(product) && (
+              <div className="text-xs">
+                {referencePrice(product.unitPriceCents, content)}
+              </div>
+            )}
           </>
         )}
       </TableCell>
@@ -999,6 +1007,9 @@ function LabelSheet({
  * (whole pesos, no ",00") as large as the cell allows, the price without
  * taxes and a thin barcode with its digits. The price is what the customer
  * reads from the aisle, so everything else stays small (see labelLayout).
+ * An article without a price (sellsByScaleLabel) gets its name alone, as
+ * large as the cell allows: the scale's own label brings the price, the
+ * weight and the code the register reads.
  */
 function ProductLabel({
   product,
@@ -1013,14 +1024,6 @@ function ProductLabel({
   /** Draw a thin cut guide around the cell (for plain, non-adhesive paper). */
   border: boolean;
 }) {
-  /* "$ 5.900" → "5.900": the sign is set apart, smaller than the digits. */
-  const priceText = formatCentsShort(product.unitPriceCents).replace(
-    /^\$\s*/,
-    "",
-  );
-  const layout = labelLayout(preset, priceText);
-  const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
-  const content = contentSummary(product);
   return (
     <div
       className="flex flex-col items-center overflow-hidden text-center"
@@ -1042,6 +1045,38 @@ function ProductLabel({
           : {}),
       }}
     >
+      {sellsByScaleLabel(product) ? (
+        <div
+          className="flex min-h-0 w-full flex-1 items-center justify-center font-sans font-bold leading-tight uppercase wrap-anywhere"
+          style={{ fontSize: `${nameOnlyLabelPt(preset, product.name)}pt` }}
+        >
+          {product.name}
+        </div>
+      ) : (
+        <PricedLabelLines product={product} preset={preset} />
+      )}
+    </div>
+  );
+}
+
+/** The lines of a label with a price, as ProductLabel lists them. */
+function PricedLabelLines({
+  product,
+  preset,
+}: {
+  product: Doc<"products">;
+  preset: SheetPreset;
+}) {
+  /* "$ 5.900" → "5.900": the sign is set apart, smaller than the digits. */
+  const priceText = formatCentsShort(product.unitPriceCents).replace(
+    /^\$\s*/,
+    "",
+  );
+  const layout = labelLayout(preset, priceText);
+  const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
+  const content = contentSummary(product);
+  return (
+    <>
       <div
         className="w-full truncate leading-tight uppercase"
         style={{ fontSize: `${layout.namePt}pt` }}
@@ -1089,7 +1124,7 @@ function ProductLabel({
       >
         {product.barcode}
       </div>
-    </div>
+    </>
   );
 }
 
