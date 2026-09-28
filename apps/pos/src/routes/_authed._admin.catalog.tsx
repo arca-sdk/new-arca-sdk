@@ -1026,7 +1026,7 @@ function ProductRow({
                 inputMode="decimal"
                 placeholder={scaleKey ? SCALE_PRICE_PLACEHOLDER : undefined}
                 value={price}
-                aria-label={`Precio de ${product.barcode}`}
+                aria-label={`Precio (ARS) de ${product.barcode}`}
                 onChange={(event) => setPrice(event.target.value)}
                 aria-invalid={priceCents === undefined}
               />
@@ -1087,7 +1087,7 @@ function ProductRow({
                 id={`${fieldId}-global`}
                 value={globalApplies}
                 onChange={setGlobalApplies}
-                ariaLabel={`Aplica el descuento global a ${product.barcode}`}
+                ariaLabel={`Aplica desc. global a ${product.barcode}`}
               />
             </Field>
             <div className="flex justify-end gap-1">
