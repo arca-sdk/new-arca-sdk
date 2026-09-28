@@ -324,7 +324,8 @@ function PromotionEditor({
           </Link>{" "}
           cada producto muestra su promoción y permite cambiarla por otra
           existente, y ahí se marca un producto que no recibe nunca el
-          descuento global.
+          descuento global, aunque su promo diga &ldquo;Sí&rdquo;; la lista
+          de productos de cada promo lo señala.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -635,7 +636,9 @@ function PromotionProductsCard({ promotion }: { promotion: Promotion }) {
           Escaneá el código de barras de cada producto (o tipealo y Enter)
           para sumarlo a la promo; el cursor se queda en el campo para el
           siguiente. Si no lo tenés a mano, buscalo por nombre. Un producto
-          que ya está en otra promo no se mueve sin preguntar.
+          que ya está en otra promo no se mueve sin preguntar. Los marcados
+          en Catálogo sin descuento global no lo reciben nunca, aunque la
+          promo diga &ldquo;Sí&rdquo;.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -724,6 +727,11 @@ function PromotionProductsCard({ promotion }: { promotion: Promotion }) {
                           de lista
                         </span>
                       )
+                    )}
+                    {product.globalDiscountApplies === false && (
+                      <span className="block text-xs text-muted-foreground">
+                        sin desc. global (marcado en Catálogo)
+                      </span>
                     )}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
