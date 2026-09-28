@@ -783,6 +783,9 @@ function ProductList({
                 <TableHead className="text-right">Contenido</TableHead>
                 <TableHead className="text-right">Stock</TableHead>
                 <TableHead className="text-right">Promoción</TableHead>
+                <TableHead className="text-right whitespace-normal">
+                  Desc. global
+                </TableHead>
                 <TableHead className="text-right">IVA</TableHead>
                 <TableHead />
               </TableRow>
@@ -931,20 +934,19 @@ function ProductRow({
               </span>
             </>
           ) : (
-            applied.globalDiscountApplies !== false && (
-              <span className="text-muted-foreground">—</span>
-            )
+            <span className="text-muted-foreground">—</span>
           )}
-          {applied.globalDiscountApplies === false ? (
+          {applied.promotionGlobalDiscountApplies === false && (
             <span className="block text-xs text-muted-foreground">
-              sin desc. global
+              sin desc. global en la promo
             </span>
+          )}
+        </TableCell>
+        <TableCell className="text-right">
+          {product.globalDiscountApplies === false ? (
+            <Badge variant="outline">No</Badge>
           ) : (
-            applied.promotionGlobalDiscountApplies === false && (
-              <span className="block text-xs text-muted-foreground">
-                sin desc. global en la promo
-              </span>
-            )
+            <span className="text-muted-foreground">Sí</span>
           )}
         </TableCell>
         <TableCell className="text-right text-muted-foreground">
@@ -1030,24 +1032,19 @@ function ProductRow({
         />
       </TableCell>
       <TableCell>
-        <div className="flex flex-col gap-1">
-          <PromotionSelect
-            value={promotionId}
-            onChange={setPromotionId}
-            promotions={promotions}
-            ariaLabel={`Promoción de ${product.barcode}`}
-          />
-          <div className="flex items-center gap-2">
-            <span className="whitespace-nowrap text-xs text-muted-foreground">
-              Desc. global
-            </span>
-            <GlobalDiscountSelect
-              value={globalApplies}
-              onChange={setGlobalApplies}
-              ariaLabel={`Aplica el descuento global a ${product.barcode}`}
-            />
-          </div>
-        </div>
+        <PromotionSelect
+          value={promotionId}
+          onChange={setPromotionId}
+          promotions={promotions}
+          ariaLabel={`Promoción de ${product.barcode}`}
+        />
+      </TableCell>
+      <TableCell>
+        <GlobalDiscountSelect
+          value={globalApplies}
+          onChange={setGlobalApplies}
+          ariaLabel={`Aplica el descuento global a ${product.barcode}`}
+        />
       </TableCell>
       <TableCell>
         <IvaSelect
