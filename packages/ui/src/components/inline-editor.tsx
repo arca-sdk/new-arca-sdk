@@ -47,6 +47,8 @@ export function useInlineEditor({
    * that begins there (selecting an input's text) and ends outside stays.
    */
   const pressedInside = React.useRef(false)
+  /** Whether the focus is in the editor, where a keyboard click lands. */
+  const focusedInside = React.useRef(false)
 
   /** Cancels the editor, or opens the dialog; true when it asked. */
   const leave = React.useEffectEvent((): boolean => {
@@ -61,17 +63,27 @@ export function useInlineEditor({
 
   React.useEffect(() => {
     if (!editing) return
+    // The pencil that opened the editor is gone, and the focus with it.
+    focusedInside.current = false
     // On window, in the capture phase: ahead of React's own listeners (the
-    // app hydrates the whole document), so the row's capture handler marks
-    // the press inside after this and a swallowed click never reaches React.
+    // app hydrates the whole document), so the row's handlers mark a press
+    // or a focus inside after these, and a swallowed click never reaches
+    // React. Reset on every focus rather than on blur: a focused button
+    // that unmounts (the dialog's) leaves without a blur.
     function onPressStart() {
       pressedInside.current = false
     }
+    function onFocusIn() {
+      focusedInside.current = false
+    }
     // The click, not the press: a press on a scrollbar (the table scrolls
     // sideways to reach Guardar) or a swipe that scrolls a tablet never
-    // clicks. Keyboard clicks (Enter on a button) have no press: detail 0.
+    // clicks. A keyboard click (Enter on a link or a button) has no press,
+    // detail 0: it lands where the focus is.
     function onClick(event: MouseEvent) {
-      if (event.detail === 0 || pressedInside.current) return
+      const inside =
+        event.detail === 0 ? focusedInside.current : pressedInside.current
+      if (inside) return
       if (leave()) {
         event.preventDefault()
         event.stopPropagation()
@@ -84,18 +96,24 @@ export function useInlineEditor({
       leave()
     }
     window.addEventListener("pointerdown", onPressStart, true)
+    window.addEventListener("focusin", onFocusIn, true)
     window.addEventListener("click", onClick, true)
     window.addEventListener("keydown", onKeyDown)
     return () => {
       window.removeEventListener("pointerdown", onPressStart, true)
+      window.removeEventListener("focusin", onFocusIn, true)
       window.removeEventListener("click", onClick, true)
       window.removeEventListener("keydown", onKeyDown)
     }
   }, [editing])
 
+  // React's focus events follow the React tree too, into the portals.
   const editorProps = {
     onPointerDownCapture: () => {
       pressedInside.current = true
+    },
+    onFocus: () => {
+      focusedInside.current = true
     },
   }
 
