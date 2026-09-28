@@ -64,17 +64,20 @@ export function ReceiptStatusBadge({ status }: { status: Receipt["status"] }) {
 
 /**
  * The whole-ticket discount as the printed ticket shows it: with the amount
- * it was a percentage of when some line did not take it, so it doesn't read
- * as the wrong percentage of the lines.
+ * it was a percentage of when some line did not take it (or not on every
+ * unit), so it doesn't read as the wrong percentage of the lines.
  */
 function globalDiscountText({
   globalDiscountPercent: percent,
   discounts,
+  items,
 }: Receipt): string | undefined {
   if (percent === undefined) return undefined;
   const global = discounts?.globalDiscount;
   if (!discounts || !global) return `Descuento global ${percent}%`;
-  const partial = discounts.lines.some((line) => !line.globalDiscountApplies);
+  const partial = discounts.lines.some(
+    (line, index) => line.globalDiscountUnits < items[index]!.quantity,
+  );
   return `Descuento global ${percent}%${
     partial ? ` sobre ${formatCents(global.baseCents)}` : ""
   }: −${formatCents(global.discountCents)}`;
@@ -112,7 +115,7 @@ export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
                   <TableCell className="font-medium whitespace-normal break-words">
                     {item.name}
                     {/* Also on a line its promotion didn't discount (not
-                        enough units): it explains "sin desc. global". */}
+                        enough units): the rule it was priced under. */}
                     {item.discount && line && (
                       <Badge variant="secondary" className="ml-2">
                         {discountLabel(item.discount)}
@@ -142,9 +145,11 @@ export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
                         )}
                         {formatCents(line.listCents - line.discountCents)}
                         {discounts?.globalDiscount &&
-                          !line.globalDiscountApplies && (
+                          line.globalDiscountUnits < item.quantity && (
                             <span className="block text-xs text-muted-foreground">
-                              sin desc. global
+                              {line.globalDiscountUnits === 0
+                                ? "sin desc. global"
+                                : `desc. global en ${line.globalDiscountUnits} u.`}
                             </span>
                           )}
                       </>

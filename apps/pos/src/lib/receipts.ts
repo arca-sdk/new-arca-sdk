@@ -156,7 +156,8 @@ function withDiscounts(
           item.discount && line.discountCents > 0
             ? { rule: item.discount, amount: line.discountCents / 100 }
             : undefined,
-        withoutGlobalDiscount: global && !line.globalDiscountApplies,
+        withoutGlobalDiscount:
+          global && line.globalDiscountUnits < item.quantity,
       };
     }),
     globalDiscount: global && {

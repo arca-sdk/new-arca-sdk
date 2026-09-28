@@ -168,7 +168,11 @@ Invoice-class rules and money math shared by the apps: `InvoiceClass`,
 — each for a line on its own — and the ticket-level
 `discountedLineTotalsCents` / `finalLineTotalsCents`, which pool the NxM and
 pack units of lines priced by the same promotion (`DiscountableLine.promotionId`),
-`cartTotals`, `discountLabel`); promotions (`PROMOTION_NAME_MAX_LENGTH`,
+`globalDiscountUnits` — the units of each line the whole-ticket discount
+reaches: none when the line opts out (`globalDiscountApplies: false`), and
+under a promotion that does not stack (`promotionGlobalDiscountApplies:
+false`) only those it left at list price —, `cartTotals`,
+`discountBreakdown`, `discountLabel`); promotions (`PROMOTION_NAME_MAX_LENGTH`,
 `Promotion`, `PromotableProduct`, `AppliedDiscount`, `applyPromotions` — the
 one promotion the product belongs to, when it is a discount at its price,
 else a legacy own discount); and

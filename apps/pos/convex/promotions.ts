@@ -351,19 +351,20 @@ async function legacyPromotionFor(
         .first();
 }
 
-/** The legacy fields a product row may still carry, all cleared together. */
+/**
+ * The legacy fields a product row may still carry, all cleared together.
+ * The whole-ticket opt-out is not one of them: it is the product's own
+ * setting, which the catalog may have saved since, so it stays. Next to a
+ * legacy discount it is also copied to the promotion that discount becomes
+ * (see legacyPromotionIdFor), and the register charges what it did before.
+ */
 const CLEARED_LEGACY_FIELDS = {
   tags: undefined,
   discount: undefined,
-  globalDiscountApplies: undefined,
 };
 
 function hasLegacyFields(product: Doc<"products">): boolean {
-  return (
-    product.tags !== undefined ||
-    product.discount !== undefined ||
-    product.globalDiscountApplies !== undefined
-  );
+  return product.tags !== undefined || product.discount !== undefined;
 }
 
 /**

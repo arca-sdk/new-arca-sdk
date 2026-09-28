@@ -548,6 +548,12 @@ export const upsertProduct = mutation({
      */
     promotionId: v.optional(v.union(v.id("promotions"), v.null())),
     /**
+     * Whether the whole-ticket discount reaches the product at all: false
+     * opts it out, true opts it back in, absent leaves it alone (a register
+     * loaded before the setting existed sends none).
+     */
+    globalDiscountApplies: v.optional(v.boolean()),
+    /**
      * On create: the opening count (absent → stock not tracked). On update:
      * an explicit correction to the counted total, `null` to stop tracking,
      * or absent to leave stock alone — routine edits (price, discount) must
@@ -590,6 +596,14 @@ export const upsertProduct = mutation({
       ...(args.promotionId === undefined
         ? {}
         : { promotionId: args.promotionId ?? undefined }),
+      // Only stored when opted out; undefined deletes it on patch.
+      ...(args.globalDiscountApplies === undefined
+        ? {}
+        : {
+            globalDiscountApplies: args.globalDiscountApplies
+              ? undefined
+              : false,
+          }),
     };
 
     const row = await productRowForBarcode(ctx, orgId, barcode);

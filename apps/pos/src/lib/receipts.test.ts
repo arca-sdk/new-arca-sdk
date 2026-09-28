@@ -176,8 +176,9 @@ describe("saleReceipt", () => {
 });
 
 describe("printableLines", () => {
-  // 2 x $ 4.800 at "2 x $ 8.000", a promotion that doesn't stack with the
-  // global discount, and a line at list price that takes it.
+  // 2 x $ 4.800 at "2 x $ 8.000", recorded when a promotion that doesn't
+  // stack with the global discount kept it off the whole line, and a line
+  // at list price that takes it.
   const silk = {
     barcode: "7791337007956",
     name: "SILK LECHE ALMENDRA CHOCOLATE 1 L",
@@ -215,6 +216,45 @@ describe("printableLines", () => {
         },
       ],
       globalDiscount: { percent: 10, base: 1500, amount: 150 },
+    });
+  });
+
+  it("marks a line the global discount reached only in part", () => {
+    // The pack of two skips the 10%; the third unit pays list and takes it.
+    const { globalDiscountApplies: _optOut, ...pack } = silk;
+    const notStacking = {
+      ...pack,
+      quantity: 3,
+      promotionGlobalDiscountApplies: false,
+      totalCents: 1_232_000,
+    };
+    expect(printableLines([notStacking, cookies], 10)).toEqual({
+      items: [
+        {
+          description: silk.name,
+          quantity: 3,
+          totalAmount: 14_400,
+          discount: { rule: silk.discount, amount: 1600 },
+          withoutGlobalDiscount: true,
+        },
+        {
+          description: cookies.name,
+          quantity: 1,
+          totalAmount: 1500,
+          discount: undefined,
+          withoutGlobalDiscount: false,
+        },
+      ],
+      globalDiscount: { percent: 10, base: 6300, amount: 630 },
+    });
+    // A single unit forms no pack, so it takes the 10% like any other line.
+    const single = { ...notStacking, quantity: 1, totalCents: 432_000 };
+    expect(printableLines([single, cookies], 10)).toMatchObject({
+      items: [
+        { totalAmount: 4800, discount: undefined, withoutGlobalDiscount: false },
+        { withoutGlobalDiscount: false },
+      ],
+      globalDiscount: { percent: 10, base: 6300, amount: 630 },
     });
   });
 

@@ -357,6 +357,21 @@ lista. Las líneas grabadas en cada factura o venta copian el descuento tal
 como se cobró y el id de la promoción, así el historial no cambia si la
 promoción se edita o se elimina.
 
+El descuento global del ticket (por ejemplo, por pago en efectivo) tiene dos
+llaves, una en cada lado:
+
+- **En la promoción**, "Aplica desc. global: No" lo deja afuera de las
+  unidades que la promo descuenta. Las que no alcanza lo reciben igual: una
+  sola unidad de un "2 x $18.000" paga lista y se lleva el descuento global;
+  con tres, el pack no lo lleva y la tercera sí.
+- **En el producto** (Catálogo), "Aplica desc. global: No" lo deja afuera de
+  todas sus unidades, tenga promo o no: para los productos de margen chico.
+
+Cada línea grabada guarda las dos (`globalDiscountApplies` y
+`promotionGlobalDiscountApplies`), así el ticket reconstruye cuánto de la
+línea alcanzó el descuento global; en las ventas de antes de separarlas,
+`globalDiscountApplies: false` sigue queriendo decir la línea entera.
+
 Los esquemas anteriores (una promoción que apuntaba a una etiqueta o a un
 código; antes, `discount` y `globalDiscountApplies` en el producto) se
 convierten con el botón "Convertir al esquema actual" de la página de
@@ -366,7 +381,10 @@ lista). La conversión asigna a cada producto la promoción que le tocaba con
 la prioridad de entonces (la de su código, si no su descuento propio
 convertido en una promo con su nombre, si no la de la primera de sus
 etiquetas con promo), limpia los campos viejos y recorre el catálogo de a
-500; se puede repetir sin efecto.
+500; se puede repetir sin efecto. El `globalDiscountApplies` del producto
+queda en el producto como su llave (el catálogo puede haberlo guardado
+después); si tenía descuento propio, además se copia a la promo en la que se
+convierte, así la caja cobra lo mismo que antes de convertir.
 
 ## Contenido neto y precio por unidad
 

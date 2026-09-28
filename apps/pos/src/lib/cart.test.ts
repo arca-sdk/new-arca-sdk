@@ -240,6 +240,17 @@ describe("repriceLines", () => {
     ).toEqual([{ ...cookies[0], globalDiscountApplies: false }]);
   });
 
+  it("picks up a change to the promotion's whole-ticket opt-out", () => {
+    const repriced = repriceLines(withPromo, () => ({
+      discount: twoForOne,
+      promotionId: "promo-cookies",
+      promotionGlobalDiscountApplies: false,
+    }));
+    expect(repriced).toEqual([
+      { ...withPromo[0], promotionGlobalDiscountApplies: false },
+    ]);
+  });
+
   it("keeps lines and the array by reference when nothing changes", () => {
     const same = repriceLines(withPromo, () => ({
       discount: { kind: "nForM", buy: 2, pay: 1 },
@@ -269,14 +280,17 @@ describe("repriceLines", () => {
       promotionId: "promo-cheese",
     });
     // An NxM has no meaning for a weighed price: the label sells at list.
+    // It keeps the product's whole-ticket opt-out, not the promotion's.
     const withPair = repriceLines(withPercent, () => ({
       discount: twoForOne,
       promotionId: "promo-cheese",
       globalDiscountApplies: false,
+      promotionGlobalDiscountApplies: false,
     }));
     expect(withPair[0]!.discount).toBeUndefined();
     expect(withPair[0]!.promotionId).toBeUndefined();
     expect(withPair[0]!.globalDiscountApplies).toBe(false);
+    expect(withPair[0]!.promotionGlobalDiscountApplies).toBeUndefined();
   });
 
   it("leaves custom lines and codes the catalog does not know alone", () => {

@@ -69,8 +69,10 @@ export interface Promotion {
   name: string;
   discount: ProductDiscount;
   /**
-   * Whether the whole-ticket discount stacks on top of this promotion.
-   * Absent → it does; false opts every line it prices out.
+   * Whether the whole-ticket discount stacks on the units this promotion
+   * discounts. Absent → it does; false leaves those units out, while the
+   * ones it does not reach (one unit of a 2 x $16.000, the leftover of a
+   * 2x1) still take it.
    */
   globalDiscountApplies?: boolean;
 }
@@ -86,7 +88,11 @@ export interface PromotableProduct {
    * its own (the POS offers that conversion); never edited.
    */
   discount?: ProductDiscount;
-  /** The legacy opt-out that went with `discount`. */
+  /**
+   * Whether the whole-ticket discount reaches the product at all. Absent →
+   * it does; false keeps it off every unit, with or without a promotion
+   * (a product sold at a thin margin).
+   */
   globalDiscountApplies?: boolean;
 }
 
@@ -95,7 +101,10 @@ export interface AppliedDiscount {
   discount?: ProductDiscount;
   /** Set when `discount` came from a promotion (not a legacy own discount). */
   promotionId?: string;
+  /** The product's opt-out (see {@link PromotableProduct}). */
   globalDiscountApplies?: boolean;
+  /** The promotion's opt-out (see {@link Promotion}). */
+  promotionGlobalDiscountApplies?: boolean;
 }
 
 /**
@@ -105,14 +114,18 @@ export interface AppliedDiscount {
  * or a pack above list, after the price moved) is skipped, like the
  * catalog import drops a stale discount; so is a promotion the list no
  * longer has (deleted while the product still pointed at it). The
- * whole-ticket discount is off for the line if either the product's legacy
- * flag or the promotion opted out.
+ * product's and the promotion's whole-ticket opt-outs travel separately:
+ * the first keeps the discount off the whole line, the second only off the
+ * units the promotion discounts.
  */
 export function applyPromotions(
   product: PromotableProduct,
   promotions: readonly Promotion[],
 ): AppliedDiscount {
-  const optedOut = product.globalDiscountApplies === false;
+  const optedOut =
+    product.globalDiscountApplies === false
+      ? { globalDiscountApplies: false }
+      : {};
   const promotion =
     product.promotionId === undefined
       ? undefined
@@ -124,18 +137,14 @@ export function applyPromotions(
     return {
       discount: promotion.discount,
       promotionId: promotion.id,
-      ...(optedOut || promotion.globalDiscountApplies === false
-        ? { globalDiscountApplies: false }
+      ...optedOut,
+      ...(promotion.globalDiscountApplies === false
+        ? { promotionGlobalDiscountApplies: false }
         : {}),
     };
   }
-  if (product.discount) {
-    return {
-      discount: product.discount,
-      ...(optedOut ? { globalDiscountApplies: false } : {}),
-    };
-  }
-  return optedOut ? { globalDiscountApplies: false } : {};
+  if (product.discount) return { discount: product.discount, ...optedOut };
+  return optedOut;
 }
 
 /** An NxM promo must charge fewer units than it hands over. */
@@ -179,11 +188,19 @@ export interface DiscountableLine {
    */
   promotionId?: string;
   /**
-   * Whether a whole-ticket discount (e.g. for paying cash) also applies to
-   * this line on top of its own discount. Absent → it applies; the catalog
-   * opts a product out explicitly ("this one is already 2x1").
+   * Whether a whole-ticket discount (e.g. for paying cash) reaches this line
+   * at all. Absent → it does; false keeps it off every unit: the product
+   * opts out, or, on a ticket recorded before a promotion could stack on
+   * part of a line, the promotion did.
    */
   globalDiscountApplies?: boolean;
+  /**
+   * Whether the whole-ticket discount also reaches the units the line's
+   * promotion discounted (see {@link Promotion}). Absent → it does; false
+   * leaves it only the units the promotion did not group, which pay list
+   * price.
+   */
+  promotionGlobalDiscountApplies?: boolean;
 }
 
 /** Whole-ticket and per-product percentages are integer 1–99. */
@@ -315,6 +332,34 @@ export function discountedLineTotalCents(line: DiscountableLine): number {
 }
 
 /**
+ * A line priced by its own discount: the total, and how many of its units
+ * the discount left at list price — every unit without one, the leftover
+ * outside an NxM run or a pack, none under a percentage or a sale price.
+ * The leftover is what a promotion that does not stack still leaves to the
+ * whole-ticket discount.
+ */
+interface LinePricing {
+  cents: number;
+  listPriceUnits: number;
+}
+
+/** {@link LinePricing} of a line on its own, like {@link discountedLineTotalCents}. */
+function linePricing(line: DiscountableLine): LinePricing {
+  const cents = discountedLineTotalCents(line);
+  const discount = line.discount;
+  if (!discount) return { cents, listPriceUnits: line.quantity };
+  switch (discount.kind) {
+    case "percent":
+    case "price":
+      return { cents, listPriceUnits: 0 };
+    case "nForM":
+      return { cents, listPriceUnits: line.quantity % discount.buy };
+    case "pack":
+      return { cents, listPriceUnits: line.quantity % discount.units };
+  }
+}
+
+/**
  * The key under which a line pools with other lines: the promotion it was
  * priced by, and only for the NxM and pack rules, which count units.
  */
@@ -361,7 +406,7 @@ function freeUnitsBefore(n: number, buy: number, pay: number): number {
 }
 
 /**
- * Totals of lines that share one promotion, pooled: the rule counts the
+ * Pricing of lines that share one promotion, pooled: the rule counts the
  * units of all of them together. The units are ordered from dearest to
  * cheapest (ties keep ticket order) and grouped in that order, so the
  * cheapest units are the leftover that pays list price. Inside an NxM run
@@ -372,10 +417,10 @@ function freeUnitsBefore(n: number, buy: number, pay: number): number {
  * is the grouping that charges the customer least, so pooling never costs
  * more than pricing each line on its own.
  */
-function pooledLineTotalsCents(
+function pooledLinePricing(
   members: readonly DiscountableLine[],
   discount: PoolableDiscount,
-): number[] {
+): LinePricing[] {
   const quantity = members.reduce((sum, line) => sum + line.quantity, 0);
   const dearestFirst = members
     .map((_, index) => index)
@@ -383,7 +428,10 @@ function pooledLineTotalsCents(
       (a, b) =>
         members[b]!.unitPriceCents - members[a]!.unitPriceCents || a - b,
     );
-  const totals = members.map((line) => listLineTotalCents(line));
+  const pricing = members.map((line) => ({
+    cents: listLineTotalCents(line),
+    listPriceUnits: line.quantity,
+  }));
 
   if (discount.kind === "nForM") {
     // Only complete runs discount; the tail of the sequence pays list.
@@ -395,14 +443,17 @@ function pooledLineTotalsCents(
       const free =
         freeUnitsBefore(Math.min(end, grouped), discount.buy, discount.pay) -
         freeUnitsBefore(Math.min(start, grouped), discount.buy, discount.pay);
-      totals[index] = (line.quantity - free) * line.unitPriceCents;
+      pricing[index] = {
+        cents: (line.quantity - free) * line.unitPriceCents,
+        listPriceUnits: Math.max(0, end - Math.max(start, grouped)),
+      };
       start = end;
     }
-    return totals;
+    return pricing;
   }
 
   const packs = Math.floor(quantity / discount.units);
-  if (packs === 0) return totals;
+  if (packs === 0) return pricing;
   let packedUnits = packs * discount.units;
   const packedByLine = members.map(() => 0);
   for (const index of dearestFirst) {
@@ -420,9 +471,39 @@ function pooledLineTotalsCents(
   dearestFirst.forEach((index, position) => {
     const line = members[index]!;
     const leftover = line.quantity - packedByLine[index]!;
-    totals[index] = leftover * line.unitPriceCents + shares[position]!;
+    pricing[index] = {
+      cents: leftover * line.unitPriceCents + shares[position]!,
+      listPriceUnits: leftover,
+    };
   });
-  return totals;
+  return pricing;
+}
+
+/**
+ * {@link LinePricing} of every line, in ticket order, with the lines of one
+ * promotion pooled (see {@link discountedLineTotalsCents}).
+ */
+function ticketPricing(lines: readonly DiscountableLine[]): LinePricing[] {
+  const pricing = lines.map((line) => linePricing(line));
+  const pools = new Map<string, number[]>();
+  lines.forEach((line, index) => {
+    const key = promoPoolKey(line);
+    if (key === undefined) return;
+    const members = pools.get(key);
+    if (members) members.push(index);
+    else pools.set(key, [index]);
+  });
+  for (const members of pools.values()) {
+    if (members.length < 2) continue;
+    const pooled = pooledLinePricing(
+      members.map((index) => lines[index]!),
+      lines[members[0]!]!.discount as PoolableDiscount,
+    );
+    members.forEach((index, position) => {
+      pricing[index] = pooled[position]!;
+    });
+  }
+  return pricing;
 }
 
 /**
@@ -435,57 +516,80 @@ function pooledLineTotalsCents(
 export function discountedLineTotalsCents(
   lines: readonly DiscountableLine[],
 ): number[] {
-  const totals = lines.map((line) => discountedLineTotalCents(line));
-  const pools = new Map<string, number[]>();
-  lines.forEach((line, index) => {
-    const key = promoPoolKey(line);
-    if (key === undefined) return;
-    const members = pools.get(key);
-    if (members) members.push(index);
-    else pools.set(key, [index]);
-  });
-  for (const members of pools.values()) {
-    if (members.length < 2) continue;
-    const pooled = pooledLineTotalsCents(
-      members.map((index) => lines[index]!),
-      lines[members[0]!]!.discount as PoolableDiscount,
-    );
-    members.forEach((index, position) => {
-      totals[index] = pooled[position]!;
-    });
-  }
-  return totals;
+  return ticketPricing(lines).map((pricing) => pricing.cents);
 }
 
 /**
- * The whole-ticket discount on a line already priced at `discountedCents`:
- * a percentage of it, or zero when the line opted out. Computed per line
- * (not on the cart sum) so lines with different IVA rates keep exact buckets.
+ * The units of a priced line the whole-ticket discount reaches: every unit,
+ * none when the line opts out and, when its promotion does not stack, only
+ * the ones the promotion left at list price.
+ */
+function globalDiscountUnitsOf(
+  line: DiscountableLine,
+  pricing: LinePricing,
+): number {
+  if (line.globalDiscountApplies === false) return 0;
+  if (line.promotionGlobalDiscountApplies === false) {
+    return pricing.listPriceUnits;
+  }
+  return line.quantity;
+}
+
+/**
+ * What the whole-ticket discount is a percentage of on a priced line: the
+ * line after its own discount when it reaches every unit, else the units it
+ * reaches, which pay list price.
+ */
+function globalDiscountBaseCents(
+  line: DiscountableLine,
+  pricing: LinePricing,
+): number {
+  const units = globalDiscountUnitsOf(line, pricing);
+  return units === line.quantity ? pricing.cents : units * line.unitPriceCents;
+}
+
+/**
+ * The whole-ticket discount on a priced line. Computed per line (not on the
+ * cart sum) so lines with different IVA rates keep exact buckets.
  */
 function globalDiscountOnCents(
   line: DiscountableLine,
-  discountedCents: number,
+  pricing: LinePricing,
   globalDiscountPercent: number | undefined,
 ): number {
   if (globalDiscountPercent === undefined) return 0;
-  if (line.globalDiscountApplies === false) return 0;
-  return divideHalfEven(discountedCents * globalDiscountPercent, 100);
+  return divideHalfEven(
+    globalDiscountBaseCents(line, pricing) * globalDiscountPercent,
+    100,
+  );
+}
+
+/**
+ * How many units of each line the whole-ticket discount reaches, in ticket
+ * order, with promotions pooled across lines: every unit, none for a line
+ * that opts out and, under a promotion that does not stack, only the ones
+ * the promotion left at list price (1 unit of a 2 x $16.000 takes it, 2 do
+ * not).
+ */
+export function globalDiscountUnits(
+  lines: readonly DiscountableLine[],
+): number[] {
+  return ticketPricing(lines).map((pricing, index) =>
+    globalDiscountUnitsOf(lines[index]!, pricing),
+  );
 }
 
 /**
  * The whole-ticket discount taken off this line: a percentage of the already
- * product-discounted total, or zero when the line opted out. For a line on
+ * product-discounted total, of only the units a promotion that does not
+ * stack left at list price, or zero when the line opted out. For a line on
  * its own, like {@link discountedLineTotalCents}.
  */
 export function globalDiscountLineCents(
   line: DiscountableLine,
   globalDiscountPercent: number | undefined,
 ): number {
-  return globalDiscountOnCents(
-    line,
-    discountedLineTotalCents(line),
-    globalDiscountPercent,
-  );
+  return globalDiscountOnCents(line, linePricing(line), globalDiscountPercent);
 }
 
 /**
@@ -512,10 +616,10 @@ export function finalLineTotalsCents(
   lines: readonly DiscountableLine[],
   globalDiscountPercent: number | undefined,
 ): number[] {
-  return discountedLineTotalsCents(lines).map(
-    (discounted, index) =>
-      discounted -
-      globalDiscountOnCents(lines[index]!, discounted, globalDiscountPercent),
+  return ticketPricing(lines).map(
+    (pricing, index) =>
+      pricing.cents -
+      globalDiscountOnCents(lines[index]!, pricing, globalDiscountPercent),
   );
 }
 
@@ -535,15 +639,14 @@ export function cartTotals(
   let listCents = 0;
   let productDiscountCents = 0;
   let globalDiscountCents = 0;
-  const discountedTotals = discountedLineTotalsCents(lines);
+  const pricing = ticketPricing(lines);
   lines.forEach((line, index) => {
     const list = listLineTotalCents(line);
-    const discounted = discountedTotals[index]!;
     listCents += list;
-    productDiscountCents += list - discounted;
+    productDiscountCents += list - pricing[index]!.cents;
     globalDiscountCents += globalDiscountOnCents(
       line,
-      discounted,
+      pricing[index]!,
       globalDiscountPercent,
     );
   });
@@ -564,7 +667,7 @@ export interface RecordedLine extends DiscountableLine {
 /**
  * How a recorded ticket went from list price to what it charged, so the
  * ticket can show each discount: per line, what its own discount took off
- * and whether the whole-ticket discount reached it; per ticket, the
+ * and how much of it the whole-ticket discount reached; per ticket, the
  * whole-ticket discount and the amount it was a percentage of.
  */
 export interface DiscountBreakdown {
@@ -573,13 +676,17 @@ export interface DiscountBreakdown {
     listCents: number;
     /** What the line's own discount (its promotion) took off; 0 without one. */
     discountCents: number;
-    /** Whether the whole-ticket discount reached the line. */
-    globalDiscountApplies: boolean;
+    /**
+     * How many of the line's units the whole-ticket discount reached (see
+     * {@link globalDiscountUnits}); fewer than the line's quantity when it
+     * left some or all of them out.
+     */
+    globalDiscountUnits: number;
   }[];
   /** Absent when the ticket had no whole-ticket discount. */
   globalDiscount?: {
     percent: number;
-    /** The lines it reached, after their own discounts. */
+    /** What it reached, after the lines' own discounts. */
     baseCents: number;
     discountCents: number;
   };
@@ -597,30 +704,34 @@ export function discountBreakdown(
   lines: readonly RecordedLine[],
   globalDiscountPercent: number | undefined,
 ): DiscountBreakdown | undefined {
-  const charged = finalLineTotalsCents(lines, globalDiscountPercent);
-  if (lines.some((line, index) => line.totalCents !== charged[index])) {
+  const pricing = ticketPricing(lines);
+  const globalCents = lines.map((line, index) =>
+    globalDiscountOnCents(line, pricing[index]!, globalDiscountPercent),
+  );
+  if (
+    lines.some(
+      (line, index) =>
+        line.totalCents !== pricing[index]!.cents - globalCents[index]!,
+    )
+  ) {
     return undefined;
   }
-  const discounted = discountedLineTotalsCents(lines);
   const breakdown: DiscountBreakdown = {
     lines: lines.map((line, index) => ({
       listCents: listLineTotalCents(line),
-      discountCents: listLineTotalCents(line) - discounted[index]!,
-      globalDiscountApplies: line.globalDiscountApplies !== false,
+      discountCents: listLineTotalCents(line) - pricing[index]!.cents,
+      globalDiscountUnits: globalDiscountUnitsOf(line, pricing[index]!),
     })),
   };
   if (globalDiscountPercent !== undefined) {
-    let baseCents = 0;
-    let discountCents = 0;
-    breakdown.lines.forEach((line, index) => {
-      if (!line.globalDiscountApplies) return;
-      baseCents += discounted[index]!;
-      discountCents += discounted[index]! - charged[index]!;
-    });
     breakdown.globalDiscount = {
       percent: globalDiscountPercent,
-      baseCents,
-      discountCents,
+      baseCents: lines.reduce(
+        (sum, line, index) =>
+          sum + globalDiscountBaseCents(line, pricing[index]!),
+        0,
+      ),
+      discountCents: globalCents.reduce((sum, cents) => sum + cents, 0),
     };
   }
   return breakdown;
