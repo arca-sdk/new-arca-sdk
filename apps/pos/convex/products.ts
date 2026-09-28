@@ -721,7 +721,8 @@ const IMPORT_BATCH_LIMIT = 500;
  * price and IVA rate overwritten but keeps its promotion and stock (the
  * count in the POS is the live one); a new barcode is created with the
  * imported count as its opening stock. Re-running an import is therefore
- * safe: it converges instead of duplicating.
+ * safe: it converges instead of duplicating. A code whose scale labels
+ * bring the amount comes in without a price, as upsertProduct saves it.
  *
  * A legacy own discount still on the row is re-checked against the imported
  * price: a sale price or a pack that is no longer below the new list price
@@ -751,10 +752,9 @@ export const importProducts = mutation({
       );
     }
 
-    // A scale article may come without a price, as in upsertProduct.
-    const scaleTemplates = args.products.some((p) => p.unitPriceCents === 0)
-      ? await scaleTemplatesForOrg(ctx, orgId)
-      : [];
+    // A scale article may come without a price, and one whose labels bring
+    // the amount keeps none, as in upsertProduct.
+    const scaleTemplates = await scaleTemplatesForOrg(ctx, orgId);
     let created = 0;
     let updated = 0;
     let discountsCleared = 0;
@@ -767,6 +767,9 @@ export const importProducts = mutation({
         item,
         scaleTemplates,
       );
+      const unitPriceCents = isScaleAmountKey(barcode, scaleTemplates)
+        ? 0
+        : item.unitPriceCents;
       if (seen.has(barcode)) {
         throw new Error(`Código de barras repetido en el lote: ${barcode}.`);
       }
@@ -783,17 +786,17 @@ export const importProducts = mutation({
       const detected = detectNetContent(name);
       const row = await productRowForBarcode(ctx, orgId, barcode);
       if (row && row.deletedAt === undefined) {
-        const fields = { name, unitPriceCents: item.unitPriceCents, ivaRateId };
+        const fields = { name, unitPriceCents, ivaRateId };
         const hasContent =
           row.netContent !== undefined || row.weightGrams !== undefined;
         const content = hasContent || !detected ? {} : { netContent: detected };
         const staleDiscount =
           row.discount !== undefined &&
-          !isValidProductDiscount(row.discount, item.unitPriceCents);
+          !isValidProductDiscount(row.discount, unitPriceCents);
         if (staleDiscount) discountsCleared++;
         const entryChanged =
           row.name !== name ||
-          row.unitPriceCents !== item.unitPriceCents ||
+          row.unitPriceCents !== unitPriceCents ||
           staleDiscount;
         // A re-run that changes nothing must not queue every product for a
         // new label, so the timestamp only moves with the data.
@@ -815,7 +818,7 @@ export const importProducts = mutation({
         barcode,
         {
           name,
-          unitPriceCents: item.unitPriceCents,
+          unitPriceCents,
           ivaRateId,
           netContent: detected,
         },

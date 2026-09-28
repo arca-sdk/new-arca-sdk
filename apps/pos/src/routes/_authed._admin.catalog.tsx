@@ -466,10 +466,11 @@ function ProductForm({
     stockInput === "invalid" || (existing !== undefined && stockInput === 0);
   const canSave =
     barcode.trim() !== "" &&
-    // The lookup has answered (a product or null): before that the form
-    // can't tell an edit from a new product, nor say that saving takes a
-    // scale code's price away.
-    existing !== undefined &&
+    // The lookup has answered, and an existing product's values are in the
+    // form: before that a save could clear what wasn't loaded yet (content,
+    // promotion) or take a scale code's price away without saying so.
+    (existing === null ||
+      (existing !== undefined && loadedBarcode === barcode.trim())) &&
     name.trim() !== "" &&
     priceCents !== undefined &&
     netContent !== "invalid" &&
