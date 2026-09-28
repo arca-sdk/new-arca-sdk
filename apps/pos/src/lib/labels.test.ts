@@ -18,9 +18,8 @@ import {
   nameOnlyLabelPt,
   formatPricePt,
   parseMm,
-  parsePricePt,
   pickOneOfEach,
-  pricePtProblem,
+  readPricePt,
   setPickCount,
   presetByKey,
   SHEET_PRESETS,
@@ -282,15 +281,27 @@ describe("labelLayout", () => {
     }
   });
 
-  it("reads the size the cashier types and refuses one too small", () => {
-    expect(parsePricePt("24")).toBe(24);
-    expect(parsePricePt(" 24,5 ")).toBe(24.5);
-    expect(parsePricePt("")).toBeUndefined();
-    expect(parsePricePt("24 pt")).toBeUndefined();
+  it("reads the size the cashier types, empty as the automatic one", () => {
+    expect(readPricePt("24")).toEqual({ ok: true, pt: 24 });
+    expect(readPricePt(" 24,5 ")).toEqual({ ok: true, pt: 24.5 });
+    expect(readPricePt("24.55")).toEqual({ ok: true, pt: 24.6 });
+    expect(readPricePt(String(MIN_PRICE_PT))).toEqual({ ok: true, pt: MIN_PRICE_PT });
+    expect(readPricePt("1000")).toEqual({ ok: true, pt: 1000 });
+    expect(readPricePt("")).toEqual({ ok: true, pt: undefined });
+    expect(readPricePt("  ")).toEqual({ ok: true, pt: undefined });
     expect(formatPricePt(24.5)).toBe("24,5");
-    expect(pricePtProblem(MIN_PRICE_PT)).toBeUndefined();
-    expect(pricePtProblem(1000)).toBeUndefined();
-    expect(pricePtProblem(MIN_PRICE_PT - 0.1)).toMatch(/al menos/);
+    expect(readPricePt(formatPricePt(24.5))).toEqual({ ok: true, pt: 24.5 });
+  });
+
+  it("refuses a size that isn't a number or is too small, saying why", () => {
+    for (const raw of ["24 pt", "-5", "abc", "4,5,5"]) {
+      const entry = readPricePt(raw);
+      expect(entry.ok, raw).toBe(false);
+      if (!entry.ok) expect(entry.problem, raw).toMatch(/puntos/);
+    }
+    const small = readPricePt(String(MIN_PRICE_PT - 1));
+    expect(small.ok).toBe(false);
+    if (!small.ok) expect(small.problem).toMatch(/al menos/);
   });
 });
 

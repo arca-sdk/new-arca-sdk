@@ -396,27 +396,40 @@ const SIGN_GAP_EM = 0.1;
 export const MIN_PRICE_PT = 8;
 
 /**
- * Reads the price size the cashier typed ("24" or "24,5"), in points, to a
- * tenth; undefined when it's empty or not a number.
+ * The price size field as typed: a size, undefined for the automatic one
+ * (the field left empty), or why it's neither, in the cashier's words.
  */
-export function parsePricePt(raw: string): number | undefined {
-  return parseTenths(raw);
+export type PricePtEntry =
+  | { ok: true; pt: number | undefined }
+  | { ok: false; problem: string };
+
+/**
+ * Reads the price size the cashier typed ("24" or "24,5"), in points, to a
+ * tenth like the millimetre fields. There's no ceiling: a size larger than
+ * the label holds prints the price as large as it fits, like the automatic
+ * size.
+ */
+export function readPricePt(raw: string): PricePtEntry {
+  if (raw.trim() === "") return { ok: true, pt: undefined };
+  const pt = parseTenths(raw);
+  if (pt === undefined) {
+    return {
+      ok: false,
+      problem: "Escribí el tamaño en puntos, o dejalo vacío para el automático.",
+    };
+  }
+  if (pt < MIN_PRICE_PT) {
+    return {
+      ok: false,
+      problem: `El precio tiene que tener al menos ${MIN_PRICE_PT} pt.`,
+    };
+  }
+  return { ok: true, pt };
 }
 
 /** A price size as the field shows it: "24,5", "24". */
 export function formatPricePt(pt: number): string {
   return formatTenths(pt);
-}
-
-/**
- * Why `pt` can't size the price, in the cashier's words; undefined when it
- * can. There's no ceiling: a size larger than the label holds prints the
- * price as large as it fits, like the automatic size.
- */
-export function pricePtProblem(pt: number): string | undefined {
-  return pt < MIN_PRICE_PT
-    ? `El precio tiene que tener al menos ${MIN_PRICE_PT} pt.`
-    : undefined;
 }
 
 export type LabelLayout = {
@@ -438,7 +451,7 @@ export type LabelLayout = {
  * with and without a content print the same price size. So do the cells on
  * the edge of the page and the rest: every cell is sized as the one that
  * loses the most room to the printer's margin (see labelSafeInsets).
- * `pricePt`, the size the cashier picked (see pricePtProblem), caps the
+ * `pricePt`, the size the cashier picked (see readPricePt), caps the
  * price instead of letting it fill the cell; a price that doesn't fit at
  * that size still shrinks to fit.
  */

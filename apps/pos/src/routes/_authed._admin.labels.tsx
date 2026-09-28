@@ -84,9 +84,8 @@ import {
   nameOnlyLabelPt,
   pickOneOfEach,
   parseMm,
-  parsePricePt,
   PRICE_SIGN_SCALE,
-  pricePtProblem,
+  readPricePt,
   setPickCount,
   SHEET_PRESETS,
   sheetPresetFor,
@@ -162,10 +161,10 @@ function storedBorders(): boolean {
  */
 function storedPricePt(): number | undefined {
   if (typeof window === "undefined") return undefined;
-  const pt = parsePricePt(
+  const entry = readPricePt(
     window.localStorage.getItem(PRICE_PT_STORAGE_KEY) ?? "",
   );
-  return pt !== undefined && pricePtProblem(pt) === undefined ? pt : undefined;
+  return entry.ok ? entry.pt : undefined;
 }
 
 const presetItems = [
@@ -1010,22 +1009,12 @@ function PricePtField({
     pricePt === undefined ? "" : formatPricePt(pricePt),
   );
 
-  const parsed = parsePricePt(draft);
-  const problem =
-    draft.trim() === ""
-      ? undefined
-      : parsed === undefined
-        ? "Escribí el tamaño en puntos, o dejalo vacío para el automático."
-        : pricePtProblem(parsed);
+  const entry = readPricePt(draft);
 
   function onDraftChange(next: string) {
     setDraft(next);
-    if (next.trim() === "") {
-      onChange(undefined);
-      return;
-    }
-    const pt = parsePricePt(next);
-    if (pt !== undefined && pricePtProblem(pt) === undefined) onChange(pt);
+    const nextEntry = readPricePt(next);
+    if (nextEntry.ok) onChange(nextEntry.pt);
   }
 
   return (
@@ -1037,16 +1026,16 @@ function PricePtField({
         inputMode="decimal"
         placeholder="Auto"
         title="Vacío: el más grande que entra en la etiqueta"
-        aria-invalid={problem !== undefined}
+        aria-invalid={!entry.ok}
         value={draft}
         onChange={(event) => onDraftChange(event.target.value)}
       />
       <span className="text-muted-foreground">
         pt
-        {problem !== undefined && (
+        {!entry.ok && (
           <>
             {" · "}
-            <span className="text-destructive">{problem}</span>
+            <span className="text-destructive">{entry.problem}</span>
           </>
         )}
       </span>
