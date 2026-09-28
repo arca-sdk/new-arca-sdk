@@ -871,7 +871,10 @@ function ProductRow({
   deleting: boolean;
 }) {
   const [editing, setEditing] = useState(false);
-  /** The fields as the editor opened, to tell whether any was changed. */
+  /**
+   * The fields as the editor opened, not the live product: a field still
+   * reading the same is untouched even after a sale elsewhere moved it.
+   */
   const [opened, setOpened] = useState(() =>
     editorValuesOf(product, promotions),
   );
@@ -892,7 +895,7 @@ function ProductRow({
   const netContent = parseContent(content);
   const stockInput = parseStock(stock);
   /** An untouched field must not correct stock a concurrent sale moved. */
-  const stockDirty = stock !== stockValueOf(product.stockQuantity);
+  const stockDirty = stock !== opened.stock;
   const canSave =
     name.trim() !== "" &&
     priceCents !== undefined &&
@@ -902,7 +905,7 @@ function ProductRow({
     name !== opened.name ||
     price !== opened.price ||
     content !== opened.content ||
-    stock !== opened.stock ||
+    stockDirty ||
     ivaRateId !== opened.ivaRateId ||
     promotionId !== opened.promotionId ||
     globalApplies !== opened.globalApplies;
