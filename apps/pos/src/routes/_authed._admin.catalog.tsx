@@ -32,6 +32,7 @@ import {
   FieldGroup,
   FieldLabel,
 } from "@arca-sdk/ui/components/field";
+import { useInlineEditor } from "@arca-sdk/ui/components/inline-editor";
 import { Input } from "@arca-sdk/ui/components/input";
 import {
   Select,
@@ -300,6 +301,19 @@ function promotionArgOf(value: string): Id<"promotions"> | null {
 /** The "Aplica desc. global" select value for a stored product. */
 function globalAppliesValueOf(product: Doc<"products">): string {
   return product.globalDiscountApplies === false ? "no" : "yes";
+}
+
+/** The row editor's fields as they open for a stored product. */
+function editorValuesOf(product: Doc<"products">, promotions: Promotion[]) {
+  return {
+    name: product.name,
+    price: priceValueOf(product),
+    content: contentValueOf(netContentOf(product)),
+    stock: stockValueOf(product.stockQuantity),
+    ivaRateId: String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
+    promotionId: promotionValueOf(product.promotionId, promotions),
+    globalApplies: globalAppliesValueOf(product),
+  };
 }
 
 function CatalogPage() {
@@ -840,21 +854,17 @@ function ProductRow({
   deleting: boolean;
 }) {
   const [editing, setEditing] = useState(false);
-  const [name, setName] = useState(product.name);
-  const [price, setPrice] = useState(priceValueOf(product));
-  const [ivaRateId, setIvaRateId] = useState(
-    String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
+  /** The fields as the editor opened, to tell whether any was changed. */
+  const [opened, setOpened] = useState(() =>
+    editorValuesOf(product, promotions),
   );
-  const [promotionId, setPromotionId] = useState(
-    promotionValueOf(product.promotionId, promotions),
-  );
-  const [globalApplies, setGlobalApplies] = useState(
-    globalAppliesValueOf(product),
-  );
-  const [stock, setStock] = useState(stockValueOf(product.stockQuantity));
-  const [content, setContent] = useState(
-    contentValueOf(netContentOf(product)),
-  );
+  const [name, setName] = useState(opened.name);
+  const [price, setPrice] = useState(opened.price);
+  const [ivaRateId, setIvaRateId] = useState(opened.ivaRateId);
+  const [promotionId, setPromotionId] = useState(opened.promotionId);
+  const [globalApplies, setGlobalApplies] = useState(opened.globalApplies);
+  const [stock, setStock] = useState(opened.stock);
+  const [content, setContent] = useState(opened.content);
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
@@ -871,6 +881,21 @@ function ProductRow({
     priceCents !== undefined &&
     netContent !== "invalid" &&
     stockInput !== "invalid";
+  const dirty =
+    name !== opened.name ||
+    price !== opened.price ||
+    content !== opened.content ||
+    stock !== opened.stock ||
+    ivaRateId !== opened.ivaRateId ||
+    promotionId !== opened.promotionId ||
+    globalApplies !== opened.globalApplies;
+  const { editorProps, confirmDialog } = useInlineEditor({
+    editing,
+    dirty,
+    busy: upsert.isPending,
+    itemName: product.name,
+    onCancel: () => setEditing(false),
+  });
 
   if (!editing) {
     // What the register would sell it with: its promotion (unless the rule
@@ -959,13 +984,15 @@ function ProductRow({
               size="icon-xs"
               aria-label={`Editar ${product.name}`}
               onClick={() => {
-                setName(product.name);
-                setPrice(priceValueOf(product));
-                setContent(contentValueOf(netContentOf(product)));
-                setStock(stockValueOf(product.stockQuantity));
-                setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
-                setPromotionId(promotionValueOf(product.promotionId, promotions));
-                setGlobalApplies(globalAppliesValueOf(product));
+                const values = editorValuesOf(product, promotions);
+                setOpened(values);
+                setName(values.name);
+                setPrice(values.price);
+                setContent(values.content);
+                setStock(values.stock);
+                setIvaRateId(values.ivaRateId);
+                setPromotionId(values.promotionId);
+                setGlobalApplies(values.globalApplies);
                 setEditing(true);
               }}
             >
@@ -987,7 +1014,7 @@ function ProductRow({
   }
 
   return (
-    <TableRow>
+    <TableRow {...editorProps}>
       <TableCell className="font-mono">{product.barcode}</TableCell>
       <TableCell>
         <Input
@@ -1091,6 +1118,7 @@ function ProductRow({
             Cancelar
           </Button>
         </div>
+        {confirmDialog}
       </TableCell>
     </TableRow>
   );
