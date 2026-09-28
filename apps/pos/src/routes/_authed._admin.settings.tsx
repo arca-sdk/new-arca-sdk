@@ -8,6 +8,7 @@ import { api } from "../../convex/_generated/api";
 import {
   catalogExample,
   describeScan,
+  isScaleAmountKey,
   planScaleMigration,
   predecessorOf,
   successorOf,
@@ -882,6 +883,9 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                 segunda. Gana la que está más arriba.
               </p>
             ))}
+            {problems.every((problem) => problem === undefined) && (
+              <PricelessProductsWarning templates={parsed} />
+            )}
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
@@ -927,6 +931,48 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
   );
 }
 
+/** How many of the articles PricelessProductsWarning lists by name. */
+const PRICELESS_SHOWN = 5;
+
+/**
+ * Warns about the articles without a price that `templates` leave with no
+ * label bringing the amount (see isScaleAmountKey): no layout reads their
+ * code any more, or one that only prints the weight reads it too. The
+ * register can't charge them until they get a price, and the catalog only
+ * takes one once these layouts are saved, so this warns instead of
+ * blocking the save.
+ */
+function PricelessProductsWarning({
+  templates,
+}: {
+  templates: ScaleTemplate[];
+}) {
+  const { data: priceless } = useQuery(
+    convexQuery(api.products.listProductsWithoutPrice, {}),
+  );
+  const stranded = (priceless ?? []).filter(
+    (product) => !isScaleAmountKey(product.barcode, templates),
+  );
+  if (stranded.length === 0) return null;
+  const named = stranded
+    .slice(0, PRICELESS_SHOWN)
+    .map((product) => `${product.name} (${product.barcode})`)
+    .join(", ");
+  const rest = stranded.length - PRICELESS_SHOWN;
+  return (
+    <p className="text-sm text-amber-700 dark:text-amber-400">
+      {stranded.length === 1
+        ? "Con estas plantillas, 1 artículo sin precio no se puede cobrar, porque ninguna etiqueta le trae el importe: "
+        : `Con estas plantillas, ${stranded.length} artículos sin precio no se pueden cobrar, porque ninguna etiqueta les trae el importe: `}
+      {named}
+      {rest > 0 && ` y ${rest} más`}.{" "}
+      {stranded.length === 1 ? "Cargale" : "Cargales"} el precio en el
+      catálogo (por kilo, si la etiqueta trae el peso); el campo se habilita
+      al guardar este cambio.
+    </p>
+  );
+}
+
 /**
  * Checks a new scale layout against the one it replaces and every other
  * saved one (see planScaleMigration in src/lib/barcodes.ts) as the user
@@ -957,6 +1003,13 @@ function ScaleMigrationDialog({
     plan.kind !== "invalid" &&
     plan.template.catalogPrefix !== undefined &&
     plan.template.catalogPrefix !== templateHeader(plan.template);
+  /** The layouts left active once migrated (their order aside). */
+  const migrated =
+    plan.kind === "compatible"
+      ? [...active, plan.template]
+      : plan.kind === "reprint"
+        ? active.map((t) => (t.template === from.template ? plan.template : t))
+        : undefined;
 
   function submit(replace: boolean) {
     migrate.mutate(
@@ -1038,6 +1091,9 @@ function ScaleMigrationDialog({
             </p>
           ) : (
             <p className="text-sm text-destructive">{plan.problem}</p>
+          )}
+          {!untouched && migrated && (
+            <PricelessProductsWarning templates={migrated} />
           )}
           {migrate.isError && (
             <p className="text-sm text-destructive">

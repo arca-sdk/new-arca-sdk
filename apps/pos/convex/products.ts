@@ -456,6 +456,27 @@ export const productsByIds = query({
   },
 });
 
+/**
+ * The articles on sale without a price (see sellsByScaleLabel), for the
+ * scale settings: they only sell through labels that bring the amount, so
+ * a change of layouts that leaves one without such a label has to warn.
+ * Only scale codes may be priceless, so the index range holds at most one
+ * row per PLU the scale has.
+ */
+export const listProductsWithoutPrice = query({
+  args: {},
+  handler: async (ctx) => {
+    const orgId = await requireOrgId(ctx);
+    const products = await ctx.db
+      .query("products")
+      .withIndex("by_org_price", (q) =>
+        q.eq("orgId", orgId).eq("unitPriceCents", 0).eq("deletedAt", undefined),
+      )
+      .collect();
+    return products.map(({ barcode, name }) => ({ barcode, name }));
+  },
+});
+
 /** Most results a catalog search returns; refine the term to see the rest. */
 const SEARCH_LIMIT = 50;
 
@@ -579,19 +600,20 @@ export const upsertProduct = mutation({
   handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
 
-    // Only a price of zero depends on the layouts (a scale article's).
-    const scaleTemplates =
-      args.unitPriceCents === 0 ? await scaleTemplatesForOrg(ctx, orgId) : [];
+    const scaleTemplates = await scaleTemplatesForOrg(ctx, orgId);
     const { barcode, name, ivaRateId } = validateProductFields(
       args,
       scaleTemplates,
     );
+    // The labels of such a code bring the amount, so the article keeps no
+    // price of its own (see isScaleAmountKey): the form locks the field,
+    // and a page loaded before it did may still send one.
+    const unitPriceCents = isScaleAmountKey(barcode, scaleTemplates)
+      ? 0
+      : args.unitPriceCents;
     if (args.promotionId) {
       const promotion = await requirePromotion(ctx, orgId, args.promotionId);
-      assertDiscountFitsProduct(promotion.discount, {
-        name,
-        unitPriceCents: args.unitPriceCents,
-      });
+      assertDiscountFitsProduct(promotion.discount, { name, unitPriceCents });
     }
     if (args.netContent !== undefined && !isValidNetContent(args.netContent)) {
       throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
@@ -605,7 +627,7 @@ export const upsertProduct = mutation({
 
     const fields = {
       name,
-      unitPriceCents: args.unitPriceCents,
+      unitPriceCents,
       ivaRateId,
       // Undefined deletes on patch, so saving without a content clears it.
       // The legacy weight field is dropped as well: the form loaded it as
