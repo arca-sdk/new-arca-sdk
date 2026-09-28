@@ -4,10 +4,14 @@ import {
   describeScan,
   gs1CheckDigit,
   lookupCandidates,
+  migrationLinkProblem,
   parseScaleBarcode,
   planScaleMigration,
+  predecessorOf,
+  preserveMigrationFields,
   resolveScan,
   scannedLine,
+  successorOf,
   templateConflict,
   templateConflicts,
   validateScaleTemplate,
@@ -171,26 +175,82 @@ describe("planScaleMigration", () => {
     const to: ScaleTemplate = { template: "22PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
     expect(planScaleMigration(weighed, to, active)).toEqual({
       kind: "compatible",
-      template: { ...to, catalogPrefix: "200" },
+      template: { ...to, catalogPrefix: "200", replaces: "200PPPIIII00" },
     });
   });
 
   it("drops the prefix when the new header is the old one", () => {
     const to: ScaleTemplate = { template: "200PPPIIIIS0", amountDecimals: 0, quantityDecimals: 0 };
-    expect(planScaleMigration(weighed, to, active)).toEqual({ kind: "compatible", template: to });
+    expect(planScaleMigration(weighed, to, active)).toEqual({
+      kind: "compatible",
+      template: { ...to, replaces: "200PPPIIII00" },
+    });
   });
 
-  it("carries an inherited prefix through a second migration", () => {
+  it("carries an inherited prefix through a later migration", () => {
     const to: ScaleTemplate = { template: "23PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
     const plan = planScaleMigration(widened, to, [unit, widened]);
-    expect(plan).toEqual({ kind: "compatible", template: { ...to, catalogPrefix: "200" } });
+    expect(plan).toEqual({
+      kind: "compatible",
+      template: { ...to, catalogPrefix: "200", replaces: "22PPPIIIIIII" },
+    });
+  });
+
+  it("allows one migration per layout while the pair is active", () => {
+    const migrated: ScaleTemplate = { ...widened, replaces: weighed.template };
+    const pair = [weighed, migrated, unit];
+    expect(successorOf(weighed, pair)).toBe(migrated);
+    expect(predecessorOf(migrated, pair)).toBe(weighed);
+    expect(successorOf(unit, pair)).toBeUndefined();
+    const next: ScaleTemplate = { template: "24PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    expect(planScaleMigration(weighed, next, pair)).toMatchObject({
+      kind: "invalid",
+      problem: expect.stringMatching(/ya fue migrada a 22PPPIIIIIII/),
+    });
+    expect(planScaleMigration(migrated, next, pair)).toMatchObject({
+      kind: "invalid",
+      problem: expect.stringMatching(/reemplaza a 200PPPIIII00/),
+    });
+    // Once the old layout is gone, the new one is free to move again.
+    expect(predecessorOf(migrated, [migrated, unit])).toBeUndefined();
+    expect(planScaleMigration(migrated, next, [migrated, unit]).kind).toBe("compatible");
+  });
+
+  it("restores the migration fields a client that predates them drops", () => {
+    const migrated: ScaleTemplate = { ...widened, replaces: weighed.template };
+    const stored = [weighed, migrated, unit];
+    const plain: ScaleTemplate = { template: widened.template, amountDecimals: 0, quantityDecimals: 0 };
+    // The pair is still there: both the prefix and the link come back.
+    expect(preserveMigrationFields(stored, [weighed, plain, unit])).toEqual(stored);
+    // The old layout is gone: the prefix stays, the link goes with it.
+    expect(preserveMigrationFields(stored, [plain, unit])).toEqual([widened, unit]);
+    // Layouts the store never had are left alone.
+    const fresh: ScaleTemplate = { template: "24PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    expect(preserveMigrationFields(stored, [weighed, migrated, fresh])).toEqual([weighed, migrated, fresh]);
+  });
+
+  it("rejects a link to a layout that is not in the list", () => {
+    const migrated: ScaleTemplate = { ...widened, replaces: weighed.template };
+    expect(migrationLinkProblem([weighed, migrated, unit])).toBeUndefined();
+    // The old layout removed for good: the link goes with it.
+    expect(migrationLinkProblem([{ ...widened }, unit])).toBeUndefined();
+    // The old layout renamed in place would free both sides.
+    const renamed: ScaleTemplate = { ...weighed, template: "230PPPIIII00" };
+    expect(migrationLinkProblem([renamed, migrated, unit])).toMatch(/reemplaza a 200PPPIIII00, que ya no está/);
+    expect(migrationLinkProblem([{ ...unit, replaces: unit.template }])).toMatch(/a sí misma/);
+    // Two successors of the same layout would be two migrations at once.
+    const second: ScaleTemplate = { template: "24PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0, replaces: weighed.template };
+    expect(migrationLinkProblem([weighed, migrated, second])).toMatch(/200PPPIIII00 ya fue migrada a otra/);
   });
 
   it("keeps an empty prefix when the old layout had no header", () => {
     const bare: ScaleTemplate = { template: "PPPIIIIII000", amountDecimals: 0, quantityDecimals: 0 };
     const to: ScaleTemplate = { template: "22PPPIIIII01", amountDecimals: 0, quantityDecimals: 0 };
     const plan = planScaleMigration(bare, to, [bare]);
-    expect(plan).toEqual({ kind: "compatible", template: { ...to, catalogPrefix: "" } });
+    expect(plan).toEqual({
+      kind: "compatible",
+      template: { ...to, catalogPrefix: "", replaces: "PPPIIIIII000" },
+    });
     const migrated = (plan as { template: ScaleTemplate }).template;
     expect(parseScaleBarcode(ean13("222321234501"), [migrated])?.catalogBarcode).toBe("232");
   });

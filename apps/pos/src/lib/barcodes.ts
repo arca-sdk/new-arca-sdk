@@ -44,6 +44,12 @@ export interface ScaleTemplate {
    * the articles stay under the same code (`200` + PLU) while both print.
    */
   catalogPrefix?: string;
+  /**
+   * The layout this one was migrated from. While that one is still active
+   * the two are one migration in progress, and neither can start another
+   * until the old layout is removed.
+   */
+  replaces?: string;
 }
 
 export const TEMPLATE_LENGTH = 12;
@@ -103,6 +109,87 @@ export function pluDigits(template: ScaleTemplate): number {
 export function catalogExample(template: ScaleTemplate): string {
   const digits = pluDigits(template);
   return catalogPrefix(template) + "209".slice(-digits).padStart(digits, "0");
+}
+
+/** The active layout that was migrated from `template`, if any. */
+export function successorOf(
+  template: ScaleTemplate,
+  active: readonly ScaleTemplate[],
+): ScaleTemplate | undefined {
+  return active.find((t) => t.replaces === template.template);
+}
+
+/**
+ * Carries the migration fields of the stored layouts over to a list saved
+ * without them. A client that predates the fields drops them from every
+ * layout it saves, which would quietly end a migration in progress. The
+ * catalog prefix is never cleared on purpose, so it always comes back; the
+ * link comes back while the layout it points at is still in the list, since
+ * the client only clears it together with that old layout.
+ */
+export function preserveMigrationFields(
+  stored: readonly ScaleTemplate[],
+  incoming: readonly ScaleTemplate[],
+): ScaleTemplate[] {
+  return incoming.map((template) => {
+    const before = stored.find((t) => t.template === template.template);
+    if (!before) return template;
+    const restored: Partial<ScaleTemplate> = {};
+    if (
+      template.catalogPrefix === undefined &&
+      before.catalogPrefix !== undefined
+    ) {
+      restored.catalogPrefix = before.catalogPrefix;
+    }
+    if (
+      template.replaces === undefined &&
+      before.replaces !== undefined &&
+      incoming.some((t) => t.template === before.replaces)
+    ) {
+      restored.replaces = before.replaces;
+    }
+    return { ...template, ...restored };
+  });
+}
+
+/**
+ * Why a list of layouts is not a valid set of migrations, or undefined: a
+ * `replaces` link must point at a layout in the same list, since the link
+ * is what keeps a pair from being migrated again. The link only goes away
+ * with the old layout, so an old layout renamed in place is caught here
+ * rather than silently freeing both sides.
+ */
+export function migrationLinkProblem(
+  templates: readonly ScaleTemplate[],
+): string | undefined {
+  const replaced = new Set<string>();
+  for (const template of templates) {
+    if (template.replaces === undefined) continue;
+    if (template.replaces === template.template) {
+      return `${template.template} no puede reemplazarse a sí misma.`;
+    }
+    if (!templates.some((t) => t.template === template.replaces)) {
+      return (
+        `${template.template} reemplaza a ${template.replaces}, que ya no está en la lista: ` +
+        "una plantilla en migración no se edita, solo se quita cuando no quedan etiquetas viejas."
+      );
+    }
+    // One migration per layout: a second successor would be a chain.
+    if (replaced.has(template.replaces)) {
+      return `${template.replaces} ya fue migrada a otra plantilla; no puede tener dos.`;
+    }
+    replaced.add(template.replaces);
+  }
+  return undefined;
+}
+
+/** The active layout `template` was migrated from, if it is still active. */
+export function predecessorOf(
+  template: ScaleTemplate,
+  active: readonly ScaleTemplate[],
+): ScaleTemplate | undefined {
+  if (template.replaces === undefined) return undefined;
+  return active.find((t) => t.template === template.replaces);
 }
 
 function contiguous(text: string, letter: string): boolean {
@@ -318,8 +405,8 @@ export function templateConflicts(
  *   dropped.
  * - `incompatible`: it collides with another active layout; no reprinting
  *   of the old one helps.
- * - `invalid`: the new layout itself is unusable or would change the codes
- *   the catalog is loaded with.
+ * - `invalid`: the new layout itself is unusable, would change the codes
+ *   the catalog is loaded with, or `from` is already in a migration.
  */
 export type ScaleMigration =
   | { kind: "compatible"; template: ScaleTemplate }
@@ -331,13 +418,30 @@ export type ScaleMigration =
  * Checks whether the scale can move from `from` to `to` without touching
  * the labels already printed, given every layout in `active` (which
  * includes `from`). The new layout inherits the old one's catalog prefix
- * when its own header differs, so the articles keep their codes.
+ * when its own header differs, so the articles keep their codes, and points
+ * back at the old one (`replaces`). One migration per layout at a time: a
+ * layout already paired with its successor or predecessor cannot move again
+ * until the old layout is removed.
  */
 export function planScaleMigration(
   from: ScaleTemplate,
   to: ScaleTemplate,
   active: readonly ScaleTemplate[],
 ): ScaleMigration {
+  const successor = successorOf(from, active);
+  if (successor) {
+    return {
+      kind: "invalid",
+      problem: `${from.template} ya fue migrada a ${successor.template}; quitá una de las dos antes de migrar otra vez.`,
+    };
+  }
+  const predecessor = predecessorOf(from, active);
+  if (predecessor) {
+    return {
+      kind: "invalid",
+      problem: `${from.template} reemplaza a ${predecessor.template}; hasta que no quites esa plantilla no se puede volver a migrar.`,
+    };
+  }
   const problem = validateScaleTemplate(to);
   if (problem) return { kind: "invalid", problem };
   if (active.some((t) => t.template === to.template)) {
@@ -355,9 +459,12 @@ export function planScaleMigration(
     };
   }
   const prefix = catalogPrefix(from);
-  const { catalogPrefix: _own, ...bare } = to;
-  const template: ScaleTemplate =
-    prefix === templateHeader(to) ? bare : { ...bare, catalogPrefix: prefix };
+  const { catalogPrefix: _own, replaces: _link, ...bare } = to;
+  const template: ScaleTemplate = {
+    ...bare,
+    ...(prefix === templateHeader(to) ? {} : { catalogPrefix: prefix }),
+    replaces: from.template,
+  };
   let reprint: string | undefined;
   for (const other of active) {
     const conflict = templateConflict(other, template);

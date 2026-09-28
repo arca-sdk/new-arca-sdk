@@ -2,7 +2,13 @@ import { v } from "convex/values";
 import { requireOrgId } from "./auth";
 import { departmentValidator, scaleTemplateValidator } from "./schema";
 import { mutation, query } from "./_generated/server";
-import { validateScaleTemplate, type ScaleTemplate } from "../src/lib/barcodes";
+import {
+  migrationLinkProblem,
+  planScaleMigration,
+  preserveMigrationFields,
+  validateScaleTemplate,
+  type ScaleTemplate,
+} from "../src/lib/barcodes";
 import {
   DEFAULT_DEPARTMENTS,
   normalizeDepartmentKey,
@@ -27,19 +33,33 @@ export const getScaleTemplates = query({
   },
 });
 
+/** A layout as typed, trimmed; the optional fields stay only when set. */
+function normalizeTemplate({
+  catalogPrefix,
+  replaces,
+  ...t
+}: ScaleTemplate): ScaleTemplate {
+  return {
+    ...t,
+    template: t.template.trim().toUpperCase(),
+    ...(catalogPrefix === undefined
+      ? {}
+      : { catalogPrefix: catalogPrefix.trim() }),
+    ...(replaces === undefined ? {} : { replaces }),
+  };
+}
+
 /** Replaces the caller's scale label layouts (see src/lib/barcodes.ts). */
 export const saveScaleTemplates = mutation({
   args: { templates: v.array(scaleTemplateValidator) },
   handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
-    const templates = args.templates.map(
-      ({ catalogPrefix, ...t }): ScaleTemplate => ({
-        ...t,
-        template: t.template.trim().toUpperCase(),
-        ...(catalogPrefix === undefined
-          ? {}
-          : { catalogPrefix: catalogPrefix.trim() }),
-      }),
+    const existing = await settingsForOrg(ctx, orgId);
+    // A client that predates the migration fields saves the list without
+    // them; that must not end a migration in progress.
+    const templates = preserveMigrationFields(
+      existing?.scaleTemplates ?? [],
+      args.templates.map(normalizeTemplate),
     );
     for (const template of templates) {
       const problem = validateScaleTemplate(template);
@@ -48,12 +68,60 @@ export const saveScaleTemplates = mutation({
     if (new Set(templates.map((t) => t.template)).size !== templates.length) {
       throw new Error("Hay plantillas repetidas.");
     }
-    const existing = await settingsForOrg(ctx, orgId);
+    // A migration pair is only ever undone by removing the old layout (the
+    // client drops the link with it); a link left dangling means the old
+    // layout was edited instead, which would free both sides.
+    const linkProblem = migrationLinkProblem(templates);
+    if (linkProblem) throw new Error(linkProblem);
     if (existing) {
       await ctx.db.patch(existing._id, { scaleTemplates: templates });
       return existing._id;
     }
     return await ctx.db.insert("posSettings", { orgId, scaleTemplates: templates });
+  },
+});
+
+/**
+ * Moves the scale from one saved layout to another while the labels printed
+ * with the old one still circulate (see planScaleMigration in
+ * src/lib/barcodes.ts): the new layout goes next to the old one, keyed in
+ * the catalog like it, or in its place when `replace` is set because the
+ * old labels will be reprinted. Refuses a layout that would misread labels
+ * and a second migration of a layout already paired with another.
+ */
+export const migrateScaleTemplate = mutation({
+  args: {
+    from: v.string(),
+    to: scaleTemplateValidator,
+    replace: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const settings = await settingsForOrg(ctx, orgId);
+    const templates = settings?.scaleTemplates ?? [];
+    const index = templates.findIndex((t) => t.template === args.from);
+    if (!settings || index === -1) {
+      throw new Error(`La plantilla ${args.from} ya no está cargada.`);
+    }
+    const plan = planScaleMigration(
+      templates[index]!,
+      normalizeTemplate(args.to),
+      templates,
+    );
+    if (plan.kind === "invalid" || plan.kind === "incompatible") {
+      throw new Error(plan.problem);
+    }
+    if (plan.kind === "reprint" && !args.replace) throw new Error(plan.problem);
+    // Replacing leaves no pair behind: the old layout is gone for good.
+    const { replaces: _gone, ...replacement } = plan.template;
+    const next = args.replace
+      ? [...templates.slice(0, index), replacement, ...templates.slice(index + 1)]
+      : [
+          ...templates.slice(0, index + 1),
+          plan.template,
+          ...templates.slice(index + 1),
+        ];
+    await ctx.db.patch(settings._id, { scaleTemplates: next });
   },
 });
 
