@@ -83,10 +83,13 @@ function IvaSelect({
   value,
   onChange,
   ariaLabel,
+  id,
 }: {
   value: string;
   onChange: (value: string) => void;
   ariaLabel?: string;
+  /** The trigger's id, for a visible label to point at. */
+  id?: string;
 }) {
   return (
     <Select
@@ -94,7 +97,7 @@ function IvaSelect({
       value={value}
       onValueChange={(next) => onChange(next as string)}
     >
-      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+      <SelectTrigger id={id} className="w-full" aria-label={ariaLabel}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -244,11 +247,14 @@ function PromotionSelect({
   onChange,
   promotions,
   ariaLabel,
+  id,
 }: {
   value: string;
   onChange: (value: string) => void;
   promotions: Promotion[];
   ariaLabel?: string;
+  /** The trigger's id, for a visible label to point at. */
+  id?: string;
 }) {
   const items = [
     { value: NO_PROMOTION, label: "Sin promoción" },
@@ -263,7 +269,7 @@ function PromotionSelect({
       value={value}
       onValueChange={(next) => onChange(next as string)}
     >
-      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+      <SelectTrigger id={id} className="w-full" aria-label={ariaLabel}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -893,7 +899,7 @@ function ProductRow({
       <TableRow>
         <TableCell className="font-mono">{product.barcode}</TableCell>
         {/* The name and the promotion wrap, so however long they are the
-            table fits the card; wrap-anywhere lets a long unbroken name
+            table fits the card; wrap-anywhere lets a long unbroken word
             break too. Below 10rem the name would break mid-word, so a
             narrower screen scrolls the table instead. */}
         <TableCell className="min-w-40 font-medium whitespace-normal wrap-anywhere">
@@ -918,7 +924,7 @@ function ProductRow({
             </span>
           )}
         </TableCell>
-        <TableCell className="text-right whitespace-normal">
+        <TableCell className="text-right whitespace-normal wrap-anywhere">
           {applied.discount ? (
             <>
               <Badge variant="secondary">
@@ -1051,8 +1057,9 @@ function ProductRow({
               />
             </Field>
             <Field>
-              <FieldLabel>IVA</FieldLabel>
+              <FieldLabel htmlFor={`${fieldId}-iva`}>IVA</FieldLabel>
               <IvaSelect
+                id={`${fieldId}-iva`}
                 value={ivaRateId}
                 onChange={setIvaRateId}
                 ariaLabel={`IVA de ${product.barcode}`}
@@ -1061,8 +1068,11 @@ function ProductRow({
           </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-[2fr_1fr_auto] sm:items-end">
             <Field className="col-span-2 min-w-0 sm:col-span-1">
-              <FieldLabel>Promoción</FieldLabel>
+              <FieldLabel htmlFor={`${fieldId}-promotion`}>
+                Promoción
+              </FieldLabel>
               <PromotionSelect
+                id={`${fieldId}-promotion`}
                 value={promotionId}
                 onChange={setPromotionId}
                 promotions={promotions}
@@ -1070,8 +1080,11 @@ function ProductRow({
               />
             </Field>
             <Field className="min-w-0">
-              <FieldLabel>Aplica desc. global</FieldLabel>
+              <FieldLabel htmlFor={`${fieldId}-global`}>
+                Aplica desc. global
+              </FieldLabel>
               <GlobalDiscountSelect
+                id={`${fieldId}-global`}
                 value={globalApplies}
                 onChange={setGlobalApplies}
                 ariaLabel={`Aplica el descuento global a ${product.barcode}`}
