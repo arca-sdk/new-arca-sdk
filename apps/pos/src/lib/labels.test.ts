@@ -14,9 +14,13 @@ import {
   PRINTER_SAFE_MARGIN_MM,
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
+  MIN_PRICE_PT,
   nameOnlyLabelPt,
+  formatPricePt,
   parseMm,
+  parsePricePt,
   pickOneOfEach,
+  pricePtProblem,
   setPickCount,
   presetByKey,
   SHEET_PRESETS,
@@ -254,6 +258,39 @@ describe("labelLayout", () => {
         2;
       expect(mm, preset.key).toBeLessThanOrEqual(preset.labelHeightMm);
     }
+  });
+
+  it("prints the price at the size the cashier picked", () => {
+    for (const preset of SHEET_PRESETS) {
+      const auto = labelLayout(preset, "5.900");
+      const picked = labelLayout(preset, "5.900", 12.5);
+      expect(picked.pricePt, preset.key).toBe(12.5);
+      /* Only the price changes. */
+      expect({ ...picked, pricePt: auto.pricePt }, preset.key).toEqual(auto);
+    }
+  });
+
+  it("shrinks a price too large for the label to fit, like the automatic size", () => {
+    for (const preset of SHEET_PRESETS) {
+      for (const price of ["5.900", "1.234.567,50"]) {
+        const auto = labelLayout(preset, price);
+        expect(labelLayout(preset, price, 1000).pricePt, preset.key).toBe(auto.pricePt);
+        expect(labelLayout(preset, price, auto.pricePt + 0.5).pricePt, preset.key).toBe(
+          auto.pricePt,
+        );
+      }
+    }
+  });
+
+  it("reads the size the cashier types and refuses one too small", () => {
+    expect(parsePricePt("24")).toBe(24);
+    expect(parsePricePt(" 24,5 ")).toBe(24.5);
+    expect(parsePricePt("")).toBeUndefined();
+    expect(parsePricePt("24 pt")).toBeUndefined();
+    expect(formatPricePt(24.5)).toBe("24,5");
+    expect(pricePtProblem(MIN_PRICE_PT)).toBeUndefined();
+    expect(pricePtProblem(1000)).toBeUndefined();
+    expect(pricePtProblem(MIN_PRICE_PT - 0.1)).toMatch(/al menos/);
   });
 });
 
