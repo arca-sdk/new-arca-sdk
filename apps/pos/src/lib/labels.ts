@@ -449,19 +449,25 @@ function worstInsets(preset: SheetPreset): { insetXMm: number; insetYMm: number 
   };
 }
 
-/* A bold capital is ≈ 0,72 em wide in Arial/Helvetica Bold (W and M are
-   wider), rounded up like the digits so a name never overflows. */
+/* A bold capital is ≈ 0,72 em wide in Arial/Helvetica Bold, rounded up
+   like the digits so a name never overflows; M (0,83) and W (0,94) are
+   wider than that bound, so they get their own. */
 const CAPITAL_EM = 0.78;
+const WIDE_CAPITAL_EM: Record<string, number> = { M: 0.9, W: 1 };
 const SPACE_EM = 0.3;
 /* The smallest type a label prints already (the code digits on the
    65-per-sheet cells): a name too long for the cell even at this size is
    cut at the cell's edge. */
 const MIN_NAME_PT = 4.5;
 
-/** A character's advance width in em, as the name-only label sizes it. */
+/**
+ * A character's advance width in em, as the name-only label sizes it: in
+ * capitals, since the label prints the name uppercase.
+ */
 function charEm(char: string): number {
   if (/\s/.test(char)) return SPACE_EM;
-  return /\d/.test(char) ? DIGIT_EM : CAPITAL_EM;
+  if (/\d/.test(char)) return DIGIT_EM;
+  return WIDE_CAPITAL_EM[char.toUpperCase()] ?? CAPITAL_EM;
 }
 
 /** The width of `text` on one line, in em. */

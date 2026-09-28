@@ -259,9 +259,10 @@ describe("labelLayout", () => {
 
 describe("nameOnlyLabelPt", () => {
   const MM_PER_PT = 25.4 / 72;
-  /** What a line of bold capitals is sized as: 0,78 em a letter, 0,3 a space. */
+  /** What a line of bold capitals is sized as: 0,78 em a letter (M 0,9, W 1), 0,3 a space. */
+  const letterEm: Record<string, number> = { " ": 0.3, M: 0.9, W: 1 };
   const lineMm = (text: string, pt: number) =>
-    [...text].reduce((em, char) => em + (char === " " ? 0.3 : 0.78), 0) *
+    [...text].reduce((em, char) => em + (letterEm[char] ?? 0.78), 0) *
     pt *
     MM_PER_PT;
   /** The room inside the padding of the cell that loses the most to the printer's margin. */
@@ -338,6 +339,18 @@ describe("nameOnlyLabelPt", () => {
       }
     }
     expect(lines * pt * 1.25 * MM_PER_PT).toBeLessThanOrEqual(heightMm);
+  });
+
+  it("gives W and M, wider than other capitals, room of their own", () => {
+    for (const preset of SHEET_PRESETS) {
+      const { widthMm } = room(preset);
+      const pt = nameOnlyLabelPt(preset, "wwww");
+      /* W is ≈ 0,94 em in Arial Bold, so a line of them must fit at 1 em each. */
+      expect(4 * pt * MM_PER_PT, preset.key).toBeLessThanOrEqual(widthMm);
+      expect(nameOnlyLabelPt(preset, "MMMM"), preset.key).toBeLessThan(
+        nameOnlyLabelPt(preset, "NNNN"),
+      );
+    }
   });
 
   it("breaks a word longer than a line inside the cell", () => {
