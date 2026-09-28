@@ -12,6 +12,7 @@ import {
   keptOnScaleLabel,
   sellsByScaleLabel,
 } from "#/lib/barcodes.ts";
+import { GlobalDiscountSelect } from "#/components/global-discount-select.tsx";
 import { COUNTED_PRODUCTS_LIMIT } from "#/lib/promotions.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 import { Badge } from "@arca-sdk/ui/components/badge";
@@ -93,40 +94,6 @@ function DiscountKindSelect({
       </SelectTrigger>
       <SelectContent>
         {discountKindItems.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
-}
-
-const yesNoItems = [
-  { value: "yes", label: "Sí" },
-  { value: "no", label: "No" },
-];
-
-function GlobalDiscountSelect({
-  value,
-  onChange,
-  ariaLabel,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  ariaLabel?: string;
-}) {
-  return (
-    <Select
-      items={yesNoItems}
-      value={value}
-      onValueChange={(next) => onChange(next as string)}
-    >
-      <SelectTrigger className="w-full" aria-label={ariaLabel}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {yesNoItems.map((item) => (
           <SelectItem key={item.value} value={item.value}>
             {item.label}
           </SelectItem>
@@ -349,12 +316,15 @@ function PromotionEditor({
           precio de oferta o un pack que no quede por debajo del precio de
           lista de un producto se rechaza al sumarlo. &ldquo;Aplica desc.
           global&rdquo; decide si el descuento de todo el ticket (por ejemplo,
-          por pago en efectivo) se suma a la promoción. En{" "}
+          por pago en efectivo) se suma a la promoción; con &ldquo;No&rdquo;,
+          las unidades que la promo no alcanza (una sola de un &ldquo;2 x
+          $18.000&rdquo;, la tercera de un 2x1) lo reciben igual. En{" "}
           <Link to="/catalog" className="underline underline-offset-2">
             Catálogo
           </Link>{" "}
           cada producto muestra su promoción y permite cambiarla por otra
-          existente.
+          existente, y ahí se marca un producto que no recibe nunca el
+          descuento global.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -516,7 +486,7 @@ function PromotionList({
                       </Badge>
                       {promotion.globalDiscountApplies === false && (
                         <span className="block text-xs text-muted-foreground">
-                          sin desc. global
+                          sin desc. global en la promo
                         </span>
                       )}
                     </TableCell>

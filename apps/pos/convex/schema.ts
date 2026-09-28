@@ -172,8 +172,14 @@ export const invoiceItemValidator = v.object({
   discount: v.optional(productDiscountValidator),
   /** The promotion `discount` came from, when it did; informational. */
   promotionId: v.optional(v.string()),
-  /** Whether the ticket's global discount reached this line; absent → yes. */
+  /** Whether the ticket's global discount reached this line at all; absent → yes. */
   globalDiscountApplies: v.optional(v.boolean()),
+  /**
+   * Whether it also reached the units the line's promotion discounted;
+   * absent → yes. False: only the units the promotion left at list price
+   * took it (one unit of a 2 x $18.000, the leftover of a 2x1).
+   */
+  promotionGlobalDiscountApplies: v.optional(v.boolean()),
   /**
    * What the line actually charged after every discount; absent on rows
    * recorded before discounts existed (then it equals unitPrice × quantity).
@@ -263,7 +269,13 @@ export default defineSchema({
      * own, points the product at it and clears it.
      */
     discount: v.optional(productDiscountValidator),
-    /** Legacy: the whole-ticket opt-out that went with `discount`. */
+    /**
+     * Whether a whole-ticket discount (e.g. for paying cash) reaches the
+     * product at all, with or without a promotion: a product sold at a thin
+     * margin opts out. Only stored when false. Next to a legacy `discount`
+     * it was that discount's opt-out: the migration copies it to the
+     * promotion the discount becomes and leaves it here.
+     */
     globalDiscountApplies: v.optional(v.boolean()),
     /**
      * The promotion the product belongs to, at most one, so there is never
@@ -316,6 +328,16 @@ export default defineSchema({
      * pending products. Absent on rows from before the field existed.
      */
     labelPending: v.optional(v.literal(true)),
+    /**
+     * The catalog version (see catalogVersions) of the last write that
+     * changed what the register's copy holds of the product: its name,
+     * price, promotion or legacy discount, its creation or its removal.
+     * The register asks for the rows past the version its copy holds
+     * (products.catalogChanges) instead of downloading the catalog again.
+     * Absent on rows not written that way since the field exists, which is
+     * fine: a register's first load reads every product anyway.
+     */
+    catalogVersion: v.optional(v.number()),
   })
     .index("by_org", ["orgId"])
     .index("by_org_barcode", ["orgId", "barcode"])
@@ -330,6 +352,8 @@ export default defineSchema({
     .index("by_org_label_changed", ["orgId", "labelChangedAt"])
     /** The label queue: pending products, most recently changed first. */
     .index("by_org_label_pending", ["orgId", "labelPending", "labelChangedAt"])
+    /** What changed for the register since a version: see catalogVersion. */
+    .index("by_org_catalog_version", ["orgId", "catalogVersion"])
     /** Catalog search by name; a numeric term goes through by_org_barcode instead. */
     .searchIndex("search_name", {
       searchField: "name",
@@ -338,9 +362,12 @@ export default defineSchema({
 
   /**
    * One row per business, bumped by every mutation that changes what the
-   * register searches by (names, barcodes, prices). The register subscribes
-   * to this one small document and reloads its in-memory search index when
-   * it changes, instead of holding the whole catalog in a live subscription.
+   * register searches by (names, barcodes, prices), which stamps the
+   * products it changed with the new version (`products.catalogVersion`).
+   * The register subscribes to this one small document and, when it
+   * changes, fetches the products stamped past the version its in-memory
+   * copy holds, instead of holding the whole catalog in a live
+   * subscription.
    */
   catalogVersions: defineTable({
     orgId: v.string(),
@@ -361,8 +388,9 @@ export default defineSchema({
     name: v.string(),
     discount: productDiscountValidator,
     /**
-     * Whether a whole-ticket discount stacks on top of this promotion.
-     * Only stored when opted out (false).
+     * Whether a whole-ticket discount stacks on the units this promotion
+     * discounts. Only stored when opted out (false); the units it does not
+     * reach (one of a 2 x $18.000) take the discount either way.
      */
     globalDiscountApplies: v.optional(v.boolean()),
     /** Legacy target (see legacyPromotionTargetValidator); absent once migrated. */

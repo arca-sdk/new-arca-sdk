@@ -13,6 +13,7 @@ import { cn } from "@arca-sdk/ui/lib/utils";
 import {
   discountedLineTotalsCents,
   discountLabel,
+  globalDiscountUnits,
   ivaRateLabel,
   listLineTotalCents,
 } from "@arca-sdk/core/invoice";
@@ -46,7 +47,7 @@ export function CartTable({
   addedSeq: number | undefined;
   /** Whether manual lines show their IVA rate (Responsable Inscripto). */
   withIvaRate: boolean;
-  /** Whether a ticket-wide discount is in effect (some lines may opt out). */
+  /** Whether a ticket-wide discount is in effect (some lines may not take it all). */
   globalDiscountApplied: boolean;
   /** Attached to the last row so the caller can keep it in view. */
   lastRowRef: React.RefObject<HTMLTableRowElement | null>;
@@ -55,6 +56,7 @@ export function CartTable({
 }) {
   // Per row, with the units of one promotion pooled across the ticket.
   const lineTotals = discountedLineTotalsCents(lines);
+  const globalUnits = globalDiscountUnits(lines);
   return (
     <Table
       containerClassName="min-h-40 flex-auto overflow-y-auto"
@@ -78,6 +80,7 @@ export function CartTable({
           const justAdded = line === addedLine;
           const listCents = listLineTotalCents(line);
           const totalCents = lineTotals[index]!;
+          const reached = globalUnits[index]!;
           return (
             // The key changes with each add, so a re-scan of the same
             // product remounts the row and the flash plays again.
@@ -162,12 +165,15 @@ export function CartTable({
                   </>
                 )}
                 <span className="whitespace-nowrap">{formatCents(totalCents)}</span>
-                {globalDiscountApplied &&
-                  line.globalDiscountApplies === false && (
-                    <span className="block text-xs text-muted-foreground">
-                      sin desc. global
-                    </span>
-                  )}
+                {/* The units a promotion that does not stack left at list
+                    price still take the discount: 1 of a 2 x $18.000 does. */}
+                {globalDiscountApplied && reached < line.quantity && (
+                  <span className="block text-xs text-muted-foreground">
+                    {reached === 0
+                      ? "sin desc. global"
+                      : `desc. global en ${reached} u.`}
+                  </span>
+                )}
               </TableCell>
               <TableCell className="pr-2 text-right">
                 <Button

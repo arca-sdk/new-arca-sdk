@@ -10,6 +10,7 @@ import {
   finalLineTotalCents,
   finalLineTotalsCents,
   globalDiscountLineCents,
+  globalDiscountUnits,
   isValidDiscountPercent,
   isValidNForM,
   isValidPack,
@@ -388,6 +389,109 @@ describe("globalDiscountLineCents", () => {
   });
 });
 
+describe("a promotion that does not stack with the global discount", () => {
+  // $10.000 a unit at 2 x $18.000, the promotion opted out of the global
+  // discount; the ticket takes 10% off for paying cash.
+  const pack: DiscountableLine = {
+    unitPriceCents: 1_000_000,
+    quantity: 1,
+    discount: { kind: "pack", units: 2, packPriceCents: 1_800_000 },
+    promotionId: "promo-pack",
+    promotionGlobalDiscountApplies: false,
+  };
+  const units = (line: DiscountableLine, quantity: number) => ({
+    ...line,
+    quantity,
+  });
+
+  it("leaves a unit the promotion did not discount to the global discount", () => {
+    expect(globalDiscountLineCents(pack, 10)).toBe(100_000);
+    expect(finalLineTotalCents(pack, 10)).toBe(900_000);
+  });
+
+  it("keeps it off the units the promotion discounted", () => {
+    expect(globalDiscountLineCents(units(pack, 2), 10)).toBe(0);
+    expect(finalLineTotalCents(units(pack, 2), 10)).toBe(1_800_000);
+    // The third unit pays list, so it takes the 10%: 18.000 + 9.000.
+    expect(globalDiscountLineCents(units(pack, 3), 10)).toBe(100_000);
+    expect(finalLineTotalCents(units(pack, 3), 10)).toBe(2_700_000);
+  });
+
+  it("does the same for the leftover of an NxM run", () => {
+    const threeForTwo: DiscountableLine = {
+      unitPriceCents: 100_000,
+      quantity: 5,
+      discount: { kind: "nForM", buy: 3, pay: 2 },
+      promotionId: "promo-3x2",
+      promotionGlobalDiscountApplies: false,
+    };
+    // One run of 3 charges 2 units; the other 2 pay list and take the 10%.
+    expect(globalDiscountLineCents(threeForTwo, 10)).toBe(20_000);
+    expect(finalLineTotalCents(threeForTwo, 10)).toBe(380_000);
+  });
+
+  it("keeps it off every unit of a percentage or a sale price", () => {
+    const tenOff: DiscountableLine = {
+      unitPriceCents: 1_000_000,
+      quantity: 3,
+      discount: { kind: "percent", percent: 10 },
+      promotionId: "promo-10",
+      promotionGlobalDiscountApplies: false,
+    };
+    expect(globalDiscountLineCents(tenOff, 10)).toBe(0);
+    expect(
+      globalDiscountLineCents(
+        { ...tenOff, discount: { kind: "price", salePriceCents: 900_000 } },
+        10,
+      ),
+    ).toBe(0);
+  });
+
+  it("gives way to the product's own opt-out, which keeps it off every unit", () => {
+    const optedOut = { ...pack, globalDiscountApplies: false };
+    expect(globalDiscountLineCents(optedOut, 10)).toBe(0);
+    expect(globalDiscountLineCents(units(optedOut, 3), 10)).toBe(0);
+    // Without a promotion too.
+    expect(
+      globalDiscountLineCents(
+        { unitPriceCents: 1_000_000, quantity: 1, globalDiscountApplies: false },
+        10,
+      ),
+    ).toBe(0);
+  });
+
+  it("counts the units it reaches on a ticket, pooled", () => {
+    const other = { unitPriceCents: 123_300, quantity: 1 };
+    // A single unit of the pack takes the 10% like any other line.
+    expect(cartTotals([pack, other], 10)).toEqual({
+      listCents: 1_123_300,
+      productDiscountCents: 0,
+      globalDiscountCents: 112_330,
+      totalCents: 1_010_970,
+    });
+    expect(globalDiscountUnits([pack, other])).toEqual([1, 1]);
+    // Two flavours pooled into one pack take nothing; a third unit, which
+    // pays list, takes its 10%.
+    const flavours = [pack, units(pack, 2)];
+    expect(globalDiscountUnits(flavours)).toEqual([0, 1]);
+    expect(finalLineTotalsCents(flavours, 10)).toEqual([900_000, 1_800_000]);
+    expect(globalDiscountUnits([pack, pack])).toEqual([0, 0]);
+    // A pooled 2x1: the pair is the dearest units; the cheaper leftover
+    // takes the global discount.
+    const twoForOne = {
+      discount: { kind: "nForM", buy: 2, pay: 1 } as const,
+      promotionId: "promo-2x1",
+      promotionGlobalDiscountApplies: false,
+    };
+    const mixed = [
+      { unitPriceCents: 100_000, quantity: 2, ...twoForOne },
+      { unitPriceCents: 90_000, quantity: 1, ...twoForOne },
+    ];
+    expect(globalDiscountUnits(mixed)).toEqual([0, 1]);
+    expect(finalLineTotalsCents(mixed, 10)).toEqual([100_000, 81_000]);
+  });
+});
+
 describe("cartTotals", () => {
   it("splits list, product discounts and the global discount", () => {
     const lines: DiscountableLine[] = [
@@ -466,15 +570,30 @@ describe("discountBreakdown", () => {
   it("splits each line's own discount from the global one, which only counts the lines it reached", () => {
     expect(discountBreakdown(recorded([silk, cookies], 10), 10)).toEqual({
       lines: [
-        { listCents: 960_000, discountCents: 160_000, globalDiscountApplies: false },
-        { listCents: 150_000, discountCents: 0, globalDiscountApplies: true },
+        { listCents: 960_000, discountCents: 160_000, globalDiscountUnits: 0 },
+        { listCents: 150_000, discountCents: 0, globalDiscountUnits: 1 },
       ],
       globalDiscount: { percent: 10, baseCents: 150_000, discountCents: 15_000 },
     });
   });
 
+  it("counts the units a promotion that does not stack left to the global discount", () => {
+    const { globalDiscountApplies: _optOut, ...pack } = silk;
+    // Three units: the pack of two skips the 10%, the third pays list and
+    // takes it.
+    const notStacking = { ...pack, quantity: 3, promotionGlobalDiscountApplies: false };
+    expect(discountBreakdown(recorded([notStacking, cookies], 10), 10)).toEqual({
+      lines: [
+        { listCents: 1_440_000, discountCents: 160_000, globalDiscountUnits: 1 },
+        { listCents: 150_000, discountCents: 0, globalDiscountUnits: 1 },
+      ],
+      globalDiscount: { percent: 10, baseCents: 630_000, discountCents: 63_000 },
+    });
+  });
+
   it("takes the global discount on each line after its own discount", () => {
-    const stacking = { ...silk, globalDiscountApplies: undefined };
+    // The same line without its opt-out: absent, the global discount applies.
+    const { globalDiscountApplies: _optOut, ...stacking } = silk;
     expect(
       discountBreakdown(recorded([stacking, cookies], 10), 10)?.globalDiscount,
     ).toEqual({ percent: 10, baseCents: 950_000, discountCents: 95_000 });
@@ -634,7 +753,7 @@ describe("applyPromotions", () => {
     expect(applyPromotions(product("promo-brand"), promotions)).toEqual({
       discount: brand.discount,
       promotionId: "promo-brand",
-      globalDiscountApplies: false,
+      promotionGlobalDiscountApplies: false,
     });
   });
 
@@ -655,7 +774,7 @@ describe("applyPromotions", () => {
     ).toEqual({
       discount: brand.discount,
       promotionId: "promo-brand",
-      globalDiscountApplies: false,
+      promotionGlobalDiscountApplies: false,
     });
   });
 
@@ -674,7 +793,7 @@ describe("applyPromotions", () => {
     ).toEqual({ discount: own });
   });
 
-  it("keeps the product's legacy opt-out when a promotion prices it", () => {
+  it("keeps the product's opt-out apart from the promotion's", () => {
     expect(
       applyPromotions(
         { ...product("promo-cookies"), globalDiscountApplies: false },
@@ -684,6 +803,17 @@ describe("applyPromotions", () => {
       discount: cookies.discount,
       promotionId: "promo-cookies",
       globalDiscountApplies: false,
+    });
+    expect(
+      applyPromotions(
+        { ...product("promo-brand"), globalDiscountApplies: false },
+        promotions,
+      ),
+    ).toEqual({
+      discount: brand.discount,
+      promotionId: "promo-brand",
+      globalDiscountApplies: false,
+      promotionGlobalDiscountApplies: false,
     });
     expect(
       applyPromotions(

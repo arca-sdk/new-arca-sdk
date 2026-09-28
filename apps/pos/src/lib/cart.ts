@@ -16,8 +16,10 @@ export interface ScannedProduct {
   discount?: ProductDiscount;
   /** The promotion `discount` came from, if any (see lib/promotions.ts). */
   promotionId?: string;
-  /** Whether a whole-ticket discount also applies to this product; absent → yes. */
+  /** Whether a whole-ticket discount reaches this product at all; absent → yes. */
   globalDiscountApplies?: boolean;
+  /** Whether it also stacks on the units its promotion discounts; absent → yes. */
+  promotionGlobalDiscountApplies?: boolean;
 }
 
 export interface CartLine {
@@ -35,6 +37,7 @@ export interface CartLine {
   /** Lines of one promotion pool their units for an NxM or pack rule. */
   promotionId?: string;
   globalDiscountApplies?: boolean;
+  promotionGlobalDiscountApplies?: boolean;
   /** True for a line typed at the register; it is not in the catalog. */
   custom?: true;
   /** AlicIva Id of a custom line (a product's rate is resolved server-side). */
@@ -129,6 +132,7 @@ export function addScan(
           discount: product.discount,
           promotionId: product.promotionId,
           globalDiscountApplies: product.globalDiscountApplies,
+          promotionGlobalDiscountApplies: product.promotionGlobalDiscountApplies,
         }
       : {
           barcode: product.barcode,
@@ -139,6 +143,7 @@ export function addScan(
           discount: product.discount,
           promotionId: product.promotionId,
           globalDiscountApplies: product.globalDiscountApplies,
+          promotionGlobalDiscountApplies: product.promotionGlobalDiscountApplies,
         },
   ];
 }
@@ -233,7 +238,8 @@ export function repriceLines(
     if (line.custom) return line;
     const resolved = resolve(line.productBarcode ?? line.barcode);
     if (!resolved) return line;
-    const applied =
+    // A scale label without its promotion keeps only the product's opt-out.
+    const applied: AppliedDiscount =
       line.productBarcode === undefined || resolved.discount?.kind === "percent"
         ? resolved
         : resolved.globalDiscountApplies === false
@@ -242,7 +248,9 @@ export function repriceLines(
     if (
       sameDiscount(line.discount, applied.discount) &&
       line.promotionId === applied.promotionId &&
-      line.globalDiscountApplies === applied.globalDiscountApplies
+      line.globalDiscountApplies === applied.globalDiscountApplies &&
+      line.promotionGlobalDiscountApplies ===
+        applied.promotionGlobalDiscountApplies
     ) {
       return line;
     }
@@ -251,6 +259,7 @@ export function repriceLines(
       discount: _discount,
       promotionId: _promotionId,
       globalDiscountApplies: _global,
+      promotionGlobalDiscountApplies: _promotionGlobal,
       ...rest
     } = line;
     return { ...rest, ...applied };

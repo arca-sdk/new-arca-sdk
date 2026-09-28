@@ -20,6 +20,14 @@ const QUANTITY_PATTERN = new RegExp(`^${QUANTITY_PREFIX}(\\S.*)$`);
 const REMOVE_PATTERN = /^-\s*(\S.*)$/;
 
 /**
+ * `/` in front of a number: the whole-ticket discount, as a percent
+ * (`/10`). The numpad's ÷ key is the one sign every keyboard has next to
+ * the digits, so the discount is typed without leaving the scan field. A
+ * `/` on its own takes the discount off.
+ */
+const DISCOUNT_PATTERN = /^\/\s*(.*)$/;
+
+/**
  * What Enter in the scan field means. `remove` is set when the entry takes
  * units off the ticket (`-1234`) instead of adding them.
  */
@@ -33,7 +41,14 @@ export type ScanEntry =
       remove?: true;
     }
   /** A code for the catalog lookup (a barcode, a PLU, an internal code). */
-  | { kind: "code"; code: string; quantity: number; remove?: true };
+  | { kind: "code"; code: string; quantity: number; remove?: true }
+  /**
+   * The whole-ticket discount, as typed after the `/` (`"10"` for `/10`,
+   * `""` for a bare `/`, which clears it). The percent is not validated
+   * here: the discount field shows the text and its own error, so a typo
+   * (`/1o`) is seen and corrected instead of silently ignored.
+   */
+  | { kind: "discount"; percent: string };
 
 /**
  * Splits an optional quantity prefix off the text, then reads the rest as a
@@ -42,7 +57,8 @@ export type ScanEntry =
  * of each. Anything that is not a quantity prefix is left in the code, so
  * an internal code never loses characters. A `-` in front of all that
  * (`-1234`, `-3*1234`, `-a1500`) removes instead of adding; a `-` with
- * nothing after it stays in the code.
+ * nothing after it stays in the code. A `/` in front (`/10`) is the
+ * whole-ticket discount instead of a line, and a bare `/` clears it.
  *
  * This is the one reading of an entry: a code typed and entered, and a
  * hardware scan with whatever was typed before it, both come through here,
@@ -52,6 +68,8 @@ export function parseScanEntry(
   text: string,
   departments: readonly Department[],
 ): ScanEntry {
+  const discount = DISCOUNT_PATTERN.exec(text.trim());
+  if (discount) return { kind: "discount", percent: discount[1]!.trim() };
   const removal = REMOVE_PATTERN.exec(text.trim());
   const trimmed = removal ? removal[1]!.trim() : text.trim();
   const remove = removal ? { remove: true as const } : {};

@@ -22,7 +22,11 @@ export interface PrintableItem {
   totalAmount: number;
   /** The line's own discount (its promotion) and what it took off, printed under it. */
   discount?: { rule: ProductDiscount; amount: number };
-  /** The ticket's `globalDiscount` did not reach this line: it is marked "(*)". */
+  /**
+   * The ticket's `globalDiscount` did not reach this line, or not all of it
+   * (a promotion that does not stack leaves it only the units it did not
+   * group): it is marked "(*)".
+   */
   withoutGlobalDiscount?: boolean;
 }
 
@@ -293,8 +297,8 @@ const NO_GLOBAL_MARK = "(*)";
 /**
  * "2 x Producto …… $ 300.00" per item, each with its own discount under it,
  * then a separator; nothing when empty. A line the whole-ticket discount did
- * not reach carries the mark on its discount row, the promotion being what
- * doesn't stack, or on the line itself when it has none.
+ * not (fully) reach carries the mark on its discount row, the promotion
+ * being what doesn't stack, or on the line itself when it has none.
  */
 function itemLines(
   p: EscPosBuilder,

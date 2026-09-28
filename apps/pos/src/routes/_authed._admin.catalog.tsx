@@ -14,6 +14,7 @@ import {
   sellsByScaleLabel,
   type ScaleTemplate,
 } from "#/lib/barcodes.ts";
+import { GlobalDiscountSelect } from "#/components/global-discount-select.tsx";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
@@ -296,6 +297,11 @@ function promotionArgOf(value: string): Id<"promotions"> | null {
   return value === NO_PROMOTION ? null : (value as Id<"promotions">);
 }
 
+/** The "Aplica desc. global" select value for a stored product. */
+function globalAppliesValueOf(product: Doc<"products">): string {
+  return product.globalDiscountApplies === false ? "no" : "yes";
+}
+
 function CatalogPage() {
   return (
     /* The queries and mutations need the Clerk identity on the Convex socket. */
@@ -351,6 +357,13 @@ function ProductForm({
   const [stock, setStock] = useState("");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
   const [promotionId, setPromotionId] = useState(NO_PROMOTION);
+  const [globalApplies, setGlobalApplies] = useState("yes");
+  /**
+   * Whether the operator picked "Aplica desc. global": only then does the
+   * save send it, so a save that beats the product lookup (the select still
+   * on its default) never clears a stored opt-out.
+   */
+  const [globalAppliesPicked, setGlobalAppliesPicked] = useState(false);
   /** Barcode whose stored values were loaded into the form by a scan. */
   const [loadedBarcode, setLoadedBarcode] = useState<string | undefined>();
   const barcodeRef = useRef<HTMLInputElement>(null);
@@ -362,6 +375,8 @@ function ProductForm({
     setStock("");
     setIvaRateId(String(DEFAULT_IVA_RATE_ID));
     setPromotionId(NO_PROMOTION);
+    setGlobalApplies("yes");
+    setGlobalAppliesPicked(false);
     setLoadedBarcode(undefined);
   }
 
@@ -423,6 +438,8 @@ function ProductForm({
     setStock("");
     setIvaRateId(String(existing.ivaRateId ?? DEFAULT_IVA_RATE_ID));
     setPromotionId(promotionValueOf(existing.promotionId, promotions));
+    setGlobalApplies(globalAppliesValueOf(existing));
+    setGlobalAppliesPicked(false);
     setLoadedBarcode(existing.barcode);
   }, [existing, barcode, loadedBarcode, promotions]);
 
@@ -464,6 +481,9 @@ function ProductForm({
       ivaRateId: Number(ivaRateId),
       netContent,
       promotionId: promotionArgOf(promotionId),
+      ...(globalAppliesPicked
+        ? { globalDiscountApplies: globalApplies === "yes" }
+        : {}),
       // Only a new product takes its opening count from this form; edits
       // never set totals here (corrections live in the row editor).
       stockQuantity:
@@ -506,7 +526,10 @@ function ProductForm({
           </Link>
           , donde los productos se suman a cada promo escaneándolos; acá solo
           se elige entre las promos que ya existen, y un producto lleva una
-          sola. El stock es opcional: dejá el
+          sola. &ldquo;Aplica desc. global&rdquo; en &ldquo;No&rdquo; deja al
+          producto siempre afuera del descuento de todo el ticket (por
+          ejemplo, por pago en efectivo), tenga promo o no: sirve para los de
+          margen chico. El stock es opcional: dejá el
           campo vacío para no controlarlo. En un producto nuevo el campo es el
           stock inicial; en uno existente es &ldquo;recibir stock&rdquo; y suma
           unidades al total (negativo para restar por rotura o vencimiento).
@@ -630,6 +653,17 @@ function ProductForm({
                   onChange={setPromotionId}
                   promotions={promotions}
                   ariaLabel="Promoción del producto"
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Aplica desc. global</FieldLabel>
+                <GlobalDiscountSelect
+                  value={globalApplies}
+                  onChange={(value) => {
+                    setGlobalApplies(value);
+                    setGlobalAppliesPicked(true);
+                  }}
+                  ariaLabel="Aplica el descuento global del ticket al producto"
                 />
               </Field>
             </div>
@@ -811,6 +845,9 @@ function ProductRow({
   const [promotionId, setPromotionId] = useState(
     promotionValueOf(product.promotionId, promotions),
   );
+  const [globalApplies, setGlobalApplies] = useState(
+    globalAppliesValueOf(product),
+  );
   const [stock, setStock] = useState(stockValueOf(product.stockQuantity));
   const [content, setContent] = useState(
     contentValueOf(netContentOf(product)),
@@ -836,11 +873,17 @@ function ProductRow({
     // What the register would sell it with: its promotion (unless the rule
     // is not a discount at this price) or a legacy own discount. An article
     // without a price sells through its scale labels, which keep a
-    // percentage only.
+    // percentage only (with the promotion goes its whole-ticket opt-out,
+    // as in scannedLine).
     const resolved = applyPromotions(product, promotions);
     const applied =
       sellsByScaleLabel(product) && !keptOnScaleLabel(resolved.discount)
-        ? { ...resolved, discount: undefined, promotionId: undefined }
+        ? {
+            ...resolved,
+            discount: undefined,
+            promotionId: undefined,
+            promotionGlobalDiscountApplies: undefined,
+          }
         : resolved;
     const promotion = promotions.find(
       (candidate) => candidate.id === product.promotionId,
@@ -879,11 +922,6 @@ function ProductRow({
                   ? promotion.name
                   : "descuento anterior, sin convertir"}
               </span>
-              {applied.globalDiscountApplies === false && (
-                <span className="block text-xs text-muted-foreground">
-                  sin desc. global
-                </span>
-              )}
             </>
           ) : promotion ? (
             <>
@@ -893,7 +931,20 @@ function ProductRow({
               </span>
             </>
           ) : (
-            <span className="text-muted-foreground">—</span>
+            applied.globalDiscountApplies !== false && (
+              <span className="text-muted-foreground">—</span>
+            )
+          )}
+          {applied.globalDiscountApplies === false ? (
+            <span className="block text-xs text-muted-foreground">
+              sin desc. global
+            </span>
+          ) : (
+            applied.promotionGlobalDiscountApplies === false && (
+              <span className="block text-xs text-muted-foreground">
+                sin desc. global en la promo
+              </span>
+            )
           )}
         </TableCell>
         <TableCell className="text-right text-muted-foreground">
@@ -912,6 +963,7 @@ function ProductRow({
                 setStock(stockValueOf(product.stockQuantity));
                 setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
                 setPromotionId(promotionValueOf(product.promotionId, promotions));
+                setGlobalApplies(globalAppliesValueOf(product));
                 setEditing(true);
               }}
             >
@@ -978,12 +1030,24 @@ function ProductRow({
         />
       </TableCell>
       <TableCell>
-        <PromotionSelect
-          value={promotionId}
-          onChange={setPromotionId}
-          promotions={promotions}
-          ariaLabel={`Promoción de ${product.barcode}`}
-        />
+        <div className="flex flex-col gap-1">
+          <PromotionSelect
+            value={promotionId}
+            onChange={setPromotionId}
+            promotions={promotions}
+            ariaLabel={`Promoción de ${product.barcode}`}
+          />
+          <div className="flex items-center gap-2">
+            <span className="whitespace-nowrap text-xs text-muted-foreground">
+              Desc. global
+            </span>
+            <GlobalDiscountSelect
+              value={globalApplies}
+              onChange={setGlobalApplies}
+              ariaLabel={`Aplica el descuento global a ${product.barcode}`}
+            />
+          </div>
+        </div>
       </TableCell>
       <TableCell>
         <IvaSelect
@@ -1008,6 +1072,7 @@ function ProductRow({
                 ivaRateId: Number(ivaRateId),
                 netContent,
                 promotionId: promotionArgOf(promotionId),
+                globalDiscountApplies: globalApplies === "yes",
                 // Edited → correct to the counted total (empty stops
                 // tracking); untouched → leave the stock alone.
                 stockQuantity: !stockDirty

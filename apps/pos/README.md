@@ -25,8 +25,15 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. La caja
    arma en el navegador una copia compacta de todo el catálogo (id, código,
    nombre, precio y promoción, más el descuento anterior si lo tiene; ~1,3 MB
-   para 17k productos) y se suscribe a la lista de promociones, cargada una vez
-   y renovada cuando el catálogo cambia, y tanto la búsqueda por nombre
+   para 17k productos) y se suscribe a la lista de promociones. La copia se
+   descarga entera una vez por navegador y queda guardada en él (IndexedDB,
+   una por deployment y negocio); cuando el catálogo cambia, la caja pide
+   solo los productos que cambiaron desde la versión que tiene (cada
+   escritura que cambia lo que la caja guarda de un producto lo marca con la
+   versión nueva del catálogo). Así, ni pasar por otra página y volver, ni
+   recargar la página, ni reiniciar la caja la descargan de nuevo. Si la
+   base se reinicia (`pnpm convex:reset`), la caja lo nota y la descarga
+   entera otra vez. Tanto la búsqueda por nombre
    como cada lectura del lector se resuelven contra esa copia, sin ir al
    servidor. El lector se reconoce por el ritmo
    de las teclas (todo el código en milisegundos y Enter al final), así
@@ -41,7 +48,11 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    escaneado quede siempre abajo, junto al total. Una cantidad adelante
    del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
    como la tecla × de una registradora; también vale tipear `3*` en el
-   campo y escanear. La pantalla de la caja la ve también el cliente, así
+   campo y escanear. Una barra adelante de un número (`/10`, la tecla ÷
+   del teclado numérico) pone ese porcentaje de descuento global al
+   ticket, el mismo que el campo **Descuento global** de abajo, y `/` sola
+   lo saca; un porcentaje mal tipeado queda en el campo con su error, no
+   se pierde en silencio. La pantalla de la caja la ve también el cliente, así
    que muestra solo el ticket y el total: las demás páginas
    (**Comprobantes**, **Catálogo**, **Promociones**, **Etiquetas**,
    **Configuración**) y el
@@ -87,8 +98,9 @@ La caja está pensada para seguir operando durante un corte de red, que en
 Argentina puede durar varios minutos:
 
 - Mientras la pestaña siga abierta, escanear y buscar por nombre funcionan
-  igual, porque la copia del catálogo ya está en memoria. Recargar la
-  página sí necesita conexión (Clerk y el servidor).
+  igual, porque la copia del catálogo ya está en memoria, también después
+  de pasar por otra página y volver a la caja. Recargar la página sí
+  necesita conexión (Clerk y el servidor).
 - Si la copia todavía no terminó de cargarse (los primeros segundos después
   de abrir la caja), cada lectura consulta al servidor con un límite de
   5 segundos: si no responde, la caja avisa que el código **no** se agregó
@@ -345,6 +357,21 @@ lista. Las líneas grabadas en cada factura o venta copian el descuento tal
 como se cobró y el id de la promoción, así el historial no cambia si la
 promoción se edita o se elimina.
 
+El descuento global del ticket (por ejemplo, por pago en efectivo) tiene dos
+llaves, una en cada lado:
+
+- **En la promoción**, "Aplica desc. global: No" lo deja afuera de las
+  unidades que la promo descuenta. Las que no alcanza lo reciben igual: una
+  sola unidad de un "2 x $18.000" paga lista y se lleva el descuento global;
+  con tres, el pack no lo lleva y la tercera sí.
+- **En el producto** (Catálogo), "Aplica desc. global: No" lo deja afuera de
+  todas sus unidades, tenga promo o no: para los productos de margen chico.
+
+Cada línea grabada guarda las dos (`globalDiscountApplies` y
+`promotionGlobalDiscountApplies`), así el ticket reconstruye cuánto de la
+línea alcanzó el descuento global; en las ventas de antes de separarlas,
+`globalDiscountApplies: false` sigue queriendo decir la línea entera.
+
 Los esquemas anteriores (una promoción que apuntaba a una etiqueta o a un
 código; antes, `discount` y `globalDiscountApplies` en el producto) se
 convierten con el botón "Convertir al esquema actual" de la página de
@@ -354,7 +381,10 @@ lista). La conversión asigna a cada producto la promoción que le tocaba con
 la prioridad de entonces (la de su código, si no su descuento propio
 convertido en una promo con su nombre, si no la de la primera de sus
 etiquetas con promo), limpia los campos viejos y recorre el catálogo de a
-500; se puede repetir sin efecto.
+500; se puede repetir sin efecto. El `globalDiscountApplies` del producto
+queda en el producto como su llave (el catálogo puede haberlo guardado
+después); si tenía descuento propio, además se copia a la promo en la que se
+convierte, así la caja cobra lo mismo que antes de convertir.
 
 ## Contenido neto y precio por unidad
 

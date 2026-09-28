@@ -87,6 +87,7 @@ export interface ResultLine {
   discount?: ProductDiscount;
   promotionId?: string;
   globalDiscountApplies?: boolean;
+  promotionGlobalDiscountApplies?: boolean;
   totalCents: number;
 }
 
@@ -101,6 +102,7 @@ function resultLine(
     discount: item.discount,
     promotionId: item.promotionId,
     globalDiscountApplies: item.globalDiscountApplies,
+    promotionGlobalDiscountApplies: item.promotionGlobalDiscountApplies,
     totalCents: item.totalCents ?? listLineTotalCents(item),
   };
 }
@@ -309,6 +311,7 @@ interface ProductRow {
   promotionId?: string;
   /** Legacy own discount, until converted (see convex/schema.ts). */
   discount?: ProductDiscount;
+  /** Whether a whole-ticket discount reaches the product at all; absent → yes. */
   globalDiscountApplies?: boolean;
 }
 
@@ -373,6 +376,7 @@ interface ResolvedLine {
   discount?: ProductDiscount;
   promotionId?: string;
   globalDiscountApplies?: boolean;
+  promotionGlobalDiscountApplies?: boolean;
 }
 
 /**
@@ -443,6 +447,7 @@ async function resolveLines(
       discount: line.discount,
       promotionId: line.promotionId,
       globalDiscountApplies: line.globalDiscountApplies,
+      promotionGlobalDiscountApplies: line.promotionGlobalDiscountApplies,
     };
   });
 }

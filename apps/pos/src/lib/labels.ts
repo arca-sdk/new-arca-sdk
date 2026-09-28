@@ -1,6 +1,5 @@
 import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
 import type { NetContent } from "@arca-sdk/core/format";
-import { isIsoDate, localDayRange, shiftIsoDate } from "@arca-sdk/core/format";
 import { netContentOf } from "./net-content";
 
 /**
@@ -278,9 +277,10 @@ export function chunkIntoPages<T>(items: T[], perPage: number): T[][] {
 
 /**
  * The product fields a shelf label prints. A change to any of them makes
- * the label on the shelf stale, so these are the changes the labels page
- * orders and filters by (`products.labelChangedAt`); stock, discounts and
- * the rest of the row don't count.
+ * the label on the shelf stale, so these are the changes that put a
+ * product in the label queue (`products.labelPending`) and order it there
+ * (`products.labelChangedAt`); stock, discounts and the rest of the row
+ * don't count.
  */
 export type LabelData = {
   name: string;
@@ -304,69 +304,6 @@ export function labelDataChanged(before: LabelData, after: LabelData): boolean {
     contentBefore?.quantity !== contentAfter?.quantity ||
     contentBefore?.unit !== contentAfter?.unit
   );
-}
-
-/**
- * Which products the labels page lists, by when their label data last
- * changed. "pending" is the label queue: the products whose data changed
- * since a label was last printed for them (`products.labelPending`).
- */
-export const LABEL_PERIODS = [
-  { key: "pending", label: "Pendientes de imprimir" },
-  { key: "today", label: "Hoy" },
-  { key: "7d", label: "Últimos 7 días" },
-  { key: "30d", label: "Últimos 30 días" },
-  { key: "from", label: "Desde una fecha" },
-  { key: "all", label: "Todo el catálogo" },
-] as const;
-
-export type LabelPeriodKey = (typeof LABEL_PERIODS)[number]["key"];
-
-export const DEFAULT_PERIOD_KEY: LabelPeriodKey = "pending";
-
-export function isLabelPeriodKey(value: string): value is LabelPeriodKey {
-  return LABEL_PERIODS.some((period) => period.key === value);
-}
-
-/** The arguments products.listProductsForLabels and searchProducts filter by. */
-export type LabelFilter = {
-  pendingOnly?: boolean;
-  /** Products whose label data changed at or after this (ms since epoch). */
-  since?: number;
-};
-
-/**
- * The query filter for `period`, or null while the period can't be applied
- * yet ("desde una fecha" without a valid date), so no query runs unfiltered
- * in the meantime. Day periods start at local midnight ("últimos 7 días"
- * is today plus the six days before it), so the list doesn't shift as the
- * clock runs.
- */
-export function labelFilterFor(
-  period: LabelPeriodKey,
-  context: {
-    /** Today as `YYYY-MM-DD`, local. */
-    today: string;
-    /** The "from" date as `YYYY-MM-DD`. */
-    from?: string;
-  },
-): LabelFilter | null {
-  switch (period) {
-    case "pending":
-      return { pendingOnly: true };
-    case "today":
-      return { since: localDayRange(context.today).from };
-    case "7d":
-      return { since: localDayRange(shiftIsoDate(context.today, -6)).from };
-    case "30d":
-      return { since: localDayRange(shiftIsoDate(context.today, -29)).from };
-    case "from":
-      return context.from !== undefined && isIsoDate(context.from)
-        ? { since: localDayRange(context.from).from }
-        : null;
-    case "all":
-      return {};
-  }
 }
 
 /** Most label copies of one product. */
@@ -414,6 +351,15 @@ export function pickOneOfEach<K, T extends { _id: K }>(
     if (!next.has(product._id)) next.set(product._id, { product, count: 1 });
   }
   return next;
+}
+
+/** The picks with one more label of `product`: what scanning its code adds. */
+export function addOneCopy<K, T extends { _id: K }>(
+  picks: Map<K, LabelPick<T>>,
+  product: T,
+): Map<K, LabelPick<T>> {
+  const count = picks.get(product._id)?.count ?? 0;
+  return setPickCount(picks, product, String(count + 1));
 }
 
 /* -------------------------------------------------------------------------

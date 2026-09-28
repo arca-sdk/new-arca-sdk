@@ -282,7 +282,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whether the list of the latest tickets (F4) is open. */
   const [recentOpen, setRecentOpen] = useState(false);
   /** Loaded on mount so the search answers at once when F3 is pressed. */
-  const catalog = useCatalogIndex();
+  const { orgId } = Route.useRouteContext();
+  const catalog = useCatalogIndex(orgId);
   // A line is scanned with the promotions known at that moment. When the
   // list arrives later (a scan before it loaded) or changes while the ticket
   // is open, the lines are priced again from the catalog copy so the screen
@@ -628,6 +629,26 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     return next;
   }
 
+  /**
+   * The discount typed in the scan field goes into the discount box as it
+   * is, so a percent that is not one (`/1o`, `/150`) shows up there with
+   * the box's own error and holds the charge until it is fixed, instead of
+   * being dropped without a word. Like a correction by hand it is not an
+   * add, so the status line stops describing the last one. A ticket being
+   * billed keeps the discount it was sent with, and the field has already
+   * taken the entry, so a `/10` typed under the request is answered
+   * instead of vanishing.
+   */
+  function setDiscountByEntry(percent: string) {
+    if (mutation.isPending || saleMutation.isPending) {
+      setScanError("Esperá a que termine el cobro para cambiar el descuento.");
+      return;
+    }
+    setGlobalDiscount(percent);
+    setScanError(undefined);
+    clearFeedback();
+  }
+
   /** A new line starts a new ticket view; drop the previous result. */
   function startNewTicketView() {
     setResult(undefined);
@@ -681,7 +702,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * item without a code, added on the spot with the department's name.
    * Either may take a quantity in front (`3*1234`, `3*a1500`), the
    * register's "×" key, and a `-` in front of it all (`-1234`, `-3*a1500`),
-   * the VOID key: the units come off the ticket instead. A hardware scan comes through here as well, with
+   * the VOID key: the units come off the ticket instead. A `/` with a
+   * number (`/10`), the numpad's ÷ key, is the whole-ticket discount as a
+   * percent, and a bare `/` takes it off: the same field the discount box
+   * takes, filled without reaching for the mouse. A hardware scan comes through here as well, with
    * whatever was typed before it in front of the code, so a typed entry
    * and a scanned one are read by the one parser and cannot drift apart.
    * The field never guesses a name: an unknown code says so instead of
@@ -690,6 +714,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    */
   function submitEntry(text: string): Promise<void> {
     const entry = parseScanEntry(text, departments);
+    if (entry.kind === "discount") {
+      setDiscountByEntry(entry.percent);
+      return Promise.resolve();
+    }
     if (entry.kind === "department") {
       const item: CustomItem = {
         name: entry.department.name,
@@ -931,23 +959,31 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <p className="text-right text-5xl font-bold tabular-nums tracking-tight">
               {formatCents(totals.totalCents)}
             </p>
+            {/*
+              The customer reads this from the other side of the counter, so
+              a discount is not a grey footnote: the subtotal is struck
+              through and each discount is a green line in the size of the
+              cart's text, with the percent in front for the global one.
+            */}
             {hasDiscounts && (
-              <div className="mt-1 flex flex-col gap-0.5 text-sm text-muted-foreground tabular-nums">
-                <div className="flex items-center justify-between">
+              <div className="mt-1 flex flex-col gap-1 text-base tabular-nums">
+                <div className="flex items-center justify-between text-muted-foreground">
                   <span>Subtotal</span>
-                  <span>{formatCents(totals.listCents)}</span>
+                  <span className="line-through">
+                    {formatCents(totals.listCents)}
+                  </span>
                 </div>
                 {totals.productDiscountCents > 0 && (
-                  <div className="flex items-center justify-between">
-                    <span>Descuentos por producto</span>
-                    <span>−{formatCents(totals.productDiscountCents)}</span>
-                  </div>
+                  <DiscountRow
+                    label="Descuentos por producto"
+                    cents={totals.productDiscountCents}
+                  />
                 )}
                 {totals.globalDiscountCents > 0 && (
-                  <div className="flex items-center justify-between">
-                    <span>Descuento global ({globalDiscountPercent}%)</span>
-                    <span>−{formatCents(totals.globalDiscountCents)}</span>
-                  </div>
+                  <DiscountRow
+                    label={`Descuento ${globalDiscountPercent}%`}
+                    cents={totals.globalDiscountCents}
+                  />
                 )}
               </div>
             )}
@@ -1409,6 +1445,20 @@ const ivaItems = IVA_RATES.map((rate) => ({
 const EMPTY_DEPARTMENTS: readonly Department[] = [];
 /** Stable empty list so the register does not rebuild on every render. */
 const EMPTY_PROMOTIONS: Promotion[] = [];
+
+/**
+ * One discount under the total, for the customer to see: green, bold and
+ * as big as the cart's text, with the amount taken off on the right.
+ */
+function DiscountRow({ label, cents }: { label: string; cents: number }) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 rounded-md bg-emerald-600/10 px-2 py-1 text-lg font-semibold text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-400">
+      <span>{label}</span>
+      {/* The amount never leaves the row: a long label wraps under it. */}
+      <span className="ml-auto shrink-0">−{formatCents(cents)}</span>
+    </div>
+  );
+}
 
 /**
  * The description the manual item form starts with when the shop has no
