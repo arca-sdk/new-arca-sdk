@@ -1022,6 +1022,12 @@ function ProductRow({
           onChange={(event) => setPrice(event.target.value)}
           aria-invalid={priceCents === undefined}
         />
+        {/* The form's note, short: the locked field hides the price it drops. */}
+        {scaleKey && !sellsByScaleLabel(product) && (
+          <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
+            Se quita {formatCents(product.unitPriceCents)} al guardar
+          </span>
+        )}
       </TableCell>
       <TableCell>
         <Input

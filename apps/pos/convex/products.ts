@@ -608,10 +608,17 @@ export const upsertProduct = mutation({
     // The labels of such a code bring the amount, so the article keeps no
     // price of its own (see isScaleAmountKey): the form locks the field,
     // and a page loaded before it did may still send one.
-    const unitPriceCents = isScaleAmountKey(barcode, scaleTemplates)
-      ? 0
-      : args.unitPriceCents;
-    if (args.promotionId) {
+    const scaleKey = isScaleAmountKey(barcode, scaleTemplates);
+    const unitPriceCents = scaleKey ? 0 : args.unitPriceCents;
+    const row = await productRowForBarcode(ctx, orgId, barcode);
+    const current = row && row.deletedAt === undefined ? row : undefined;
+    // A scale article that stays in its promotion keeps it even when the
+    // rule is not a percentage, as clearScalePlaceholderPrices leaves it:
+    // its labels drop such a rule (scannedLine) and the pages flag it, so
+    // an edit that takes the price away is not refused over it.
+    const keepsPromotion =
+      scaleKey && current?.promotionId === args.promotionId;
+    if (args.promotionId && !keepsPromotion) {
       const promotion = await requirePromotion(ctx, orgId, args.promotionId);
       assertDiscountFitsProduct(promotion.discount, { name, unitPriceCents });
     }
@@ -648,18 +655,17 @@ export const upsertProduct = mutation({
           }),
     };
 
-    const row = await productRowForBarcode(ctx, orgId, barcode);
     const catalogVersion = await bumpCatalogVersion(ctx, orgId);
-    if (row && row.deletedAt === undefined) {
+    if (current) {
       // Only a change to what the label prints asks for a new label: saving
       // a discount or a stock correction leaves the shelf as it is.
-      await ctx.db.patch(row._id, {
+      await ctx.db.patch(current._id, {
         ...fields,
         catalogVersion,
-        ...(labelDataChanged(row, fields) ? labelChangedNow() : {}),
+        ...(labelDataChanged(current, fields) ? labelChangedNow() : {}),
       });
-      await correctStock(ctx, row, args.stockQuantity);
-      return row._id;
+      await correctStock(ctx, current, args.stockQuantity);
+      return current._id;
     }
     return await createProduct(
       ctx,

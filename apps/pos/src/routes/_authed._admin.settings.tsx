@@ -582,9 +582,26 @@ function ScaleTemplatesCard() {
   const { data: saved } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
-  if (!saved) return null;
+  // Waited for like the layouts: a form shown before it could save a
+  // layout that strands them without the warning (PricelessProductsWarning).
+  const { data: priceless } = useQuery(
+    convexQuery(api.products.listProductsWithoutPrice, {}),
+  );
+  if (!saved || !priceless) return null;
   // Keyed on the stored value so the form resets to what was last saved.
-  return <ScaleTemplatesForm key={JSON.stringify(saved)} initial={saved} />;
+  return (
+    <ScaleTemplatesForm
+      key={JSON.stringify(saved)}
+      initial={saved}
+      priceless={priceless}
+    />
+  );
+}
+
+/** An article without a price, as products.listProductsWithoutPrice lists it. */
+interface PricelessProduct {
+  barcode: string;
+  name: string;
 }
 
 interface TemplateRow {
@@ -674,7 +691,13 @@ function OptionSelect({
  * a row saves on its own (ScaleMigrationDialog), so it is only offered
  * while the list has nothing unsaved.
  */
-function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
+function ScaleTemplatesForm({
+  initial,
+  priceless,
+}: {
+  initial: ScaleTemplate[];
+  priceless: PricelessProduct[];
+}) {
   const [rows, setRows] = useState<TemplateRow[]>(initial.map(toRow));
   /** Index of the saved layout whose scale is being migrated to a new one. */
   const [migrating, setMigrating] = useState<number>();
@@ -884,7 +907,10 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
               </p>
             ))}
             {problems.every((problem) => problem === undefined) && (
-              <PricelessProductsWarning templates={parsed} />
+              <PricelessProductsWarning
+                templates={parsed}
+                priceless={priceless}
+              />
             )}
             <div className="flex flex-wrap gap-2">
               <Button
@@ -923,6 +949,7 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
             key={migrating}
             from={initial[migrating]}
             active={initial}
+            priceless={priceless}
             onClose={() => setMigrating(undefined)}
           />
         )}
@@ -944,13 +971,12 @@ const PRICELESS_SHOWN = 5;
  */
 function PricelessProductsWarning({
   templates,
+  priceless,
 }: {
   templates: ScaleTemplate[];
+  priceless: PricelessProduct[];
 }) {
-  const { data: priceless } = useQuery(
-    convexQuery(api.products.listProductsWithoutPrice, {}),
-  );
-  const stranded = (priceless ?? []).filter(
+  const stranded = priceless.filter(
     (product) => !isScaleAmountKey(product.barcode, templates),
   );
   if (stranded.length === 0) return null;
@@ -982,10 +1008,12 @@ function PricelessProductsWarning({
 function ScaleMigrationDialog({
   from,
   active,
+  priceless,
   onClose,
 }: {
   from: ScaleTemplate;
   active: ScaleTemplate[];
+  priceless: PricelessProduct[];
   onClose: () => void;
 }) {
   const [row, setRow] = useState<TemplateRow>({
@@ -1093,7 +1121,10 @@ function ScaleMigrationDialog({
             <p className="text-sm text-destructive">{plan.problem}</p>
           )}
           {!untouched && migrated && (
-            <PricelessProductsWarning templates={migrated} />
+            <PricelessProductsWarning
+              templates={migrated}
+              priceless={priceless}
+            />
           )}
           {migrate.isError && (
             <p className="text-sm text-destructive">
