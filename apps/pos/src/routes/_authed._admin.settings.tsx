@@ -3,12 +3,14 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
-import { ArrowRightLeft, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import {
   catalogExample,
   describeScan,
   planScaleMigration,
+  predecessorOf,
+  successorOf,
   templateConflicts,
   templateHeader,
   validateScaleTemplate,
@@ -588,8 +590,9 @@ interface TemplateRow {
   template: string;
   amountDecimals: string;
   quantityDecimals: string;
-  /** Inherited from the layout this one replaced (see ScaleMigrationDialog). */
+  /** Set by a migration (see ScaleMigrationDialog); kept through edits. */
   catalogPrefix?: string;
+  replaces?: string;
 }
 
 function toRow(template: ScaleTemplate): TemplateRow {
@@ -597,9 +600,7 @@ function toRow(template: ScaleTemplate): TemplateRow {
     template: template.template,
     amountDecimals: String(template.amountDecimals),
     quantityDecimals: String(template.quantityDecimals),
-    ...(template.catalogPrefix === undefined
-      ? {}
-      : { catalogPrefix: template.catalogPrefix }),
+    ...migrationFields(template),
   };
 }
 
@@ -608,9 +609,18 @@ function fromRow(row: TemplateRow): ScaleTemplate {
     template: row.template.trim().toUpperCase(),
     amountDecimals: Number(row.amountDecimals),
     quantityDecimals: Number(row.quantityDecimals),
-    ...(row.catalogPrefix === undefined
-      ? {}
-      : { catalogPrefix: row.catalogPrefix }),
+    ...migrationFields(row),
+  };
+}
+
+/** The optional migration fields, only when set (Convex rejects undefined). */
+function migrationFields({
+  catalogPrefix,
+  replaces,
+}: Pick<ScaleTemplate, "catalogPrefix" | "replaces">) {
+  return {
+    ...(catalogPrefix === undefined ? {} : { catalogPrefix }),
+    ...(replaces === undefined ? {} : { replaces }),
   };
 }
 
@@ -628,17 +638,20 @@ function OptionSelect({
   value,
   onChange,
   ariaLabel,
+  disabled,
 }: {
   items: { value: string; label: string }[];
   value: string;
   onChange: (value: string) => void;
   ariaLabel: string;
+  disabled?: boolean;
 }) {
   return (
     <Select
       items={items}
       value={value}
       onValueChange={(next) => onChange(next as string)}
+      disabled={disabled}
     >
       <SelectTrigger className="w-full" aria-label={ariaLabel}>
         <SelectValue />
@@ -656,11 +669,13 @@ function OptionSelect({
 
 /**
  * Editor for the scale label layouts (see src/lib/barcodes.ts). Each row
- * mirrors one entry of the scale's "Configuración EAN-13" menu.
+ * mirrors one entry of the scale's "Configuración EAN-13" menu. Migrating
+ * a row saves on its own (ScaleMigrationDialog), so it is only offered
+ * while the list has nothing unsaved.
  */
 function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
   const [rows, setRows] = useState<TemplateRow[]>(initial.map(toRow));
-  /** Index of the row whose scale is being migrated to a new layout. */
+  /** Index of the saved layout whose scale is being migrated to a new one. */
   const [migrating, setMigrating] = useState<number>();
   const save = useMutation({
     mutationFn: useConvexMutation(api.settings.saveScaleTemplates),
@@ -668,9 +683,12 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
 
   const parsed: ScaleTemplate[] = rows.map(fromRow);
   const problems = parsed.map(validateScaleTemplate);
-  const canSave = problems.every((p) => p === undefined) && !save.isPending;
   // Compared as rows: Convex hands back the saved objects with sorted keys.
   const dirty = JSON.stringify(rows) !== JSON.stringify(initial.map(toRow));
+  // Nothing to save until something changed; that also keeps a list the
+  // server has since moved past from being written back unchanged.
+  const canSave =
+    dirty && problems.every((p) => p === undefined) && !save.isPending;
   // Layouts that read some label differently: first match wins, so the
   // lower one loses those labels. A warning, not an error, since it may be
   // on purpose (a superset layout below a stricter one).
@@ -684,18 +702,55 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
     );
   }
 
-  /** Puts the migrated layout after the old one, or in its place. */
-  function applyMigration(
-    index: number,
-    template: ScaleTemplate,
-    replace: boolean,
-  ) {
-    setRows((current) => [
-      ...current.slice(0, replace ? index : index + 1),
-      toRow(template),
-      ...current.slice(index + 1),
-    ]);
-    setMigrating(undefined);
+  /**
+   * Removes a row. Removing the old layout of a migration ends it, so the
+   * new layout drops its link (the server rejects a link left dangling).
+   * A duplicate of that layout typed by hand and removed again is not the
+   * old layout: the link only goes when no row with it is left.
+   */
+  function remove(index: number) {
+    setRows((current) => {
+      const removed = current[index]!.template.trim().toUpperCase();
+      const rest = current.filter((_, i) => i !== index);
+      if (rest.some((row) => row.template.trim().toUpperCase() === removed)) {
+        return rest;
+      }
+      return rest.map(({ replaces, ...row }) =>
+        replaces === removed
+          ? row
+          : { ...row, ...(replaces === undefined ? {} : { replaces }) },
+      );
+    });
+  }
+
+  /** The row's place in a migration, if any: shown under its fields. */
+  function migrationNote(index: number): string | undefined {
+    if (problems[index] !== undefined) return undefined;
+    const template = parsed[index]!;
+    const successor = successorOf(template, parsed);
+    if (successor) {
+      return `Migrada a ${successor.template}. No se edita: quitala cuando no queden etiquetas viejas en góndola.`;
+    }
+    const prefix = template.catalogPrefix;
+    const keepsPrefix =
+      prefix !== undefined && prefix !== templateHeader(template);
+    const catalogNote = keepsPrefix
+      ? `los artículos siguen con la cabecera ${prefix} (por ejemplo ${catalogExample(template)})`
+      : undefined;
+    const predecessor = predecessorOf(template, parsed);
+    if (predecessor) {
+      return `Reemplaza a ${predecessor.template}${catalogNote ? `; ${catalogNote}` : ""}. No se edita mientras dure la migración.`;
+    }
+    return catalogNote && `En el catálogo ${catalogNote}.`;
+  }
+
+  /** Whether the row is one side of a migration in progress. */
+  function inMigration(index: number): boolean {
+    const template = parsed[index]!;
+    return (
+      successorOf(template, parsed) !== undefined ||
+      predecessorOf(template, parsed) !== undefined
+    );
   }
 
   return (
@@ -716,7 +771,8 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
           configuración de la balanza sin reimprimir las etiquetas que ya
           están en góndola, usá <strong>Migrar</strong> en la plantilla
           actual: comprueba que ninguna etiqueta se confunda entre las dos y
-          deja las dos activas hasta que quites la vieja.
+          guarda la nueva junto a la vieja; cuando no queden etiquetas viejas,
+          quitá la vieja.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -746,6 +802,9 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                       autoComplete="off"
                       placeholder="200PPPIIII00"
                       value={row.template}
+                      // A layout in a migration is frozen: the old one reads
+                      // the old labels as printed, the new one was checked.
+                      disabled={inMigration(index)}
                       onChange={(event) =>
                         update(index, { template: event.target.value })
                       }
@@ -763,6 +822,7 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                         update(index, { amountDecimals: value })
                       }
                       ariaLabel={`Decimales del importe de la plantilla ${index + 1}`}
+                      disabled={inMigration(index)}
                     />
                   </Field>
                   <Field>
@@ -774,30 +834,27 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                         update(index, { quantityDecimals: value })
                       }
                       ariaLabel={`Decimales de la cantidad de la plantilla ${index + 1}`}
+                      disabled={inMigration(index)}
                     />
                   </Field>
-                  <div className="flex gap-1">
+                  <div className="flex items-center gap-2">
                     <Button
                       type="button"
-                      variant="ghost"
-                      size="icon"
+                      variant="outline"
+                      // Keeps its place when hidden so the rows line up.
+                      className={inMigration(index) ? "invisible" : undefined}
                       aria-label={`Migrar plantilla ${index + 1}`}
-                      title="Migrar a otra plantilla"
-                      disabled={problems[index] !== undefined}
+                      disabled={dirty || problems[index] !== undefined}
                       onClick={() => setMigrating(index)}
                     >
-                      <ArrowRightLeft />
+                      Migrar
                     </Button>
                     <Button
                       type="button"
                       variant="ghost"
                       size="icon"
                       aria-label={`Quitar plantilla ${index + 1}`}
-                      onClick={() =>
-                        setRows((current) =>
-                          current.filter((_, i) => i !== index),
-                        )
-                      }
+                      onClick={() => remove(index)}
                     >
                       <Trash2 />
                     </Button>
@@ -806,16 +863,11 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                 {row.template !== "" && problems[index] && (
                   <p className="text-sm text-destructive">{problems[index]}</p>
                 )}
-                {problems[index] === undefined &&
-                  parsed[index]!.catalogPrefix !== undefined &&
-                  parsed[index]!.catalogPrefix !==
-                    templateHeader(parsed[index]!) && (
-                    <p className="text-sm text-muted-foreground">
-                      En el catálogo los artículos siguen con la cabecera{" "}
-                      {parsed[index]!.catalogPrefix} de la plantilla que
-                      reemplaza (por ejemplo {catalogExample(parsed[index]!)}).
-                    </p>
-                  )}
+                {migrationNote(index) && (
+                  <p className="text-sm text-muted-foreground">
+                    {migrationNote(index)}
+                  </p>
+                )}
               </div>
             ))}
             {conflicts.map((conflict) => (
@@ -849,7 +901,7 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
             </div>
             {dirty && (
               <p className="text-sm text-muted-foreground">
-                Cambios sin guardar.
+                Cambios sin guardar; Migrar se habilita al guardarlos.
               </p>
             )}
             {save.isSuccess && (
@@ -862,15 +914,12 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
             )}
           </FieldGroup>
         </form>
-        {migrating !== undefined && parsed[migrating] && (
+        {migrating !== undefined && initial[migrating] && (
           <ScaleMigrationDialog
             key={migrating}
-            from={parsed[migrating]}
-            active={parsed.filter((_, i) => problems[i] === undefined)}
+            from={initial[migrating]}
+            active={initial}
             onClose={() => setMigrating(undefined)}
-            onApply={(template, replace) =>
-              applyMigration(migrating, template, replace)
-            }
           />
         )}
       </CardContent>
@@ -880,25 +929,26 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
 
 /**
  * Checks a new scale layout against the one it replaces and every other
- * active one (see planScaleMigration in src/lib/barcodes.ts) as the user
- * types it, and adds it next to the old one when both can coexist, or in
- * its place when the old labels have to be reprinted anyway.
+ * saved one (see planScaleMigration in src/lib/barcodes.ts) as the user
+ * types it, and saves it right away: next to the old one when both can
+ * coexist, or in its place when the old labels have to be reprinted anyway.
  */
 function ScaleMigrationDialog({
   from,
   active,
   onClose,
-  onApply,
 }: {
   from: ScaleTemplate;
   active: ScaleTemplate[];
   onClose: () => void;
-  onApply: (template: ScaleTemplate, replace: boolean) => void;
 }) {
   const [row, setRow] = useState<TemplateRow>({
     template: from.template,
     amountDecimals: String(from.amountDecimals),
     quantityDecimals: String(from.quantityDecimals),
+  });
+  const migrate = useMutation({
+    mutationFn: useConvexMutation(api.settings.migrateScaleTemplate),
   });
   const to = fromRow(row);
   const untouched = to.template === from.template;
@@ -908,20 +958,27 @@ function ScaleMigrationDialog({
     plan.template.catalogPrefix !== undefined &&
     plan.template.catalogPrefix !== templateHeader(plan.template);
 
+  function submit(replace: boolean) {
+    migrate.mutate(
+      { from: from.template, to, replace },
+      // The saved list changes underneath, which remounts the form and
+      // this dialog with it; closing here covers the no-change case.
+      { onSuccess: onClose },
+    );
+  }
+
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ArrowRightLeft className="size-4" />
-            Migrar la plantilla {from.template}
-          </DialogTitle>
+          <DialogTitle>Migrar la plantilla {from.template}</DialogTitle>
           <DialogDescription>
             Escribí la nueva configuración EAN-13 de la balanza. Si ninguna
-            etiqueta puede confundirse entre las dos, las dos quedan activas
-            y los artículos siguen con el mismo código en el catálogo (
-            {catalogExample(from)}); cuando no queden etiquetas viejas en
-            góndola, quitá la plantilla anterior.
+            etiqueta puede confundirse entre las dos, la nueva se guarda junto
+            a la actual y los artículos siguen con el mismo código en el
+            catálogo ({catalogExample(from)}). Cuando no queden etiquetas
+            viejas en góndola, quitá la plantilla actual; hasta entonces
+            ninguna de las dos se puede volver a migrar.
           </DialogDescription>
         </DialogHeader>
         <FieldGroup>
@@ -982,6 +1039,11 @@ function ScaleMigrationDialog({
           ) : (
             <p className="text-sm text-destructive">{plan.problem}</p>
           )}
+          {migrate.isError && (
+            <p className="text-sm text-destructive">
+              {(migrate.error as Error).message}
+            </p>
+          )}
         </FieldGroup>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={onClose}>
@@ -991,19 +1053,22 @@ function ScaleMigrationDialog({
             <Button
               type="button"
               variant="destructive"
-              onClick={() => onApply(plan.template, true)}
+              disabled={migrate.isPending}
+              onClick={() => submit(true)}
             >
-              Reemplazar y reimprimir las etiquetas
+              {migrate.isPending
+                ? "Guardando…"
+                : "Reemplazar y reimprimir las etiquetas"}
             </Button>
           ) : (
             <Button
               type="button"
-              disabled={untouched || plan.kind !== "compatible"}
-              onClick={() =>
-                plan.kind === "compatible" && onApply(plan.template, false)
+              disabled={
+                untouched || plan.kind !== "compatible" || migrate.isPending
               }
+              onClick={() => submit(false)}
             >
-              Sumar la nueva plantilla
+              {migrate.isPending ? "Guardando…" : "Migrar"}
             </Button>
           )}
         </DialogFooter>
