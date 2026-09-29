@@ -15,6 +15,16 @@ import {
 import { GlobalDiscountSelect } from "#/components/global-discount-select.tsx";
 import { COUNTED_PRODUCTS_LIMIT } from "#/lib/promotions.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@arca-sdk/ui/components/alert-dialog";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -441,15 +451,24 @@ function PromotionList({
     },
   });
 
-  function confirmRemove(promotion: Promotion) {
-    const count = countOf(promotion.id);
-    const products =
-      count === undefined || count === 0
-        ? ""
-        : ` Sus ${countLabel(count)} productos vuelven a precio de lista.`;
-    if (window.confirm(`¿Eliminar la promo «${promotion.name}»?${products}`)) {
-      remove.mutate(promotion.id as Id<"promotions">);
-    }
+  /**
+   * The promotion whose removal is being confirmed; kept after the answer
+   * so the dialog does not go blank while it fades out.
+   */
+  const [removal, setRemoval] = useState<
+    { promotion: Promotion; open: boolean } | undefined
+  >();
+  /**
+   * The confirmation opens on Cancelar, not on Eliminar: this page is
+   * scanned into, and a scanner's Enter on Eliminar (the browser's own
+   * confirm starts there) would remove the promotion unasked.
+   */
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const removing = removal?.promotion;
+  const removingCount = removing && countOf(removing.id);
+
+  function closeRemoval() {
+    setRemoval((current) => current && { ...current, open: false });
   }
 
   return (
@@ -518,7 +537,7 @@ function PromotionList({
                           size="icon-xs"
                           aria-label={`Eliminar ${promotion.name}`}
                           disabled={remove.isPending}
-                          onClick={() => confirmRemove(promotion)}
+                          onClick={() => setRemoval({ promotion, open: true })}
                         >
                           <Trash2 />
                         </Button>
@@ -535,6 +554,38 @@ function PromotionList({
             {(remove.error as Error).message}
           </p>
         )}
+        <AlertDialog
+          open={removal?.open ?? false}
+          onOpenChange={(open) => {
+            if (!open) closeRemoval();
+          }}
+        >
+          <AlertDialogContent initialFocus={cancelRef}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                ¿Eliminar la promo «{removing?.name}»?
+              </AlertDialogTitle>
+              {removingCount !== undefined && removingCount > 0 && (
+                <AlertDialogDescription>
+                  Sus {countLabel(removingCount)} productos vuelven a precio de
+                  lista.
+                </AlertDialogDescription>
+              )}
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel ref={cancelRef}>Cancelar</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                onClick={() => {
+                  if (removing) remove.mutate(removing.id as Id<"promotions">);
+                  closeRemoval();
+                }}
+              >
+                Eliminar
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </CardContent>
     </Card>
   );

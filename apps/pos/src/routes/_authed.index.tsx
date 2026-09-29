@@ -926,12 +926,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // Not while the help (F1) or the latest tickets (F4) are open, though:
   // those dialogs are about something other than the ticket being built,
   // and a line added behind them would go unnoticed until the charge. The
-  // scanner's keystrokes then land in the dialog like any typing and do
-  // nothing (its focused control is a button, not a field). A scan that
-  // failed with one of them open still takes the hook back, so the scans
-  // read behind its notice are counted.
-  const scannerEnabled = scanFailures.open || (!helpOpen && !recentOpen);
+  // hook stays on and drops the scan: turned off, it would let the
+  // scanner's Enter press the button that has the focus in them (close the
+  // help, open a ticket's items, add a unit to a return).
   useScanner((code, target) => {
+    if (helpOpen || recentOpen) return;
     // Nor while a scan that did not go in is on screen: the cashier has to
     // see it first. The hook stays on so the scanner's Enter cannot close
     // the dialog; what is read meanwhile is only counted, so the dialog can
@@ -953,7 +952,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     const text = scanField.value + code;
     clearQuery();
     void submitEntry(text);
-  }, scannerEnabled);
+  });
 
   const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
   const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
