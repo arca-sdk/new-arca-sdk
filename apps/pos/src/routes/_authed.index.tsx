@@ -109,6 +109,7 @@ import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { RegisterHeader } from "#/components/register-header.tsx";
 import { RegisterHelpDialog } from "#/components/register-help.tsx";
 import { RecentReceiptsDialog } from "#/components/recent-receipts.tsx";
+import { ScanErrorDialog } from "#/components/scan-error-dialog.tsx";
 import { useScanner } from "#/lib/use-scanner.ts";
 import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
@@ -269,6 +270,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: departments = EMPTY_DEPARTMENTS } = useQuery(
     convexQuery(api.settings.getDepartments, {}),
   );
+  // Whether a scan that did not go in holds the register (Configuración →
+  // Productos que no se agregan); on while it loads, as it is by default.
+  const { data: scanErrorDialog = true } = useQuery(
+    convexQuery(api.settings.getScanErrorDialog, {}),
+  );
   // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
   // resets the history so nothing can be walked back past a recorded sale.
   const cart = useHistoryState<CartLine[]>([]);
@@ -305,6 +311,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** The lookup chain: each scan waits for the previous one (see addByCode). */
   const scanQueue = useRef<Promise<void>>(Promise.resolve());
   const [scanError, setScanError] = useState<string | undefined>();
+  /**
+   * The scans that did not reach the ticket, held on screen until the
+   * cashier closes them (see ScanErrorDialog). Kept after closing so the
+   * dialog does not go blank while it fades out.
+   */
+  const [scanFailures, setScanFailures] = useState<ScanFailures>(
+    NO_SCAN_FAILURES,
+  );
+  /**
+   * Mirrors `scanFailures.open` without waiting for a render, so a scan read
+   * right after one failed is already held back.
+   */
+  const scanFailuresOpen = useRef(false);
   /** Drives the row flash and the status line under the scan field. */
   const [lastAdded, setLastAdded] = useState<LastAdded | undefined>();
   const addSeq = useRef(0);
@@ -550,7 +569,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           );
       const resolved = resolveScan(code, templates, found);
       if (!resolved) {
-        setScanError(`Código no encontrado en el catálogo: ${code}`);
+        failScan(`Código no encontrado en el catálogo: ${code}`);
         return;
       }
       line = scannedLine(
@@ -559,12 +578,34 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         resolved.scale,
       );
     } catch (error) {
-      setScanError(`No se pudo agregar ${code}: ${(error as Error).message}`);
+      failScan(`No se pudo agregar ${code}: ${(error as Error).message}`);
       return;
     }
     setLines((current) => addScan(current, line, quantity));
     noteAdded(quantity);
     startNewTicketView();
+  }
+
+  /**
+   * A scan that did not reach the ticket. Said under the scan field and,
+   * unless the business turned it off, in a dialog that holds the register
+   * until the cashier closes it (see ScanErrorDialog).
+   */
+  function failScan(message: string) {
+    setScanError(message);
+    if (!scanErrorDialog) return;
+    const reopening = !scanFailuresOpen.current;
+    scanFailuresOpen.current = true;
+    setScanFailures((current) =>
+      reopening
+        ? { open: true, messages: [message], ignoredScans: 0 }
+        : { ...current, messages: [...current.messages, message] },
+    );
+  }
+
+  function closeScanFailures() {
+    scanFailuresOpen.current = false;
+    setScanFailures((current) => ({ ...current, open: false }));
   }
 
   /** Points the feedback (row flash, status line) at the last row. */
@@ -827,10 +868,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     });
   }
 
-  // The search, the manual item form, the help and the latest tickets are
-  // modals; a chord meant for one of them must not act on the ticket behind
-  // it, and no second modal opens on top of the first.
-  const modalOpen = searchOpen || customOpen || helpOpen || recentOpen;
+  // The search, the manual item form, the help, the latest tickets and a
+  // scan that did not go in are modals; a chord meant for one of them must
+  // not act on the ticket behind it, and no second modal opens on top of
+  // the first.
+  const modalOpen =
+    searchOpen || customOpen || helpOpen || recentOpen || scanFailures.open;
   // Enter belongs to the scanner, so every billing action lives on a chord.
   const billingHotkeys = !modalOpen;
   useHotkey(
@@ -886,6 +929,17 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // nothing (its focused control is a button, not a field).
   const scannerEnabled = !helpOpen && !recentOpen;
   useScanner((code, target) => {
+    // Nor while a scan that did not go in is on screen: the cashier has to
+    // see it first. The hook stays on so the scanner's Enter cannot close
+    // the dialog; what is read meanwhile is only counted, so the dialog can
+    // say those items did not go in either.
+    if (scanFailuresOpen.current) {
+      setScanFailures((current) => ({
+        ...current,
+        ignoredScans: current.ignoredScans + 1,
+      }));
+      return;
+    }
     const scanField = inputRef.current;
     if (scanField === null || target !== scanField) {
       void submitEntry(code);
@@ -1319,6 +1373,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         returnFocusTo={inputRef}
       />
 
+      <ScanErrorDialog
+        open={scanFailures.open}
+        failures={scanFailures.messages}
+        ignoredScans={scanFailures.ignoredScans}
+        onClose={closeScanFailures}
+      />
+
       <RecentReceiptsDialog
         open={recentOpen}
         onOpenChange={setRecentOpen}
@@ -1443,8 +1504,23 @@ const ivaItems = IVA_RATES.map((rate) => ({
 
 /** A stable empty list, so a loading query does not re-create it per render. */
 const EMPTY_DEPARTMENTS: readonly Department[] = [];
+
 /** Stable empty list so the register does not rebuild on every render. */
 const EMPTY_PROMOTIONS: Promotion[] = [];
+
+interface ScanFailures {
+  open: boolean;
+  /** Why each scan did not go in, oldest first. */
+  messages: string[];
+  /** Scans read while the dialog was open, which were not taken. */
+  ignoredScans: number;
+}
+
+const NO_SCAN_FAILURES: ScanFailures = {
+  open: false,
+  messages: [],
+  ignoredScans: 0,
+};
 
 /**
  * One discount under the total, for the customer to see: green, bold and

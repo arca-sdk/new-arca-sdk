@@ -111,6 +111,7 @@ function SettingsPage() {
             settings.issuerIvaCondition === "responsable_inscripto"
           }
         />
+        <ScanErrorDialogCard />
         <ScaleTemplatesCard />
       </Authenticated>
     </div>
@@ -1077,6 +1078,52 @@ function ScaleMigrationDialog({
   );
 }
 
+/**
+ * Whether a scan that did not reach the ticket holds the register with a
+ * dialog (see ScanErrorDialog) or is only said under the scan field.
+ */
+function ScanErrorDialogCard() {
+  const { data: saved } = useQuery(
+    convexQuery(api.settings.getScanErrorDialog, {}),
+  );
+  const save = useMutation({
+    mutationFn: useConvexMutation(api.settings.saveScanErrorDialog),
+  });
+  if (saved === undefined) return null;
+  // The box follows the click at once; the query catches up when it lands.
+  const checked = save.isPending ? save.variables.enabled : saved;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Productos que no se agregan</CardTitle>
+        <CardDescription>
+          Cuando un código escaneado no está en el catálogo, o no se pudo
+          buscar por falta de conexión, el producto no entra al ticket. Con el
+          aviso, la caja se frena hasta que el cajero lo cierra con Esc o con
+          el botón (el escáner no lo cierra), así no se embolsa sin cobrar
+          por seguir escaneando sin mirar la pantalla. Sin el aviso, solo se
+          ve el error en rojo debajo del campo de código.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={checked}
+            disabled={save.isPending}
+            onChange={(event) => save.mutate({ enabled: event.target.checked })}
+          />
+          Frenar la caja con un aviso
+        </label>
+        {save.isError && (
+          <p className="text-sm text-destructive">
+            {(save.error as Error).message}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 function DepartmentsCard({ withIvaRate }: { withIvaRate: boolean }) {
   const { data: saved } = useQuery(
