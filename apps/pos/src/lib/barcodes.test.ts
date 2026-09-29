@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   catalogExample,
+  catalogExamples,
+  catalogPrefixes,
   catalogPriceText,
   describeScan,
   gs1CheckDigit,
@@ -13,6 +15,7 @@ import {
   predecessorOf,
   preserveMigrationFields,
   resolveScan,
+  scanLookup,
   scannedLine,
   sellsByScaleLabel,
   successorOf,
@@ -66,6 +69,8 @@ describe("validateScaleTemplate", () => {
     expect(validateScaleTemplate({ ...unit, amountDecimals: 3 })).toMatch(/importe/);
     expect(validateScaleTemplate({ ...unit, quantityDecimals: 4 })).toMatch(/cantidad/);
     expect(validateScaleTemplate({ ...unit, catalogPrefix: "20A" })).toMatch(/cabecera/);
+    expect(validateScaleTemplate({ ...unit, formerHeaders: ["22", "2A"] })).toMatch(/cabeceras anteriores/);
+    expect(validateScaleTemplate({ ...unit, formerHeaders: ["22", ""] })).toBeUndefined();
   });
 });
 
@@ -73,18 +78,18 @@ describe("parseScaleBarcode", () => {
   it("reads header, PLU and whole-peso amount from the store's layout", () => {
     // PLU 232, $3.450, fixed 00, then the check digit.
     const scan = parseScaleBarcode(ean13("210232345000"), [weighed, unit]);
-    expect(scan).toMatchObject({ template: unit, catalogBarcode: "210232", amountCents: 345_000 });
+    expect(scan).toMatchObject({ template: unit, catalogBarcodes: ["210232"], amountCents: 345_000 });
     expect(scan?.quantity).toBeUndefined();
   });
 
   it("reads the factory layout with two decimals", () => {
     const scan = parseScaleBarcode(ean13("200261001363"), [factory]);
-    expect(scan).toMatchObject({ catalogBarcode: "200261", amountCents: 1363 });
+    expect(scan).toMatchObject({ catalogBarcodes: ["200261"], amountCents: 1363 });
   });
 
   it("reads a quantity field in grams", () => {
     const scan = parseScaleBarcode(ean13("27012300250" + "0"), [byWeight]);
-    expect(scan).toMatchObject({ catalogBarcode: "270123", quantity: 0.25 });
+    expect(scan).toMatchObject({ catalogBarcodes: ["270123"], quantity: 0.25 });
     expect(scan?.amountCents).toBeUndefined();
   });
 
@@ -99,15 +104,29 @@ describe("parseScaleBarcode", () => {
 
   it("skips an invalid template instead of failing the scan", () => {
     const broken: ScaleTemplate = { template: "PPP", amountDecimals: 0, quantityDecimals: 0 };
-    expect(parseScaleBarcode(ean13("210232345000"), [broken, unit])?.catalogBarcode).toBe("210232");
+    expect(parseScaleBarcode(ean13("210232345000"), [broken, unit])?.catalogBarcodes).toEqual(["210232"]);
   });
 
-  it("keys a migrated layout's labels by the inherited catalog prefix", () => {
-    // PLU 232, $12.345 in the widened layout: same article as 200232.
+  it("keys a migrated layout's labels by the inherited catalog prefix, then its own header", () => {
+    // PLU 232, $12.345 in the widened layout: same article as 200232, or
+    // 22232 when it was loaded after the migration.
     const scan = parseScaleBarcode(ean13("222320012345"), [weighed, widened]);
-    expect(scan).toMatchObject({ template: widened, catalogBarcode: "200232", amountCents: 1_234_500 });
+    expect(scan).toMatchObject({ template: widened, catalogBarcodes: ["200232", "22232"], amountCents: 1_234_500 });
     expect(catalogExample(widened)).toBe("200209");
     expect(catalogExample(factory)).toBe("200209");
+    expect(catalogExamples(widened)).toBe("200209 o 22209");
+    expect(catalogExamples(factory)).toBe("200209");
+  });
+
+  it("keys a layout through a chain of migrations by every header it went through", () => {
+    const third: ScaleTemplate = { ...widened, template: "23PPPIIIIIII", formerHeaders: ["22"] };
+    expect(catalogPrefixes(third)).toEqual(["200", "22", "23"]);
+    expect(parseScaleBarcode(ean13("232320012345"), [third])?.catalogBarcodes).toEqual([
+      "200232", "22232", "23232",
+    ]);
+    // Back to the original header: nothing repeats.
+    const back: ScaleTemplate = { template: "200PPPIIIII1", amountDecimals: 0, quantityDecimals: 0, formerHeaders: ["22"] };
+    expect(catalogPrefixes(back)).toEqual(["200", "22"]);
   });
 });
 
@@ -131,7 +150,7 @@ describe("templateConflict", () => {
     expect(conflict).toBeDefined();
     expect(parseScaleBarcode(conflict!.code, [weighed])).toEqual(conflict!.first);
     expect(parseScaleBarcode(conflict!.code, [sixDigits])).toEqual(conflict!.second);
-    expect(conflict!.first.catalogBarcode).toBe(conflict!.second.catalogBarcode);
+    expect(conflict!.first.catalogBarcodes).toEqual(conflict!.second.catalogBarcodes);
     expect(conflict!.first.amountCents).not.toBe(conflict!.second.amountCents);
   });
 
@@ -141,7 +160,7 @@ describe("templateConflict", () => {
     const conflict = templateConflict(weighed, shifted);
     expect(conflict).toBeDefined();
     expect(conflict!.code).toMatch(/^200..0....00.$/);
-    expect(conflict!.first.catalogBarcode).not.toBe(conflict!.second.catalogBarcode);
+    expect(conflict!.first.catalogBarcodes).not.toEqual(conflict!.second.catalogBarcodes);
   });
 
   it("clears a wider layout that reads the store's labels alike, but not with other decimals", () => {
@@ -151,7 +170,7 @@ describe("templateConflict", () => {
     expect(templateConflicts([weighed, unit, factory])).toEqual([]);
     const wholePesos: ScaleTemplate = { ...factory, amountDecimals: 0 };
     const conflict = templateConflict(weighed, wholePesos)!;
-    expect(conflict.first.catalogBarcode).toBe(conflict.second.catalogBarcode);
+    expect(conflict.first.catalogBarcodes).toEqual(conflict.second.catalogBarcodes);
     expect(conflict.second.amountCents).toBe(conflict.first.amountCents! * 100);
   });
 
@@ -168,6 +187,9 @@ describe("templateConflict", () => {
     );
     expect(plain(describeScan(parseScaleBarcode(ean13("270123002500"), [byWeight])!))).toBe(
       "artículo 270123 × 0,250 kg",
+    );
+    expect(plain(describeScan(parseScaleBarcode(ean13("222320012345"), [widened])!))).toBe(
+      "artículo 200232 o 22232 a $ 12.345",
     );
   });
 });
@@ -191,13 +213,32 @@ describe("planScaleMigration", () => {
     });
   });
 
-  it("carries an inherited prefix through a later migration", () => {
+  it("carries an inherited prefix and the old header through a later migration", () => {
     const to: ScaleTemplate = { template: "23PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
     const plan = planScaleMigration(widened, to, [unit, widened]);
     expect(plan).toEqual({
       kind: "compatible",
-      template: { ...to, catalogPrefix: "200", replaces: "22PPPIIIIIII" },
+      template: { ...to, catalogPrefix: "200", formerHeaders: ["22"], replaces: "22PPPIIIIIII" },
     });
+    // Articles loaded under 200, 22 or 23 are all found by the new labels.
+    const migrated = (plan as { template: ScaleTemplate }).template;
+    expect(catalogPrefixes(migrated)).toEqual(["200", "22", "23"]);
+    // A migration back to an earlier header keeps the others, once each.
+    const back: ScaleTemplate = { template: "200PPPIIIII1", amountDecimals: 0, quantityDecimals: 0 };
+    expect(planScaleMigration(migrated, back, [unit, migrated])).toEqual({
+      kind: "compatible",
+      template: { ...back, formerHeaders: ["22", "23"], replaces: "23PPPIIIIIII" },
+    });
+  });
+
+  it("asks for a reprint when the old layout reads every new label too", () => {
+    // The old layout ignores the second digit, so it takes the new labels
+    // first and would never look up the articles loaded under 210.
+    const loose: ScaleTemplate = { template: "2S0PPPIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    const to: ScaleTemplate = { template: "210PPPIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    const plan = planScaleMigration(loose, to, [loose]);
+    expect(plan.kind).toBe("reprint");
+    expect(plan).toMatchObject({ template: { ...to, catalogPrefix: "20" } });
   });
 
   it("allows one migration per layout while the pair is active", () => {
@@ -231,6 +272,9 @@ describe("planScaleMigration", () => {
     // Layouts the store never had are left alone.
     const fresh: ScaleTemplate = { template: "24PPPIIIIIII", amountDecimals: 0, quantityDecimals: 0 };
     expect(preserveMigrationFields(stored, [weighed, migrated, fresh])).toEqual([weighed, migrated, fresh]);
+    // The headers of a chain of migrations come back too.
+    const chained: ScaleTemplate = { ...fresh, catalogPrefix: "200", formerHeaders: ["22"] };
+    expect(preserveMigrationFields([chained, unit], [fresh, unit])).toEqual([chained, unit]);
   });
 
   it("rejects a link to a layout that is not in the list", () => {
@@ -256,7 +300,7 @@ describe("planScaleMigration", () => {
       template: { ...to, catalogPrefix: "", replaces: "PPPIIIIII000" },
     });
     const migrated = (plan as { template: ScaleTemplate }).template;
-    expect(parseScaleBarcode(ean13("222321234501"), [migrated])?.catalogBarcode).toBe("232");
+    expect(parseScaleBarcode(ean13("222321234501"), [migrated])?.catalogBarcodes).toEqual(["232", "22232"]);
   });
 
   it("asks for a reprint when the new layout only collides with the old one", () => {
@@ -343,6 +387,31 @@ describe("resolveScan and scannedLine", () => {
     expect(line.name).toBe("NUEZ · 0,250 kg");
   });
 
+  it("finds the articles of a migrated layout under the old header and under its own", () => {
+    // The store's move from 210PPP00IIII to 240PPPIIIIII.
+    const old: ScaleTemplate = { template: "210PPP00IIII", amountDecimals: 0, quantityDecimals: 0 };
+    const to: ScaleTemplate = { template: "240PPPIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    const plan = planScaleMigration(old, to, [old]);
+    expect(plan.kind).toBe("compatible");
+    const templates = [old, (plan as { template: ScaleTemplate }).template];
+    const nuts = { barcode: "240456", name: "NUEZ", unitPriceCents: 0 };
+    const catalog = [almendra, nuts];
+    // An article loaded before the migration, with an old and a new label.
+    expect(resolveScan(ean13("210232001234"), templates, catalog)?.product).toBe(almendra);
+    expect(resolveScan(ean13("240232001234"), templates, catalog)?.product).toBe(almendra);
+    // An article loaded after it, under the header the new labels print.
+    const code = ean13("240456001234");
+    expect(scanLookup(code, templates).barcodes).toEqual(expect.arrayContaining(["210456", "240456"]));
+    const result = resolveScan(code, templates, catalog);
+    expect(result?.product).toBe(nuts);
+    expect(scannedLine(code, nuts, result!.scale)).toMatchObject({ productBarcode: "240456", unitPriceCents: 123_400 });
+    // The old labels never read the new header.
+    expect(resolveScan(ean13("210456001234"), templates, catalog)).toBeUndefined();
+    // Both loaded: the inherited code wins, as it did before the migration.
+    const twin = { ...nuts, barcode: "210456", name: "NUEZ VIEJA" };
+    expect(resolveScan(code, templates, [nuts, twin])?.product).toBe(twin);
+  });
+
   it("prefers a literal catalog match over a scale reading", () => {
     const code = ean13("210232345000");
     const real = { barcode: code, name: "REAL EAN", unitPriceCents: 100 };
@@ -394,9 +463,12 @@ describe("isScaleAmountKey", () => {
     expect(isScaleAmountKey("200209", [weighed, byWeight])).toBe(true);
   });
 
-  it("keys a migrated layout by its inherited prefix, and a headless one by the bare PLU", () => {
+  it("keys a migrated layout by its inherited prefix and its own header, and a headless one by the bare PLU", () => {
     expect(isScaleAmountKey("200209", [widened])).toBe(true);
+    expect(isScaleAmountKey("22209", [widened])).toBe(true);
     expect(isScaleAmountKey("220209", [widened])).toBe(false);
+    expect(isScaleAmountKey("23209", [{ ...widened, template: "23PPPIIIIIII", formerHeaders: ["22"] }])).toBe(true);
+    expect(isScaleAmountKey("22209", [{ ...widened, template: "23PPPIIIIIII", formerHeaders: ["22"] }])).toBe(true);
     const headless: ScaleTemplate = { template: "PPPPIIIIII00", amountDecimals: 0, quantityDecimals: 0 };
     expect(isScaleAmountKey("0209", [headless])).toBe(true);
     expect(isScaleAmountKey("209", [headless])).toBe(false);

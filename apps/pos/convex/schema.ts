@@ -105,6 +105,12 @@ export const scaleTemplateValidator = v.object({
    * circulate, so both resolve to the same articles.
    */
   catalogPrefix: v.optional(v.string()),
+  /**
+   * Headers of the layouts a chain of migrations went through after the
+   * one `catalogPrefix` comes from, so the articles loaded under them are
+   * still found.
+   */
+  formerHeaders: v.optional(v.array(v.string())),
   /** The layout this one was migrated from, while both are active. */
   replaces: v.optional(v.string()),
 });

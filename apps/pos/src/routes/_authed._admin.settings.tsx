@@ -7,6 +7,8 @@ import { Trash2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import {
   catalogExample,
+  catalogExamples,
+  catalogPrefixes,
   describeScan,
   planScaleMigration,
   predecessorOf,
@@ -592,6 +594,7 @@ interface TemplateRow {
   quantityDecimals: string;
   /** Set by a migration (see ScaleMigrationDialog); kept through edits. */
   catalogPrefix?: string;
+  formerHeaders?: string[];
   replaces?: string;
 }
 
@@ -616,10 +619,12 @@ function fromRow(row: TemplateRow): ScaleTemplate {
 /** The optional migration fields, only when set (Convex rejects undefined). */
 function migrationFields({
   catalogPrefix,
+  formerHeaders,
   replaces,
-}: Pick<ScaleTemplate, "catalogPrefix" | "replaces">) {
+}: Pick<ScaleTemplate, "catalogPrefix" | "formerHeaders" | "replaces">) {
   return {
     ...(catalogPrefix === undefined ? {} : { catalogPrefix }),
+    ...(formerHeaders === undefined ? {} : { formerHeaders }),
     ...(replaces === undefined ? {} : { replaces }),
   };
 }
@@ -731,12 +736,11 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
     if (successor) {
       return `Migrada a ${successor.template}. No se edita: quitala cuando no queden etiquetas viejas en góndola.`;
     }
-    const prefix = template.catalogPrefix;
-    const keepsPrefix =
-      prefix !== undefined && prefix !== templateHeader(template);
-    const catalogNote = keepsPrefix
-      ? `los artículos siguen con la cabecera ${prefix} (por ejemplo ${catalogExample(template)})`
-      : undefined;
+    const prefixes = catalogPrefixes(template);
+    const catalogNote =
+      prefixes.length > 1
+        ? `los artículos van con la cabecera ${prefixes.join(" o ")} (por ejemplo ${catalogExamples(template)})`
+        : undefined;
     const predecessor = predecessorOf(template, parsed);
     if (predecessor) {
       return `Reemplaza a ${predecessor.template}${catalogNote ? `; ${catalogNote}` : ""}. No se edita mientras dure la migración.`;
@@ -954,9 +958,7 @@ function ScaleMigrationDialog({
   const untouched = to.template === from.template;
   const plan = planScaleMigration(from, to, active);
   const inheritsPrefix =
-    plan.kind !== "invalid" &&
-    plan.template.catalogPrefix !== undefined &&
-    plan.template.catalogPrefix !== templateHeader(plan.template);
+    plan.kind !== "invalid" && catalogPrefixes(plan.template).length > 1;
 
   function submit(replace: boolean) {
     migrate.mutate(
@@ -976,7 +978,7 @@ function ScaleMigrationDialog({
             Escribí la nueva configuración EAN-13 de la balanza. Si ninguna
             etiqueta puede confundirse entre las dos, la nueva se guarda junto
             a la actual y los artículos siguen con el mismo código en el
-            catálogo ({catalogExample(from)}). Cuando no queden etiquetas
+            catálogo ({catalogExamples(from)}). Cuando no queden etiquetas
             viejas en góndola, quitá la plantilla actual; hasta entonces
             ninguna de las dos se puede volver a migrar.
           </DialogDescription>
@@ -1030,7 +1032,7 @@ function ScaleMigrationDialog({
               Se puede migrar: ninguna etiqueta impresa con {from.template} se
               confunde con una de {to.template}, ni con las demás plantillas.
               {inheritsPrefix &&
-                ` Los artículos siguen cargados con la cabecera ${plan.template.catalogPrefix} (${catalogExample(plan.template)}).`}
+                ` Los artículos cargados siguen con su código (${catalogExamples(from)}) y los nuevos también pueden ir con la cabecera ${templateHeader(to)} (${catalogExample(to)}).`}
             </p>
           ) : plan.kind === "reprint" ? (
             <p className="text-sm text-amber-700 dark:text-amber-400">
