@@ -8,6 +8,7 @@ import { api } from "../../convex/_generated/api";
 import {
   catalogExample,
   describeScan,
+  isScaleAmountKey,
   planScaleMigration,
   predecessorOf,
   successorOf,
@@ -581,9 +582,26 @@ function ScaleTemplatesCard() {
   const { data: saved } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
-  if (!saved) return null;
+  // Waited for like the layouts: a form shown before it could save a
+  // layout that strands them without the warning (PricelessProductsWarning).
+  const { data: priceless } = useQuery(
+    convexQuery(api.products.listProductsWithoutPrice, {}),
+  );
+  if (!saved || !priceless) return null;
   // Keyed on the stored value so the form resets to what was last saved.
-  return <ScaleTemplatesForm key={JSON.stringify(saved)} initial={saved} />;
+  return (
+    <ScaleTemplatesForm
+      key={JSON.stringify(saved)}
+      initial={saved}
+      priceless={priceless}
+    />
+  );
+}
+
+/** An article without a price, as products.listProductsWithoutPrice lists it. */
+interface PricelessProduct {
+  barcode: string;
+  name: string;
 }
 
 interface TemplateRow {
@@ -673,7 +691,13 @@ function OptionSelect({
  * a row saves on its own (ScaleMigrationDialog), so it is only offered
  * while the list has nothing unsaved.
  */
-function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
+function ScaleTemplatesForm({
+  initial,
+  priceless,
+}: {
+  initial: ScaleTemplate[];
+  priceless: PricelessProduct[];
+}) {
   const [rows, setRows] = useState<TemplateRow[]>(initial.map(toRow));
   /** Index of the saved layout whose scale is being migrated to a new one. */
   const [migrating, setMigrating] = useState<number>();
@@ -882,6 +906,12 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                 segunda. Gana la que está más arriba.
               </p>
             ))}
+            {problems.every((problem) => problem === undefined) && (
+              <PricelessProductsWarning
+                templates={parsed}
+                priceless={priceless}
+              />
+            )}
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
@@ -919,11 +949,53 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
             key={migrating}
             from={initial[migrating]}
             active={initial}
+            priceless={priceless}
             onClose={() => setMigrating(undefined)}
           />
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** How many of the articles PricelessProductsWarning lists by name. */
+const PRICELESS_SHOWN = 5;
+
+/**
+ * Warns about the articles without a price that `templates` leave with no
+ * label bringing the amount (see isScaleAmountKey): no layout reads their
+ * code any more, or one that only prints the weight reads it too. The
+ * register can't charge them until they get a price, and the catalog only
+ * takes one once these layouts are saved, so this warns instead of
+ * blocking the save.
+ */
+function PricelessProductsWarning({
+  templates,
+  priceless,
+}: {
+  templates: ScaleTemplate[];
+  priceless: PricelessProduct[];
+}) {
+  const stranded = priceless.filter(
+    (product) => !isScaleAmountKey(product.barcode, templates),
+  );
+  if (stranded.length === 0) return null;
+  const named = stranded
+    .slice(0, PRICELESS_SHOWN)
+    .map((product) => `${product.name} (${product.barcode})`)
+    .join(", ");
+  const rest = stranded.length - PRICELESS_SHOWN;
+  return (
+    <p className="text-sm text-amber-700 dark:text-amber-400">
+      {stranded.length === 1
+        ? "Con estas plantillas, 1 artículo sin precio no se puede cobrar, porque ninguna etiqueta le trae el importe: "
+        : `Con estas plantillas, ${stranded.length} artículos sin precio no se pueden cobrar, porque ninguna etiqueta les trae el importe: `}
+      {named}
+      {rest > 0 && ` y ${rest} más`}.{" "}
+      {stranded.length === 1 ? "Cargale" : "Cargales"} el precio en el
+      catálogo (por kilo, si la etiqueta trae el peso); el campo se habilita
+      al guardar este cambio.
+    </p>
   );
 }
 
@@ -936,10 +1008,12 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
 function ScaleMigrationDialog({
   from,
   active,
+  priceless,
   onClose,
 }: {
   from: ScaleTemplate;
   active: ScaleTemplate[];
+  priceless: PricelessProduct[];
   onClose: () => void;
 }) {
   const [row, setRow] = useState<TemplateRow>({
@@ -957,6 +1031,13 @@ function ScaleMigrationDialog({
     plan.kind !== "invalid" &&
     plan.template.catalogPrefix !== undefined &&
     plan.template.catalogPrefix !== templateHeader(plan.template);
+  /** The layouts left active once migrated (their order aside). */
+  const migrated =
+    plan.kind === "compatible"
+      ? [...active, plan.template]
+      : plan.kind === "reprint"
+        ? active.map((t) => (t.template === from.template ? plan.template : t))
+        : undefined;
 
   function submit(replace: boolean) {
     migrate.mutate(
@@ -1038,6 +1119,12 @@ function ScaleMigrationDialog({
             </p>
           ) : (
             <p className="text-sm text-destructive">{plan.problem}</p>
+          )}
+          {!untouched && migrated && (
+            <PricelessProductsWarning
+              templates={migrated}
+              priceless={priceless}
+            />
           )}
           {migrate.isError && (
             <p className="text-sm text-destructive">

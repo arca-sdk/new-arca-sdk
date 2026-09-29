@@ -133,16 +133,17 @@ function priceValueOf(product: Doc<"products">): string {
 }
 
 /**
- * The price a field saves, or undefined when it can't be saved. Empty is
- * no price (zero) for an article whose scale labels bring the amount
- * (`scaleKey`, see isScaleAmountKey), and missing for any other.
+ * The price a field saves, or undefined when it can't be saved. An article
+ * whose scale labels bring the amount (`scaleKey`, see isScaleAmountKey)
+ * saves no price (zero), whatever the locked field held; any other needs
+ * one.
  */
 function priceToSave(raw: string, scaleKey: boolean): number | undefined {
-  if (scaleKey && raw.trim() === "") return 0;
+  if (scaleKey) return 0;
   return parsePriceToCents(raw);
 }
 
-/** The price field's hint on a code whose scale labels bring the amount. */
+/** The locked price field's text on a code whose scale labels bring the amount. */
 const SCALE_PRICE_PLACEHOLDER = "Balanza";
 
 /** Empty → pack size unknown; otherwise "500 g", "1,5 kg", "900 ml", "12 u". */
@@ -465,6 +466,11 @@ function ProductForm({
     stockInput === "invalid" || (existing !== undefined && stockInput === 0);
   const canSave =
     barcode.trim() !== "" &&
+    // The lookup has answered, and an existing product's values are in the
+    // form: before that a save could clear what wasn't loaded yet (content,
+    // promotion) or take a scale code's price away without saying so.
+    (existing === null ||
+      (existing !== undefined && loadedBarcode === barcode.trim())) &&
     name.trim() !== "" &&
     priceCents !== undefined &&
     netContent !== "invalid" &&
@@ -510,9 +516,11 @@ function ProductForm({
           siguiente escaneo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
           Facturas A y B. Un artículo de la balanza (cabecera + PLU, como{" "}
-          <span className="font-mono">200209</span>) puede quedar sin precio
-          cuando la etiqueta de la balanza trae el importe: dejá el precio
-          vacío y se cobra solo escaneando esa etiqueta. El contenido es
+          <span className="font-mono">200209</span>) no lleva precio cuando
+          la etiqueta de la balanza trae el importe: el campo queda bloqueado
+          y se cobra solo escaneando esa etiqueta. Si alguna plantilla de la
+          balanza imprime solo el peso, el campo pide el precio por kilo. El
+          contenido es
           opcional: si lo cargás (&ldquo;500
           g&rdquo;, &ldquo;1,5 kg&rdquo;, &ldquo;900 ml&rdquo;, &ldquo;2,25
           L&rdquo;, &ldquo;12 u&rdquo;), el catálogo y las etiquetas de
@@ -586,7 +594,9 @@ function ProductForm({
                   inputMode="decimal"
                   autoComplete="off"
                   placeholder={scaleKey ? SCALE_PRICE_PLACEHOLDER : "8450,00"}
-                  value={price}
+                  // The labels bring the amount, so there is none to type.
+                  disabled={scaleKey}
+                  value={scaleKey ? "" : price}
                   onChange={(event) => setPrice(event.target.value)}
                   aria-invalid={price !== "" && priceCents === undefined}
                 />
@@ -642,6 +652,13 @@ function ProductForm({
                   </span>
                   .
                 </p>
+                {scaleKey && !sellsByScaleLabel(existing) && (
+                  <p className="text-sm text-amber-700 dark:text-amber-400">
+                    Tiene precio {formatCents(existing.unitPriceCents)}, pero la
+                    etiqueta de la balanza trae el importe: al guardar queda sin
+                    precio y se cobra solo escaneando esa etiqueta.
+                  </p>
+                )}
                 <StockMovements productId={existing._id} />
               </>
             )}
@@ -834,7 +851,7 @@ function ProductRow({
 }: {
   product: Doc<"products">;
   promotions: Promotion[];
-  /** The scale labels bring the amount, so the price may stay empty. */
+  /** The scale labels bring the amount, so the price stays locked empty. */
   scaleKey: boolean;
   onDelete: () => void;
   deleting: boolean;
@@ -1004,11 +1021,18 @@ function ProductRow({
           className="text-right"
           inputMode="decimal"
           placeholder={scaleKey ? SCALE_PRICE_PLACEHOLDER : undefined}
-          value={price}
+          disabled={scaleKey}
+          value={scaleKey ? "" : price}
           aria-label={`Precio de ${product.barcode}`}
           onChange={(event) => setPrice(event.target.value)}
           aria-invalid={priceCents === undefined}
         />
+        {/* The form's note, short: the locked field hides the price it drops. */}
+        {scaleKey && !sellsByScaleLabel(product) && (
+          <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
+            Se quita {formatCents(product.unitPriceCents)} al guardar
+          </span>
+        )}
       </TableCell>
       <TableCell>
         <Input
