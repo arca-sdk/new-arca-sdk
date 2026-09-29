@@ -505,8 +505,9 @@ export function templateConflicts(
  * - `reprint`: the new layout collides only with the one it replaces, so it
  *   can be used once every old label is reprinted and the old layout is
  *   dropped.
- * - `incompatible`: it collides with another active layout; no reprinting
- *   of the old one helps.
+ * - `incompatible`: it collides with another active layout, on a label or
+ *   on the catalog codes its own header adds; no reprinting of the old one
+ *   helps.
  * - `invalid`: the new layout itself is unusable, would change the codes
  *   the catalog is loaded with, or `from` is already in a migration.
  */
@@ -579,6 +580,27 @@ export function planScaleMigration(
     ...(formerHeaders.length === 0 ? {} : { formerHeaders }),
     replaces: from.template,
   };
+  // The new header adds catalog codes of its own (see catalogPrefixes); if
+  // another layout keys them too, these labels would sell its articles.
+  if (!catalogPrefixes(from).includes(header)) {
+    for (const other of active) {
+      if (other.template === from.template || validateScaleTemplate(other)) {
+        continue;
+      }
+      const shared = catalogPrefixes(other).some((prefix) =>
+        codesOverlap(header, newDigits, prefix, pluDigits(other)),
+      );
+      if (!shared) continue;
+      return {
+        kind: "incompatible",
+        template,
+        problem:
+          `Con la cabecera ${header} los artículos nuevos irían con códigos como ` +
+          `${catalogExample(template, header)}, que también usa ${other.template}: ` +
+          "una etiqueta podría cobrar un artículo de la otra. Elegí una plantilla con otra cabecera.",
+      };
+    }
+  }
   let reprint: string | undefined;
   for (const other of active) {
     const conflict = templateConflict(other, template);
@@ -602,6 +624,19 @@ export function planScaleMigration(
   }
   if (reprint) return { kind: "reprint", template, problem: reprint };
   return { kind: "compatible", template };
+}
+
+/** Whether some code is both prefix `a` + `aDigits` digits and `b` + `bDigits`. */
+function codesOverlap(
+  a: string,
+  aDigits: number,
+  b: string,
+  bDigits: number,
+): boolean {
+  return (
+    a.length + aDigits === b.length + bDigits &&
+    (a.startsWith(b) || b.startsWith(a))
+  );
 }
 
 /** The catalog fields a scan needs; satisfied by `Doc<"products">`. */

@@ -320,6 +320,24 @@ describe("planScaleMigration", () => {
     expect((plan as { problem: string }).problem).toMatch(/210PPPIIII00/);
   });
 
+  it("rejects a new header whose catalog codes another active layout keys", () => {
+    // 240PPPIIIIII came from a 220 layout, so its articles are 220 + PLU:
+    // a 220 header would sell them with these labels.
+    const other: ScaleTemplate = { template: "240PPPIIIIII", amountDecimals: 0, quantityDecimals: 0, catalogPrefix: "220" };
+    const from: ScaleTemplate = { template: "210PPPIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    const to: ScaleTemplate = { template: "220PPPIIIIII", amountDecimals: 0, quantityDecimals: 0 };
+    const plan = planScaleMigration(from, to, [other, from]);
+    expect(plan.kind).toBe("incompatible");
+    expect((plan as { problem: string }).problem).toMatch(/220209, que también usa 240PPPIIIIII/);
+    // Its own header too, and a wider PLU under a shorter header.
+    expect(planScaleMigration(from, { ...to, template: "240PPPIIIII0" }, [other, from]).kind).toBe("incompatible");
+    const wide: ScaleTemplate = { template: "23PPPPIIIIII", amountDecimals: 2, quantityDecimals: 0 };
+    expect(planScaleMigration(from, { ...to, template: "230PPPIIIIII" }, [wide, from]).kind).toBe("incompatible");
+    // Codes of another length never meet: 2 + 5 digits against 23 + 3.
+    const longer: ScaleTemplate = { template: "2PPPPPIIIII1", amountDecimals: 0, quantityDecimals: 0 };
+    expect(planScaleMigration(from, { ...to, template: "23PPPIIIIII0" }, [longer, from]).kind).toBe("compatible");
+  });
+
   it("rejects a layout that changes the PLU width or duplicates an active one", () => {
     const to: ScaleTemplate = { template: "22PPPPIIIIII", amountDecimals: 0, quantityDecimals: 0 };
     expect(planScaleMigration(weighed, to, active)).toMatchObject({
