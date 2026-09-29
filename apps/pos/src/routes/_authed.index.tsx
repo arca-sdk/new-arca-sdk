@@ -898,11 +898,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   );
   // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) walk the cart back and forward, unless
   // the cashier is editing text in a field, where they keep their native
-  // meaning.
+  // meaning, or a modal covers the ticket.
   const editing = { yieldToTextEditing: true };
-  useHotkey(EDIT_HOTKEYS.undo, undo, cart.canUndo && !busy, editing);
-  useHotkey(EDIT_HOTKEYS.redo, redo, cart.canRedo && !busy, editing);
-  useHotkey(EDIT_HOTKEYS.redoAlt, redo, cart.canRedo && !busy, editing);
+  const canEdit = !busy && !modalOpen;
+  useHotkey(EDIT_HOTKEYS.undo, undo, cart.canUndo && canEdit, editing);
+  useHotkey(EDIT_HOTKEYS.redo, redo, cart.canRedo && canEdit, editing);
+  useHotkey(EDIT_HOTKEYS.redoAlt, redo, cart.canRedo && canEdit, editing);
 
   /** The row the feedback points at (see LastAdded). */
   const addedLine = lastAdded ? lines.at(-1) : undefined;

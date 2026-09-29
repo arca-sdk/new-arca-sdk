@@ -21,10 +21,10 @@ import { CART_HOTKEYS, useHotkeyLabel } from "@arca-sdk/ui/lib/hotkeys";
  *
  * A scanner types the code and then Enter, so Enter must not close it, or
  * the next item read would dismiss it unseen. Focus starts on the dialog
- * itself, where Enter does nothing, and only Esc (a key no scanner sends)
- * or the button, by mouse or touch, closes it. The register takes no scan
- * while it is open; `ignoredScans` counts the ones read meanwhile, so the
- * cashier knows to scan those items again.
+ * itself, Enter does nothing anywhere in it, and only Esc (a key no
+ * scanner sends) or the button, by mouse or touch, closes it. The register
+ * takes no scan while it is open; `ignoredScans` counts the ones read
+ * meanwhile, so the cashier knows to scan those items again.
  */
 export function ScanErrorDialog({
   open,
@@ -48,7 +48,15 @@ export function ScanErrorDialog({
         if (!next) onClose();
       }}
     >
-      <AlertDialogContent ref={popupRef} initialFocus={popupRef}>
+      <AlertDialogContent
+        ref={popupRef}
+        initialFocus={popupRef}
+        // Not even on the button, if Tab took the focus there. Only the
+        // default action is stopped: the scanner hook still sees the key.
+        onKeyDownCapture={(event) => {
+          if (event.key === "Enter") event.preventDefault();
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogMedia className="bg-destructive/10 text-destructive">
             <ScanBarcode />
