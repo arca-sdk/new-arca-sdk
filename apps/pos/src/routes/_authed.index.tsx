@@ -932,7 +932,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     // Nor while a scan that did not go in is on screen: the cashier has to
     // see it first. The hook stays on so the scanner's Enter cannot close
     // the dialog; what is read meanwhile is only counted, so the dialog can
-    // say those items did not go in either.
+    // say those items did not go in either. A scan read before the dialog
+    // opened (queued behind a slow lookup) still goes in: that item was
+    // already bagged, and dropping it would leave it uncharged.
     if (scanFailuresOpen.current) {
       setScanFailures((current) => ({
         ...current,

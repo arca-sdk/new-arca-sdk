@@ -67,8 +67,8 @@ export function ScanErrorDialog({
               ))}
             </ul>
             <p className="mt-2">
-              Si hay que cobrarlo, buscalo por nombre ({searchLabel}) o cargalo
-              como ítem manual ({customLabel}).
+              Cerrá este aviso y, si hay que cobrarlo, buscalo por nombre (
+              {searchLabel}) o cargalo como ítem manual ({customLabel}).
             </p>
             {ignoredScans > 0 && (
               <p className="mt-2 font-medium text-destructive">
