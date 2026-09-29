@@ -333,6 +333,12 @@ describe("planScaleMigration", () => {
     expect(planScaleMigration(from, { ...to, template: "240PPPIIIII0" }, [other, from]).kind).toBe("incompatible");
     const wide: ScaleTemplate = { template: "23PPPPIIIIII", amountDecimals: 2, quantityDecimals: 0 };
     expect(planScaleMigration(from, { ...to, template: "230PPPIIIIII" }, [wide, from]).kind).toBe("incompatible");
+    // A shorter header than the other layout's: the example starts with the longer one.
+    const narrow: ScaleTemplate = { template: "23PPIIIIIII0", amountDecimals: 0, quantityDecimals: 0 };
+    expect(planScaleMigration(from, { ...to, template: "2PPPIIIIIII1" }, [narrow, from])).toMatchObject({
+      kind: "incompatible",
+      problem: expect.stringMatching(/códigos como 2309, que también usa 23PPIIIIIII0/),
+    });
     // Codes of another length never meet: 2 + 5 digits against 23 + 3.
     const longer: ScaleTemplate = { template: "2PPPPPIIIII1", amountDecimals: 0, quantityDecimals: 0 };
     expect(planScaleMigration(from, { ...to, template: "23PPPIIIIII0" }, [longer, from]).kind).toBe("compatible");

@@ -138,7 +138,11 @@ export function catalogExample(
   template: ScaleTemplate,
   prefix = catalogPrefix(template),
 ): string {
-  const digits = pluDigits(template);
+  return exampleCode(prefix, pluDigits(template));
+}
+
+/** `prefix` + a PLU of `digits` digits, for explanations: `200` + `209`. */
+function exampleCode(prefix: string, digits: number): string {
   return prefix + "209".slice(-digits).padStart(digits, "0");
 }
 
@@ -587,16 +591,22 @@ export function planScaleMigration(
       if (other.template === from.template || validateScaleTemplate(other)) {
         continue;
       }
-      const shared = catalogPrefixes(other).some((prefix) =>
-        codesOverlap(header, newDigits, prefix, pluDigits(other)),
+      const shared = catalogPrefixes(other)
+        .map((prefix) =>
+          sharedPrefix(header, newDigits, prefix, pluDigits(other)),
+        )
+        .find((prefix) => prefix !== undefined);
+      if (shared === undefined) continue;
+      const example = exampleCode(
+        shared,
+        header.length + newDigits - shared.length,
       );
-      if (!shared) continue;
       return {
         kind: "incompatible",
         template,
         problem:
           `Con la cabecera ${header} los artículos nuevos irían con códigos como ` +
-          `${catalogExample(template, header)}, que también usa ${other.template}: ` +
+          `${example}, que también usa ${other.template}: ` +
           "una etiqueta podría cobrar un artículo de la otra. Elegí una plantilla con otra cabecera.",
       };
     }
@@ -626,17 +636,20 @@ export function planScaleMigration(
   return { kind: "compatible", template };
 }
 
-/** Whether some code is both prefix `a` + `aDigits` digits and `b` + `bDigits`. */
-function codesOverlap(
+/**
+ * When some code is both prefix `a` + `aDigits` digits and `b` + `bDigits`,
+ * the longer of the two prefixes, which every such code starts with.
+ */
+function sharedPrefix(
   a: string,
   aDigits: number,
   b: string,
   bDigits: number,
-): boolean {
-  return (
-    a.length + aDigits === b.length + bDigits &&
-    (a.startsWith(b) || b.startsWith(a))
-  );
+): string | undefined {
+  if (a.length + aDigits !== b.length + bDigits) return undefined;
+  if (a.startsWith(b)) return a;
+  if (b.startsWith(a)) return b;
+  return undefined;
 }
 
 /** The catalog fields a scan needs; satisfied by `Doc<"products">`. */
