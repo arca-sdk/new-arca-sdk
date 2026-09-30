@@ -14,9 +14,12 @@ import {
   PRINTER_SAFE_MARGIN_MM,
   MAX_COPIES,
   MAX_PICKED_PRODUCTS,
+  MIN_PRICE_PT,
   nameOnlyLabelPt,
+  formatPricePt,
   parseMm,
   pickOneOfEach,
+  readPricePt,
   setPickCount,
   presetByKey,
   SHEET_PRESETS,
@@ -254,6 +257,55 @@ describe("labelLayout", () => {
         2;
       expect(mm, preset.key).toBeLessThanOrEqual(preset.labelHeightMm);
     }
+  });
+
+  it("prints the price at the size the cashier picked", () => {
+    for (const preset of SHEET_PRESETS) {
+      const auto = labelLayout(preset, "5.900");
+      const picked = labelLayout(preset, "5.900", 12.5);
+      expect(picked.pricePt, preset.key).toBe(12.5);
+      /* Only the price changes. */
+      expect({ ...picked, pricePt: auto.pricePt }, preset.key).toEqual(auto);
+    }
+  });
+
+  it("shrinks a price too large for the label to fit, like the automatic size", () => {
+    for (const preset of SHEET_PRESETS) {
+      for (const price of ["5.900", "1.234.567,50"]) {
+        const auto = labelLayout(preset, price);
+        expect(labelLayout(preset, price, 1000).pricePt, preset.key).toBe(auto.pricePt);
+        expect(labelLayout(preset, price, auto.pricePt + 0.5).pricePt, preset.key).toBe(
+          auto.pricePt,
+        );
+      }
+    }
+  });
+
+  it("reads the size the cashier types, empty as the automatic one", () => {
+    expect(readPricePt("24")).toEqual({ ok: true, pt: 24 });
+    expect(readPricePt(" 24,5 ")).toEqual({ ok: true, pt: 24.5 });
+    expect(readPricePt("24.55")).toEqual({ ok: true, pt: 24.6 });
+    expect(readPricePt(String(MIN_PRICE_PT))).toEqual({ ok: true, pt: MIN_PRICE_PT });
+    expect(readPricePt("1000")).toEqual({ ok: true, pt: 1000 });
+    expect(readPricePt("")).toEqual({ ok: true, pt: undefined });
+    expect(readPricePt("  ")).toEqual({ ok: true, pt: undefined });
+    expect(formatPricePt(24.5)).toBe("24,5");
+    expect(readPricePt(formatPricePt(24.5))).toEqual({ ok: true, pt: 24.5 });
+  });
+
+  it("refuses a size that isn't a number or is too small, saying why", () => {
+    for (const raw of ["24 pt", "-5", "abc", "4,5,5"]) {
+      const entry = readPricePt(raw);
+      expect(entry.ok, raw).toBe(false);
+      if (!entry.ok) expect(entry.problem, raw).toMatch(/puntos/);
+    }
+    /* 7,96 rounds to 8, but what was typed is under the minimum. */
+    for (const raw of [String(MIN_PRICE_PT - 1), "7,96", "7.99"]) {
+      const small = readPricePt(raw);
+      expect(small.ok, raw).toBe(false);
+      if (!small.ok) expect(small.problem, raw).toMatch(/al menos/);
+    }
+    expect(readPricePt("8,04")).toEqual({ ok: true, pt: 8 });
   });
 });
 
