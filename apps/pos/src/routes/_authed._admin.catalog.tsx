@@ -950,9 +950,9 @@ function ProductRow({
         <TableCell className="font-mono">{product.barcode}</TableCell>
         {/* The name and the promotion wrap, so however long they are the
             table fits the card; wrap-anywhere lets a long unbroken word
-            break too. Below 10rem the name would break mid-word, so a
+            break too. Below 8rem the name would break mid-word, so a
             narrower screen scrolls the table instead. */}
-        <TableCell className="min-w-40 font-medium whitespace-normal wrap-anywhere">
+        <TableCell className="min-w-32 font-medium whitespace-normal wrap-anywhere">
           {product.name}
         </TableCell>
         <TableCell className="text-right tabular-nums">
