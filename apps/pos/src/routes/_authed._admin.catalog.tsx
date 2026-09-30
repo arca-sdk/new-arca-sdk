@@ -27,12 +27,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import { DiscardChangesDialog } from "@arca-sdk/ui/components/discard-changes-dialog";
 import {
   Field,
+  FieldDescription,
   FieldGroup,
   FieldLabel,
 } from "@arca-sdk/ui/components/field";
-import { useInlineEditor } from "@arca-sdk/ui/components/inline-editor";
 import { Input } from "@arca-sdk/ui/components/input";
 import {
   Select,
@@ -41,6 +42,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@arca-sdk/ui/components/select";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@arca-sdk/ui/components/sheet";
 import {
   Table,
   TableBody,
@@ -310,7 +319,7 @@ function globalAppliesValueOf(product: Doc<"products">): string {
   return product.globalDiscountApplies === false ? "no" : "yes";
 }
 
-/** The row editor's fields as they open for a stored product. */
+/** The product editor's fields as they open for a stored product. */
 function editorValuesOf(product: Doc<"products">, promotions: Promotion[]) {
   return {
     name: product.name,
@@ -322,6 +331,23 @@ function editorValuesOf(product: Doc<"products">, promotions: Promotion[]) {
     globalApplies: globalAppliesValueOf(product),
   };
 }
+
+type EditorValues = ReturnType<typeof editorValuesOf>;
+
+/** A product open in the editor, with its fields as typed so far. */
+type EditorDraft = {
+  product: Doc<"products">;
+  /** The fields as the editor opened, to tell whether any was changed. */
+  opened: EditorValues;
+  values: EditorValues;
+  /**
+   * Whether the stock field was typed in: only then is it a counted total
+   * to correct to. Its value can't tell. A sale elsewhere moves the stock
+   * while the field keeps the count it opened with, and a count typed back
+   * to that same number is still a correction.
+   */
+  stockEdited: boolean;
+};
 
 function CatalogPage() {
   return (
@@ -511,7 +537,7 @@ function ProductForm({
         ? { globalDiscountApplies: globalApplies === "yes" }
         : {}),
       // Only a new product takes its opening count from this form; edits
-      // never set totals here (corrections live in the row editor).
+      // never set totals here (corrections go through the row's pencil).
       stockQuantity:
         existing || typeof stockInput !== "number" ? undefined : stockInput,
     });
@@ -755,6 +781,7 @@ function ProductList({
   const { data: hits } = useQuery(
     convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
   );
+  const editor = useProductEditor(promotions, scaleTemplates);
 
   // Undefined while the first page or a new search term is in flight. The
   // card (and the search input, with its focus) stays mounted meanwhile.
@@ -833,7 +860,8 @@ function ProductList({
                   key={product._id}
                   product={product}
                   promotions={promotions}
-                  scaleKey={isScaleAmountKey(product.barcode, scaleTemplates)}
+                  editing={editor.editingId === product._id}
+                  onEdit={() => editor.edit(product)}
                   onDelete={() => remove.mutate({ id: product._id })}
                   deleting={remove.isPending}
                 />
@@ -856,222 +884,334 @@ function ProductList({
             {(remove.error as Error).message}
           </p>
         )}
+        {editor.panel}
       </CardContent>
     </Card>
   );
 }
 
-/** One catalog line, with an inline editor behind the pencil button. */
+/** One catalog line; its pencil opens the product in the editor panel. */
 function ProductRow({
   product,
   promotions,
-  scaleKey,
+  editing,
+  onEdit,
   onDelete,
   deleting,
 }: {
   product: Doc<"products">;
   promotions: Promotion[];
-  /** The scale labels bring the amount, so the price stays locked empty. */
-  scaleKey: boolean;
+  /** Whether the editor panel has this product open, to mark its row. */
+  editing: boolean;
+  onEdit: () => void;
   onDelete: () => void;
   deleting: boolean;
 }) {
-  const [editing, setEditing] = useState(false);
-  const fieldId = useId();
-  /** The fields as the editor opened, to tell whether any was changed. */
-  const [opened, setOpened] = useState(() =>
-    editorValuesOf(product, promotions),
+  // What the register would sell it with: its promotion (unless the rule
+  // is not a discount at this price) or a legacy own discount. An article
+  // without a price sells through its scale labels, which keep a
+  // percentage only (with the promotion goes its whole-ticket opt-out,
+  // as in scannedLine).
+  const resolved = applyPromotions(product, promotions);
+  const applied =
+    sellsByScaleLabel(product) && !keptOnScaleLabel(resolved.discount)
+      ? {
+          ...resolved,
+          discount: undefined,
+          promotionId: undefined,
+          promotionGlobalDiscountApplies: undefined,
+        }
+      : resolved;
+  const promotion = promotions.find(
+    (candidate) => candidate.id === product.promotionId,
   );
-  const [name, setName] = useState(opened.name);
-  const [price, setPrice] = useState(opened.price);
-  const [ivaRateId, setIvaRateId] = useState(opened.ivaRateId);
-  const [promotionId, setPromotionId] = useState(opened.promotionId);
-  const [globalApplies, setGlobalApplies] = useState(opened.globalApplies);
-  const [stock, setStock] = useState(opened.stock);
-  /**
-   * Whether the stock field was typed in: only then is it a counted total
-   * to correct to. Its value can't tell. A sale elsewhere moves the stock
-   * while the field keeps the count it opened with, and a count typed back
-   * to that same number is still a correction.
-   */
-  const [stockEdited, setStockEdited] = useState(false);
-  const [content, setContent] = useState(opened.content);
+  return (
+    <TableRow data-state={editing ? "selected" : undefined}>
+      <TableCell className="font-mono">{product.barcode}</TableCell>
+      {/* The name and the promotion wrap, so however long they are the
+          table fits the card; wrap-anywhere lets a long unbroken word
+          break too. Below 8rem the name would break mid-word, so a
+          narrower screen scrolls the table instead. */}
+      <TableCell className="min-w-32 font-medium whitespace-normal wrap-anywhere">
+        {product.name}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {catalogPriceText(product)}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        <ContentCell product={product} />
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {product.stockQuantity === undefined ? (
+          <span className="text-muted-foreground">—</span>
+        ) : (
+          <span
+            className={
+              product.stockQuantity <= 0 ? "text-destructive" : undefined
+            }
+          >
+            {product.stockQuantity}
+          </span>
+        )}
+      </TableCell>
+      <TableCell className="text-right whitespace-normal wrap-anywhere">
+        {applied.discount ? (
+          <>
+            <Badge variant="secondary">
+              {discountLabel(applied.discount)}
+            </Badge>
+            <span className="block text-xs text-muted-foreground">
+              {applied.promotionId !== undefined && promotion
+                ? promotion.name
+                : "descuento anterior, sin convertir"}
+            </span>
+          </>
+        ) : promotion ? (
+          <>
+            <span className="text-sm">{promotion.name}</span>
+            <span className="block text-xs text-destructive">
+              no aplica a este precio
+            </span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
+        {applied.promotionGlobalDiscountApplies === false && (
+          <span className="block text-xs text-muted-foreground">
+            sin desc. global en la promo
+          </span>
+        )}
+      </TableCell>
+      <TableCell className="text-right">
+        {product.globalDiscountApplies === false ? (
+          <Badge variant="outline">No</Badge>
+        ) : (
+          <span className="text-muted-foreground">Sí</span>
+        )}
+      </TableCell>
+      <TableCell className="text-right text-muted-foreground">
+        {ivaRateLabel(product.ivaRateId)}
+      </TableCell>
+      <TableCell className="text-right">
+        <div className="flex justify-end gap-1">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Editar ${product.name}`}
+            onClick={onEdit}
+          >
+            <Pencil />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Eliminar ${product.name}`}
+            onClick={onDelete}
+            disabled={deleting}
+          >
+            <Trash2 />
+          </Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+}
+
+/**
+ * The catalog's product editor. It lives in a panel at the side rather than
+ * in the row: under their columns its inputs and selects were far wider
+ * than the card. The panel leaves the list usable, to scroll and search it
+ * or compare with other products while one is edited. A pencil moves it to
+ * its product, and leaving it with unsaved changes (for another product,
+ * Escape, Cancelar) asks first. Returns the product open in it, the
+ * pencils' handler and the panel to render.
+ */
+function useProductEditor(
+  promotions: Promotion[],
+  scaleTemplates: ScaleTemplate[],
+) {
+  const [open, setOpen] = useState(false);
+  /** Kept once closed, so the panel slides out with its product still in it. */
+  const [draft, setDraft] = useState<EditorDraft>();
+  /** A move waiting for the operator to drop the changes: to `to`, or closing. */
+  const [leaving, setLeaving] = useState<{
+    to: Doc<"products"> | undefined;
+  }>();
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
-    onSuccess: () => setEditing(false),
+    onSuccess: () => setOpen(false),
   });
 
-  const priceCents = priceToSave(price, scaleKey);
-  const netContent = parseContent(content);
-  const stockInput = parseStock(stock);
+  // The product as stored now, which a sale may have moved. Once it is
+  // deleted (its trash, another device) the panel closes: saving would
+  // create it again.
+  const { data: stored } = useQuery(
+    convexQuery(
+      api.products.productByBarcode,
+      open && draft ? { barcode: draft.product.barcode } : "skip",
+    ),
+  );
+  useEffect(() => {
+    if (stored !== null) return;
+    setOpen(false);
+    setLeaving(undefined);
+  }, [stored]);
+
+  const dirty =
+    open &&
+    draft !== undefined &&
+    (Object.keys(draft.opened) as (keyof EditorValues)[]).some(
+      (field) => draft.values[field] !== draft.opened[field],
+    );
+
+  /** Opens the panel on `product`, or closes it. */
+  function show(product: Doc<"products"> | undefined) {
+    upsert.reset();
+    setLeaving(undefined);
+    if (product === undefined) {
+      setOpen(false);
+      return;
+    }
+    const values = editorValuesOf(product, promotions);
+    setDraft({ product, opened: values, values, stockEdited: false });
+    setOpen(true);
+  }
+
+  /** Moves the panel to `to` (closes it when undefined), asking first when changes would be lost. */
+  function leaveFor(to: Doc<"products"> | undefined) {
+    if (upsert.isPending) return;
+    if (dirty) {
+      setLeaving({ to });
+      return;
+    }
+    show(to);
+  }
+
+  const panel = (
+    <>
+      <Sheet
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) leaveFor(undefined);
+        }}
+        // The list stays usable beside it, and a click on it keeps the panel.
+        modal={false}
+        disablePointerDismissal
+      >
+        {/* Docked: the page moves aside for it where it fits (see __root). */}
+        <SheetContent showOverlay={false} data-docked="">
+          {draft && (
+            <ProductEditor
+              draft={draft}
+              onChange={(update) =>
+                setDraft((current) => current && update(current))
+              }
+              product={stored ?? draft.product}
+              promotions={promotions}
+              scaleTemplates={scaleTemplates}
+              saving={upsert.isPending}
+              error={
+                upsert.isError ? (upsert.error as Error).message : undefined
+              }
+              onSave={(args) => upsert.mutate(args)}
+              onCancel={() => leaveFor(undefined)}
+            />
+          )}
+        </SheetContent>
+      </Sheet>
+      {/* Beside the panel: nested in it, Base UI drops the question's backdrop. */}
+      <DiscardChangesDialog
+        open={leaving !== undefined}
+        onOpenChange={(next) => {
+          if (!next) setLeaving(undefined);
+        }}
+        itemName={draft?.product.name ?? ""}
+        onDiscard={() => show(leaving?.to)}
+      />
+    </>
+  );
+
+  return {
+    editingId: open ? draft?.product._id : undefined,
+    edit(product: Doc<"products">) {
+      // Its own pencil again: the panel already shows it.
+      if (open && product._id === draft?.product._id) return;
+      leaveFor(product);
+    },
+    panel,
+  };
+}
+
+/** The editor panel's header, fields and buttons for the product in `draft`. */
+function ProductEditor({
+  draft,
+  onChange,
+  product,
+  promotions,
+  scaleTemplates,
+  saving,
+  error,
+  onSave,
+  onCancel,
+}: {
+  draft: EditorDraft;
+  /** Applies an edit to the draft as it is by then. */
+  onChange: (update: (draft: EditorDraft) => EditorDraft) => void;
+  /** The product as stored now. */
+  product: Doc<"products">;
+  promotions: Promotion[];
+  scaleTemplates: ScaleTemplate[];
+  saving: boolean;
+  error: string | undefined;
+  onSave: (args: FunctionArgs<typeof api.products.upsertProduct>) => void;
+  onCancel: () => void;
+}) {
+  const fieldId = useId();
+  const { values } = draft;
+  function setValue(field: keyof EditorValues, value: string) {
+    onChange((current) => ({
+      ...current,
+      values: { ...current.values, [field]: value },
+    }));
+  }
+
+  // The scale labels bring the amount, so the price stays locked empty.
+  const scaleKey = isScaleAmountKey(product.barcode, scaleTemplates);
+  const priceCents = priceToSave(values.price, scaleKey);
+  const netContent = parseContent(values.content);
+  const stockInput = parseStock(values.stock);
   const canSave =
-    name.trim() !== "" &&
+    values.name.trim() !== "" &&
     priceCents !== undefined &&
     netContent !== "invalid" &&
     stockInput !== "invalid";
-  const dirty =
-    name !== opened.name ||
-    price !== opened.price ||
-    content !== opened.content ||
-    stock !== opened.stock ||
-    ivaRateId !== opened.ivaRateId ||
-    promotionId !== opened.promotionId ||
-    globalApplies !== opened.globalApplies;
-  const { editorProps, confirmDialog } = useInlineEditor({
-    editing,
-    dirty,
-    busy: upsert.isPending,
-    itemName: product.name,
-    onCancel: () => setEditing(false),
-  });
 
-  if (!editing) {
-    // What the register would sell it with: its promotion (unless the rule
-    // is not a discount at this price) or a legacy own discount. An article
-    // without a price sells through its scale labels, which keep a
-    // percentage only (with the promotion goes its whole-ticket opt-out,
-    // as in scannedLine).
-    const resolved = applyPromotions(product, promotions);
-    const applied =
-      sellsByScaleLabel(product) && !keptOnScaleLabel(resolved.discount)
-        ? {
-            ...resolved,
-            discount: undefined,
-            promotionId: undefined,
-            promotionGlobalDiscountApplies: undefined,
-          }
-        : resolved;
-    const promotion = promotions.find(
-      (candidate) => candidate.id === product.promotionId,
-    );
-    return (
-      <TableRow>
-        <TableCell className="font-mono">{product.barcode}</TableCell>
-        {/* The name and the promotion wrap, so however long they are the
-            table fits the card; wrap-anywhere lets a long unbroken word
-            break too. Below 8rem the name would break mid-word, so a
-            narrower screen scrolls the table instead. */}
-        <TableCell className="min-w-32 font-medium whitespace-normal wrap-anywhere">
-          {product.name}
-        </TableCell>
-        <TableCell className="text-right tabular-nums">
-          {catalogPriceText(product)}
-        </TableCell>
-        <TableCell className="text-right tabular-nums">
-          <ContentCell product={product} />
-        </TableCell>
-        <TableCell className="text-right tabular-nums">
-          {product.stockQuantity === undefined ? (
-            <span className="text-muted-foreground">—</span>
-          ) : (
-            <span
-              className={
-                product.stockQuantity <= 0 ? "text-destructive" : undefined
-              }
-            >
-              {product.stockQuantity}
-            </span>
-          )}
-        </TableCell>
-        <TableCell className="text-right whitespace-normal wrap-anywhere">
-          {applied.discount ? (
-            <>
-              <Badge variant="secondary">
-                {discountLabel(applied.discount)}
-              </Badge>
-              <span className="block text-xs text-muted-foreground">
-                {applied.promotionId !== undefined && promotion
-                  ? promotion.name
-                  : "descuento anterior, sin convertir"}
-              </span>
-            </>
-          ) : promotion ? (
-            <>
-              <span className="text-sm">{promotion.name}</span>
-              <span className="block text-xs text-destructive">
-                no aplica a este precio
-              </span>
-            </>
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          )}
-          {applied.promotionGlobalDiscountApplies === false && (
-            <span className="block text-xs text-muted-foreground">
-              sin desc. global en la promo
-            </span>
-          )}
-        </TableCell>
-        <TableCell className="text-right">
-          {product.globalDiscountApplies === false ? (
-            <Badge variant="outline">No</Badge>
-          ) : (
-            <span className="text-muted-foreground">Sí</span>
-          )}
-        </TableCell>
-        <TableCell className="text-right text-muted-foreground">
-          {ivaRateLabel(product.ivaRateId)}
-        </TableCell>
-        <TableCell className="text-right">
-          <div className="flex justify-end gap-1">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`Editar ${product.name}`}
-              onClick={() => {
-                const values = editorValuesOf(product, promotions);
-                setOpened(values);
-                setName(values.name);
-                setPrice(values.price);
-                setContent(values.content);
-                setStock(values.stock);
-                setStockEdited(false);
-                setIvaRateId(values.ivaRateId);
-                setPromotionId(values.promotionId);
-                setGlobalApplies(values.globalApplies);
-                setEditing(true);
-              }}
-            >
-              <Pencil />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={`Eliminar ${product.name}`}
-              onClick={onDelete}
-              disabled={deleting}
-            >
-              <Trash2 />
-            </Button>
-          </div>
-        </TableCell>
-      </TableRow>
-    );
-  }
-
-  // Under their headers the editor's inputs and selects are far wider than
-  // the card, so instead of scrolling the table the editor spans every
-  // column but the code, as a labelled form.
   return (
-    <TableRow {...editorProps}>
-      <TableCell className="align-top font-mono">{product.barcode}</TableCell>
-      <TableCell colSpan={8} className="whitespace-normal">
-        <div className="flex flex-col gap-3">
-          {/* Top-aligned, so the note under a scale item's price hangs below
-              its row instead of lifting the price above the other fields. */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-[2fr_1fr_1fr_5rem_auto] sm:items-start">
-            <Field className="col-span-2 min-w-0 sm:col-span-1">
-              <FieldLabel htmlFor={`${fieldId}-name`}>Nombre</FieldLabel>
-              <Input
-                id={`${fieldId}-name`}
-                value={name}
-                aria-label={`Nombre de ${product.barcode}`}
-                onChange={(event) => {
-                  followName(name, event.target.value, content, setContent);
-                  setName(event.target.value);
-                }}
-              />
-            </Field>
+    <>
+      <SheetHeader>
+        <SheetTitle>Editar producto</SheetTitle>
+        <SheetDescription>
+          Código <span className="font-mono">{product.barcode}</span>
+        </SheetDescription>
+      </SheetHeader>
+      <div className="flex-1 overflow-y-auto px-4 pb-1">
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor={`${fieldId}-name`}>Nombre</FieldLabel>
+            <Input
+              id={`${fieldId}-name`}
+              value={values.name}
+              onChange={(event) => {
+                const next = event.target.value;
+                followName(values.name, next, values.content, (content) =>
+                  setValue("content", content),
+                );
+                setValue("name", next);
+              }}
+            />
+          </Field>
+          <div className="grid grid-cols-2 items-start gap-4">
             <Field className="min-w-0">
               <FieldLabel htmlFor={`${fieldId}-price`}>Precio (ARS)</FieldLabel>
               <Input
@@ -1080,17 +1220,10 @@ function ProductRow({
                 inputMode="decimal"
                 placeholder={scaleKey ? SCALE_PRICE_PLACEHOLDER : undefined}
                 disabled={scaleKey}
-                value={scaleKey ? "" : price}
-                aria-label={`Precio (ARS) de ${product.barcode}`}
-                onChange={(event) => setPrice(event.target.value)}
+                value={scaleKey ? "" : values.price}
+                onChange={(event) => setValue("price", event.target.value)}
                 aria-invalid={priceCents === undefined}
               />
-              {/* The form's note, short: the locked field hides the price it drops. */}
-              {scaleKey && !sellsByScaleLabel(product) && (
-                <span className="text-xs text-amber-700 dark:text-amber-400">
-                  Se quita {formatCents(product.unitPriceCents)} al guardar
-                </span>
-              )}
             </Field>
             <Field className="min-w-0">
               <FieldLabel htmlFor={`${fieldId}-content`}>Contenido</FieldLabel>
@@ -1098,12 +1231,20 @@ function ProductRow({
                 id={`${fieldId}-content`}
                 className="text-right"
                 placeholder="—"
-                value={content}
-                aria-label={`Contenido de ${product.barcode}`}
-                onChange={(event) => setContent(event.target.value)}
+                value={values.content}
+                onChange={(event) => setValue("content", event.target.value)}
                 aria-invalid={netContent === "invalid"}
               />
             </Field>
+          </div>
+          {scaleKey && !sellsByScaleLabel(product) && (
+            <p className="text-sm text-amber-700 dark:text-amber-400">
+              Tiene precio {formatCents(product.unitPriceCents)}, pero la
+              etiqueta de la balanza trae el importe: al guardar queda sin
+              precio y se cobra solo escaneando esa etiqueta.
+            </p>
+          )}
+          <div className="grid grid-cols-2 items-start gap-4">
             <Field className="min-w-0">
               <FieldLabel htmlFor={`${fieldId}-stock`}>Stock</FieldLabel>
               <Input
@@ -1111,91 +1252,84 @@ function ProductRow({
                 className="text-right"
                 inputMode="numeric"
                 placeholder="—"
-                value={stock}
-                aria-label={`Corregir stock de ${product.barcode}`}
+                value={values.stock}
                 onChange={(event) => {
-                  setStock(event.target.value);
-                  setStockEdited(true);
+                  const stock = event.target.value;
+                  onChange((current) => ({
+                    ...current,
+                    values: { ...current.values, stock },
+                    stockEdited: true,
+                  }));
                 }}
                 aria-invalid={stockInput === "invalid"}
               />
+              <FieldDescription>
+                El total tras un recuento; vacío, no se controla.
+              </FieldDescription>
             </Field>
-            <Field>
+            <Field className="min-w-0">
               <FieldLabel htmlFor={`${fieldId}-iva`}>IVA</FieldLabel>
               <IvaSelect
                 id={`${fieldId}-iva`}
-                value={ivaRateId}
-                onChange={setIvaRateId}
-                ariaLabel={`IVA de ${product.barcode}`}
+                value={values.ivaRateId}
+                onChange={(ivaRateId) => setValue("ivaRateId", ivaRateId)}
               />
             </Field>
           </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-[2fr_1fr_auto] sm:items-end">
-            <Field className="col-span-2 min-w-0 sm:col-span-1">
-              <FieldLabel htmlFor={`${fieldId}-promotion`}>
-                Promoción
-              </FieldLabel>
-              <PromotionSelect
-                id={`${fieldId}-promotion`}
-                value={promotionId}
-                onChange={setPromotionId}
-                promotions={promotions}
-                ariaLabel={`Promoción de ${product.barcode}`}
-              />
-            </Field>
-            <Field className="min-w-0">
-              <FieldLabel htmlFor={`${fieldId}-global`}>
-                Aplica desc. global
-              </FieldLabel>
-              <GlobalDiscountSelect
-                id={`${fieldId}-global`}
-                value={globalApplies}
-                onChange={setGlobalApplies}
-                ariaLabel={`Aplica desc. global a ${product.barcode}`}
-              />
-            </Field>
-            <div className="flex justify-end gap-1">
-              <Button
-                size="sm"
-                disabled={!canSave || upsert.isPending}
-                onClick={() => {
-                  if (stockInput === "invalid" || netContent === "invalid") {
-                    return;
-                  }
-                  upsert.mutate({
-                    barcode: product.barcode,
-                    name: name.trim(),
-                    unitPriceCents: priceCents!,
-                    ivaRateId: Number(ivaRateId),
-                    netContent,
-                    promotionId: promotionArgOf(promotionId),
-                    globalDiscountApplies: globalApplies === "yes",
-                    // Edited → correct to the counted total (empty stops
-                    // tracking); untouched → leave the stock alone.
-                    stockQuantity: !stockEdited
-                      ? undefined
-                      : typeof stockInput === "number"
-                        ? stockInput
-                        : null,
-                  });
-                }}
-              >
-                {upsert.isPending ? "…" : "Guardar"}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setEditing(false)}
-                disabled={upsert.isPending}
-              >
-                Cancelar
-              </Button>
-            </div>
-          </div>
-        </div>
-        {confirmDialog}
-      </TableCell>
-    </TableRow>
+          <Field>
+            <FieldLabel htmlFor={`${fieldId}-promotion`}>Promoción</FieldLabel>
+            <PromotionSelect
+              id={`${fieldId}-promotion`}
+              value={values.promotionId}
+              onChange={(promotionId) => setValue("promotionId", promotionId)}
+              promotions={promotions}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${fieldId}-global`}>
+              Aplica desc. global
+            </FieldLabel>
+            <GlobalDiscountSelect
+              id={`${fieldId}-global`}
+              value={values.globalApplies}
+              onChange={(globalApplies) =>
+                setValue("globalApplies", globalApplies)
+              }
+            />
+          </Field>
+          {error && <p className="text-sm text-destructive">{error}</p>}
+        </FieldGroup>
+      </div>
+      <SheetFooter>
+        <Button
+          disabled={!canSave || saving}
+          onClick={() => {
+            if (stockInput === "invalid" || netContent === "invalid") return;
+            onSave({
+              barcode: product.barcode,
+              name: values.name.trim(),
+              unitPriceCents: priceCents!,
+              ivaRateId: Number(values.ivaRateId),
+              netContent,
+              promotionId: promotionArgOf(values.promotionId),
+              globalDiscountApplies: values.globalApplies === "yes",
+              // Edited → correct to the counted total (empty stops
+              // tracking); untouched → leave the stock alone.
+              stockQuantity: !draft.stockEdited
+                ? undefined
+                : typeof stockInput === "number"
+                  ? stockInput
+                  : null,
+            });
+          }}
+        >
+          {saving ? "Guardando…" : "Guardar"}
+        </Button>
+        <Button variant="outline" onClick={onCancel} disabled={saving}>
+          Cancelar
+        </Button>
+      </SheetFooter>
+    </>
   );
 }
 
