@@ -156,8 +156,9 @@ export function catalogExamples(template: ScaleTemplate): string {
 /**
  * Whether every scale label of the article with catalog code `barcode`
  * carries its amount: some layout keys the code (one of its prefixes + PLU,
- * `200209`) and every layout that does has I digits. Such an article needs
- * no price of its own, since any label brings one. A layout that only
+ * `200209`) and every layout that does has I digits. Such an article takes
+ * no price of its own, since any label brings one: products.upsertProduct
+ * stores it without one and the catalog locks the field. A layout that only
  * prints the weight needs the price per kilo, so one keying the code too
  * (even below an amount layout, or reading other labels) makes the price
  * required.
@@ -184,9 +185,9 @@ export function isScaleAmountKey(
 
 /**
  * Whether the article sells only through its scale labels: it has no
- * catalog price (stored as zero, which products.upsertProduct only accepts
- * for an isScaleAmountKey code), so every label brings the amount and the
- * bare code can't be rung up.
+ * catalog price (stored as zero, which products.upsertProduct stores for
+ * every isScaleAmountKey code and only accepts for one), so every label
+ * brings the amount and the bare code can't be rung up.
  */
 export function sellsByScaleLabel(product: { unitPriceCents: number }): boolean {
   return product.unitPriceCents === 0;

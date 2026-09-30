@@ -10,6 +10,7 @@ import {
   catalogExamples,
   catalogPrefixes,
   describeScan,
+  isScaleAmountKey,
   planScaleMigration,
   predecessorOf,
   successorOf,
@@ -113,6 +114,7 @@ function SettingsPage() {
             settings.issuerIvaCondition === "responsable_inscripto"
           }
         />
+        <ScanErrorDialogCard />
         <ScaleTemplatesCard />
       </Authenticated>
     </div>
@@ -583,9 +585,26 @@ function ScaleTemplatesCard() {
   const { data: saved } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
-  if (!saved) return null;
+  // Waited for like the layouts: a form shown before it could save a
+  // layout that strands them without the warning (PricelessProductsWarning).
+  const { data: priceless } = useQuery(
+    convexQuery(api.products.listProductsWithoutPrice, {}),
+  );
+  if (!saved || !priceless) return null;
   // Keyed on the stored value so the form resets to what was last saved.
-  return <ScaleTemplatesForm key={JSON.stringify(saved)} initial={saved} />;
+  return (
+    <ScaleTemplatesForm
+      key={JSON.stringify(saved)}
+      initial={saved}
+      priceless={priceless}
+    />
+  );
+}
+
+/** An article without a price, as products.listProductsWithoutPrice lists it. */
+interface PricelessProduct {
+  barcode: string;
+  name: string;
 }
 
 interface TemplateRow {
@@ -678,7 +697,13 @@ function OptionSelect({
  * a row saves on its own (ScaleMigrationDialog), so it is only offered
  * while the list has nothing unsaved.
  */
-function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
+function ScaleTemplatesForm({
+  initial,
+  priceless,
+}: {
+  initial: ScaleTemplate[];
+  priceless: PricelessProduct[];
+}) {
   const [rows, setRows] = useState<TemplateRow[]>(initial.map(toRow));
   /** Index of the saved layout whose scale is being migrated to a new one. */
   const [migrating, setMigrating] = useState<number>();
@@ -886,6 +911,12 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
                 segunda. Gana la que está más arriba.
               </p>
             ))}
+            {problems.every((problem) => problem === undefined) && (
+              <PricelessProductsWarning
+                templates={parsed}
+                priceless={priceless}
+              />
+            )}
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
@@ -923,11 +954,53 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
             key={migrating}
             from={initial[migrating]}
             active={initial}
+            priceless={priceless}
             onClose={() => setMigrating(undefined)}
           />
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** How many of the articles PricelessProductsWarning lists by name. */
+const PRICELESS_SHOWN = 5;
+
+/**
+ * Warns about the articles without a price that `templates` leave with no
+ * label bringing the amount (see isScaleAmountKey): no layout reads their
+ * code any more, or one that only prints the weight reads it too. The
+ * register can't charge them until they get a price, and the catalog only
+ * takes one once these layouts are saved, so this warns instead of
+ * blocking the save.
+ */
+function PricelessProductsWarning({
+  templates,
+  priceless,
+}: {
+  templates: ScaleTemplate[];
+  priceless: PricelessProduct[];
+}) {
+  const stranded = priceless.filter(
+    (product) => !isScaleAmountKey(product.barcode, templates),
+  );
+  if (stranded.length === 0) return null;
+  const named = stranded
+    .slice(0, PRICELESS_SHOWN)
+    .map((product) => `${product.name} (${product.barcode})`)
+    .join(", ");
+  const rest = stranded.length - PRICELESS_SHOWN;
+  return (
+    <p className="text-sm text-amber-700 dark:text-amber-400">
+      {stranded.length === 1
+        ? "Con estas plantillas, 1 artículo sin precio no se puede cobrar, porque ninguna etiqueta le trae el importe: "
+        : `Con estas plantillas, ${stranded.length} artículos sin precio no se pueden cobrar, porque ninguna etiqueta les trae el importe: `}
+      {named}
+      {rest > 0 && ` y ${rest} más`}.{" "}
+      {stranded.length === 1 ? "Cargale" : "Cargales"} el precio en el
+      catálogo (por kilo, si la etiqueta trae el peso); el campo se habilita
+      al guardar este cambio.
+    </p>
   );
 }
 
@@ -940,10 +1013,12 @@ function ScaleTemplatesForm({ initial }: { initial: ScaleTemplate[] }) {
 function ScaleMigrationDialog({
   from,
   active,
+  priceless,
   onClose,
 }: {
   from: ScaleTemplate;
   active: ScaleTemplate[];
+  priceless: PricelessProduct[];
   onClose: () => void;
 }) {
   const [row, setRow] = useState<TemplateRow>({
@@ -959,6 +1034,13 @@ function ScaleMigrationDialog({
   const plan = planScaleMigration(from, to, active);
   const inheritsPrefix =
     plan.kind !== "invalid" && catalogPrefixes(plan.template).length > 1;
+  /** The layouts left active once migrated (their order aside). */
+  const migrated =
+    plan.kind === "compatible"
+      ? [...active, plan.template]
+      : plan.kind === "reprint"
+        ? active.map((t) => (t.template === from.template ? plan.template : t))
+        : undefined;
 
   function submit(replace: boolean) {
     migrate.mutate(
@@ -1041,6 +1123,12 @@ function ScaleMigrationDialog({
           ) : (
             <p className="text-sm text-destructive">{plan.problem}</p>
           )}
+          {!untouched && migrated && (
+            <PricelessProductsWarning
+              templates={migrated}
+              priceless={priceless}
+            />
+          )}
           {migrate.isError && (
             <p className="text-sm text-destructive">
               {(migrate.error as Error).message}
@@ -1079,6 +1167,52 @@ function ScaleMigrationDialog({
   );
 }
 
+/**
+ * Whether a scan that did not reach the ticket holds the register with a
+ * dialog (see ScanErrorDialog) or is only said under the scan field.
+ */
+function ScanErrorDialogCard() {
+  const { data: saved } = useQuery(
+    convexQuery(api.settings.getScanErrorDialog, {}),
+  );
+  const save = useMutation({
+    mutationFn: useConvexMutation(api.settings.saveScanErrorDialog),
+  });
+  if (saved === undefined) return null;
+  // The box follows the click at once; the query catches up when it lands.
+  const checked = save.isPending ? save.variables.enabled : saved;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Productos que no se agregan</CardTitle>
+        <CardDescription>
+          Cuando un código escaneado no está en el catálogo, o no se pudo
+          buscar por falta de conexión, el producto no entra al ticket. Con el
+          aviso, la caja se frena hasta que el cajero lo cierra con Esc o con
+          el botón (el escáner no lo cierra), así no se embolsa sin cobrar
+          por seguir escaneando sin mirar la pantalla. Sin el aviso, solo se
+          ve el error en rojo debajo del campo de código.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2">
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={checked}
+            disabled={save.isPending}
+            onChange={(event) => save.mutate({ enabled: event.target.checked })}
+          />
+          Frenar la caja con un aviso
+        </label>
+        {save.isError && (
+          <p className="text-sm text-destructive">
+            {(save.error as Error).message}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 function DepartmentsCard({ withIvaRate }: { withIvaRate: boolean }) {
   const { data: saved } = useQuery(

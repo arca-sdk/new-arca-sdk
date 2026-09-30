@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
@@ -71,6 +71,7 @@ import {
   DEFAULT_CUSTOM_SIZE,
   DEFAULT_PRESET_KEY,
   formatMm,
+  formatPricePt,
   isValidCustomSize,
   LABEL_PADDING_X_MM,
   LABEL_PADDING_Y_MM,
@@ -84,6 +85,7 @@ import {
   pickOneOfEach,
   parseMm,
   PRICE_SIGN_SCALE,
+  readPricePt,
   setPickCount,
   SHEET_PRESETS,
   sheetPresetFor,
@@ -99,6 +101,7 @@ export const Route = createFileRoute("/_authed/_admin/labels")({
 const PRESET_STORAGE_KEY = "label-sheet-preset";
 const CUSTOM_SIZE_STORAGE_KEY = "label-custom-size";
 const BORDERS_STORAGE_KEY = "label-borders";
+const PRICE_PT_STORAGE_KEY = "label-price-pt";
 
 /**
  * Keeps a label preference for the next visit, or drops it with `null`.
@@ -150,6 +153,18 @@ function storedCustomSize(): CustomLabelSize {
 function storedBorders(): boolean {
   if (typeof window === "undefined") return true;
   return window.localStorage.getItem(BORDERS_STORAGE_KEY) !== "off";
+}
+
+/**
+ * The price size last picked in this browser, in points; undefined for the
+ * automatic one (the largest the label holds), which is the default.
+ */
+function storedPricePt(): number | undefined {
+  if (typeof window === "undefined") return undefined;
+  const entry = readPricePt(
+    window.localStorage.getItem(PRICE_PT_STORAGE_KEY) ?? "",
+  );
+  return entry.ok ? entry.pt : undefined;
 }
 
 const presetItems = [
@@ -243,6 +258,7 @@ function Labels() {
    */
   const scanGeneration = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
+  const promptRef = useRef<HTMLDivElement>(null);
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
     new Map(),
@@ -250,6 +266,7 @@ function Labels() {
   const [presetKey, setPresetKey] = useState(storedPresetKey);
   const [customSize, setCustomSize] = useState(storedCustomSize);
   const [borders, setBorders] = useState(storedBorders);
+  const [pricePt, setPricePt] = useState(storedPricePt);
   const preset = sheetPresetFor(presetKey, customSize);
 
   /** Takes a size the fields already validated (see CustomSizeFields). */
@@ -267,6 +284,15 @@ function Labels() {
   function onBordersChange(next: boolean) {
     setBorders(next);
     storePreference(BORDERS_STORAGE_KEY, next ? "on" : "off");
+  }
+
+  /** Takes a size the field already validated, or undefined for the automatic one. */
+  function onPricePtChange(next: number | undefined) {
+    setPricePt(next);
+    storePreference(
+      PRICE_PT_STORAGE_KEY,
+      next === undefined ? null : String(next),
+    );
   }
 
   function setCopyCount(product: Doc<"products">, count: number) {
@@ -450,8 +476,10 @@ function Labels() {
             reponer la etiqueta de cualquier otro producto (una que se perdió
             o se rompió), buscalo por nombre o escaneá su código: cada escaneo
             suma una etiqueta. Elegí cuántas etiquetas imprimir de cada
-            producto: cada una lleva el nombre, el precio final bien grande,
-            el precio sin impuestos, un código de barras chico y, si el
+            producto: cada una lleva el nombre, el precio final bien grande
+            (lo más grande que entra, o el tamaño en puntos que elijas en
+            «Tamaño del precio»), el precio sin impuestos, un código de
+            barras chico y, si el
             producto tiene contenido cargado, el contenido y el precio por
             kilo, por litro o por unidad. Los artículos de balanza sin precio
             en el catálogo llevan solo el nombre, bien grande: el precio lo
@@ -504,17 +532,22 @@ function Labels() {
               />
               Bordes para cortar
             </label>
+            <PricePtField pricePt={pricePt} onChange={onPricePtChange} />
             <div className="ml-auto flex items-center gap-3">
               <span className="text-sm text-muted-foreground tabular-nums">
                 {labels.length === 0
                   ? "Sin etiquetas"
                   : `${labels.length} etiqueta${labels.length === 1 ? "" : "s"} · ${pages.length} hoja${pages.length === 1 ? "" : "s"}`}
               </span>
+              {/* None of these takes the focus from the search field (see
+                  keepFocus): a scanner's Enter on one would press it again,
+                  and on Limpiar it would drop every label picked. */}
               <Button
                 type="button"
                 variant="outline"
                 disabled={unpicked.length === 0 || pickedAll}
                 title="Una etiqueta de cada producto listado que todavía no tiene"
+                onMouseDown={keepFocus}
                 onClick={() => setCopies(pickOneOfEach(copies, visible ?? []))}
               >
                 Una a cada uno
@@ -523,6 +556,7 @@ function Labels() {
                 <Button
                   type="button"
                   variant="outline"
+                  onMouseDown={keepFocus}
                   onClick={() => setCopies(new Map())}
                 >
                   Limpiar
@@ -531,6 +565,7 @@ function Labels() {
               <Button
                 type="button"
                 disabled={labels.length === 0 || pendingRun !== null}
+                onMouseDown={keepFocus}
                 onClick={print}
               >
                 <Printer /> Imprimir
@@ -538,9 +573,16 @@ function Labels() {
             </div>
           </div>
           {/* Controlled without onOpenChange, so neither Escape nor a click
-              outside closes it: the cashier has to answer. */}
+              outside closes it: the cashier has to answer. It opens on
+              itself rather than on its first button, where a scanner's
+              Enter would answer for them, and hands the focus back to the
+              search field so the next scan lands there. */}
           <AlertDialog open={pendingRun !== null}>
-            <AlertDialogContent>
+            <AlertDialogContent
+              ref={promptRef}
+              initialFocus={promptRef}
+              finalFocus={searchRef}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>¿Salieron bien las etiquetas?</AlertDialogTitle>
                 <AlertDialogDescription>
@@ -624,6 +666,7 @@ function Labels() {
                   page={page}
                   preset={preset}
                   borders={borders}
+                  pricePt={pricePt}
                   isLast={index === pages.length - 1}
                 />
               ))}
@@ -962,16 +1005,75 @@ function CustomSizeFields({
   );
 }
 
+/**
+ * The price's type size, in points; empty for the automatic one, the
+ * largest the label holds. Like CustomSizeFields, the box holds what's
+ * typed and the labels take a size as soon as it reads as one, keeping the
+ * last good one meanwhile. A price too wide for the label at that size
+ * still shrinks to fit, so the size is the most a price prints at.
+ */
+function PricePtField({
+  pricePt,
+  onChange,
+}: {
+  pricePt: number | undefined;
+  onChange: (pt: number | undefined) => void;
+}) {
+  const [draft, setDraft] = useState(() =>
+    pricePt === undefined ? "" : formatPricePt(pricePt),
+  );
+  const id = useId();
+  const problemId = useId();
+
+  const entry = readPricePt(draft);
+
+  function onDraftChange(next: string) {
+    setDraft(next);
+    const nextEntry = readPricePt(next);
+    if (nextEntry.ok) onChange(nextEntry.pt);
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <label htmlFor={id}>Tamaño del precio</label>
+      <Input
+        id={id}
+        className="w-20 text-right tabular-nums"
+        inputMode="decimal"
+        placeholder="Auto"
+        title="Vacío: el más grande que entra en la etiqueta"
+        aria-invalid={!entry.ok}
+        aria-describedby={entry.ok ? undefined : problemId}
+        value={draft}
+        onChange={(event) => onDraftChange(event.target.value)}
+      />
+      <span className="text-muted-foreground">
+        pt
+        {!entry.ok && (
+          <>
+            {" · "}
+            <span id={problemId} className="text-destructive">
+              {entry.problem}
+            </span>
+          </>
+        )}
+      </span>
+    </div>
+  );
+}
+
 /** One A4 page: a mm-exact grid so the cells land on the sticker positions. */
 function LabelSheet({
   page,
   preset,
   borders,
+  pricePt,
   isLast,
 }: {
   page: Doc<"products">[];
   preset: SheetPreset;
   borders: boolean;
+  pricePt: number | undefined;
   isLast: boolean;
 }) {
   return (
@@ -995,6 +1097,7 @@ function LabelSheet({
           preset={preset}
           insets={labelSafeInsets(preset, index)}
           border={borders}
+          pricePt={pricePt}
         />
       ))}
     </div>
@@ -1006,7 +1109,8 @@ function LabelSheet({
  * price per reference unit when the product has a content, the final price
  * (whole pesos, no ",00") as large as the cell allows, the price without
  * taxes and a thin barcode with its digits. The price is what the customer
- * reads from the aisle, so everything else stays small (see labelLayout).
+ * reads from the aisle, so everything else stays small (see labelLayout);
+ * the cashier can set its size lower (`pricePt`).
  * An article without a price (sellsByScaleLabel) gets its name alone, as
  * large as the cell allows: the scale's own label brings the price, the
  * weight and the code the register reads.
@@ -1016,6 +1120,7 @@ function ProductLabel({
   preset,
   insets,
   border,
+  pricePt,
 }: {
   product: Doc<"products">;
   preset: SheetPreset;
@@ -1023,6 +1128,8 @@ function ProductLabel({
   insets: LabelInsets;
   /** Draw a thin cut guide around the cell (for plain, non-adhesive paper). */
   border: boolean;
+  /** The price's size in points; undefined for the largest that fits. */
+  pricePt: number | undefined;
 }) {
   return (
     <div
@@ -1053,7 +1160,7 @@ function ProductLabel({
           {product.name}
         </div>
       ) : (
-        <PricedLabelLines product={product} preset={preset} />
+        <PricedLabelLines product={product} preset={preset} pricePt={pricePt} />
       )}
     </div>
   );
@@ -1063,16 +1170,18 @@ function ProductLabel({
 function PricedLabelLines({
   product,
   preset,
+  pricePt,
 }: {
   product: Doc<"products">;
   preset: SheetPreset;
+  pricePt: number | undefined;
 }) {
   /* "$ 5.900" → "5.900": the sign is set apart, smaller than the digits. */
   const priceText = formatCentsShort(product.unitPriceCents).replace(
     /^\$\s*/,
     "",
   );
-  const layout = labelLayout(preset, priceText);
+  const layout = labelLayout(preset, priceText, pricePt);
   const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
   const content = contentSummary(product);
   return (

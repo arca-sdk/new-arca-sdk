@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
@@ -32,6 +32,7 @@ import {
   FieldGroup,
   FieldLabel,
 } from "@arca-sdk/ui/components/field";
+import { useInlineEditor } from "@arca-sdk/ui/components/inline-editor";
 import { Input } from "@arca-sdk/ui/components/input";
 import {
   Select,
@@ -83,10 +84,13 @@ function IvaSelect({
   value,
   onChange,
   ariaLabel,
+  id,
 }: {
   value: string;
   onChange: (value: string) => void;
   ariaLabel?: string;
+  /** The trigger's id, for a visible label to point at. */
+  id?: string;
 }) {
   return (
     <Select
@@ -94,7 +98,7 @@ function IvaSelect({
       value={value}
       onValueChange={(next) => onChange(next as string)}
     >
-      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+      <SelectTrigger id={id} className="w-full" aria-label={ariaLabel}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -133,16 +137,17 @@ function priceValueOf(product: Doc<"products">): string {
 }
 
 /**
- * The price a field saves, or undefined when it can't be saved. Empty is
- * no price (zero) for an article whose scale labels bring the amount
- * (`scaleKey`, see isScaleAmountKey), and missing for any other.
+ * The price a field saves, or undefined when it can't be saved. An article
+ * whose scale labels bring the amount (`scaleKey`, see isScaleAmountKey)
+ * saves no price (zero), whatever the locked field held; any other needs
+ * one.
  */
 function priceToSave(raw: string, scaleKey: boolean): number | undefined {
-  if (scaleKey && raw.trim() === "") return 0;
+  if (scaleKey) return 0;
   return parsePriceToCents(raw);
 }
 
-/** The price field's hint on a code whose scale labels bring the amount. */
+/** The locked price field's text on a code whose scale labels bring the amount. */
 const SCALE_PRICE_PLACEHOLDER = "Balanza";
 
 /** Empty → pack size unknown; otherwise "500 g", "1,5 kg", "900 ml", "12 u". */
@@ -244,11 +249,14 @@ function PromotionSelect({
   onChange,
   promotions,
   ariaLabel,
+  id,
 }: {
   value: string;
   onChange: (value: string) => void;
   promotions: Promotion[];
   ariaLabel?: string;
+  /** The trigger's id, for a visible label to point at. */
+  id?: string;
 }) {
   const items = [
     { value: NO_PROMOTION, label: "Sin promoción" },
@@ -263,7 +271,7 @@ function PromotionSelect({
       value={value}
       onValueChange={(next) => onChange(next as string)}
     >
-      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+      <SelectTrigger id={id} className="w-full" aria-label={ariaLabel}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -300,6 +308,19 @@ function promotionArgOf(value: string): Id<"promotions"> | null {
 /** The "Aplica desc. global" select value for a stored product. */
 function globalAppliesValueOf(product: Doc<"products">): string {
   return product.globalDiscountApplies === false ? "no" : "yes";
+}
+
+/** The row editor's fields as they open for a stored product. */
+function editorValuesOf(product: Doc<"products">, promotions: Promotion[]) {
+  return {
+    name: product.name,
+    price: priceValueOf(product),
+    content: contentValueOf(netContentOf(product)),
+    stock: stockValueOf(product.stockQuantity),
+    ivaRateId: String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
+    promotionId: promotionValueOf(product.promotionId, promotions),
+    globalApplies: globalAppliesValueOf(product),
+  };
 }
 
 function CatalogPage() {
@@ -465,6 +486,11 @@ function ProductForm({
     stockInput === "invalid" || (existing !== undefined && stockInput === 0);
   const canSave =
     barcode.trim() !== "" &&
+    // The lookup has answered, and an existing product's values are in the
+    // form: before that a save could clear what wasn't loaded yet (content,
+    // promotion) or take a scale code's price away without saying so.
+    (existing === null ||
+      (existing !== undefined && loadedBarcode === barcode.trim())) &&
     name.trim() !== "" &&
     priceCents !== undefined &&
     netContent !== "invalid" &&
@@ -510,9 +536,11 @@ function ProductForm({
           siguiente escaneo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
           Facturas A y B. Un artículo de la balanza (cabecera + PLU, como{" "}
-          <span className="font-mono">200209</span>) puede quedar sin precio
-          cuando la etiqueta de la balanza trae el importe: dejá el precio
-          vacío y se cobra solo escaneando esa etiqueta. El contenido es
+          <span className="font-mono">200209</span>) no lleva precio cuando
+          la etiqueta de la balanza trae el importe: el campo queda bloqueado
+          y se cobra solo escaneando esa etiqueta. Si alguna plantilla de la
+          balanza imprime solo el peso, el campo pide el precio por kilo. El
+          contenido es
           opcional: si lo cargás (&ldquo;500
           g&rdquo;, &ldquo;1,5 kg&rdquo;, &ldquo;900 ml&rdquo;, &ldquo;2,25
           L&rdquo;, &ldquo;12 u&rdquo;), el catálogo y las etiquetas de
@@ -586,7 +614,9 @@ function ProductForm({
                   inputMode="decimal"
                   autoComplete="off"
                   placeholder={scaleKey ? SCALE_PRICE_PLACEHOLDER : "8450,00"}
-                  value={price}
+                  // The labels bring the amount, so there is none to type.
+                  disabled={scaleKey}
+                  value={scaleKey ? "" : price}
                   onChange={(event) => setPrice(event.target.value)}
                   aria-invalid={price !== "" && priceCents === undefined}
                 />
@@ -642,6 +672,13 @@ function ProductForm({
                   </span>
                   .
                 </p>
+                {scaleKey && !sellsByScaleLabel(existing) && (
+                  <p className="text-sm text-amber-700 dark:text-amber-400">
+                    Tiene precio {formatCents(existing.unitPriceCents)}, pero la
+                    etiqueta de la balanza trae el importe: al guardar queda sin
+                    precio y se cobra solo escaneando esa etiqueta.
+                  </p>
+                )}
                 <StockMovements productId={existing._id} />
               </>
             )}
@@ -834,27 +871,31 @@ function ProductRow({
 }: {
   product: Doc<"products">;
   promotions: Promotion[];
-  /** The scale labels bring the amount, so the price may stay empty. */
+  /** The scale labels bring the amount, so the price stays locked empty. */
   scaleKey: boolean;
   onDelete: () => void;
   deleting: boolean;
 }) {
   const [editing, setEditing] = useState(false);
-  const [name, setName] = useState(product.name);
-  const [price, setPrice] = useState(priceValueOf(product));
-  const [ivaRateId, setIvaRateId] = useState(
-    String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
+  const fieldId = useId();
+  /** The fields as the editor opened, to tell whether any was changed. */
+  const [opened, setOpened] = useState(() =>
+    editorValuesOf(product, promotions),
   );
-  const [promotionId, setPromotionId] = useState(
-    promotionValueOf(product.promotionId, promotions),
-  );
-  const [globalApplies, setGlobalApplies] = useState(
-    globalAppliesValueOf(product),
-  );
-  const [stock, setStock] = useState(stockValueOf(product.stockQuantity));
-  const [content, setContent] = useState(
-    contentValueOf(netContentOf(product)),
-  );
+  const [name, setName] = useState(opened.name);
+  const [price, setPrice] = useState(opened.price);
+  const [ivaRateId, setIvaRateId] = useState(opened.ivaRateId);
+  const [promotionId, setPromotionId] = useState(opened.promotionId);
+  const [globalApplies, setGlobalApplies] = useState(opened.globalApplies);
+  const [stock, setStock] = useState(opened.stock);
+  /**
+   * Whether the stock field was typed in: only then is it a counted total
+   * to correct to. Its value can't tell. A sale elsewhere moves the stock
+   * while the field keeps the count it opened with, and a count typed back
+   * to that same number is still a correction.
+   */
+  const [stockEdited, setStockEdited] = useState(false);
+  const [content, setContent] = useState(opened.content);
 
   const upsert = useMutation({
     mutationFn: useConvexMutation(api.products.upsertProduct),
@@ -864,13 +905,26 @@ function ProductRow({
   const priceCents = priceToSave(price, scaleKey);
   const netContent = parseContent(content);
   const stockInput = parseStock(stock);
-  /** An untouched field must not correct stock a concurrent sale moved. */
-  const stockDirty = stock !== stockValueOf(product.stockQuantity);
   const canSave =
     name.trim() !== "" &&
     priceCents !== undefined &&
     netContent !== "invalid" &&
     stockInput !== "invalid";
+  const dirty =
+    name !== opened.name ||
+    price !== opened.price ||
+    content !== opened.content ||
+    stock !== opened.stock ||
+    ivaRateId !== opened.ivaRateId ||
+    promotionId !== opened.promotionId ||
+    globalApplies !== opened.globalApplies;
+  const { editorProps, confirmDialog } = useInlineEditor({
+    editing,
+    dirty,
+    busy: upsert.isPending,
+    itemName: product.name,
+    onCancel: () => setEditing(false),
+  });
 
   if (!editing) {
     // What the register would sell it with: its promotion (unless the rule
@@ -894,7 +948,13 @@ function ProductRow({
     return (
       <TableRow>
         <TableCell className="font-mono">{product.barcode}</TableCell>
-        <TableCell className="font-medium">{product.name}</TableCell>
+        {/* The name and the promotion wrap, so however long they are the
+            table fits the card; wrap-anywhere lets a long unbroken word
+            break too. Below 8rem the name would break mid-word, so a
+            narrower screen scrolls the table instead. */}
+        <TableCell className="min-w-32 font-medium whitespace-normal wrap-anywhere">
+          {product.name}
+        </TableCell>
         <TableCell className="text-right tabular-nums">
           {catalogPriceText(product)}
         </TableCell>
@@ -914,7 +974,7 @@ function ProductRow({
             </span>
           )}
         </TableCell>
-        <TableCell className="text-right">
+        <TableCell className="text-right whitespace-normal wrap-anywhere">
           {applied.discount ? (
             <>
               <Badge variant="secondary">
@@ -959,13 +1019,16 @@ function ProductRow({
               size="icon-xs"
               aria-label={`Editar ${product.name}`}
               onClick={() => {
-                setName(product.name);
-                setPrice(priceValueOf(product));
-                setContent(contentValueOf(netContentOf(product)));
-                setStock(stockValueOf(product.stockQuantity));
-                setIvaRateId(String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID));
-                setPromotionId(promotionValueOf(product.promotionId, promotions));
-                setGlobalApplies(globalAppliesValueOf(product));
+                const values = editorValuesOf(product, promotions);
+                setOpened(values);
+                setName(values.name);
+                setPrice(values.price);
+                setContent(values.content);
+                setStock(values.stock);
+                setStockEdited(false);
+                setIvaRateId(values.ivaRateId);
+                setPromotionId(values.promotionId);
+                setGlobalApplies(values.globalApplies);
                 setEditing(true);
               }}
             >
@@ -986,111 +1049,151 @@ function ProductRow({
     );
   }
 
+  // Under their headers the editor's inputs and selects are far wider than
+  // the card, so instead of scrolling the table the editor spans every
+  // column but the code, as a labelled form.
   return (
-    <TableRow>
-      <TableCell className="font-mono">{product.barcode}</TableCell>
-      <TableCell>
-        <Input
-          value={name}
-          aria-label={`Nombre de ${product.barcode}`}
-          onChange={(event) => {
-            followName(name, event.target.value, content, setContent);
-            setName(event.target.value);
-          }}
-        />
-      </TableCell>
-      <TableCell>
-        <Input
-          className="text-right"
-          inputMode="decimal"
-          placeholder={scaleKey ? SCALE_PRICE_PLACEHOLDER : undefined}
-          value={price}
-          aria-label={`Precio de ${product.barcode}`}
-          onChange={(event) => setPrice(event.target.value)}
-          aria-invalid={priceCents === undefined}
-        />
-      </TableCell>
-      <TableCell>
-        <Input
-          className="min-w-24 text-right"
-          placeholder="—"
-          value={content}
-          aria-label={`Contenido de ${product.barcode}`}
-          onChange={(event) => setContent(event.target.value)}
-          aria-invalid={netContent === "invalid"}
-        />
-      </TableCell>
-      <TableCell>
-        <Input
-          className="text-right"
-          inputMode="numeric"
-          placeholder="—"
-          value={stock}
-          aria-label={`Corregir stock de ${product.barcode}`}
-          onChange={(event) => setStock(event.target.value)}
-          aria-invalid={stockInput === "invalid"}
-        />
-      </TableCell>
-      <TableCell>
-        <PromotionSelect
-          value={promotionId}
-          onChange={setPromotionId}
-          promotions={promotions}
-          ariaLabel={`Promoción de ${product.barcode}`}
-        />
-      </TableCell>
-      <TableCell>
-        <GlobalDiscountSelect
-          value={globalApplies}
-          onChange={setGlobalApplies}
-          ariaLabel={`Aplica el descuento global a ${product.barcode}`}
-        />
-      </TableCell>
-      <TableCell>
-        <IvaSelect
-          value={ivaRateId}
-          onChange={setIvaRateId}
-          ariaLabel={`IVA de ${product.barcode}`}
-        />
-      </TableCell>
-      <TableCell className="text-right">
-        <div className="flex justify-end gap-1">
-          <Button
-            size="sm"
-            disabled={!canSave || upsert.isPending}
-            onClick={() => {
-              if (stockInput === "invalid" || netContent === "invalid") {
-                return;
-              }
-              upsert.mutate({
-                barcode: product.barcode,
-                name: name.trim(),
-                unitPriceCents: priceCents!,
-                ivaRateId: Number(ivaRateId),
-                netContent,
-                promotionId: promotionArgOf(promotionId),
-                globalDiscountApplies: globalApplies === "yes",
-                // Edited → correct to the counted total (empty stops
-                // tracking); untouched → leave the stock alone.
-                stockQuantity: !stockDirty
-                  ? undefined
-                  : typeof stockInput === "number"
-                    ? stockInput
-                    : null,
-              });
-            }}
-          >
-            {upsert.isPending ? "…" : "Guardar"}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => setEditing(false)}
-            disabled={upsert.isPending}
-          >
-            Cancelar
-          </Button>
+    <TableRow {...editorProps}>
+      <TableCell className="align-top font-mono">{product.barcode}</TableCell>
+      <TableCell colSpan={8} className="whitespace-normal">
+        <div className="flex flex-col gap-3">
+          {/* Top-aligned, so the note under a scale item's price hangs below
+              its row instead of lifting the price above the other fields. */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-[2fr_1fr_1fr_5rem_auto] sm:items-start">
+            <Field className="col-span-2 min-w-0 sm:col-span-1">
+              <FieldLabel htmlFor={`${fieldId}-name`}>Nombre</FieldLabel>
+              <Input
+                id={`${fieldId}-name`}
+                value={name}
+                aria-label={`Nombre de ${product.barcode}`}
+                onChange={(event) => {
+                  followName(name, event.target.value, content, setContent);
+                  setName(event.target.value);
+                }}
+              />
+            </Field>
+            <Field className="min-w-0">
+              <FieldLabel htmlFor={`${fieldId}-price`}>Precio (ARS)</FieldLabel>
+              <Input
+                id={`${fieldId}-price`}
+                className="text-right"
+                inputMode="decimal"
+                placeholder={scaleKey ? SCALE_PRICE_PLACEHOLDER : undefined}
+                disabled={scaleKey}
+                value={scaleKey ? "" : price}
+                aria-label={`Precio (ARS) de ${product.barcode}`}
+                onChange={(event) => setPrice(event.target.value)}
+                aria-invalid={priceCents === undefined}
+              />
+              {/* The form's note, short: the locked field hides the price it drops. */}
+              {scaleKey && !sellsByScaleLabel(product) && (
+                <span className="text-xs text-amber-700 dark:text-amber-400">
+                  Se quita {formatCents(product.unitPriceCents)} al guardar
+                </span>
+              )}
+            </Field>
+            <Field className="min-w-0">
+              <FieldLabel htmlFor={`${fieldId}-content`}>Contenido</FieldLabel>
+              <Input
+                id={`${fieldId}-content`}
+                className="text-right"
+                placeholder="—"
+                value={content}
+                aria-label={`Contenido de ${product.barcode}`}
+                onChange={(event) => setContent(event.target.value)}
+                aria-invalid={netContent === "invalid"}
+              />
+            </Field>
+            <Field className="min-w-0">
+              <FieldLabel htmlFor={`${fieldId}-stock`}>Stock</FieldLabel>
+              <Input
+                id={`${fieldId}-stock`}
+                className="text-right"
+                inputMode="numeric"
+                placeholder="—"
+                value={stock}
+                aria-label={`Corregir stock de ${product.barcode}`}
+                onChange={(event) => {
+                  setStock(event.target.value);
+                  setStockEdited(true);
+                }}
+                aria-invalid={stockInput === "invalid"}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${fieldId}-iva`}>IVA</FieldLabel>
+              <IvaSelect
+                id={`${fieldId}-iva`}
+                value={ivaRateId}
+                onChange={setIvaRateId}
+                ariaLabel={`IVA de ${product.barcode}`}
+              />
+            </Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-[2fr_1fr_auto] sm:items-end">
+            <Field className="col-span-2 min-w-0 sm:col-span-1">
+              <FieldLabel htmlFor={`${fieldId}-promotion`}>
+                Promoción
+              </FieldLabel>
+              <PromotionSelect
+                id={`${fieldId}-promotion`}
+                value={promotionId}
+                onChange={setPromotionId}
+                promotions={promotions}
+                ariaLabel={`Promoción de ${product.barcode}`}
+              />
+            </Field>
+            <Field className="min-w-0">
+              <FieldLabel htmlFor={`${fieldId}-global`}>
+                Aplica desc. global
+              </FieldLabel>
+              <GlobalDiscountSelect
+                id={`${fieldId}-global`}
+                value={globalApplies}
+                onChange={setGlobalApplies}
+                ariaLabel={`Aplica desc. global a ${product.barcode}`}
+              />
+            </Field>
+            <div className="flex justify-end gap-1">
+              <Button
+                size="sm"
+                disabled={!canSave || upsert.isPending}
+                onClick={() => {
+                  if (stockInput === "invalid" || netContent === "invalid") {
+                    return;
+                  }
+                  upsert.mutate({
+                    barcode: product.barcode,
+                    name: name.trim(),
+                    unitPriceCents: priceCents!,
+                    ivaRateId: Number(ivaRateId),
+                    netContent,
+                    promotionId: promotionArgOf(promotionId),
+                    globalDiscountApplies: globalApplies === "yes",
+                    // Edited → correct to the counted total (empty stops
+                    // tracking); untouched → leave the stock alone.
+                    stockQuantity: !stockEdited
+                      ? undefined
+                      : typeof stockInput === "number"
+                        ? stockInput
+                        : null,
+                  });
+                }}
+              >
+                {upsert.isPending ? "…" : "Guardar"}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setEditing(false)}
+                disabled={upsert.isPending}
+              >
+                Cancelar
+              </Button>
+            </div>
+          </div>
         </div>
+        {confirmDialog}
       </TableCell>
     </TableRow>
   );
