@@ -201,15 +201,30 @@ export const DEFAULT_CUSTOM_SIZE: CustomLabelSize = { widthMm: 50, heightMm: 30 
  * is cut; undefined when it's empty or not a number.
  */
 export function parseMm(raw: string): number | undefined {
-  const text = raw.trim().replace(",", ".");
-  if (text === "" || !/^\d+(\.\d+)?$/.test(text)) return undefined;
-  const value = Number(text);
-  return Number.isFinite(value) ? Math.round(value * 10) / 10 : undefined;
+  const mm = parseDecimal(raw);
+  return mm === undefined ? undefined : roundToTenth(mm);
 }
 
 /** Millimetres as the presets' names print them: "45,5", "28". */
 export function formatMm(mm: number): string {
-  return String(Math.round(mm * 10) / 10).replace(".", ",");
+  return formatTenths(mm);
+}
+
+/** A positive decimal as typed, with a comma or a point, not rounded. */
+function parseDecimal(raw: string): number | undefined {
+  const text = raw.trim().replace(",", ".");
+  if (text === "" || !/^\d+(\.\d+)?$/.test(text)) return undefined;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function roundToTenth(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/** A number to a tenth, with a decimal comma: "45,5", "28". */
+function formatTenths(value: number): string {
+  return String(roundToTenth(value)).replace(".", ",");
 }
 
 /** Why `size` can't be printed, in the cashier's words; undefined when it can. */
@@ -382,7 +397,46 @@ const DIGIT_EM = 0.6;
 const PUNCTUATION_EM = 0.3;
 /** The gap between the "$" and the price, in em of the price. */
 const SIGN_GAP_EM = 0.1;
-const MIN_PRICE_PT = 8;
+/** The smallest price a label prints, whether sized to fit or by the cashier. */
+export const MIN_PRICE_PT = 8;
+
+/**
+ * The price size field as typed: a size, undefined for the automatic one
+ * (the field left empty), or why it's neither, in the cashier's words.
+ */
+export type PricePtEntry =
+  | { ok: true; pt: number | undefined }
+  | { ok: false; problem: string };
+
+/**
+ * Reads the price size the cashier typed ("24" or "24,5"), in points, to a
+ * tenth like the millimetre fields. There's no ceiling: a size larger than
+ * the label holds prints the price as large as it fits, like the automatic
+ * size.
+ */
+export function readPricePt(raw: string): PricePtEntry {
+  if (raw.trim() === "") return { ok: true, pt: undefined };
+  const pt = parseDecimal(raw);
+  if (pt === undefined) {
+    return {
+      ok: false,
+      problem: "Escribí el tamaño en puntos, o dejalo vacío para el automático.",
+    };
+  }
+  /* The minimum holds for what was typed: 7,96 is refused, not rounded up to 8. */
+  if (pt < MIN_PRICE_PT) {
+    return {
+      ok: false,
+      problem: `El precio tiene que tener al menos ${MIN_PRICE_PT} pt.`,
+    };
+  }
+  return { ok: true, pt: roundToTenth(pt) };
+}
+
+/** A price size as the field shows it: "24,5", "24". */
+export function formatPricePt(pt: number): string {
+  return formatTenths(pt);
+}
 
 export type LabelLayout = {
   namePt: number;
@@ -403,10 +457,14 @@ export type LabelLayout = {
  * with and without a content print the same price size. So do the cells on
  * the edge of the page and the rest: every cell is sized as the one that
  * loses the most room to the printer's margin (see labelSafeInsets).
+ * `pricePt`, the size the cashier picked (see readPricePt), caps the
+ * price instead of letting it fill the cell; a price that doesn't fit at
+ * that size still shrinks to fit.
  */
 export function labelLayout(
   preset: SheetPreset,
   priceText: string,
+  pricePt?: number,
 ): LabelLayout {
   const { insetXMm, insetYMm } = worstInsets(preset);
 
@@ -434,11 +492,17 @@ export function labelLayout(
     MM_PER_PT;
 
   /* Half points are plenty; rounding down keeps the fit. */
-  const pricePt = Math.max(
+  const fitPt = Math.max(
     MIN_PRICE_PT,
     Math.floor(Math.min(byHeightPt, byWidthPt) * 2) / 2,
   );
-  return { namePt, detailPt, codePt, barcodeHeightMm, pricePt };
+  return {
+    namePt,
+    detailPt,
+    codePt,
+    barcodeHeightMm,
+    pricePt: pricePt === undefined ? fitPt : Math.min(pricePt, fitPt),
+  };
 }
 
 /** The padding the cell that loses the most to the printer's margin adds, per axis. */

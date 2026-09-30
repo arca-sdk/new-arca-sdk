@@ -365,7 +365,11 @@ llaves, una en cada lado:
   sola unidad de un "2 x $18.000" paga lista y se lleva el descuento global;
   con tres, el pack no lo lleva y la tercera sí.
 - **En el producto** (Catálogo), "Aplica desc. global: No" lo deja afuera de
-  todas sus unidades, tenga promo o no: para los productos de margen chico.
+  todas sus unidades, tenga promo o no (aunque la promo diga "Sí"): para los
+  productos de margen chico. La lista del Catálogo la muestra en su propia
+  columna, "Desc. global"; la de la promo va debajo de la promo. En
+  Promociones, la lista de productos de cada promo señala los que la tienen
+  en "No".
 
 Cada línea grabada guarda las dos (`globalDiscountApplies` y
 `promotionGlobalDiscountApplies`), así el ticket reconstruye cuánto de la
