@@ -881,6 +881,13 @@ function ProductRow({
   const [promotionId, setPromotionId] = useState(opened.promotionId);
   const [globalApplies, setGlobalApplies] = useState(opened.globalApplies);
   const [stock, setStock] = useState(opened.stock);
+  /**
+   * Whether the stock field was typed in: only then is it a counted total
+   * to correct to. Its value can't tell. A sale elsewhere moves the stock
+   * while the field keeps the count it opened with, and a count typed back
+   * to that same number is still a correction.
+   */
+  const [stockEdited, setStockEdited] = useState(false);
   const [content, setContent] = useState(opened.content);
 
   const upsert = useMutation({
@@ -891,8 +898,6 @@ function ProductRow({
   const priceCents = priceToSave(price, scaleKey);
   const netContent = parseContent(content);
   const stockInput = parseStock(stock);
-  /** An untouched field must not correct stock a concurrent sale moved. */
-  const stockDirty = stock !== stockValueOf(product.stockQuantity);
   const canSave =
     name.trim() !== "" &&
     priceCents !== undefined &&
@@ -1007,6 +1012,7 @@ function ProductRow({
                 setPrice(values.price);
                 setContent(values.content);
                 setStock(values.stock);
+                setStockEdited(false);
                 setIvaRateId(values.ivaRateId);
                 setPromotionId(values.promotionId);
                 setGlobalApplies(values.globalApplies);
@@ -1078,7 +1084,10 @@ function ProductRow({
           placeholder="—"
           value={stock}
           aria-label={`Corregir stock de ${product.barcode}`}
-          onChange={(event) => setStock(event.target.value)}
+          onChange={(event) => {
+            setStock(event.target.value);
+            setStockEdited(true);
+          }}
           aria-invalid={stockInput === "invalid"}
         />
       </TableCell>
@@ -1123,7 +1132,7 @@ function ProductRow({
                 globalDiscountApplies: globalApplies === "yes",
                 // Edited → correct to the counted total (empty stops
                 // tracking); untouched → leave the stock alone.
-                stockQuantity: !stockDirty
+                stockQuantity: !stockEdited
                   ? undefined
                   : typeof stockInput === "number"
                     ? stockInput
