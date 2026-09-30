@@ -20,10 +20,13 @@ export function GlobalDiscountSelect({
   value,
   onChange,
   ariaLabel,
+  id,
 }: {
   value: string;
   onChange: (value: string) => void;
   ariaLabel?: string;
+  /** The trigger's id, for a visible label to point at. */
+  id?: string;
 }) {
   return (
     <Select
@@ -31,7 +34,7 @@ export function GlobalDiscountSelect({
       value={value}
       onValueChange={(next) => onChange(next as string)}
     >
-      <SelectTrigger className="w-full" aria-label={ariaLabel}>
+      <SelectTrigger id={id} className="w-full" aria-label={ariaLabel}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
