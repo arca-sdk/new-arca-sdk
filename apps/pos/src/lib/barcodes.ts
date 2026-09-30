@@ -23,7 +23,9 @@ import type { ProductDiscount } from "@arca-sdk/core/invoice";
  *    one are still on the shelves: both layouts stay active, so
  *    `templateConflict` checks that no label can be read by both with
  *    different results, and `planScaleMigration` keeps the new layout keyed
- *    in the catalog like the old one (`catalogPrefix`).
+ *    in the catalog like the old one (`catalogPrefix`). Articles loaded
+ *    after the migration may use the new layout's own header instead, so
+ *    its labels look up both codes (`catalogPrefixes`).
  */
 
 /** A scale label layout, as shown in the scale's "Configuración EAN-13" menu. */
@@ -44,6 +46,12 @@ export interface ScaleTemplate {
    * the articles stay under the same code (`200` + PLU) while both print.
    */
   catalogPrefix?: string;
+  /**
+   * The headers of the layouts a chain of migrations went through after
+   * the one `catalogPrefix` comes from. Articles loaded under any of them
+   * while its layout printed keep being found by this layout's labels.
+   */
+  formerHeaders?: string[];
   /**
    * The layout this one was migrated from. While that one is still active
    * the two are one migration in progress, and neither can start another
@@ -85,6 +93,9 @@ export function validateScaleTemplate(
   ) {
     return "La cabecera del catálogo solo admite dígitos.";
   }
+  if (template.formerHeaders?.some((header) => !/^\d*$/.test(header))) {
+    return "Las cabeceras anteriores solo admiten dígitos.";
+  }
   return undefined;
 }
 
@@ -100,25 +111,56 @@ export function catalogPrefix(template: ScaleTemplate): string {
   return template.catalogPrefix ?? templateHeader(template);
 }
 
+/**
+ * Every prefix the catalog may key this layout's articles under, in lookup
+ * order: the inherited one (articles loaded before the migration), the
+ * headers of the layouts migrated through since, and the layout's own
+ * header (articles loaded while it prints). Just the header when the
+ * layout was never migrated.
+ */
+export function catalogPrefixes(template: ScaleTemplate): string[] {
+  return [
+    ...new Set([
+      catalogPrefix(template),
+      ...(template.formerHeaders ?? []),
+      templateHeader(template),
+    ]),
+  ];
+}
+
 /** How many digits the PLU field has. */
 export function pluDigits(template: ScaleTemplate): number {
   return template.template.split("P").length - 1;
 }
 
 /** A catalog code this layout would produce, for explanations: `200209`. */
-export function catalogExample(template: ScaleTemplate): string {
-  const digits = pluDigits(template);
-  return catalogPrefix(template) + "209".slice(-digits).padStart(digits, "0");
+export function catalogExample(
+  template: ScaleTemplate,
+  prefix = catalogPrefix(template),
+): string {
+  return exampleCode(prefix, pluDigits(template));
+}
+
+/** `prefix` + a PLU of `digits` digits, for explanations: `200` + `209`. */
+function exampleCode(prefix: string, digits: number): string {
+  return prefix + "209".slice(-digits).padStart(digits, "0");
+}
+
+/** Every catalog code this layout finds an article under: `210209 o 240209`. */
+export function catalogExamples(template: ScaleTemplate): string {
+  return catalogPrefixes(template)
+    .map((prefix) => catalogExample(template, prefix))
+    .join(" o ");
 }
 
 /**
  * Whether every scale label of the article with catalog code `barcode`
- * carries its amount: some layout keys the code (header + PLU, `200209`)
- * and every layout that does has I digits. Such an article takes no price
- * of its own, since any label brings one: products.upsertProduct stores it
- * without one and the catalog locks the field. A layout that only prints
- * the weight needs the price per kilo, so one keying the code too (even
- * below an amount layout, or reading other labels) makes the price
+ * carries its amount: some layout keys the code (one of its prefixes + PLU,
+ * `200209`) and every layout that does has I digits. Such an article takes
+ * no price of its own, since any label brings one: products.upsertProduct
+ * stores it without one and the catalog locks the field. A layout that only
+ * prints the weight needs the price per kilo, so one keying the code too
+ * (even below an amount layout, or reading other labels) makes the price
  * required.
  */
 export function isScaleAmountKey(
@@ -127,11 +169,12 @@ export function isScaleAmountKey(
 ): boolean {
   const keying = templates.filter((template) => {
     if (validateScaleTemplate(template)) return false;
-    const prefix = catalogPrefix(template);
-    return (
-      barcode.length === prefix.length + pluDigits(template) &&
-      barcode.startsWith(prefix) &&
-      /^\d+$/.test(barcode.slice(prefix.length))
+    const digits = pluDigits(template);
+    return catalogPrefixes(template).some(
+      (prefix) =>
+        barcode.length === prefix.length + digits &&
+        barcode.startsWith(prefix) &&
+        /^\d+$/.test(barcode.slice(prefix.length)),
     );
   });
   return (
@@ -169,9 +212,10 @@ export function successorOf(
  * Carries the migration fields of the stored layouts over to a list saved
  * without them. A client that predates the fields drops them from every
  * layout it saves, which would quietly end a migration in progress. The
- * catalog prefix is never cleared on purpose, so it always comes back; the
- * link comes back while the layout it points at is still in the list, since
- * the client only clears it together with that old layout.
+ * catalog prefix and the former headers are never cleared on purpose, so
+ * they always come back; the link comes back while the layout it points at
+ * is still in the list, since the client only clears it together with that
+ * old layout.
  */
 export function preserveMigrationFields(
   stored: readonly ScaleTemplate[],
@@ -186,6 +230,12 @@ export function preserveMigrationFields(
       before.catalogPrefix !== undefined
     ) {
       restored.catalogPrefix = before.catalogPrefix;
+    }
+    if (
+      template.formerHeaders === undefined &&
+      before.formerHeaders !== undefined
+    ) {
+      restored.formerHeaders = before.formerHeaders;
     }
     if (
       template.replaces === undefined &&
@@ -293,8 +343,12 @@ export function lookupCandidates(code: string): string[] {
 /** What a scale label encodes once matched against a template. */
 export interface ScaleScan {
   template: ScaleTemplate;
-  /** Header digits + PLU: the barcode the catalog stores the article under. */
-  catalogBarcode: string;
+  /**
+   * The barcodes the catalog may store the article under, in lookup order:
+   * each of the layout's prefixes + PLU (see catalogPrefixes). Just header
+   * + PLU for a layout that was never migrated.
+   */
+  catalogBarcodes: string[];
   /** The label's total, in cents, when the template has an I field. */
   amountCents?: number;
   /** The label's quantity (kg or units) when the template has a C field. */
@@ -336,7 +390,10 @@ function matchTemplate(
     else if (expected === "C") quantity += digit;
   }
   // Only the fixed digits before the PLU (or the inherited ones) key the catalog.
-  const scan: ScaleScan = { template, catalogBarcode: catalogPrefix(template) + plu };
+  const scan: ScaleScan = {
+    template,
+    catalogBarcodes: catalogPrefixes(template).map((prefix) => prefix + plu),
+  };
   if (amount !== "") {
     scan.amountCents = Number(amount) * 10 ** (2 - template.amountDecimals);
   }
@@ -406,9 +463,13 @@ function fixedDigits(template: ScaleTemplate): (string | undefined)[] {
     .map((char) => (/\d/.test(char) ? char : undefined));
 }
 
+/**
+ * The whole list of codes counts: a migrated layout also looks up its own
+ * header, which a layout taking its labels first never would.
+ */
 function sameReading(a: ScaleScan, b: ScaleScan): boolean {
   return (
-    a.catalogBarcode === b.catalogBarcode &&
+    a.catalogBarcodes.join() === b.catalogBarcodes.join() &&
     a.amountCents === b.amountCents &&
     a.quantity === b.quantity
   );
@@ -416,7 +477,7 @@ function sameReading(a: ScaleScan, b: ScaleScan): boolean {
 
 /** A reading in words, for explanations: `artículo 200450 a $ 7.891`. */
 export function describeScan(scan: ScaleScan): string {
-  let text = `artículo ${scan.catalogBarcode}`;
+  let text = `artículo ${scan.catalogBarcodes.join(" o ")}`;
   if (scan.amountCents !== undefined) {
     text += ` a ${formatCentsShort(scan.amountCents)}`;
   }
@@ -449,8 +510,9 @@ export function templateConflicts(
  * - `reprint`: the new layout collides only with the one it replaces, so it
  *   can be used once every old label is reprinted and the old layout is
  *   dropped.
- * - `incompatible`: it collides with another active layout; no reprinting
- *   of the old one helps.
+ * - `incompatible`: it collides with another active layout, on a label or
+ *   on the catalog codes its own header adds; no reprinting of the old one
+ *   helps.
  * - `invalid`: the new layout itself is unusable, would change the codes
  *   the catalog is loaded with, or `from` is already in a migration.
  */
@@ -464,10 +526,12 @@ export type ScaleMigration =
  * Checks whether the scale can move from `from` to `to` without touching
  * the labels already printed, given every layout in `active` (which
  * includes `from`). The new layout inherits the old one's catalog prefix
- * when its own header differs, so the articles keep their codes, and points
- * back at the old one (`replaces`). One migration per layout at a time: a
- * layout already paired with its successor or predecessor cannot move again
- * until the old layout is removed.
+ * when its own header differs, so the articles keep their codes, and the
+ * old one's other prefixes (`formerHeaders`), so the articles loaded under
+ * the old header keep theirs; it points back at the old one (`replaces`).
+ * One migration per layout at a time: a layout already paired with its
+ * successor or predecessor cannot move again until the old layout is
+ * removed.
  */
 export function planScaleMigration(
   from: ScaleTemplate,
@@ -500,17 +564,54 @@ export function planScaleMigration(
       kind: "invalid",
       problem:
         `El PLU pasa de ${oldDigits} a ${newDigits} dígitos: los artículos ` +
-        `están cargados en el catálogo con ${oldDigits} (${catalogExample(from)}) ` +
+        `están cargados en el catálogo con ${oldDigits} (${catalogExamples(from)}) ` +
         "y habría que volver a cargarlos.",
     };
   }
   const prefix = catalogPrefix(from);
-  const { catalogPrefix: _own, replaces: _link, ...bare } = to;
+  const header = templateHeader(to);
+  const formerHeaders = catalogPrefixes(from).filter(
+    (former) => former !== prefix && former !== header,
+  );
+  const {
+    catalogPrefix: _own,
+    formerHeaders: _former,
+    replaces: _link,
+    ...bare
+  } = to;
   const template: ScaleTemplate = {
     ...bare,
-    ...(prefix === templateHeader(to) ? {} : { catalogPrefix: prefix }),
+    ...(prefix === header ? {} : { catalogPrefix: prefix }),
+    ...(formerHeaders.length === 0 ? {} : { formerHeaders }),
     replaces: from.template,
   };
+  // The new header adds catalog codes of its own (see catalogPrefixes); if
+  // another layout keys them too, these labels would sell its articles.
+  if (!catalogPrefixes(from).includes(header)) {
+    for (const other of active) {
+      if (other.template === from.template || validateScaleTemplate(other)) {
+        continue;
+      }
+      const shared = catalogPrefixes(other)
+        .map((prefix) =>
+          sharedPrefix(header, newDigits, prefix, pluDigits(other)),
+        )
+        .find((prefix) => prefix !== undefined);
+      if (shared === undefined) continue;
+      const example = exampleCode(
+        shared,
+        header.length + newDigits - shared.length,
+      );
+      return {
+        kind: "incompatible",
+        template,
+        problem:
+          `Con la cabecera ${header} los artículos nuevos irían con códigos como ` +
+          `${example}, que también usa ${other.template}: ` +
+          "una etiqueta podría cobrar un artículo de la otra. Elegí una plantilla con otra cabecera.",
+      };
+    }
+  }
   let reprint: string | undefined;
   for (const other of active) {
     const conflict = templateConflict(other, template);
@@ -536,6 +637,22 @@ export function planScaleMigration(
   return { kind: "compatible", template };
 }
 
+/**
+ * When some code is both prefix `a` + `aDigits` digits and `b` + `bDigits`,
+ * the longer of the two prefixes, which every such code starts with.
+ */
+function sharedPrefix(
+  a: string,
+  aDigits: number,
+  b: string,
+  bDigits: number,
+): string | undefined {
+  if (a.length + aDigits !== b.length + bDigits) return undefined;
+  if (a.startsWith(b)) return a;
+  if (b.startsWith(a)) return b;
+  return undefined;
+}
+
 /** The catalog fields a scan needs; satisfied by `Doc<"products">`. */
 export interface CatalogProduct {
   barcode: string;
@@ -555,8 +672,8 @@ export function scanLookup(
 ): { barcodes: string[]; scale?: ScaleScan } {
   const barcodes = lookupCandidates(code);
   const scale = parseScaleBarcode(code, templates);
-  if (scale && !barcodes.includes(scale.catalogBarcode)) {
-    barcodes.push(scale.catalogBarcode);
+  for (const barcode of scale?.catalogBarcodes ?? []) {
+    if (!barcodes.includes(barcode)) barcodes.push(barcode);
   }
   return { barcodes, scale };
 }
@@ -577,8 +694,11 @@ export function resolveScan<P extends CatalogProduct>(
     if (product) return { product };
   }
   const scale = parseScaleBarcode(code, templates);
-  const product = scale && byBarcode.get(scale.catalogBarcode);
-  return product ? { product, scale } : undefined;
+  for (const barcode of scale?.catalogBarcodes ?? []) {
+    const product = byBarcode.get(barcode);
+    if (product) return { product, scale };
+  }
+  return undefined;
 }
 
 /**

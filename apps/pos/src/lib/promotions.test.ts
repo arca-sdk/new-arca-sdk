@@ -56,7 +56,7 @@ describe("withPromotion", () => {
   it("drops the promotion with the discount on a scale label", () => {
     const scale: ScaleScan = {
       template: { template: "20PPPPPIIIIIX", amountDecimals: 2, quantityDecimals: 3 },
-      catalogBarcode: chocolate.barcode,
+      catalogBarcodes: [chocolate.barcode],
       amountCents: 450_000,
     };
     const line = scannedLine(
