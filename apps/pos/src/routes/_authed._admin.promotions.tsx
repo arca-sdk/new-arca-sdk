@@ -459,11 +459,12 @@ function PromotionList({
     { promotion: Promotion; open: boolean } | undefined
   >();
   /**
-   * The confirmation opens on Cancelar, not on Eliminar: this page is
+   * The confirmation opens on itself, not on a button: this page is
    * scanned into, and a scanner's Enter on Eliminar (the browser's own
-   * confirm starts there) would remove the promotion unasked.
+   * confirm starts there) would remove the promotion unasked, or on
+   * Cancelar would answer for the cashier.
    */
-  const cancelRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLDivElement>(null);
   const removing = removal?.promotion;
   const removingCount = removing && countOf(removing.id);
 
@@ -560,7 +561,7 @@ function PromotionList({
             if (!open) closeRemoval();
           }}
         >
-          <AlertDialogContent initialFocus={cancelRef}>
+          <AlertDialogContent ref={confirmRef} initialFocus={confirmRef}>
             <AlertDialogHeader>
               <AlertDialogTitle>
                 ¿Eliminar la promo «{removing?.name}»?
@@ -573,7 +574,7 @@ function PromotionList({
               )}
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel ref={cancelRef}>Cancelar</AlertDialogCancel>
+              <AlertDialogCancel>Cancelar</AlertDialogCancel>
               <AlertDialogAction
                 variant="destructive"
                 onClick={() => {
