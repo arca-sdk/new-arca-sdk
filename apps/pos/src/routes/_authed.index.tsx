@@ -927,8 +927,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // those dialogs are about something other than the ticket being built,
   // and a line added behind them would go unnoticed until the charge. The
   // scanner's keystrokes then land in the dialog like any typing and do
-  // nothing (its focused control is a button, not a field).
-  const scannerEnabled = !helpOpen && !recentOpen;
+  // nothing (its focused control is a button, not a field). A scan that
+  // failed with one of them open still takes the hook back, so the scans
+  // read behind its notice are counted.
+  const scannerEnabled = scanFailures.open || (!helpOpen && !recentOpen);
   useScanner((code, target) => {
     // Nor while a scan that did not go in is on screen: the cashier has to
     // see it first. The hook stays on so the scanner's Enter cannot close
