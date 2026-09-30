@@ -20,6 +20,7 @@ import {
   FieldGroup,
   FieldLabel,
 } from "@arca-sdk/ui/components/field";
+import { useInlineEditor } from "@arca-sdk/ui/components/inline-editor";
 import { Input } from "@arca-sdk/ui/components/input";
 import {
   Select,
@@ -330,6 +331,16 @@ function CategorySection({
   );
 }
 
+/** The row editor's fields as they open for a stored item. */
+function editorValuesOf(item: Doc<"menuItems">) {
+  return {
+    name: item.name,
+    category: item.category,
+    price: centsToPriceInput(item.unitPriceCents),
+    ivaRateId: String(item.ivaRateId ?? DEFAULT_IVA_RATE_ID),
+  };
+}
+
 /**
  * One carta row with its own edit state, like pos's product rows: the row
  * flips between a read view and inline inputs, and each row carries its own
@@ -339,12 +350,12 @@ function CategorySection({
  */
 function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
   const [editing, setEditing] = useState(false);
-  const [name, setName] = useState(item.name);
-  const [category, setCategory] = useState<MenuCategory>(item.category);
-  const [price, setPrice] = useState(centsToPriceInput(item.unitPriceCents));
-  const [ivaRateId, setIvaRateId] = useState(
-    String(item.ivaRateId ?? DEFAULT_IVA_RATE_ID),
-  );
+  /** The fields as the editor opened, to tell whether any was changed. */
+  const [opened, setOpened] = useState(() => editorValuesOf(item));
+  const [name, setName] = useState(opened.name);
+  const [category, setCategory] = useState<MenuCategory>(opened.category);
+  const [price, setPrice] = useState(opened.price);
+  const [ivaRateId, setIvaRateId] = useState(opened.ivaRateId);
 
   const update = useMutation({
     mutationFn: useConvexMutation(api.menu.updateMenuItem),
@@ -357,6 +368,18 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
 
   const priceCents = parsePriceToCents(price);
   const canSave = name.trim() !== "" && priceCents !== undefined;
+  const dirty =
+    name !== opened.name ||
+    category !== opened.category ||
+    price !== opened.price ||
+    ivaRateId !== opened.ivaRateId;
+  const { editorProps, confirmDialog } = useInlineEditor({
+    editing,
+    dirty,
+    busy: update.isPending,
+    itemName: item.name,
+    onCancel: () => setEditing(false),
+  });
 
   const error = update.isError
     ? (update.error as Error).message
@@ -389,10 +412,12 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
               size="icon-xs"
               aria-label={`Editar ${item.name}`}
               onClick={() => {
-                setName(item.name);
-                setCategory(item.category);
-                setPrice(centsToPriceInput(item.unitPriceCents));
-                setIvaRateId(String(item.ivaRateId ?? DEFAULT_IVA_RATE_ID));
+                const values = editorValuesOf(item);
+                setOpened(values);
+                setName(values.name);
+                setCategory(values.category);
+                setPrice(values.price);
+                setIvaRateId(values.ivaRateId);
                 setEditing(true);
               }}
             >
@@ -429,7 +454,7 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
   }
 
   return (
-    <TableRow>
+    <TableRow {...editorProps}>
       <TableCell>
         <Input
           value={name}
@@ -493,6 +518,7 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
             {(update.error as Error).message}
           </p>
         )}
+        {confirmDialog}
       </TableCell>
     </TableRow>
   );

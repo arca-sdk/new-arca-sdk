@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Minus, Plus, Undo2 } from "lucide-react";
@@ -96,9 +96,17 @@ export function ReturnDialog({
   issuer: Issuer | undefined;
   onOpenChange: (open: boolean) => void;
 }) {
+  const popupRef = useRef<HTMLDivElement>(null);
   return (
     <Dialog open={receipt !== undefined} onOpenChange={onOpenChange}>
-      <DialogContent className="top-[10%] max-h-[80dvh] -translate-y-0 gap-3 overflow-y-auto sm:max-w-2xl">
+      {/* Opens on itself rather than on its first control (the X while
+          the ticket loads, then the first line's "+"): a scanner's Enter
+          there would close the dialog or add a unit to the return. */}
+      <DialogContent
+        ref={popupRef}
+        initialFocus={popupRef}
+        className="top-[10%] max-h-[80dvh] -translate-y-0 gap-3 overflow-y-auto sm:max-w-2xl"
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Undo2 className="size-4" />

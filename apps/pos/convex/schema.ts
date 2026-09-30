@@ -356,6 +356,12 @@ export default defineSchema({
      * them. Removing the promotion walks the whole prefix instead.
      */
     .index("by_org_promotion", ["orgId", "promotionId", "deletedAt"])
+    /**
+     * The articles without a price (unitPriceCents 0, see
+     * products.listProductsWithoutPrice); deletedAt last, as in
+     * by_org_promotion, so the ones on sale are an index range.
+     */
+    .index("by_org_price", ["orgId", "unitPriceCents", "deletedAt"])
     .index("by_org_lastSoldAt", ["orgId", "lastSoldAt"])
     .index("by_org_label_changed", ["orgId", "labelChangedAt"])
     /** The label queue: pending products, most recently changed first. */
@@ -419,6 +425,12 @@ export default defineSchema({
      * src/lib/departments.ts (an empty list is a choice and is kept).
      */
     departments: v.optional(v.array(departmentValidator)),
+    /**
+     * Whether a scan that does not reach the ticket (a code missing from
+     * the catalog, a lookup without connection) stops the register with a
+     * dialog until the cashier closes it; absent → it does.
+     */
+    scanErrorDialog: v.optional(v.boolean()),
   }).index("by_org", ["orgId"]),
 
   /**

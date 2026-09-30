@@ -138,7 +138,11 @@ export function catalogExample(
   template: ScaleTemplate,
   prefix = catalogPrefix(template),
 ): string {
-  const digits = pluDigits(template);
+  return exampleCode(prefix, pluDigits(template));
+}
+
+/** `prefix` + a PLU of `digits` digits, for explanations: `200` + `209`. */
+function exampleCode(prefix: string, digits: number): string {
   return prefix + "209".slice(-digits).padStart(digits, "0");
 }
 
@@ -152,8 +156,9 @@ export function catalogExamples(template: ScaleTemplate): string {
 /**
  * Whether every scale label of the article with catalog code `barcode`
  * carries its amount: some layout keys the code (one of its prefixes + PLU,
- * `200209`) and every layout that does has I digits. Such an article needs
- * no price of its own, since any label brings one. A layout that only
+ * `200209`) and every layout that does has I digits. Such an article takes
+ * no price of its own, since any label brings one: products.upsertProduct
+ * stores it without one and the catalog locks the field. A layout that only
  * prints the weight needs the price per kilo, so one keying the code too
  * (even below an amount layout, or reading other labels) makes the price
  * required.
@@ -212,9 +217,9 @@ function keyingPrefix(
 
 /**
  * Whether the article sells only through its scale labels: it has no
- * catalog price (stored as zero, which products.upsertProduct only accepts
- * for an isScaleAmountKey code), so every label brings the amount and the
- * bare code can't be rung up.
+ * catalog price (stored as zero, which products.upsertProduct stores for
+ * every isScaleAmountKey code and only accepts for one), so every label
+ * brings the amount and the bare code can't be rung up.
  */
 export function sellsByScaleLabel(product: { unitPriceCents: number }): boolean {
   return product.unitPriceCents === 0;
@@ -537,8 +542,9 @@ export function templateConflicts(
  * - `reprint`: the new layout collides only with the one it replaces, so it
  *   can be used once every old label is reprinted and the old layout is
  *   dropped.
- * - `incompatible`: it collides with another active layout; no reprinting
- *   of the old one helps.
+ * - `incompatible`: it collides with another active layout, on a label or
+ *   on the catalog codes its own header adds; no reprinting of the old one
+ *   helps.
  * - `invalid`: the new layout itself is unusable, would change the codes
  *   the catalog is loaded with, or `from` is already in a migration.
  */
@@ -611,6 +617,33 @@ export function planScaleMigration(
     ...(formerHeaders.length === 0 ? {} : { formerHeaders }),
     replaces: from.template,
   };
+  // The new header adds catalog codes of its own (see catalogPrefixes); if
+  // another layout keys them too, these labels would sell its articles.
+  if (!catalogPrefixes(from).includes(header)) {
+    for (const other of active) {
+      if (other.template === from.template || validateScaleTemplate(other)) {
+        continue;
+      }
+      const shared = catalogPrefixes(other)
+        .map((prefix) =>
+          sharedPrefix(header, newDigits, prefix, pluDigits(other)),
+        )
+        .find((prefix) => prefix !== undefined);
+      if (shared === undefined) continue;
+      const example = exampleCode(
+        shared,
+        header.length + newDigits - shared.length,
+      );
+      return {
+        kind: "incompatible",
+        template,
+        problem:
+          `Con la cabecera ${header} los artículos nuevos irían con códigos como ` +
+          `${example}, que también usa ${other.template}: ` +
+          "una etiqueta podría cobrar un artículo de la otra. Elegí una plantilla con otra cabecera.",
+      };
+    }
+  }
   let reprint: string | undefined;
   for (const other of active) {
     const conflict = templateConflict(other, template);
@@ -634,6 +667,22 @@ export function planScaleMigration(
   }
   if (reprint) return { kind: "reprint", template, problem: reprint };
   return { kind: "compatible", template };
+}
+
+/**
+ * When some code is both prefix `a` + `aDigits` digits and `b` + `bDigits`,
+ * the longer of the two prefixes, which every such code starts with.
+ */
+function sharedPrefix(
+  a: string,
+  aDigits: number,
+  b: string,
+  bDigits: number,
+): string | undefined {
+  if (a.length + aDigits !== b.length + bDigits) return undefined;
+  if (a.startsWith(b)) return a;
+  if (b.startsWith(a)) return b;
+  return undefined;
 }
 
 /** The catalog fields a scan needs; satisfied by `Doc<"products">`. */

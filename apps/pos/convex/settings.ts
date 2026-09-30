@@ -170,3 +170,35 @@ export const saveDepartments = mutation({
     });
   },
 });
+
+/**
+ * Whether a scan that did not reach the ticket stops the register with a
+ * dialog (see scanErrorDialog in the schema); on until the caller turns it
+ * off.
+ */
+export const getScanErrorDialog = query({
+  args: {},
+  handler: async (ctx) => {
+    const orgId = await requireOrgId(ctx);
+    const settings = await settingsForOrg(ctx, orgId);
+    return settings?.scanErrorDialog ?? true;
+  },
+});
+
+/** Turns the dialog for a scan that did not reach the ticket on or off. */
+export const saveScanErrorDialog = mutation({
+  args: { enabled: v.boolean() },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    const existing = await settingsForOrg(ctx, orgId);
+    if (existing) {
+      await ctx.db.patch(existing._id, { scanErrorDialog: args.enabled });
+      return existing._id;
+    }
+    return await ctx.db.insert("posSettings", {
+      orgId,
+      scaleTemplates: [],
+      scanErrorDialog: args.enabled,
+    });
+  },
+});

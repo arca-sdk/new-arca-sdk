@@ -482,6 +482,27 @@ export const productsByIds = query({
   },
 });
 
+/**
+ * The articles on sale without a price (see sellsByScaleLabel), for the
+ * scale settings: they only sell through labels that bring the amount, so
+ * a change of layouts that leaves one without such a label has to warn.
+ * Only scale codes may be priceless, so the index range holds at most one
+ * row per PLU the scale has.
+ */
+export const listProductsWithoutPrice = query({
+  args: {},
+  handler: async (ctx) => {
+    const orgId = await requireOrgId(ctx);
+    const products = await ctx.db
+      .query("products")
+      .withIndex("by_org_price", (q) =>
+        q.eq("orgId", orgId).eq("unitPriceCents", 0).eq("deletedAt", undefined),
+      )
+      .collect();
+    return products.map(({ barcode, name }) => ({ barcode, name }));
+  },
+});
+
 /** Most results a catalog search returns; refine the term to see the rest. */
 const SEARCH_LIMIT = 50;
 
@@ -605,18 +626,27 @@ export const upsertProduct = mutation({
   handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
 
-    // A price of zero and a new scale article depend on the layouts.
     const scaleTemplates = await scaleTemplatesForOrg(ctx, orgId);
     const { barcode, name, ivaRateId } = validateProductFields(
       args,
       scaleTemplates,
     );
-    if (args.promotionId) {
+    // The labels of such a code bring the amount, so the article keeps no
+    // price of its own (see isScaleAmountKey): the form locks the field,
+    // and a page loaded before it did may still send one.
+    const scaleKey = isScaleAmountKey(barcode, scaleTemplates);
+    const unitPriceCents = scaleKey ? 0 : args.unitPriceCents;
+    const row = await productRowForBarcode(ctx, orgId, barcode);
+    const current = row && row.deletedAt === undefined ? row : undefined;
+    // A scale article that stays in its promotion keeps it even when the
+    // rule is not a percentage, as clearScalePlaceholderPrices leaves it:
+    // its labels drop such a rule (scannedLine) and the pages flag it, so
+    // an edit that takes the price away is not refused over it.
+    const keepsPromotion =
+      scaleKey && current?.promotionId === args.promotionId;
+    if (args.promotionId && !keepsPromotion) {
       const promotion = await requirePromotion(ctx, orgId, args.promotionId);
-      assertDiscountFitsProduct(promotion.discount, {
-        name,
-        unitPriceCents: args.unitPriceCents,
-      });
+      assertDiscountFitsProduct(promotion.discount, { name, unitPriceCents });
     }
     if (args.netContent !== undefined && !isValidNetContent(args.netContent)) {
       throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
@@ -630,7 +660,7 @@ export const upsertProduct = mutation({
 
     const fields = {
       name,
-      unitPriceCents: args.unitPriceCents,
+      unitPriceCents,
       ivaRateId,
       // Undefined deletes on patch, so saving without a content clears it.
       // The legacy weight field is dropped as well: the form loaded it as
@@ -651,18 +681,17 @@ export const upsertProduct = mutation({
           }),
     };
 
-    const row = await productRowForBarcode(ctx, orgId, barcode);
     const catalogVersion = await bumpCatalogVersion(ctx, orgId);
-    if (row && row.deletedAt === undefined) {
+    if (current) {
       // Only a change to what the label prints asks for a new label: saving
       // a discount or a stock correction leaves the shelf as it is.
-      await ctx.db.patch(row._id, {
+      await ctx.db.patch(current._id, {
         ...fields,
         catalogVersion,
-        ...(labelDataChanged(row, fields) ? labelChangedNow() : {}),
+        ...(labelDataChanged(current, fields) ? labelChangedNow() : {}),
       });
-      await correctStock(ctx, row, args.stockQuantity);
-      return row._id;
+      await correctStock(ctx, current, args.stockQuantity);
+      return current._id;
     }
     await assertNoScaleTwin(ctx, orgId, barcode, scaleTemplates);
     return await createProduct(
@@ -719,7 +748,8 @@ const IMPORT_BATCH_LIMIT = 500;
  * price and IVA rate overwritten but keeps its promotion and stock (the
  * count in the POS is the live one); a new barcode is created with the
  * imported count as its opening stock. Re-running an import is therefore
- * safe: it converges instead of duplicating.
+ * safe: it converges instead of duplicating. A code whose scale labels
+ * bring the amount comes in without a price, as upsertProduct saves it.
  *
  * A legacy own discount still on the row is re-checked against the imported
  * price: a sale price or a pack that is no longer below the new list price
@@ -749,8 +779,9 @@ export const importProducts = mutation({
       );
     }
 
-    // A scale article may come without a price, and goes under one code
-    // only, as in upsertProduct.
+    // A scale article may come without a price, one whose labels bring the
+    // amount keeps none, and each goes under one code only, as in
+    // upsertProduct.
     const scaleTemplates = await scaleTemplatesForOrg(ctx, orgId);
     let created = 0;
     let updated = 0;
@@ -764,6 +795,9 @@ export const importProducts = mutation({
         item,
         scaleTemplates,
       );
+      const unitPriceCents = isScaleAmountKey(barcode, scaleTemplates)
+        ? 0
+        : item.unitPriceCents;
       if (seen.has(barcode)) {
         throw new Error(`Código de barras repetido en el lote: ${barcode}.`);
       }
@@ -780,17 +814,17 @@ export const importProducts = mutation({
       const detected = detectNetContent(name);
       const row = await productRowForBarcode(ctx, orgId, barcode);
       if (row && row.deletedAt === undefined) {
-        const fields = { name, unitPriceCents: item.unitPriceCents, ivaRateId };
+        const fields = { name, unitPriceCents, ivaRateId };
         const hasContent =
           row.netContent !== undefined || row.weightGrams !== undefined;
         const content = hasContent || !detected ? {} : { netContent: detected };
         const staleDiscount =
           row.discount !== undefined &&
-          !isValidProductDiscount(row.discount, item.unitPriceCents);
+          !isValidProductDiscount(row.discount, unitPriceCents);
         if (staleDiscount) discountsCleared++;
         const entryChanged =
           row.name !== name ||
-          row.unitPriceCents !== item.unitPriceCents ||
+          row.unitPriceCents !== unitPriceCents ||
           staleDiscount;
         // A re-run that changes nothing must not queue every product for a
         // new label, so the timestamp only moves with the data.
@@ -814,7 +848,7 @@ export const importProducts = mutation({
         barcode,
         {
           name,
-          unitPriceCents: item.unitPriceCents,
+          unitPriceCents,
           ivaRateId,
           netContent: detected,
         },
