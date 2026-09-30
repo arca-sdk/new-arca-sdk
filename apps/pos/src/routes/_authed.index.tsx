@@ -923,16 +923,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // is submitted through the same parser as a typed entry. Anywhere else,
   // what is around the scan is a query, not part of the entry.
   //
-  // Not while the help (F1) or the latest tickets (F4) are open, though:
-  // those dialogs are about something other than the ticket being built,
-  // and a line added behind them would go unnoticed until the charge. The
-  // scanner's keystrokes then land in the dialog like any typing and do
-  // nothing (its focused control is a button, not a field). A scan that
-  // failed with one of them open still takes the hook back, so the scans
-  // read behind its notice are counted.
-  const scannerEnabled = scanFailures.open || (!helpOpen && !recentOpen);
   useScanner((code, target) => {
-    // Nor while a scan that did not go in is on screen: the cashier has to
+    // Not while a scan that did not go in is on screen: the cashier has to
     // see it first. The hook stays on so the scanner's Enter cannot close
     // the dialog; what is read meanwhile is only counted, so the dialog can
     // say those items did not go in either. A scan read before the dialog
@@ -945,6 +937,25 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       }));
       return;
     }
+    // Nor while the help (F1) or the latest tickets (F4) are open: those
+    // dialogs are about something other than the ticket being built, and a
+    // line added behind them would go unnoticed until the charge. The scan
+    // fails like a code not found, so the cashier learns it did not go in.
+    // The hook stays on for them too: turned off, it would let the
+    // scanner's Enter press the button that has the focus in them (close
+    // the help, open a ticket's items, add a unit to a return).
+    if (helpOpen) {
+      failScan(
+        `No se agregó ${code}: se escaneó con la ayuda abierta. Cerrala y escanealo de nuevo.`,
+      );
+      return;
+    }
+    if (recentOpen) {
+      failScan(
+        `No se agregó ${code}: se escaneó con Últimos tickets abierto. Cerralo y escanealo de nuevo.`,
+      );
+      return;
+    }
     const scanField = inputRef.current;
     if (scanField === null || target !== scanField) {
       void submitEntry(code);
@@ -953,7 +964,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     const text = scanField.value + code;
     clearQuery();
     void submitEntry(text);
-  }, scannerEnabled);
+  });
 
   const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
   const itemCount = lines.reduce((count, line) => count + line.quantity, 0);

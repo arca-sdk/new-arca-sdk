@@ -258,6 +258,7 @@ function Labels() {
    */
   const scanGeneration = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
+  const promptRef = useRef<HTMLDivElement>(null);
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
     new Map(),
@@ -538,11 +539,15 @@ function Labels() {
                   ? "Sin etiquetas"
                   : `${labels.length} etiqueta${labels.length === 1 ? "" : "s"} · ${pages.length} hoja${pages.length === 1 ? "" : "s"}`}
               </span>
+              {/* None of these takes the focus from the search field (see
+                  keepFocus): a scanner's Enter on one would press it again,
+                  and on Limpiar it would drop every label picked. */}
               <Button
                 type="button"
                 variant="outline"
                 disabled={unpicked.length === 0 || pickedAll}
                 title="Una etiqueta de cada producto listado que todavía no tiene"
+                onMouseDown={keepFocus}
                 onClick={() => setCopies(pickOneOfEach(copies, visible ?? []))}
               >
                 Una a cada uno
@@ -551,6 +556,7 @@ function Labels() {
                 <Button
                   type="button"
                   variant="outline"
+                  onMouseDown={keepFocus}
                   onClick={() => setCopies(new Map())}
                 >
                   Limpiar
@@ -559,6 +565,7 @@ function Labels() {
               <Button
                 type="button"
                 disabled={labels.length === 0 || pendingRun !== null}
+                onMouseDown={keepFocus}
                 onClick={print}
               >
                 <Printer /> Imprimir
@@ -566,9 +573,16 @@ function Labels() {
             </div>
           </div>
           {/* Controlled without onOpenChange, so neither Escape nor a click
-              outside closes it: the cashier has to answer. */}
+              outside closes it: the cashier has to answer. It opens on
+              itself rather than on its first button, where a scanner's
+              Enter would answer for them, and hands the focus back to the
+              search field so the next scan lands there. */}
           <AlertDialog open={pendingRun !== null}>
-            <AlertDialogContent>
+            <AlertDialogContent
+              ref={promptRef}
+              initialFocus={promptRef}
+              finalFocus={searchRef}
+            >
               <AlertDialogHeader>
                 <AlertDialogTitle>¿Salieron bien las etiquetas?</AlertDialogTitle>
                 <AlertDialogDescription>
