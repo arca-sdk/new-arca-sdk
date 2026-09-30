@@ -1307,6 +1307,8 @@ function ProductEditor({
             if (stockInput === "invalid" || netContent === "invalid") return;
             onSave({
               barcode: product.barcode,
+              // Refused once the product is deleted, instead of recreating it.
+              productId: draft.product._id,
               name: values.name.trim(),
               unitPriceCents: priceCents!,
               ivaRateId: Number(values.ivaRateId),
