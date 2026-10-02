@@ -8,7 +8,7 @@ import { localDayRange, toIsoDate } from "@arca-sdk/core/format";
  * of Argentina), so the day is only ever taken from the client, after
  * hydration: until then a page shows a loading state instead of a day the
  * server guessed. Refreshed at local midnight and whenever the tab comes
- * back into focus, so a tab left open overnight steps onto the new day
+ * back into focus, so a page left open overnight steps onto the new day
  * without a reload.
  */
 export function useToday(): string | undefined {

@@ -4,7 +4,6 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated, usePaginatedQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
-import { BarChart, type BarDatum } from "@arca-sdk/ui/components/bar-chart";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
@@ -13,7 +12,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
-import { Input } from "@arca-sdk/ui/components/input";
 import {
   Table,
   TableBody,
@@ -22,11 +20,7 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
-import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
-import {
-  buildDailyCloseTicket,
-  type BusinessInfo,
-} from "@arca-sdk/print/lib/receipt";
+import type { BusinessInfo } from "@arca-sdk/print/lib/receipt";
 import {
   daysOfCover,
   periodKeysForRange,
@@ -41,19 +35,18 @@ import { paymentMethodLabel } from "@arca-sdk/core/invoice";
 import {
   formatCents,
   formatIsoDate,
-  formatIsoDateShort,
-  formatMonth,
-  formatMonthShort,
   formatTimestamp,
-  isIsoDate,
   isoDatesBetween,
-  monthDayRange,
-  monthOf,
-  shiftIsoDate,
 } from "@arca-sdk/core/format";
+import { DailyCloseCard } from "@arca-sdk/reports/components/daily-close-card";
+import { QueryError } from "@arca-sdk/reports/components/query-error";
+import { ReportPage } from "@arca-sdk/reports/components/report-page";
+import { SalesCharts } from "@arca-sdk/reports/components/sales-charts";
+import { StatTile } from "@arca-sdk/reports/components/stat-tile";
+import { changeLabel } from "@arca-sdk/reports/lib/periods";
+import { validateReportSearch } from "@arca-sdk/reports/lib/search";
 import { requestErrorMessage } from "#/lib/connection.ts";
 import { settingsQueryOptions } from "#/lib/queries";
-import { useToday } from "#/lib/use-today";
 
 /**
  * The range lives in the URL (`/reports?from=2026-09-01&to=2026-09-30`) so
@@ -61,164 +54,39 @@ import { useToday } from "#/lib/use-today";
  * current month to date.
  */
 export const Route = createFileRoute("/_authed/_admin/reports")({
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { from?: string; to?: string } => ({
-    ...(typeof search.from === "string" && isIsoDate(search.from)
-      ? { from: search.from }
-      : {}),
-    ...(typeof search.to === "string" && isIsoDate(search.to)
-      ? { to: search.to }
-      : {}),
-  }),
+  validateSearch: validateReportSearch,
   component: ReportsPage,
 });
 
-/** Mirrors DAILY_TOTALS_LIMIT / PRODUCT_SALES_LIMIT in convex/analytics.ts. */
-const DAILY_LIMIT = 1100;
 /**
- * Longest range the page accepts, in days: three years, which keeps the
- * day lists and the per-period queries bounded and stays under
- * DAILY_LIMIT. A wider range in the URL is refused, not silently cut.
+ * Mirrors PRODUCT_SALES_LIMIT in convex/analytics.ts. The daily rows need
+ * no such check: the longest range a report accepts (MAX_REPORT_RANGE_DAYS)
+ * stays under DAILY_TOTALS_LIMIT, so that read is never cut.
  */
-const MAX_RANGE_DAYS = 3 * 366;
 const PRODUCT_LIMIT = 8000;
 /** Ranking rows shown before "ver más", and the most ever shown. */
 const RANKING_PAGE = 25;
 const RANKING_MAX = 200;
 /** A product with stock that has not sold in this long is listed as stale. */
 const STALE_DAYS = 30;
-/** Past this many days the sales chart groups by month instead of by day. */
-const MONTHLY_CHART_FROM_DAYS = 92;
-
-const WEEKDAY_LABELS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
-const WEEKDAY_NAMES = [
-  "lunes",
-  "martes",
-  "miércoles",
-  "jueves",
-  "viernes",
-  "sábado",
-  "domingo",
-];
-
-function presets(today: string): { label: string; from: string; to: string }[] {
-  const thisMonth = monthDayRange(monthOf(today));
-  const lastMonth = monthDayRange(monthOf(shiftIsoDate(thisMonth.first, -1)));
-  return [
-    { label: "Hoy", from: today, to: today },
-    { label: "Ayer", from: shiftIsoDate(today, -1), to: shiftIsoDate(today, -1) },
-    { label: "7 días", from: shiftIsoDate(today, -6), to: today },
-    { label: "30 días", from: shiftIsoDate(today, -29), to: today },
-    { label: "Este mes", from: thisMonth.first, to: today },
-    { label: "Mes anterior", from: lastMonth.first, to: lastMonth.last },
-    { label: "Este año", from: `${today.slice(0, 4)}-01-01`, to: today },
-  ];
-}
 
 function ReportsPage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const today = useToday();
-
-  function goTo(next: { from: string; to: string }) {
-    navigate({ search: next });
-  }
-
-  // The presets and the default range depend on the browser's day, which
-  // the server render does not have.
-  if (today === undefined) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
-  }
-  const defaultRange = presets(today)[4]!;
-  const from = search.from ?? defaultRange.from;
-  const to = search.to ?? defaultRange.to;
-  // Checked on the strings themselves, before any day list is built: a
-  // hand-typed URL may span centuries.
-  const rangeReversed = from > to;
-  const rangeTooLong =
-    !rangeReversed && to > shiftIsoDate(from, MAX_RANGE_DAYS - 1);
-  const rangeValid = !rangeReversed && !rangeTooLong;
-
   return (
-    <div className="flex flex-col gap-6">
-      <Card>
-        <CardHeader>
-          <CardTitle>Informes</CardTitle>
-          <CardDescription>
-            Qué se vendió, cuánto y cuándo, para un período. Los totales
-            salen de las facturas aprobadas y de las ventas sin factura.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          <div className="flex flex-wrap gap-1">
-            {presets(today).map((preset) => (
-              <Button
-                key={preset.label}
-                size="sm"
-                variant={
-                  preset.from === from && preset.to === to
-                    ? "default"
-                    : "outline"
-                }
-                onClick={() => goTo({ from: preset.from, to: preset.to })}
-              >
-                {preset.label}
-              </Button>
-            ))}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="report-from" className="text-sm text-muted-foreground">
-              Desde
-            </label>
-            <Input
-              id="report-from"
-              type="date"
-              className="w-auto"
-              value={from}
-              max={to}
-              onChange={(event) => {
-                if (isIsoDate(event.target.value)) goTo({ from: event.target.value, to });
-              }}
-            />
-            <label htmlFor="report-to" className="text-sm text-muted-foreground">
-              Hasta
-            </label>
-            <Input
-              id="report-to"
-              type="date"
-              className="w-auto"
-              value={to}
-              min={from}
-              max={today}
-              onChange={(event) => {
-                if (isIsoDate(event.target.value)) goTo({ from, to: event.target.value });
-              }}
-            />
-          </div>
-          {rangeReversed && (
-            <p className="text-sm text-destructive">
-              La fecha "desde" tiene que ser anterior o igual a "hasta".
-            </p>
-          )}
-          {rangeTooLong && (
-            <p className="text-sm text-destructive">
-              El período no puede superar los tres años.
-            </p>
-          )}
-        </CardContent>
-      </Card>
-
-      {rangeValid && (
+    <ReportPage
+      description="Qué se vendió, cuánto y cuándo, para un período. Los totales salen de las facturas aprobadas y de las ventas sin factura."
+      search={search}
+      onChange={(range) => navigate({ search: range })}
+    >
+      {({ from, to }) => (
         <Authenticated>
           <Report key={`${from}:${to}`} from={from} to={to} />
         </Authenticated>
       )}
-    </div>
+    </ReportPage>
   );
 }
-
-type DailyRow = DailyTotals;
 
 function Report({ from, to }: { from: string; to: string }) {
   const previous = previousRange(from, to);
@@ -236,7 +104,14 @@ function Report({ from, to }: { from: string; to: string }) {
     (query) => query.isError,
   );
   if (failed) {
-    return <QueryError error={failed.error} onRetry={() => void failed.refetch()} />;
+    return (
+      <QueryError
+        message="No se pudo cargar el informe"
+        error={failed.error}
+        describe={requestErrorMessage}
+        onRetry={() => void failed.refetch()}
+      />
+    );
   }
   const settings = settingsQuery.data;
   const dailyRows = dailyQuery.data;
@@ -245,171 +120,41 @@ function Report({ from, to }: { from: string; to: string }) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
 
-  const truncated = dailyRows.length > DAILY_LIMIT;
-  const rows = dailyRows.slice(0, DAILY_LIMIT) as DailyRow[];
+  const rows = dailyRows as DailyTotals[];
   const days = isoDatesBetween(from, to);
-  const salesChartTitle =
-    days.length > MONTHLY_CHART_FROM_DAYS ? "Ventas por mes" : "Ventas por día";
   const summary = summarizeDays(rows);
-  const previousSummary = summarizeDays(previousRows as DailyRow[]);
+  const previousSummary = summarizeDays(previousRows as DailyTotals[]);
   const business: BusinessInfo = settings.configured
     ? { name: settings.businessName, address: settings.businessAddress }
     : {};
 
   return (
     <>
-      {truncated && (
-        <p className="text-sm text-destructive">
-          El período supera los {DAILY_LIMIT} días que el informe puede
-          leer; se muestran solo los primeros.
-        </p>
-      )}
       <Summary
         summary={summary}
         previous={previousSummary}
         previousLabel={`${formatIsoDate(previous.fromDay)} – ${formatIsoDate(previous.toDay)}`}
       />
 
-      {from === to && summary.tickets > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Cierre de caja</CardTitle>
-            <CardDescription>
-              Los totales del día por medio de pago, en la impresora térmica,
-              para contar la caja.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <PrintTicketButton
-              buildTicket={(width) =>
-                buildDailyCloseTicket(
-                  {
-                    day: formatIsoDate(from),
-                    tickets: summary.tickets,
-                    revenueCents: summary.revenueCents,
-                    invoicedCents: summary.invoicedCents,
-                    salesCents: summary.salesCents,
-                    discountCents: summary.discountCents,
-                    units: summary.units,
-                    payments: paymentRows(summary),
-                  },
-                  business,
-                  width,
-                )
-              }
-              showWidthToggle
-            />
-          </CardContent>
-        </Card>
-      )}
+      <DailyCloseCard
+        from={from}
+        to={to}
+        summary={summary}
+        business={business}
+        description="Los totales del día por medio de pago, en la impresora térmica, para contar la caja."
+        extra={{
+          units: summary.units,
+          discountCents: summary.discountCents,
+          payments: paymentRows(summary),
+        }}
+      />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>{salesChartTitle}</CardTitle>
-          <CardDescription>
-            Lo cobrado en el período, con y sin factura
-            {days.length > MONTHLY_CHART_FROM_DAYS ? ", agrupado por mes." : ", día por día."}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <BarChart
-            title={salesChartTitle}
-            data={salesOverTime(rows, days)}
-            format={formatCents}
-            height={180}
-          />
-        </CardContent>
-      </Card>
-
-      <div className="grid gap-6 md:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Por hora</CardTitle>
-            <CardDescription>Tickets según la hora del día.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <BarChart
-              title="Tickets por hora"
-              data={summary.hours.map((slot, hour) => ({
-                label: `${hour}`,
-                detail: `${hour}:00 a ${hour}:59 · ${formatCents(slot.cents)}`,
-                value: slot.tickets,
-              }))}
-              format={(value) => `${value} ticket(s)`}
-              maxLabels={8}
-            />
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Por día de la semana</CardTitle>
-            <CardDescription>Lo cobrado según el día de la semana.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <BarChart
-              title="Ventas por día de la semana"
-              data={summary.weekdays.map((slot, weekday) => ({
-                label: WEEKDAY_LABELS[weekday]!,
-                detail: `${WEEKDAY_NAMES[weekday]} · ${slot.tickets} ticket(s)`,
-                value: slot.cents,
-              }))}
-              format={formatCents}
-            />
-          </CardContent>
-        </Card>
-      </div>
+      <SalesCharts rows={rows} days={days} summary={summary} />
 
       <Payments summary={summary} />
       <Ranking from={from} to={to} daysInPeriod={days.length} />
       <StaleStock />
     </>
-  );
-}
-
-/** The daily rows as chart bars, one per day (or per month for a long range), gaps filled with zeros. */
-function salesOverTime(rows: DailyRow[], days: string[]): BarDatum[] {
-  const byDay = new Map(rows.map((row) => [row.day, row]));
-  if (days.length <= MONTHLY_CHART_FROM_DAYS) {
-    return days.map((day) => {
-      const row = byDay.get(day);
-      return {
-        label: formatIsoDateShort(day),
-        detail: `${formatIsoDate(day)} · ${row?.tickets ?? 0} ticket(s)`,
-        value: row?.revenueCents ?? 0,
-      };
-    });
-  }
-  const months = new Map<string, { cents: number; tickets: number }>();
-  for (const day of days) {
-    const month = monthOf(day);
-    const row = byDay.get(day);
-    const slot = months.get(month) ?? { cents: 0, tickets: 0 };
-    slot.cents += row?.revenueCents ?? 0;
-    slot.tickets += row?.tickets ?? 0;
-    months.set(month, slot);
-  }
-  return [...months.entries()].map(([month, slot]) => ({
-    label: formatMonthShort(month),
-    detail: `${formatMonth(month)} · ${slot.tickets} ticket(s)`,
-    value: slot.cents,
-  }));
-}
-
-/**
- * A query that failed, with a way to try again. The report queries do not
- * throw to the route, so without this a failed one would sit on "Cargando…"
- * forever.
- */
-function QueryError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-3 text-sm">
-      <p className="text-destructive">
-        No se pudo cargar el informe: {requestErrorMessage(error)}
-      </p>
-      <Button variant="outline" size="sm" onClick={onRetry}>
-        Reintentar
-      </Button>
-    </div>
   );
 }
 
@@ -425,25 +170,25 @@ function Summary({
   return (
     <div className="flex flex-col gap-2">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Tile
+        <StatTile
           label="Ventas"
           value={formatCents(summary.revenueCents)}
           detail={`${formatCents(summary.invoicedCents)} facturado · ${formatCents(summary.salesCents)} sin factura`}
-          delta={delta(summary.revenueCents, previous.revenueCents)}
+          change={changeLabel(summary.revenueCents, previous.revenueCents)}
         />
-        <Tile
+        <StatTile
           label="Tickets"
           value={String(summary.tickets)}
           detail={`${summary.units} unidad(es) · ${summary.unitsPerTicket.toFixed(1)} por ticket`}
-          delta={delta(summary.tickets, previous.tickets)}
+          change={changeLabel(summary.tickets, previous.tickets)}
         />
-        <Tile
+        <StatTile
           label="Ticket promedio"
           value={formatCents(summary.averageTicketCents)}
           detail="lo cobrado dividido los tickets"
-          delta={delta(summary.averageTicketCents, previous.averageTicketCents)}
+          change={changeLabel(summary.averageTicketCents, previous.averageTicketCents)}
         />
-        <Tile
+        <StatTile
           label="Descuentos"
           value={formatCents(summary.discountCents)}
           detail={
@@ -454,48 +199,13 @@ function Summary({
                 ).toFixed(1)}% del precio de lista`
               : "sin ventas"
           }
-          delta={delta(summary.discountCents, previous.discountCents)}
+          change={changeLabel(summary.discountCents, previous.discountCents)}
         />
       </div>
       <p className="text-xs text-muted-foreground">
         Variación contra el período anterior de igual duración ({previousLabel}).
       </p>
     </div>
-  );
-}
-
-/** Percent change against the previous period, or undefined when there is nothing to compare. */
-function delta(current: number, previous: number): number | undefined {
-  if (previous <= 0) return undefined;
-  return ((current - previous) / previous) * 100;
-}
-
-function Tile({
-  label,
-  value,
-  detail,
-  delta,
-}: {
-  label: string;
-  value: string;
-  detail: string;
-  delta: number | undefined;
-}) {
-  return (
-    <Card className="gap-1 py-4">
-      <CardHeader className="px-4">
-        <CardDescription>{label}</CardDescription>
-        <CardTitle className="text-2xl tabular-nums">{value}</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-0.5 px-4 text-xs text-muted-foreground">
-        <span>{detail}</span>
-        <span className="tabular-nums">
-          {delta === undefined
-            ? "sin período anterior"
-            : `${delta >= 0 ? "▲" : "▼"} ${Math.abs(delta).toFixed(1)}% vs. anterior`}
-        </span>
-      </CardContent>
-    </Card>
   );
 }
 
@@ -653,7 +363,9 @@ function Ranking({
         )}
         {failedPeriod ? (
           <QueryError
+            message="No se pudo cargar el informe"
             error={failedPeriod.error}
+            describe={requestErrorMessage}
             onRetry={() => void failedPeriod.refetch()}
           />
         ) : loading ? (

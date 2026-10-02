@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  invoiceReceipt,
-  mergeReceipts,
-  saleReceipt,
-  sumReceipts,
-} from "./receipts.ts";
+import { sumReceipts } from "@arca-sdk/reports/lib/receipts";
+import { invoiceReceipt, mergeReceipts, saleReceipt } from "./receipts.ts";
 import type { InvoiceRow, SaleRow } from "./types.ts";
 
 function invoice(overrides: Partial<InvoiceRow> = {}): InvoiceRow {
@@ -135,6 +131,7 @@ describe("sumReceipts", () => {
       rejected: 1,
       creditNotes: 1,
       sales: 1,
+      returns: 0,
     });
   });
 });

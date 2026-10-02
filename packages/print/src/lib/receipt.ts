@@ -4,7 +4,12 @@ import {
   formatYyyymmdd,
   isoDateInBuenosAires,
 } from "@arca-sdk/core/format";
-import { receptorDocLabel, type ProductDiscount } from "@arca-sdk/core/invoice";
+import {
+  DOC_TIPO_OTRO,
+  invoiceClassLabel,
+  receptorDocLabel,
+  type ProductDiscount,
+} from "@arca-sdk/core/invoice";
 import { EscPosBuilder } from "./escpos";
 
 // Re-exported for callers that reached these through the print package.
@@ -75,6 +80,73 @@ export interface PrintableInvoice {
    * ("Asociado: Factura B 0002-00000005") under the receiver block.
    */
   asociado?: { label: string; voucher: string };
+}
+
+/**
+ * An invoice row as the apps store it in Convex, as far as its ticket
+ * goes. Rows recorded before receiver support have no receptor fields and
+ * print as sin identificar.
+ */
+export interface StoredInvoice {
+  createdAt: number;
+  environment: "production" | "homologacion";
+  cuit: number;
+  pointOfSale: number;
+  voucherType: number;
+  voucherNumber: number;
+  amount: number;
+  currency: string;
+  status: "approved" | "rejected";
+  cae?: string;
+  caeExpiration?: string;
+  receptorDocTipo?: number;
+  receptorDocNro?: number;
+  receptorCondicionIVAId?: number;
+  netAmount?: number;
+  ivaAmount?: number;
+}
+
+/**
+ * The ticket of a stored invoice, for a reprint; undefined when there is
+ * nothing to print (a rejected attempt, which has no CAE). The caller adds
+ * what only it stores: the ticket lines, the "Asociado" reference.
+ */
+export function storedInvoicePrintable(
+  row: StoredInvoice,
+): PrintableInvoice | undefined {
+  if (row.status !== "approved" || !row.cae) return undefined;
+  return {
+    createdAt: row.createdAt,
+    environment: row.environment,
+    cuit: row.cuit,
+    pointOfSale: row.pointOfSale,
+    voucherType: row.voucherType,
+    voucherNumber: row.voucherNumber,
+    amount: row.amount,
+    currency: row.currency,
+    cae: row.cae,
+    caeExpiration: row.caeExpiration,
+    docTipo: row.receptorDocTipo ?? DOC_TIPO_OTRO,
+    docNro: row.receptorDocNro ?? 0,
+    receptorCondicionIVAId: row.receptorCondicionIVAId,
+    netAmount: row.netAmount,
+    ivaAmount: row.ivaAmount,
+  };
+}
+
+/**
+ * A voucher as a nota de crédito's "Asociado" line prints it, and as the
+ * lists name the voucher a return gives back.
+ */
+export function asociadoOf(voucher: {
+  voucherType: number;
+  pointOfSale: number;
+  voucherNumber: number;
+}): { label: string; voucher: string } {
+  return {
+    label: invoiceClassLabel(voucher.voucherType),
+    voucher: formatVoucher(voucher.pointOfSale, voucher.voucherNumber),
+  };
 }
 
 /** Emitter data shown on the ticket header, all optional. */

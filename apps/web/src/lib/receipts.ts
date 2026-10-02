@@ -1,19 +1,21 @@
 import {
+  asociadoOf,
   buildFacturaTicket,
   buildSaleTicket,
+  storedInvoicePrintable,
   type BusinessInfo,
   type PaperWidth,
   type PrintableInvoice,
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
 import {
-  DOC_TIPO_OTRO,
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   invoiceClassLabel,
   isCreditNoteType,
   receptorDocLabel,
 } from "@arca-sdk/core/invoice";
 import { formatVoucher } from "@arca-sdk/core/format";
+import type { ReceiptKind } from "@arca-sdk/reports/lib/receipts";
 import type { InvoiceRow, SaleRow, VoucherRef } from "#/lib/types";
 
 /**
@@ -23,14 +25,12 @@ import type { InvoiceRow, SaleRow, VoucherRef } from "#/lib/types";
  * lives here, once.
  */
 
-/** What a row is: a factura (approved or rejected), a nota de crédito against one, or a ticket without invoice. */
-export type ReceiptKind = "invoice" | "creditNote" | "sale";
-
 type Detail = { code: number; msg: string };
 
 export interface Receipt {
   key: string;
-  kind: ReceiptKind;
+  /** Never a devolución: the web app does not record them. */
+  kind: Exclude<ReceiptKind, "return">;
   createdAt: number;
   title: string;
   voucher?: string;
@@ -56,19 +56,8 @@ export interface Receipt {
   buildTicket?: (width: PaperWidth) => Uint8Array;
 }
 
-/** The "Asociado" line of a nota de crédito, and how the lists name a voucher. */
-export function asociadoRef(voucher: VoucherRef): {
-  label: string;
-  voucher: string;
-} {
-  return {
-    label: invoiceClassLabel(voucher.voucherType),
-    voucher: formatVoucher(voucher.pointOfSale, voucher.voucherNumber),
-  };
-}
-
 function voucherName(voucher: VoucherRef): string {
-  const { label, voucher: number } = asociadoRef(voucher);
+  const { label, voucher: number } = asociadoOf(voucher);
   return `${label} ${number}`;
 }
 
@@ -78,28 +67,11 @@ export function invoiceReceipt(
   business: BusinessInfo,
 ): Receipt {
   const creditNote = isCreditNoteType(row.voucherType);
-  const printable: PrintableInvoice | undefined =
-    row.status === "approved" && row.cae
-      ? {
-          createdAt: row.createdAt,
-          environment: row.environment,
-          cuit: row.cuit,
-          pointOfSale: row.pointOfSale,
-          voucherType: row.voucherType,
-          voucherNumber: row.voucherNumber,
-          amount: row.amount,
-          currency: row.currency,
-          cae: row.cae,
-          caeExpiration: row.caeExpiration,
-          // Rows recorded before receptor support default to sin identificar.
-          docTipo: row.receptorDocTipo ?? DOC_TIPO_OTRO,
-          docNro: row.receptorDocNro ?? 0,
-          receptorCondicionIVAId: row.receptorCondicionIVAId,
-          netAmount: row.netAmount,
-          ivaAmount: row.ivaAmount,
-          asociado: row.annulled && asociadoRef(row.annulled),
-        }
-      : undefined;
+  const ticket = storedInvoicePrintable(row);
+  const printable: PrintableInvoice | undefined = ticket && {
+    ...ticket,
+    asociado: row.annulled && asociadoOf(row.annulled),
+  };
   const annullable =
     row.status === "approved" &&
     row.voucherType in INVOICE_CLASS_BY_VOUCHER_TYPE &&
@@ -143,58 +115,6 @@ export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
     observations: [],
     buildTicket: (width) => buildSaleTicket(printable, business, width),
   };
-}
-
-/** Whether a receipt takes money out of the day (a nota de crédito). */
-export function isRefund(receipt: Pick<Receipt, "kind">): boolean {
-  return receipt.kind === "creditNote";
-}
-
-/**
- * What a list of receipts adds up to: facturas and tickets in, approved
- * notas de crédito out, each counted. Rejected attempts count for nothing.
- */
-export function sumReceipts(receipts: readonly Receipt[]): {
-  invoicedCents: number;
-  salesCents: number;
-  invoices: number;
-  rejected: number;
-  creditNotes: number;
-  sales: number;
-} {
-  const sums = {
-    invoicedCents: 0,
-    salesCents: 0,
-    invoices: 0,
-    rejected: 0,
-    creditNotes: 0,
-    sales: 0,
-  };
-  for (const receipt of receipts) {
-    switch (receipt.kind) {
-      case "invoice":
-        if (receipt.status === "approved") {
-          sums.invoices += 1;
-          sums.invoicedCents += receipt.totalCents;
-        } else {
-          sums.rejected += 1;
-        }
-        break;
-      case "creditNote":
-        if (receipt.status === "approved") {
-          sums.creditNotes += 1;
-          sums.invoicedCents -= receipt.totalCents;
-        } else {
-          sums.rejected += 1;
-        }
-        break;
-      case "sale":
-        sums.sales += 1;
-        sums.salesCents += receipt.totalCents;
-        break;
-    }
-  }
-  return sums;
 }
 
 /**

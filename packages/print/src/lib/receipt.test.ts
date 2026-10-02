@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  asociadoOf,
   buildArcaQrUrl,
   buildDailyCloseTicket,
   buildFacturaTicket,
   buildSaleTicket,
   isoDateInBuenosAires,
+  storedInvoicePrintable,
   type BusinessInfo,
   type PrintableDailyClose,
   type PrintableInvoice,
@@ -350,6 +352,63 @@ describe("buildSaleTicket", () => {
     // The reference sits under the date, before the lines.
     expect(text.indexOf("Ticket original:")).toBeGreaterThan(text.indexOf("FECHA:"));
     expect(text.indexOf("Ticket original:")).toBeLessThan(text.indexOf("1 x Medialuna"));
+  });
+});
+
+describe("storedInvoicePrintable", () => {
+  const row = {
+    createdAt: Date.UTC(2026, 7, 15, 13, 20, 0),
+    environment: "homologacion" as const,
+    cuit: 20111111112,
+    pointOfSale: 1,
+    voucherType: 6,
+    voucherNumber: 42,
+    amount: 1210,
+    currency: "PES",
+    status: "approved" as const,
+    cae: "76123456789012",
+    caeExpiration: "20260825",
+    netAmount: 1000,
+    ivaAmount: 210,
+  };
+
+  it("prints an approved row as an unidentified receiver when it has none", () => {
+    const printable = storedInvoicePrintable(row);
+    expect(printable).toMatchObject({
+      voucherType: 6,
+      voucherNumber: 42,
+      cae: "76123456789012",
+      docTipo: 99,
+      docNro: 0,
+      netAmount: 1000,
+    });
+    expect(buildFacturaTicket(printable!, {}, 80).length).toBeGreaterThan(0);
+  });
+
+  it("keeps the identified receiver", () => {
+    expect(
+      storedInvoicePrintable({
+        ...row,
+        receptorDocTipo: 80,
+        receptorDocNro: 30711111118,
+        receptorCondicionIVAId: 1,
+      }),
+    ).toMatchObject({ docTipo: 80, docNro: 30711111118, receptorCondicionIVAId: 1 });
+  });
+
+  it("has nothing to print for a rejected attempt", () => {
+    expect(
+      storedInvoicePrintable({ ...row, status: "rejected", cae: undefined }),
+    ).toBeUndefined();
+  });
+});
+
+describe("asociadoOf", () => {
+  it("names the voucher a nota de crédito annuls", () => {
+    expect(asociadoOf({ voucherType: 11, pointOfSale: 2, voucherNumber: 7 })).toEqual({
+      label: "Factura C",
+      voucher: "0002-00000007",
+    });
   });
 });
 

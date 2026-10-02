@@ -22,9 +22,9 @@ import {
 import { mergeReceipts, type Receipt } from "#/lib/receipts.ts";
 import {
   ReceiptAmount,
-  ReceiptDetail,
   ReceiptStatusBadge,
-} from "#/components/receipt-detail.tsx";
+} from "@arca-sdk/reports/components/receipt-status";
+import { ReceiptDetail } from "#/components/receipt-detail.tsx";
 import { InvoiceSaleDialog } from "#/components/invoice-sale-dialog.tsx";
 import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
 

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Table,
@@ -14,7 +13,6 @@ import {
 import { invoiceClassLabel } from "@arca-sdk/core/invoice";
 import {
   formatArs,
-  formatCents,
   formatTime,
   formatTimestamp,
   formatVoucher,
@@ -23,54 +21,22 @@ import {
 } from "@arca-sdk/core/format";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import {
+  asociadoOf,
   businessInfo,
   type PrintableInvoice,
 } from "@arca-sdk/print/lib/receipt";
+import {
+  ReceiptAmount,
+  ReceiptStatusBadge,
+} from "@arca-sdk/reports/components/receipt-status";
 import { InvoiceResult } from "#/components/invoice-result";
-import { asociadoRef, isRefund, type Receipt } from "#/lib/receipts";
+import type { Receipt } from "#/lib/receipts";
 import type { InvoiceRow } from "#/lib/types";
 import {
   createCreditNote,
   type CreateInvoiceResult,
   type SettingsView,
 } from "#/server/functions";
-
-/** Aprobada / Rechazada / Sin factura, as on every list of receipts. */
-function StatusBadge({ status }: { status: Receipt["status"] }) {
-  if (status === "sale") {
-    return (
-      <Badge className="bg-amber-600/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-400">
-        Sin factura
-      </Badge>
-    );
-  }
-  return status === "approved" ? (
-    <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
-      Aprobada
-    </Badge>
-  ) : (
-    <Badge variant="destructive">Rechazada</Badge>
-  );
-}
-
-/**
- * The money a receipt moved: what was charged, or with a minus in front
- * what a nota de crédito gave back.
- */
-function ReceiptAmount({
-  receipt,
-  className,
-}: {
-  receipt: Receipt;
-  className?: string;
-}) {
-  return (
-    <span className={className}>
-      {isRefund(receipt) && "−"}
-      {formatCents(receipt.totalCents)}
-    </span>
-  );
-}
 
 /** The voucher number and its link to a nota de crédito, under the title. */
 function ReceiptReference({ receipt }: { receipt: Receipt }) {
@@ -190,7 +156,7 @@ export function ReceiptList({
           receptorCondicionIVAId: result.condicionIVAId,
           netAmount: result.netAmount,
           ivaAmount: result.ivaAmount,
-          asociado: asociadoRef(original),
+          asociado: asociadoOf(original),
         });
       }
     },
@@ -258,7 +224,7 @@ export function ReceiptList({
                   {formatWhen(receipt.createdAt)}
                 </p>
               </div>
-              <StatusBadge status={receipt.status} />
+              <ReceiptStatusBadge status={receipt.status} />
             </div>
             <ReceiptAmount
               receipt={receipt}
@@ -340,7 +306,7 @@ function ReceiptRows({
           <ReceiptAmount receipt={receipt} />
         </TableCell>
         <TableCell>
-          <StatusBadge status={receipt.status} />
+          <ReceiptStatusBadge status={receipt.status} />
         </TableCell>
         <TableCell className="hidden font-mono lg:table-cell">
           {receipt.cae ?? "—"}

@@ -191,8 +191,9 @@ and sale adds its numbers to `dailyTotals` (one row per user and day) in the
 same transaction that records it, and the reports read those rows. The day
 is taken in the browser's timezone, which the page sends with every request
 (`utcOffsetMinutes`; Argentina's when a page loaded before it doesn't). The
-pure logic is shared with the point of sale in `@arca-sdk/core/analytics`;
-the writes are in `convex/analytics.ts`.
+pure logic is shared with the point of sale in `@arca-sdk/core/analytics`,
+and both pages are built from the pieces in `@arca-sdk/reports`; the writes
+are in `convex/analytics.ts`.
 
 Receipts recorded before the rollup existed are folded in from the CLI, once
 after deploying, in the timezone they were issued in (-180 for Argentina).
