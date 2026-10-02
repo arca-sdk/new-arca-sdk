@@ -4,10 +4,10 @@ import {
   mergeReceipts,
   printableLines,
   saleReceipt,
-  sumReceipts,
   type InvoiceRow,
   type SaleRow,
 } from "./receipts.ts";
+import { sumReceipts } from "@arca-sdk/reports/lib/receipts";
 
 const item = {
   barcode: "7790001",

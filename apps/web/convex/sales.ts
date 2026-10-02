@@ -1,5 +1,7 @@
 import { v } from "convex/values";
+import { resolveUtcOffset, rollUpSale } from "./analytics";
 import { requireUserId } from "./auth";
+import { HISTORY_DAY_LIMIT } from "./invoices";
 import { mutation, query } from "./_generated/server";
 
 /**
@@ -18,9 +20,12 @@ export const recordSale = mutation({
     /** Final amount in integer ARS cents. */
     totalCents: v.number(),
     operationId: v.string(),
+    /** The browser's timezone offset (see invoices.recordInvoice). */
+    utcOffsetMinutes: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, { utcOffsetMinutes, ...args }) => {
     const userId = await requireUserId(ctx);
+    const offset = resolveUtcOffset(utcOffsetMinutes);
     const existing = await ctx.db
       .query("sales")
       .withIndex("by_user_operation", (q) =>
@@ -32,7 +37,12 @@ export const recordSale = mutation({
     if (!Number.isInteger(args.totalCents) || args.totalCents <= 0) {
       throw new Error("El total debe ser un entero positivo en centavos.");
     }
-    const saleId = await ctx.db.insert("sales", { userId, ...args });
+    const saleId = await ctx.db.insert("sales", {
+      userId,
+      ...args,
+      rolledUpAt: Date.now(),
+    });
+    await rollUpSale(ctx, userId, args, offset);
     return (await ctx.db.get(saleId))!;
   },
 });
@@ -47,5 +57,24 @@ export const listSales = query({
       .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
       .order("desc")
       .take(20);
+  },
+});
+
+/**
+ * The calling user's non-invoiced sales with `from <= createdAt < to`,
+ * newest first; the sales half of the history page (see
+ * `listInvoicesBetween`).
+ */
+export const listSalesBetween = query({
+  args: { from: v.number(), to: v.number() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    return await ctx.db
+      .query("sales")
+      .withIndex("by_user_createdAt", (q) =>
+        q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
+      )
+      .order("desc")
+      .take(HISTORY_DAY_LIMIT + 1);
   },
 });

@@ -27,6 +27,17 @@ export interface InvoiceRow {
   errors?: { code: number; msg: string }[];
   /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
   annulsId?: string;
+  /** Notas de crédito: the voucher of the invoice annulled, attached by the list queries. */
+  annulled?: VoucherRef;
+  /** Approved facturas: the approved nota de crédito annulling it, attached by the list queries. */
+  annulledBy?: VoucherRef;
+}
+
+/** A voucher as a list names it (see VoucherRef in convex/invoices.ts). */
+export interface VoucherRef {
+  voucherType: number;
+  pointOfSale: number;
+  voucherNumber: number;
 }
 
 /** Client-safe view of a sale recorded without an ARCA invoice. */

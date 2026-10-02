@@ -2,8 +2,10 @@ import type { Doc } from "../../convex/_generated/dataModel";
 import type { AnnulledRef } from "../../convex/invoices";
 import type { ReturnedRef } from "../../convex/sales";
 import {
+  asociadoOf,
   buildFacturaTicket,
   buildSaleTicket,
+  storedInvoicePrintable,
   type BusinessInfo,
   type PaperWidth,
   type PrintableGlobalDiscount,
@@ -13,7 +15,6 @@ import {
 } from "@arca-sdk/print/lib/receipt";
 import {
   discountBreakdown,
-  DOC_TIPO_OTRO,
   invoiceClassLabel,
   type InvoiceClass,
   isCreditNoteType,
@@ -23,6 +24,7 @@ import {
   type RecordedLine,
 } from "@arca-sdk/core/invoice";
 import { formatTimestamp, formatVoucher } from "@arca-sdk/core/format";
+import type { ReceiptKind, ReceiptStatus } from "@arca-sdk/reports/lib/receipts";
 
 /**
  * A stored ticket as the screens list it, whether it came from `invoices`
@@ -37,12 +39,6 @@ export type InvoiceRow = Doc<"invoices"> & { annulled?: AnnulledRef };
 export type SaleRow = Doc<"sales"> & { returned?: ReturnedRef };
 export type InvoiceItem = NonNullable<InvoiceRow["items"]>[number];
 
-/**
- * What a row is: a factura (approved or rejected), a nota de crédito
- * against one, a ticket without invoice, or a devolución against one.
- */
-export type ReceiptKind = "invoice" | "creditNote" | "sale" | "return";
-
 export interface Receipt {
   key: string;
   kind: ReceiptKind;
@@ -51,7 +47,7 @@ export interface Receipt {
   voucher?: string;
   /** The money that changed hands: what was charged, or on a return what was refunded. */
   totalCents: number;
-  status: InvoiceRow["status"] | "sale" | "pendingInvoice" | "return";
+  status: ReceiptStatus;
   cae?: string;
   caeExpiration?: string;
   receptor?: string;
@@ -91,20 +87,6 @@ export interface Receipt {
   pendingInvoice?: { invoiceClass: InvoiceClass; receptor?: string };
   /** Undefined when there is nothing to print (a rejected attempt). */
   buildTicket?: (width: PaperWidth) => Uint8Array;
-}
-
-/**
- * The "Asociado" line of a nota de crédito and the name of the credited
- * factura on screen.
- */
-export function annulledLabel(annulled: AnnulledRef): {
-  label: string;
-  voucher: string;
-} {
-  return {
-    label: invoiceClassLabel(annulled.voucherType),
-    voucher: formatVoucher(annulled.pointOfSale, annulled.voucherNumber),
-  };
 }
 
 /** Rows recorded before discounts existed have no totalCents. */
@@ -175,31 +157,14 @@ export function invoiceReceipt(
 ): Receipt {
   const items = row.items ?? [];
   const creditNote = isCreditNoteType(row.voucherType);
-  const annulled = row.annulled ? annulledLabel(row.annulled) : undefined;
+  const annulled = row.annulled ? asociadoOf(row.annulled) : undefined;
   const discounts = discountBreakdown(items, row.globalDiscountPercent);
-  const printable: PrintableInvoice | undefined =
-    row.status === "approved" && row.cae
-      ? {
-          createdAt: row.createdAt,
-          environment: row.environment,
-          cuit: row.cuit,
-          pointOfSale: row.pointOfSale,
-          voucherType: row.voucherType,
-          voucherNumber: row.voucherNumber,
-          amount: row.amount,
-          currency: row.currency,
-          cae: row.cae,
-          caeExpiration: row.caeExpiration,
-          // Rows recorded before receptor support default to sin identificar.
-          docTipo: row.receptorDocTipo ?? DOC_TIPO_OTRO,
-          docNro: row.receptorDocNro ?? 0,
-          receptorCondicionIVAId: row.receptorCondicionIVAId,
-          netAmount: row.netAmount,
-          ivaAmount: row.ivaAmount,
-          ...withDiscounts(items, discounts),
-          asociado: annulled,
-        }
-      : undefined;
+  const ticket = storedInvoicePrintable(row);
+  const printable: PrintableInvoice | undefined = ticket && {
+    ...ticket,
+    ...withDiscounts(items, discounts),
+    asociado: annulled,
+  };
   return {
     key: row._id,
     kind: creditNote ? "creditNote" : "invoice",
@@ -262,65 +227,6 @@ export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
     },
     buildTicket: (width) => buildSaleTicket(printable, business, width),
   };
-}
-
-/** Whether a receipt takes money out of the day (a nota de crédito, a devolución). */
-export function isRefund(receipt: Pick<Receipt, "kind">): boolean {
-  return receipt.kind === "creditNote" || receipt.kind === "return";
-}
-
-/**
- * What a list of receipts adds up to: facturas and tickets in, approved
- * notas de crédito and devoluciones out, each side counted. Rejected
- * attempts count for nothing.
- */
-export function sumReceipts(receipts: readonly Receipt[]): {
-  invoicedCents: number;
-  salesCents: number;
-  invoices: number;
-  rejected: number;
-  creditNotes: number;
-  sales: number;
-  returns: number;
-} {
-  const sums = {
-    invoicedCents: 0,
-    salesCents: 0,
-    invoices: 0,
-    rejected: 0,
-    creditNotes: 0,
-    sales: 0,
-    returns: 0,
-  };
-  for (const receipt of receipts) {
-    switch (receipt.kind) {
-      case "invoice":
-        if (receipt.status === "approved") {
-          sums.invoices += 1;
-          sums.invoicedCents += receipt.totalCents;
-        } else {
-          sums.rejected += 1;
-        }
-        break;
-      case "creditNote":
-        if (receipt.status === "approved") {
-          sums.creditNotes += 1;
-          sums.invoicedCents -= receipt.totalCents;
-        } else {
-          sums.rejected += 1;
-        }
-        break;
-      case "sale":
-        sums.sales += 1;
-        sums.salesCents += receipt.totalCents;
-        break;
-      case "return":
-        sums.returns += 1;
-        sums.salesCents -= receipt.totalCents;
-        break;
-    }
-  }
-  return sums;
 }
 
 /**

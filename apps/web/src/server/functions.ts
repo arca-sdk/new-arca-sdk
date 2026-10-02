@@ -23,6 +23,7 @@ import {
 } from "@arca-sdk/core/invoice";
 import {
   MAX_AMOUNT_CENTS,
+  MAX_UTC_OFFSET_MINUTES,
   todayInBuenosAires,
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
@@ -248,6 +249,20 @@ const amountCentsSchema = z
   .positive("El importe debe ser mayor a cero")
   .max(MAX_AMOUNT_CENTS, "El importe supera el máximo permitido");
 
+/**
+ * The browser's timezone as minutes to add to UTC (see
+ * localUtcOffsetMinutes). Decides which day and hour the receipt counts
+ * toward in the sales rollups, so it comes from the browser, whose clock the
+ * user lives by, not from the server's. Optional because a page loaded
+ * before it existed does not send it; Convex then counts in Argentina's.
+ */
+const utcOffsetMinutesSchema = z
+  .number()
+  .int()
+  .min(-MAX_UTC_OFFSET_MINUTES)
+  .max(MAX_UTC_OFFSET_MINUTES)
+  .optional();
+
 const createInvoiceSchema = z.object({
   amountCents: amountCentsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
@@ -259,6 +274,7 @@ const createInvoiceSchema = z.object({
   receptorCondicionIVAId: z.number().int().optional(),
   /** Factura B: optional DNI or CUIT (needed above the RG 4444 threshold). */
   receptorDoc: z.string().trim().optional(),
+  utcOffsetMinutes: utcOffsetMinutesSchema,
 });
 
 export type CreateInvoiceInput = z.input<typeof createInvoiceSchema>;
@@ -447,6 +463,7 @@ export const createInvoice = createServerFn({ method: "POST" })
               observations: observations.length > 0 ? observations : undefined,
               errors: errors.length > 0 ? errors : undefined,
               operationId: data.operationId,
+              utcOffsetMinutes: data.utcOffsetMinutes,
             }),
           );
 
@@ -491,6 +508,7 @@ export const createSale = createServerFn({ method: "POST" })
       amountCents: amountCentsSchema,
       /** Per-submission idempotency key; a retry with the same key replays the result. */
       operationId: z.string().uuid(),
+      utcOffsetMinutes: utcOffsetMinutesSchema,
     }),
   )
   .handler(({ data }): Promise<CreateSaleResult> =>
@@ -503,6 +521,7 @@ export const createSale = createServerFn({ method: "POST" })
           createdAt: Date.now(),
           totalCents: data.amountCents,
           operationId: data.operationId,
+          utcOffsetMinutes: data.utcOffsetMinutes,
         }),
       )) as Doc<"sales">;
       return { createdAt: sale.createdAt, totalCents: sale.totalCents };
@@ -512,6 +531,7 @@ export const createSale = createServerFn({ method: "POST" })
 const createCreditNoteSchema = z.object({
   /** Convex id of the invoice to annul. */
   invoiceId: z.string().min(1),
+  utcOffsetMinutes: utcOffsetMinutesSchema,
 });
 
 /**
@@ -636,6 +656,7 @@ export const createCreditNote = createServerFn({ method: "POST" })
               errors: errors.length > 0 ? errors : undefined,
               annulsId: original._id,
               operationId: `credit-note:${original._id}`,
+              utcOffsetMinutes: data.utcOffsetMinutes,
             }),
           );
 

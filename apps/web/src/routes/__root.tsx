@@ -83,6 +83,8 @@ function RootLayout() {
 
 const navLinks = [
   { to: "/", label: "Facturar" },
+  { to: "/history", label: "Comprobantes" },
+  { to: "/reports", label: "Informes" },
   { to: "/settings", label: "Configuración" },
 ] as const;
 
@@ -96,7 +98,7 @@ function AppShell() {
       <header className="flex items-center justify-between gap-4 border-b py-4">
         <div className="flex items-center gap-3">
           <Show when="signed-in">
-            <MobileNav className="sm:hidden">
+            <MobileNav className="md:hidden">
               <MobileNavGroup label="Menú">
                 {navLinks.map((link) => (
                   <MobileNavLink key={link.to} render={<Link to={link.to} />}>
@@ -124,7 +126,7 @@ function AppShell() {
         </div>
         <Show when="signed-in">
           <div className="flex items-center gap-3 text-sm">
-            <nav className="hidden items-center gap-1 sm:flex">
+            <nav className="hidden items-center gap-1 md:flex">
               {navLinks.map((link) => (
                 <Link key={link.to} to={link.to} className={navLinkClass}>
                   {link.label}

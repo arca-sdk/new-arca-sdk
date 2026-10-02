@@ -18,6 +18,12 @@ WSFEv1 (electronic invoicing, CAE authorization).
   receipt-domain form pieces (invoice class selector, receptor fields).
 - `packages/print` — `@arca-sdk/print`: ESC/POS thermal ticket rendering, the
   ARCA QR and the WebUSB print button.
+- `packages/reports` — `@arca-sdk/reports`: what the POS and the web app's
+  Comprobantes (receipts day by day) and Informes (sales over a period)
+  pages share: the page frames, day and period pickers, totals tiles,
+  charts, the cierre de caja card, receipt status badges, and the pure
+  period and receipt-sum logic behind them. It sits on core, ui and print;
+  each app keeps its own Convex queries and what only it records.
 - `packages/config` — `@arca-sdk/config`: the tsconfig presets and the
   Vite/Vitest config the apps extend, so build settings exist once.
 - `apps/pos` — point of sale (barcode catalog, stock, ticket printing) and
