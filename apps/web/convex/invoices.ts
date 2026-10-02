@@ -1,9 +1,19 @@
 import { v } from "convex/values";
-import { recordsVoucherOfAnotherOperation } from "@arca-sdk/core/invoice";
+import {
+  INVOICE_CLASS_BY_VOUCHER_TYPE,
+  recordsVoucherOfAnotherOperation,
+} from "@arca-sdk/core/invoice";
+import { resolveUtcOffset, rollUpInvoice } from "./analytics";
 import { requireUserId } from "./auth";
 import { configForUser } from "./config";
-import { mutation, query, type MutationCtx } from "./_generated/server";
+import {
+  mutation,
+  query,
+  type MutationCtx,
+  type QueryCtx,
+} from "./_generated/server";
 import { environmentValidator } from "./schema";
+import type { Doc, Id } from "./_generated/dataModel";
 
 const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }));
 
@@ -46,9 +56,16 @@ export const recordInvoice = mutation({
     /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
     annulsId: v.optional(v.id("invoices")),
     operationId: v.optional(v.string()),
+    /**
+     * The browser's timezone offset, which decides the rollup day (see
+     * localUtcOffsetMinutes). Optional because server code deployed before
+     * it existed may still be calling; absent → Argentina's.
+     */
+    utcOffsetMinutes: v.optional(v.number()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, { utcOffsetMinutes, ...args }) => {
     const userId = await requireUserId(ctx);
+    const offset = resolveUtcOffset(utcOffsetMinutes);
     // A claim taken over for reconciliation can be resolved twice: the
     // stalled request may still land after the retry recorded the voucher.
     // The approved voucher stands — nothing is written for the latecomer,
@@ -61,7 +78,14 @@ export const recordInvoice = mutation({
           : null;
       if (recorded?.status === "approved") return recorded._id;
     }
-    const invoiceId = await ctx.db.insert("invoices", { userId, ...args });
+    // rolledUpAt marks the row as counted whether or not it adds anything
+    // (a rejected attempt adds nothing), so the backfill skips it.
+    const invoiceId = await ctx.db.insert("invoices", {
+      userId,
+      ...args,
+      rolledUpAt: Date.now(),
+    });
+    await rollUpInvoice(ctx, userId, args, offset);
 
     // Same transaction as the insert, so the claim can never say "recorded"
     // without the invoice row existing (or stay pending after it exists).
@@ -263,6 +287,24 @@ export const releaseOperation = mutation({
   },
 });
 
+/** The approved nota de crédito that annuls one invoice, if any. */
+function approvedCreditNoteOf(
+  ctx: QueryCtx,
+  userId: string,
+  invoiceId: Id<"invoices">,
+) {
+  return (
+    ctx.db
+      .query("invoices")
+      .withIndex("by_user_annuls", (q) =>
+        q.eq("userId", userId).eq("annulsId", invoiceId),
+      )
+      // Rejected NC attempts don't annul anything and must not block a retry.
+      .filter((q) => q.eq(q.field("status"), "approved"))
+      .first()
+  );
+}
+
 /**
  * One invoice row (scoped to the caller) plus, when an approved nota de
  * crédito already annuls it, that credit note's id.
@@ -273,27 +315,99 @@ export const getInvoice = query({
     const userId = await requireUserId(ctx);
     const invoice = await ctx.db.get(args.id);
     if (!invoice || invoice.userId !== userId) return null;
-    const creditNote = await ctx.db
-      .query("invoices")
-      .withIndex("by_user_annuls", (q) =>
-        q.eq("userId", userId).eq("annulsId", args.id),
-      )
-      // Rejected NC attempts don't annul anything and must not block a retry.
-      .filter((q) => q.eq(q.field("status"), "approved"))
-      .first();
+    const creditNote = await approvedCreditNoteOf(ctx, userId, args.id);
     return { invoice, creditNoteId: creditNote?._id ?? null };
   },
 });
+
+/** A voucher as a list names it and a ticket's "Asociado:" line prints it. */
+export interface VoucherRef {
+  voucherType: number;
+  pointOfSale: number;
+  voucherNumber: number;
+}
+
+function voucherRef(row: Doc<"invoices">): VoucherRef {
+  return {
+    voucherType: row.voucherType,
+    pointOfSale: row.pointOfSale,
+    voucherNumber: row.voucherNumber,
+  };
+}
+
+/**
+ * Attaches to every row its link to a nota de crédito: on a nota, the
+ * factura it annuls (`annulled`); on an approved factura, the nota that
+ * annuls it (`annulledBy`), so a list stops offering a second one. Either
+ * may be on another day than the row, out of reach of the list itself. One
+ * read per row, and invoice rows are never edited, so a link can't go
+ * stale.
+ */
+async function withCreditNoteLinks(
+  ctx: QueryCtx,
+  userId: string,
+  rows: Doc<"invoices">[],
+): Promise<
+  (Doc<"invoices"> & { annulled?: VoucherRef; annulledBy?: VoucherRef })[]
+> {
+  return await Promise.all(
+    rows.map(async (row) => {
+      if (row.annulsId !== undefined) {
+        const original = await ctx.db.get(row.annulsId);
+        return original ? { ...row, annulled: voucherRef(original) } : row;
+      }
+      if (
+        row.status !== "approved" ||
+        !(row.voucherType in INVOICE_CLASS_BY_VOUCHER_TYPE)
+      ) {
+        return row;
+      }
+      const creditNote = await approvedCreditNoteOf(ctx, userId, row._id);
+      return creditNote ? { ...row, annulledBy: voucherRef(creditNote) } : row;
+    }),
+  );
+}
 
 /** The calling user's latest 20 invoices, newest first. */
 export const listInvoices = query({
   args: {},
   handler: async (ctx) => {
     const userId = await requireUserId(ctx);
-    return await ctx.db
+    const rows = await ctx.db
       .query("invoices")
       .withIndex("by_user_createdAt", (q) => q.eq("userId", userId))
       .order("desc")
       .take(20);
+    return await withCreditNoteLinks(ctx, userId, rows);
+  },
+});
+
+/**
+ * Most rows the history page shows for one day, per table. If a day ever
+ * reaches it, the page says the list is cut. The queries fetch one row more
+ * than this so the page can tell "exactly the limit" from "cut" without a
+ * second query.
+ */
+export const HISTORY_DAY_LIMIT = 1000;
+
+/**
+ * The calling user's invoices with `from <= createdAt < to`, newest first.
+ * The history page asks for one calendar day at a time, which keeps the
+ * result bounded without paginating two tables that are merged on the
+ * client. A query of its own rather than arguments on `listInvoices`, which
+ * pages loaded before this one existed still call without any.
+ */
+export const listInvoicesBetween = query({
+  args: { from: v.number(), to: v.number() },
+  handler: async (ctx, args) => {
+    const userId = await requireUserId(ctx);
+    const rows = await ctx.db
+      .query("invoices")
+      .withIndex("by_user_createdAt", (q) =>
+        q.eq("userId", userId).gte("createdAt", args.from).lt("createdAt", args.to),
+      )
+      .order("desc")
+      .take(HISTORY_DAY_LIMIT + 1);
+    return await withCreditNoteLinks(ctx, userId, rows);
   },
 });

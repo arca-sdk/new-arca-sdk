@@ -27,6 +27,9 @@ export const encryptedValidator = v.object({
   authTag: v.string(),
 });
 
+/** Tickets and money in one slot of a rollup (an hour of the day). */
+const slotValidator = v.object({ tickets: v.number(), cents: v.number() });
+
 export default defineSchema({
   /**
    * One row per user (the Clerk subject) with the ARCA credentials + emission
@@ -111,12 +114,21 @@ export default defineSchema({
      * rows recorded before the key existed and on notas de crédito.
      */
     operationId: v.optional(v.string()),
+    /**
+     * When the row was folded into the sales rollups (ms since epoch): set
+     * on insert by recordInvoice, and by the backfill for rows recorded
+     * before the rollups existed. Absent → not counted yet, which is what
+     * the backfill looks for, so running it again never double-counts.
+     */
+    rolledUpAt: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_annuls", ["userId", "annulsId"])
     /** One voucher by its number (see isVoucherRecordedElsewhere). */
     .index("by_user_voucher", ["userId", "voucherType", "voucherNumber"])
-    .index("by_user_operation", ["userId", "operationId"]),
+    .index("by_user_operation", ["userId", "operationId"])
+    /** The backfill's queue: rows without the stamp, across users. */
+    .index("by_rolledUpAt", ["rolledUpAt"]),
 
   /**
    * One row per createInvoice operation id, claimed atomically BEFORE the
@@ -169,7 +181,33 @@ export default defineSchema({
      * Absent on rows recorded before the key existed.
      */
     operationId: v.optional(v.string()),
+    /** When the row was folded into the sales rollups (see invoices.rolledUpAt). */
+    rolledUpAt: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
-    .index("by_user_operation", ["userId", "operationId"]),
+    .index("by_user_operation", ["userId", "operationId"])
+    .index("by_rolledUpAt", ["rolledUpAt"]),
+
+  /**
+   * Sales rollup, one row per user and day, kept in the same transaction
+   * that records each factura, nota de crédito or sale (see
+   * convex/analytics.ts). The reports page reads a date range of these
+   * instead of the tickets themselves, which a Convex query could not scan
+   * past a few busy days. Every field is a signed running total, so a nota
+   * de crédito is the same write with the opposite sign.
+   */
+  dailyTotals: defineTable({
+    userId: v.string(),
+    /** `YYYY-MM-DD` in the browser's timezone, not the server's. */
+    day: v.string(),
+    tickets: v.number(),
+    /** What customers paid, in integer cents: invoiced + non-invoiced. */
+    revenueCents: v.number(),
+    /** The part of revenueCents behind approved ARCA invoices, net of notas de crédito. */
+    invoicedCents: v.number(),
+    /** The part of revenueCents behind sales without an invoice. */
+    salesCents: v.number(),
+    /** 24 slots, one per hour of the day. */
+    hours: v.array(slotValidator),
+  }).index("by_user_day", ["userId", "day"]),
 });
