@@ -195,10 +195,13 @@ pure logic is shared with the point of sale in `@arca-sdk/core/analytics`;
 the writes are in `convex/analytics.ts`.
 
 Receipts recorded before the rollup existed are folded in from the CLI, once
-after deploying, in the timezone they were issued in (-180 for Argentina):
+after deploying, in the timezone they were issued in (-180 for Argentina).
+`--prod` targets the production deployment; without it the command runs on
+the dev deployment in `.env.local`, which needs its own run if it has
+receipts:
 
 ```sh
-npx convex run analytics:backfill '{"utcOffsetMinutes": -180}'
+npx convex run --prod analytics:backfill '{"utcOffsetMinutes": -180}'
 ```
 
 It walks invoices, then sales, a page per transaction, rescheduling itself

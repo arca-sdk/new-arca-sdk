@@ -149,9 +149,9 @@ export const listDailyTotals = query({
 /* -------------------------------------------------------------------------
  * Backfill. The rollups exist from the deploy that introduced them; the
  * tickets recorded before that are folded in by this internal mutation, run
- * from the CLI:
+ * from the CLI, once per deployment (`--prod` for production):
  *
- *   npx convex run analytics:backfill '{"utcOffsetMinutes": -180}'
+ *   npx convex run --prod analytics:backfill '{"utcOffsetMinutes": -180}'
  *
  * A row is counted exactly once: recordInvoice and recordSale stamp
  * `rolledUpAt` on every row they insert, the backfill only visits rows

@@ -353,8 +353,12 @@ async function withCreditNoteLinks(
   return await Promise.all(
     rows.map(async (row) => {
       if (row.annulsId !== undefined) {
+        // recordInvoice takes `annulsId` from its caller, so a row could
+        // point at another user's invoice: never describe one.
         const original = await ctx.db.get(row.annulsId);
-        return original ? { ...row, annulled: voucherRef(original) } : row;
+        return original?.userId === userId
+          ? { ...row, annulled: voucherRef(original) }
+          : row;
       }
       if (
         row.status !== "approved" ||

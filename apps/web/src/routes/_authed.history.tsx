@@ -20,6 +20,7 @@ import {
   localDayRange,
   shiftIsoDate,
 } from "@arca-sdk/core/format";
+import { QueryError } from "#/components/query-error";
 import { ReceiptList } from "#/components/receipt-list";
 import { settingsQueryOptions } from "#/lib/queries";
 import { mergeReceipts, sumReceipts } from "#/lib/receipts";
@@ -123,13 +124,28 @@ function HistoryPage() {
 /** One day's receipts: the totals tiles and the list, both net of notas de crédito. */
 function DayReceipts({ day }: { day: string }) {
   const { from, to } = localDayRange(day);
-  const { data: settings } = useQuery(settingsQueryOptions);
-  const { data: invoiceRows } = useQuery(
+  const settingsQuery = useQuery(settingsQueryOptions);
+  const invoicesQuery = useQuery(
     convexQuery(api.invoices.listInvoicesBetween, { from, to }),
   );
-  const { data: saleRows } = useQuery(
+  const salesQuery = useQuery(
     convexQuery(api.sales.listSalesBetween, { from, to }),
   );
+  const failed = [settingsQuery, invoicesQuery, salesQuery].find(
+    (query) => query.isError,
+  );
+  if (failed) {
+    return (
+      <QueryError
+        message="No se pudieron cargar los comprobantes"
+        error={failed.error}
+        onRetry={() => void failed.refetch()}
+      />
+    );
+  }
+  const settings = settingsQuery.data;
+  const invoiceRows = invoicesQuery.data;
+  const saleRows = salesQuery.data;
 
   // Settings are waited for too: a ticket printed before they arrive would
   // go out without the business header.

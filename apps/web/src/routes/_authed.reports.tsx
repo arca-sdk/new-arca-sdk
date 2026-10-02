@@ -37,6 +37,7 @@ import {
   monthOf,
   shiftIsoDate,
 } from "@arca-sdk/core/format";
+import { QueryError } from "#/components/query-error";
 import { settingsQueryOptions } from "#/lib/queries";
 import { useToday } from "#/lib/use-today";
 
@@ -59,12 +60,11 @@ export const Route = createFileRoute("/_authed/reports")({
   component: ReportsPage,
 });
 
-/** Mirrors DAILY_TOTALS_LIMIT in convex/analytics.ts. */
-const DAILY_LIMIT = 1100;
 /**
  * Longest range the page accepts, in days: three years, which keeps the
- * day lists bounded and stays under DAILY_LIMIT. A wider range in the URL
- * is refused, not silently cut.
+ * day lists bounded and stays under DAILY_TOTALS_LIMIT in
+ * convex/analytics.ts (one row per day), so the rollup a report reads is
+ * never cut. A wider range in the URL is refused, not silently cut.
  */
 const MAX_RANGE_DAYS = 3 * 366;
 /** Past this many days the sales chart groups by month instead of by day. */
@@ -223,7 +223,13 @@ function Report({ from, to }: { from: string; to: string }) {
     (query) => query.isError,
   );
   if (failed) {
-    return <QueryError error={failed.error} onRetry={() => void failed.refetch()} />;
+    return (
+      <QueryError
+        message="No se pudo cargar el informe"
+        error={failed.error}
+        onRetry={() => void failed.refetch()}
+      />
+    );
   }
   const settings = settingsQuery.data;
   const dailyRows = dailyQuery.data;
@@ -232,8 +238,7 @@ function Report({ from, to }: { from: string; to: string }) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
 
-  const truncated = dailyRows.length > DAILY_LIMIT;
-  const rows = dailyRows.slice(0, DAILY_LIMIT).map(asDailyTotals);
+  const rows = dailyRows.map(asDailyTotals);
   const days = isoDatesBetween(from, to);
   const salesChartTitle =
     days.length > MONTHLY_CHART_FROM_DAYS ? "Ventas por mes" : "Ventas por día";
@@ -242,12 +247,6 @@ function Report({ from, to }: { from: string; to: string }) {
 
   return (
     <>
-      {truncated && (
-        <p className="text-sm text-destructive">
-          El período supera los {DAILY_LIMIT} días que el informe puede
-          leer; se muestran solo los primeros.
-        </p>
-      )}
       <Summary
         summary={summary}
         previous={previousSummary}
@@ -255,7 +254,9 @@ function Report({ from, to }: { from: string; to: string }) {
         previousLabel={`${formatIsoDate(previous.fromDay)} – ${formatIsoDate(previous.toDay)}`}
       />
 
-      {from === to && summary.tickets > 0 && (
+      {/* A day with only a nota de crédito has no tickets but still moved
+          money, which the close has to account for. */}
+      {from === to && (summary.tickets > 0 || summary.revenueCents !== 0) && (
         <Card>
           <CardHeader>
             <CardTitle>Cierre de caja</CardTitle>
@@ -372,25 +373,6 @@ function salesOverTime(rows: DailyTotals[], days: string[]): BarDatum[] {
     detail: `${formatMonth(month)} · ${slot.tickets} ticket(s)`,
     value: slot.cents,
   }));
-}
-
-/**
- * A query that failed, with a way to try again. The report queries do not
- * throw to the route, so without this a failed one would sit on "Cargando…"
- * forever.
- */
-function QueryError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-3 text-sm">
-      <p className="text-destructive">
-        No se pudo cargar el informe:{" "}
-        {error instanceof Error ? error.message : String(error)}
-      </p>
-      <Button variant="outline" size="sm" onClick={onRetry}>
-        Reintentar
-      </Button>
-    </div>
-  );
 }
 
 function Summary({
