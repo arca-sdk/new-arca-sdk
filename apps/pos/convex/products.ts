@@ -596,6 +596,13 @@ export const upsertProduct = mutation({
      * additions go through stock.receiveStock as deltas instead.
      */
     stockQuantity: v.optional(v.union(v.number(), v.null())),
+    /**
+     * The product an editor opened, when it edits one rather than creating
+     * it: once that product is deleted the save is refused instead of
+     * bringing it back. The catalog's panel only closes when its query
+     * reports the deletion, and a save can reach the server first.
+     */
+    productId: v.optional(v.id("products")),
   },
   handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
@@ -612,6 +619,9 @@ export const upsertProduct = mutation({
     const unitPriceCents = scaleKey ? 0 : args.unitPriceCents;
     const row = await productRowForBarcode(ctx, orgId, barcode);
     const current = row && row.deletedAt === undefined ? row : undefined;
+    if (args.productId !== undefined && current?._id !== args.productId) {
+      throw new Error("El producto se eliminó: los cambios no se guardaron.");
+    }
     // A scale article that stays in its promotion keeps it even when the
     // rule is not a percentage, as clearScalePlaceholderPrices leaves it:
     // its labels drop such a rule (scannedLine) and the pages flag it, so

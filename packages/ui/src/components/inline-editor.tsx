@@ -1,15 +1,6 @@
 import * as React from "react"
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "./alert-dialog.tsx"
+import { DiscardChangesDialog } from "./discard-changes-dialog.tsx"
 
 /**
  * Lets an inline editor (a table row turned into inputs) be left like a
@@ -118,28 +109,15 @@ export function useInlineEditor({
   }
 
   const confirmDialog = (
-    <AlertDialog open={confirming} onOpenChange={setConfirming}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>¿Descartar los cambios?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Los cambios en «{itemName}» todavía no se guardaron.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Seguir editando</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            onClick={() => {
-              setConfirming(false)
-              onCancel()
-            }}
-          >
-            Descartar cambios
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <DiscardChangesDialog
+      open={confirming}
+      onOpenChange={setConfirming}
+      itemName={itemName}
+      onDiscard={() => {
+        setConfirming(false)
+        onCancel()
+      }}
+    />
   )
 
   return { editorProps, confirmDialog }

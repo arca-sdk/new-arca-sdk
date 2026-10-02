@@ -342,8 +342,9 @@ function editorValuesOf(item: Doc<"menuItems">) {
 }
 
 /**
- * One carta row with its own edit state, like pos's product rows: the row
- * flips between a read view and inline inputs, and each row carries its own
+ * One carta row with its own edit state: the row flips between a read view
+ * and inline inputs, which fit under its four columns (pos's catalog, with
+ * twice as many, edits in a side panel instead), and each row carries its own
  * mutation so an error shows next to the row it belongs to. Activar /
  * Desactivar reuses the same update mutation with the flag flipped —
  * deactivation replaces deletion so order history keeps resolving.

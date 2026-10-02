@@ -63,7 +63,10 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       <head>
         <HeadContent />
       </head>
-      <body>
+      {/* A docked side panel (data-docked on its SheetContent, 24rem wide)
+          keeps the page usable beside it, so where the screen can spare
+          its width the page moves aside instead of going under it. */}
+      <body className="motion-safe:transition-[padding] motion-safe:duration-200 xl:has-[[data-docked][data-open]]:pr-96">
         {children}
         <Scripts />
       </body>
