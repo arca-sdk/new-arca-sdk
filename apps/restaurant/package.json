@@ -18,7 +18,7 @@
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
     "@arca-sdk/ui": "workspace:*",
-    "@base-ui/react": "^1.6.0",
+    "@base-ui/react": "^1.8.0",
     "@clerk/tanstack-react-start": "catalog:",
     "@convex-dev/react-query": "catalog:",
     "@fontsource-variable/inter": "catalog:",
@@ -31,7 +31,7 @@
     "@tanstack/router-plugin": "catalog:",
     "convex": "catalog:",
     "lucide-react": "catalog:",
-    "nitro": "catalog:",
+    "nitro": "3.0.260903-beta",
     "react": "catalog:",
     "react-dom": "catalog:",
     "shadcn": "catalog:",

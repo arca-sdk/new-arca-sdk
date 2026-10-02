@@ -12,7 +12,7 @@
     "convex:delete-previews": "node scripts/delete-convex-previews.mjs"
   },
   "devDependencies": {
-    "turbo": "^2.10.2"
+    "turbo": "^2.11.6"
   },
   "engines": {
     "node": ">=24"

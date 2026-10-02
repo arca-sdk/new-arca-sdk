@@ -55,7 +55,7 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@xmldom/xmldom": "^0.9.10",
+    "@xmldom/xmldom": "^0.9.12",
     "node-forge": "^1.4.0"
   },
   "devDependencies": {

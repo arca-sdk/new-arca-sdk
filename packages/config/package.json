@@ -15,7 +15,7 @@
     "@tailwindcss/vite": "catalog:",
     "@tanstack/react-start": "catalog:",
     "@vitejs/plugin-react": "catalog:",
-    "nitro": "catalog:",
+    "nitro": "3.0.260903-beta",
     "vite": "catalog:",
     "vitest": "catalog:"
   },
