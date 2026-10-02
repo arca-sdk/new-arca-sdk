@@ -10,7 +10,11 @@ import { requireOrgId } from "./auth";
 import { assertDiscountFitsProduct, requirePromotion } from "./promotions";
 import { netContentValidator } from "./schema";
 import { scaleTemplatesForOrg } from "./settings";
-import { isScaleAmountKey, type ScaleTemplate } from "../src/lib/barcodes";
+import {
+  isScaleAmountKey,
+  scaleTwinCodes,
+  type ScaleTemplate,
+} from "../src/lib/barcodes";
 import { labelDataChanged, MAX_PICKED_PRODUCTS } from "../src/lib/labels";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -49,6 +53,28 @@ async function productRowForBarcode(
 export async function productForBarcode(ctx: QueryCtx, orgId: string, barcode: string) {
   const product = await productRowForBarcode(ctx, orgId, barcode);
   return product !== null && product.deletedAt === undefined ? product : null;
+}
+
+/**
+ * Refuses a new scale article whose PLU is already on sale under another
+ * code its labels look up (see scaleTwinCodes): a label would only ever
+ * find one of the two.
+ */
+async function assertNoScaleTwin(
+  ctx: QueryCtx,
+  orgId: string,
+  barcode: string,
+  scaleTemplates: readonly ScaleTemplate[],
+) {
+  for (const twin of scaleTwinCodes(barcode, scaleTemplates)) {
+    const product = await productForBarcode(ctx, orgId, twin);
+    if (product) {
+      throw new Error(
+        `${barcode} es el mismo artículo de la balanza que ${twin} (${product.name}), ` +
+          "que ya está en el catálogo: sus etiquetas lo buscan con cualquiera de los dos códigos, así que se carga con uno solo.",
+      );
+    }
+  }
 }
 
 /** The catalog fields a product is created or revived with. */
@@ -677,6 +703,7 @@ export const upsertProduct = mutation({
       await correctStock(ctx, current, args.stockQuantity);
       return current._id;
     }
+    await assertNoScaleTwin(ctx, orgId, barcode, scaleTemplates);
     return await createProduct(
       ctx,
       orgId,
@@ -762,8 +789,9 @@ export const importProducts = mutation({
       );
     }
 
-    // A scale article may come without a price, and one whose labels bring
-    // the amount keeps none, as in upsertProduct.
+    // A scale article may come without a price, one whose labels bring the
+    // amount keeps none, and each goes under one code only, as in
+    // upsertProduct.
     const scaleTemplates = await scaleTemplatesForOrg(ctx, orgId);
     let created = 0;
     let updated = 0;
@@ -822,6 +850,8 @@ export const importProducts = mutation({
         updated++;
         continue;
       }
+      // Reads this batch's own inserts too, so a batch with both codes fails.
+      await assertNoScaleTwin(ctx, orgId, barcode, scaleTemplates);
       await createProduct(
         ctx,
         orgId,

@@ -15,6 +15,7 @@ import {
   predecessorOf,
   preserveMigrationFields,
   resolveScan,
+  scaleTwinCodes,
   scanLookup,
   scannedLine,
   sellsByScaleLabel,
@@ -501,6 +502,31 @@ describe("isScaleAmountKey", () => {
   it("ignores an invalid layout and answers no without layouts", () => {
     expect(isScaleAmountKey("200209", [{ ...weighed, amountDecimals: 5 }])).toBe(false);
     expect(isScaleAmountKey("200209", [])).toBe(false);
+  });
+});
+
+describe("scaleTwinCodes", () => {
+  it("lists the same PLU under the other prefixes of a migrated layout", () => {
+    // The store's move from 210PPP00IIII to 240PPPIIIIII.
+    const old: ScaleTemplate = { template: "210PPP00IIII", amountDecimals: 0, quantityDecimals: 0 };
+    const migrated: ScaleTemplate = { template: "240PPPIIIIII", amountDecimals: 0, quantityDecimals: 0, catalogPrefix: "210", replaces: old.template };
+    expect(scaleTwinCodes("240456", [old, migrated])).toEqual(["210456"]);
+    expect(scaleTwinCodes("210456", [old, migrated])).toEqual(["240456"]);
+    // Once the old layout is gone, the new one still reads both.
+    expect(scaleTwinCodes("210456", [migrated])).toEqual(["240456"]);
+  });
+
+  it("lists every header of a chain of migrations", () => {
+    const third: ScaleTemplate = { ...widened, template: "23PPPIIIIIII", formerHeaders: ["22"] };
+    expect(scaleTwinCodes("22209", [third])).toEqual(["200209", "23209"]);
+  });
+
+  it("has nothing for a layout that was never migrated or a code no layout keys", () => {
+    expect(scaleTwinCodes("200209", [weighed, unit, factory])).toEqual([]);
+    expect(scaleTwinCodes("300209", [widened])).toEqual([]);
+    expect(scaleTwinCodes("7790001000101", [widened])).toEqual([]);
+    expect(scaleTwinCodes("20020A", [widened])).toEqual([]);
+    expect(scaleTwinCodes("200209", [{ ...widened, amountDecimals: 5 }])).toEqual([]);
   });
 });
 

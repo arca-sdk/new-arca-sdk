@@ -167,19 +167,51 @@ export function isScaleAmountKey(
   barcode: string,
   templates: readonly ScaleTemplate[],
 ): boolean {
-  const keying = templates.filter((template) => {
-    if (validateScaleTemplate(template)) return false;
-    const digits = pluDigits(template);
-    return catalogPrefixes(template).some(
-      (prefix) =>
-        barcode.length === prefix.length + digits &&
-        barcode.startsWith(prefix) &&
-        /^\d+$/.test(barcode.slice(prefix.length)),
-    );
-  });
+  const keying = templates.filter(
+    (template) => keyingPrefix(barcode, template) !== undefined,
+  );
   return (
     keying.length > 0 &&
     keying.every((template) => template.template.includes("I"))
+  );
+}
+
+/**
+ * The other catalog codes of the scale article with code `barcode`: the
+ * same PLU under the other prefixes of every layout that keys it (see
+ * catalogPrefixes), e.g. `240456` for `210456` once 210PPP00IIII was
+ * migrated to 240PPPIIIIII. A label takes the first of them the catalog
+ * holds, so an article must be loaded under only one.
+ */
+export function scaleTwinCodes(
+  barcode: string,
+  templates: readonly ScaleTemplate[],
+): string[] {
+  const twins: string[] = [];
+  for (const template of templates) {
+    const own = keyingPrefix(barcode, template);
+    if (own === undefined) continue;
+    const plu = barcode.slice(own.length);
+    for (const prefix of catalogPrefixes(template)) {
+      const twin = prefix + plu;
+      if (twin !== barcode && !twins.includes(twin)) twins.push(twin);
+    }
+  }
+  return twins;
+}
+
+/** The prefix under which a valid `template` keys `barcode`, if any. */
+function keyingPrefix(
+  barcode: string,
+  template: ScaleTemplate,
+): string | undefined {
+  if (validateScaleTemplate(template)) return undefined;
+  const digits = pluDigits(template);
+  return catalogPrefixes(template).find(
+    (prefix) =>
+      barcode.length === prefix.length + digits &&
+      barcode.startsWith(prefix) &&
+      /^\d+$/.test(barcode.slice(prefix.length)),
   );
 }
 
