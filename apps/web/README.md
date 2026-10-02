@@ -22,7 +22,8 @@ CUIT, certificate, point of sale, WSAA tickets and invoice history:
   functions mint a Convex-audience token with `auth().getToken()` and build a
   **per-request** `ConvexHttpClient` (a shared one would leak identities
   across concurrent requests).
-- `/` and `/settings` live under the pathless `_authed` layout route, which
+- `/`, `/history`, `/reports` and `/settings` live under the pathless
+  `_authed` layout route, which
   redirects to `/sign-in` when there is no session.
 - The ARCA certificate and private key are encrypted with AES-256-GCM
   (`CONFIG_ENCRYPTION_KEY`) before being written to Convex, so key material is
@@ -169,6 +170,42 @@ The home page (`/`) shows the amount form (Enter submits), the result (CAE,
 voucher number, expiration — or ARCA's error/observation codes on rejection)
 and a live history of the signed-in user's latest 20 invoices via Convex
 `useQuery`.
+
+## Comprobantes and Informes
+
+**Comprobantes** (`/history?date=2026-09-13`) lists one day's facturas, notas
+de crédito and sales without invoice, with that day's totals (notas de
+crédito subtract), the receiver, CAE and ARCA's messages of each receipt, the
+reprint and the nota de crédito that annuls a factura. A factura annulled on
+another day shows it and stops offering a second nota.
+
+**Informes** (`/reports?from=2026-09-01&to=2026-09-30`) shows, for a period,
+sales (invoiced and without invoice), tickets and the average ticket, each
+against the previous period of the same length; sales by day (by month past
+three months), by hour and by weekday; and, for a single day, a **cierre de
+caja** for the thermal printer.
+
+The reports don't read the receipts one by one: a Convex query can't scan
+more than a few thousand documents. Every approved factura, nota de crédito
+and sale adds its numbers to `dailyTotals` (one row per user and day) in the
+same transaction that records it, and the reports read those rows. The day
+is taken in the browser's timezone, which the page sends with every request
+(`utcOffsetMinutes`; Argentina's when a page loaded before it doesn't). The
+pure logic is shared with the point of sale in `@arca-sdk/core/analytics`;
+the writes are in `convex/analytics.ts`.
+
+Receipts recorded before the rollup existed are folded in from the CLI, once
+after deploying, in the timezone they were issued in (-180 for Argentina):
+
+```sh
+npx convex run analytics:backfill '{"utcOffsetMinutes": -180}'
+```
+
+It walks invoices, then sales, a page per transaction, rescheduling itself
+until done. Every row is counted once: `recordInvoice` and `recordSale` stamp
+`rolledUpAt` on what they insert, and the backfill only visits rows without
+the stamp and stamps them as it adds them, so running it again counts
+nothing twice.
 
 Note that two accounts configured with the same CUIT and point of sale can
 race between `FECompUltimoAutorizado` and `FECAESolicitar` and try to use the

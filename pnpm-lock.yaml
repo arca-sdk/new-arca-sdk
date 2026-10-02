@@ -367,6 +367,9 @@ importers:
       convex:
         specifier: 'catalog:'
         version: 1.46.0(@clerk/react@6.17.5(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react@19.3.0)
+      lucide-react:
+        specifier: 'catalog:'
+        version: 1.49.0(@types/react@19.3.0)(react@19.3.0)
       nitro:
         specifier: 3.0.260903-beta
         version: 3.0.260903-beta
