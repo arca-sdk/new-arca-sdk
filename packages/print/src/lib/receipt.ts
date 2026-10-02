@@ -551,8 +551,10 @@ export interface PrintableDailyClose {
   revenueCents: number;
   invoicedCents: number;
   salesCents: number;
-  discountCents: number;
-  units: number;
+  /** Absent when the app does not record discounts; the line is left out. */
+  discountCents?: number;
+  /** Absent when the app does not record units (the web app bills amounts). */
+  units?: number;
   /** One line per payment method, already labelled ("Efectivo"). */
   payments: { label: string; tickets: number; cents: number }[];
 }
@@ -584,10 +586,14 @@ export function buildDailyCloseTicket(
   p.line(separator);
 
   for (const line of pair("Tickets:", String(close.tickets), cols)) p.line(line);
-  for (const line of pair("Unidades:", String(close.units), cols)) p.line(line);
+  if (close.units !== undefined) {
+    for (const line of pair("Unidades:", String(close.units), cols)) p.line(line);
+  }
   for (const line of pair("Facturado:", money(close.invoicedCents), cols)) p.line(line);
   for (const line of pair("Sin factura:", money(close.salesCents), cols)) p.line(line);
-  for (const line of pair("Descuentos:", money(close.discountCents), cols)) p.line(line);
+  if (close.discountCents !== undefined) {
+    for (const line of pair("Descuentos:", money(close.discountCents), cols)) p.line(line);
+  }
   p.line(separator);
 
   if (close.payments.length > 0) {

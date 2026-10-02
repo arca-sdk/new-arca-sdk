@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   buildArcaQrUrl,
+  buildDailyCloseTicket,
   buildFacturaTicket,
   buildSaleTicket,
   isoDateInBuenosAires,
   type BusinessInfo,
+  type PrintableDailyClose,
   type PrintableInvoice,
   type PrintableItem,
   type PrintableSale,
@@ -348,6 +350,45 @@ describe("buildSaleTicket", () => {
     // The reference sits under the date, before the lines.
     expect(text.indexOf("Ticket original:")).toBeGreaterThan(text.indexOf("FECHA:"));
     expect(text.indexOf("Ticket original:")).toBeLessThan(text.indexOf("1 x Medialuna"));
+  });
+});
+
+describe("buildDailyCloseTicket", () => {
+  const close: PrintableDailyClose = {
+    day: "13/09/2026",
+    tickets: 12,
+    revenueCents: 1_500_050,
+    invoicedCents: 1_000_000,
+    salesCents: 500_050,
+    discountCents: 25_000,
+    units: 30,
+    payments: [{ label: "Efectivo", tickets: 12, cents: 1_500_050 }],
+  };
+  const closeText = (printable: PrintableDailyClose) =>
+    new TextDecoder("latin1").decode(
+      buildDailyCloseTicket(printable, { name: "Almacen" }, 80),
+    );
+
+  it("prints the day's totals and the payment methods", () => {
+    const text = closeText(close);
+    expect(text).toContain("CIERRE DE CAJA");
+    expect(text).toContain("DIA: 13/09/2026");
+    expect(text).toContain("Unidades:");
+    expect(text).toContain("Descuentos:");
+    expect(text).toContain("$ 250.00");
+    expect(text).toContain("MEDIOS DE PAGO");
+    expect(text).toContain("Efectivo (12)");
+    expect(text).toContain("$ 15000.50");
+  });
+
+  it("leaves out what the app does not record", () => {
+    const { units: _units, discountCents: _discounts, ...amountsOnly } = close;
+    const text = closeText({ ...amountsOnly, payments: [] });
+    expect(text).toContain("Facturado:");
+    expect(text).toContain("Sin factura:");
+    expect(text).not.toContain("Unidades:");
+    expect(text).not.toContain("Descuentos:");
+    expect(text).not.toContain("MEDIOS DE PAGO");
   });
 });
 
