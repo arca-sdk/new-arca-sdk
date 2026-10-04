@@ -16,14 +16,15 @@ const appUrl = (!app.isPackaged && process.env.POS_URL) || __POS_URL__;
 
 startDesktopApp({
   appUrl,
-  // Clerk (its production API and account portal; development instances
-  // live under clerk.accounts.dev) and Google, the identity provider enabled
-  // on it. Named host by host: a bare "sur.uno" would let every subdomain,
-  // present or future, into the window that holds the printer bridge. Google finishes a sign-in
-  // with a hop through accounts.youtube.com to set its own cookies.
+  // Clerk (its production API and account portal, scoped to pos.sur.uno;
+  // development instances live under clerk.accounts.dev) and Google, the
+  // identity provider enabled on it. Named host by host: a bare "sur.uno"
+  // would let every subdomain, the other apps and their own Clerk instances
+  // included, into the window that holds the printer bridge. Google finishes
+  // a sign-in with a hop through accounts.youtube.com to set its own cookies.
   authHosts: [
-    "clerk.sur.uno",
-    "accounts.sur.uno",
+    "clerk.pos.sur.uno",
+    "accounts.pos.sur.uno",
     "clerk.accounts.dev",
     "accounts.google.com",
     "accounts.youtube.com",

@@ -7,7 +7,7 @@ import {
 } from "./navigation.ts";
 
 const appOrigin = "https://pos.sur.uno";
-const authHosts = ["accounts.google.com", "clerk.sur.uno"];
+const authHosts = ["accounts.google.com", "clerk.pos.sur.uno"];
 
 describe("decideNavigation", () => {
   it("stays inside the app", () => {
@@ -52,7 +52,7 @@ describe("decideNavigation", () => {
       decideNavigation({
         appOrigin,
         authHosts,
-        targetUrl: "https://clerk.sur.uno/v1/oauth_callback",
+        targetUrl: "https://clerk.pos.sur.uno/v1/oauth_callback",
       }),
     ).toBe("allow");
   });
@@ -79,9 +79,19 @@ describe("decideNavigation", () => {
       decideNavigation({
         appOrigin,
         authHosts,
-        targetUrl: "https://clerk.sur.uno/v1/client/handshake",
+        targetUrl: "https://clerk.pos.sur.uno/v1/client/handshake",
       }),
     ).toBe("allow");
+  });
+
+  it("keeps another app's Clerk out of the window", () => {
+    expect(
+      decideNavigation({
+        appOrigin,
+        authHosts,
+        targetUrl: "https://clerk.lossabios.sur.uno/v1/client/handshake",
+      }),
+    ).toBe("external");
   });
 
   it("matches auth hosts by subdomain, not by suffix", () => {
