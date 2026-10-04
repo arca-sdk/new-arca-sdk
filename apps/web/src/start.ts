@@ -22,7 +22,7 @@ export const startInstance = createStart(() => ({
     csrfMiddleware,
     clerkMiddleware({
       authorizedParties: [
-        "https://sur.uno",
+        "https://lossabios.sur.uno",
         "https://new-arca-sdk-web-git-dev-alejandros-projects-4a0394d3.vercel.app",
         process.env.NODE_ENV === "development"
           ? `http://localhost:${devPort}`
