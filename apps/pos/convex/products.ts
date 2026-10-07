@@ -859,9 +859,19 @@ export const importProducts = mutation({
         // every register again, so only rows that change for them are stamped.
         const catalogVersion = catalogVersionOnce(ctx, orgId);
         for (const item of args.products) {
+          // A batch holds many products, so its errors name the one at fault.
           const { barcode, name, ivaRateId } = yield* validateProductFields(
             item,
             scaleTemplates,
+          ).pipe(
+            Effect.mapError((error) =>
+              item.barcode.trim() === ""
+                ? error
+                : new InvalidProductError({
+                    reason: error.reason,
+                    barcode: item.barcode.trim(),
+                  }),
+            ),
           );
           const unitPriceCents = isScaleAmountKey(barcode, scaleTemplates)
             ? 0
