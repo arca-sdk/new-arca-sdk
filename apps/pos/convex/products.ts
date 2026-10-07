@@ -16,6 +16,7 @@ import {
   type ScaleTemplate,
 } from "../src/lib/barcodes";
 import { labelDataChanged, MAX_PICKED_PRODUCTS } from "../src/lib/labels";
+import { PRODUCT_DESCRIPTION_MAX_LENGTH } from "../src/lib/store";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
@@ -629,6 +630,15 @@ export const upsertProduct = mutation({
      * reports the deletion, and a save can reach the server first.
      */
     productId: v.optional(v.id("products")),
+    /**
+     * How the online store shows the product: whether it is published
+     * (when the store lists only published products) and the description
+     * under its name, empty for none. Absent leaves both alone (the
+     * product form and pages loaded before the store existed send none).
+     */
+    storeListing: v.optional(
+      v.object({ published: v.boolean(), description: v.string() }),
+    ),
   },
   handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
@@ -667,6 +677,23 @@ export const upsertProduct = mutation({
     ) {
       throw new Error("El stock debe ser un número entero.");
     }
+    const storeListing = args.storeListing && {
+      published: args.storeListing.published,
+      description: args.storeListing.description.trim(),
+    };
+    if (storeListing?.published && unitPriceCents === 0) {
+      throw new Error(
+        "Un artículo sin precio se cobra con la etiqueta de la balanza: no se puede publicar en la tienda.",
+      );
+    }
+    if (
+      storeListing &&
+      storeListing.description.length > PRODUCT_DESCRIPTION_MAX_LENGTH
+    ) {
+      throw new Error(
+        `La descripción admite hasta ${PRODUCT_DESCRIPTION_MAX_LENGTH} caracteres.`,
+      );
+    }
 
     const fields = {
       name,
@@ -688,6 +715,14 @@ export const upsertProduct = mutation({
             globalDiscountApplies: args.globalDiscountApplies
               ? undefined
               : false,
+          }),
+      // Only stored when published, like labelPending; an empty
+      // description is no description.
+      ...(storeListing === undefined
+        ? {}
+        : {
+            storePublished: storeListing.published ? (true as const) : undefined,
+            description: storeListing.description || undefined,
           }),
     };
 

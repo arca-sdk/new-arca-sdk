@@ -1,0 +1,145 @@
+import { createHmac } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import {
+  buenosAiresIso,
+  decisivePayment,
+  isValidWebhookSignature,
+  preferenceBody,
+  storePayment,
+} from "./mercadopago.ts";
+
+describe("preferenceBody", () => {
+  const input = {
+    orderId: "order123",
+    lines: [
+      { name: "Galletitas", quantity: 3, totalCents: 1_001 },
+      { name: "Yerba", quantity: 1, totalCents: 450_050 },
+    ],
+    buyer: { name: "Ana Pérez", email: "ana@example.com" },
+    returnUrl: "https://pos.example/store/demo/order/order123?token=t",
+    notificationUrl: "https://pos.example/api/mercadopago/webhook?store=s1",
+    expiresAt: new Date("2026-10-09T15:00:00.000Z"),
+  };
+
+  it("charges each line as one item of its whole amount, adding up to the order", () => {
+    const body = preferenceBody(input);
+    expect(body.items).toEqual([
+      {
+        id: "1",
+        title: "Galletitas × 3",
+        quantity: 1,
+        unit_price: 10.01,
+        currency_id: "ARS",
+      },
+      { id: "2", title: "Yerba", quantity: 1, unit_price: 4500.5, currency_id: "ARS" },
+    ]);
+    const cents = body.items.reduce(
+      (sum, item) => sum + Math.round(item.unit_price * 100),
+      0,
+    );
+    expect(cents).toBe(451_051);
+    expect(body.external_reference).toBe("order123");
+    expect(body.expiration_date_to).toBe("2026-10-09T12:00:00.000-03:00");
+  });
+
+  it("returns automatically and notifies only over HTTPS", () => {
+    expect(preferenceBody(input)).toMatchObject({
+      auto_return: "approved",
+      notification_url: input.notificationUrl,
+    });
+    const local = preferenceBody({
+      ...input,
+      returnUrl: "http://localhost:4001/store/demo/order/order123?token=t",
+      notificationUrl: undefined,
+    });
+    expect(local).not.toHaveProperty("auto_return");
+    expect(local).not.toHaveProperty("notification_url");
+  });
+});
+
+describe("buenosAiresIso", () => {
+  it("writes the instant in UTC−3", () => {
+    expect(buenosAiresIso(new Date("2026-01-01T02:30:00.000Z"))).toBe(
+      "2025-12-31T23:30:00.000-03:00",
+    );
+  });
+});
+
+describe("storePayment", () => {
+  it("keeps the amount in exact cents", () => {
+    expect(
+      storePayment({
+        id: 987,
+        status: "approved",
+        status_detail: "accredited",
+        transaction_amount: 4510.51,
+        currency_id: "ARS",
+      }),
+    ).toEqual({
+      id: "987",
+      status: "approved",
+      statusDetail: "accredited",
+      amountCents: 451_051,
+      currency: "ARS",
+    });
+  });
+});
+
+describe("decisivePayment", () => {
+  const rejected = {
+    id: 1,
+    status: "rejected",
+    transaction_amount: 10,
+    currency_id: "ARS",
+    date_created: "2026-10-07T10:00:00.000-03:00",
+  };
+  const pending = { ...rejected, id: 2, status: "in_process", date_created: "2026-10-07T11:00:00.000-03:00" };
+  const approved = { ...rejected, id: 3, status: "approved", date_created: "2026-10-07T09:00:00.000-03:00" };
+
+  it("prefers an approved payment, else the newest", () => {
+    expect(decisivePayment([rejected, pending, approved])?.id).toBe(3);
+    expect(decisivePayment([rejected, pending])?.id).toBe(2);
+    expect(decisivePayment([])).toBeUndefined();
+  });
+});
+
+describe("isValidWebhookSignature", () => {
+  const secret = "webhook-secret";
+  function sign(manifest: string) {
+    return createHmac("sha256", secret).update(manifest).digest("hex");
+  }
+
+  it("accepts the HMAC of id, request id and timestamp", () => {
+    const v1 = sign("id:123456;request-id:req-1;ts:1742505638683;");
+    expect(
+      isValidWebhookSignature({
+        xSignature: `ts=1742505638683,v1=${v1}`,
+        xRequestId: "req-1",
+        dataId: "123456",
+        secret,
+      }),
+    ).toBe(true);
+  });
+
+  it("lowercases an alphanumeric id and leaves out a missing request id", () => {
+    const v1 = sign("id:abc;ts:100;");
+    expect(
+      isValidWebhookSignature({
+        xSignature: `ts=100, v1=${v1}`,
+        xRequestId: null,
+        dataId: "ABC",
+        secret,
+      }),
+    ).toBe(true);
+  });
+
+  it("refuses a wrong secret, a tampered id or a malformed header", () => {
+    const v1 = sign("id:123456;request-id:req-1;ts:100;");
+    const base = { xSignature: `ts=100,v1=${v1}`, xRequestId: "req-1", dataId: "123456", secret };
+    expect(isValidWebhookSignature({ ...base, secret: "other" })).toBe(false);
+    expect(isValidWebhookSignature({ ...base, dataId: "123457" })).toBe(false);
+    expect(isValidWebhookSignature({ ...base, xSignature: `v1=${v1}` })).toBe(false);
+    expect(isValidWebhookSignature({ ...base, xSignature: null })).toBe(false);
+    expect(isValidWebhookSignature({ ...base, xSignature: "ts=100,v1=zz" })).toBe(false);
+  });
+});

@@ -493,6 +493,65 @@ sin array de IVA, tal como exige el manual (docs/arca-wsfev1-reference.md
 §4.4): el servicio rechaza cualquier IVA en un comprobante C, así que la
 discriminación queda solo en el ticket.
 
+## Tienda online
+
+Cada negocio puede abrir una tienda en `/store/<dirección>`, dentro de esta
+misma aplicación: los compradores recorren el catálogo, buscan, arman el
+carrito y pagan con Mercado Pago (Checkout Pro). No hay cuentas de
+comprador: el checkout pide nombre, email y teléfono, y Mercado Pago es quien
+identifica al que paga. El envío todavía no existe; el texto para el
+comprador de la configuración dice cómo se retira el pedido.
+
+- **Del lado del negocio**, **Tienda** (`/online-store`): un administrador
+  elige la dirección, si la tienda está abierta, si muestra solo los
+  productos publicados o todo el catálogo con precio, el texto para el
+  comprador y el access token de Mercado Pago de la cuenta que cobra
+  (cifrado como la clave de ARCA; se prueba contra Mercado Pago al
+  guardarlo). Todos los cajeros ven los pedidos, en vivo. En **Catálogo**,
+  el editor de un producto lo publica, le pone una descripción y una imagen.
+  Un artículo de balanza sin precio no se puede publicar.
+- **Precios**: el carrito y el servidor precian igual que la caja
+  (`storeCartTotals` en `src/lib/store.ts`, sobre `@arca-sdk/core/invoice`):
+  las promociones se aplican y las unidades de una misma promo se suman
+  entre productos. No hay descuento global online. El navegador nunca manda
+  precios: `storeServer.createOrder` vuelve a leer cada producto, rechaza lo
+  que ya no está publicado o no tiene stock y guarda las líneas con lo que
+  cobra cada una.
+- **Pago**: el pedido nace "pendiente" y se crea la preferencia de
+  Checkout Pro con el token del negocio, con el id del pedido como
+  `external_reference` y como clave de idempotencia. Nada se reserva: el
+  stock se mueve recién con el pago aprobado. El webhook
+  (`/api/mercadopago/webhook?store=<id>`) y la página del pedido, cuando el
+  comprador vuelve, consultan el pago a la API de Mercado Pago y se lo pasan
+  a `storeServer.recordPayment`; lo que diga la notificación nunca se toma
+  por bueno. Si el negocio cargó la clave secreta de webhooks, se rechaza la
+  notificación cuya firma `x-signature` no coincide. Un pago aprobado, en
+  pesos y por el total exacto, marca el pedido como pagado y lo registra como
+  **venta sin factura** (`paymentMethod: "other"`, con `storeOrderId`), en la
+  misma transacción: descuenta stock, suma en Informes, aparece en Últimos
+  tickets y se puede facturar después como cualquier venta. Una
+  notificación repetida no registra nada dos veces. Los pedidos sin pagar
+  vencen a las 48 h (cron horario de `storeServer.expireOrders`); un pago que
+  llega después igual se registra.
+- **Seguridad**: los compradores no tienen sesión de Clerk, así que lo que
+  el servidor hace por ellos en Convex (crear el pedido, leer el token
+  cifrado, registrar el pago) pasa por `convex/storeServer.ts`, cuyas
+  funciones exigen `STORE_SERVER_SECRET`, compartido entre este servidor y el
+  deployment de Convex. El link del pedido lleva un secreto propio
+  (`token`); sin él la página no muestra nada. Crear pedidos tiene un límite
+  por IP. Las rutas de la tienda no cargan Clerk (ver `__root.tsx`), lo que
+  deja la puerta abierta a dominios propios por negocio más adelante.
+- **Imágenes**: van a Vercel Blob directo desde el navegador, achicadas a
+  1200 px en WebP, con un token que emite `/api/product-images/upload` solo
+  para un usuario del negocio y bajo `products/<orgId>/`. Al reemplazar una
+  imagen se borra la anterior. Conviene un Blob store distinto para
+  producción y para desarrollo (Vercel conecta cada store a los entornos
+  que se elijan).
+
+Para probar pagos de punta a punta hacen falta credenciales de prueba de
+Mercado Pago. En localhost el webhook no llega (Mercado Pago no puede
+alcanzarlo); la página del pedido consulta el pago sola al volver.
+
 ## Setup
 
 1. `npx convex dev` (crea el deployment, escribe `VITE_CONVEX_URL` en
@@ -503,6 +562,11 @@ discriminación queda solo en el ticket.
    (con la integración de Convex activada) y `CONFIG_ENCRYPTION_KEY`
    (`openssl rand -base64 32`).
 4. En Clerk, activar **Organizations** (ver "Negocios").
+5. Tienda online (opcional): generar un secreto (`openssl rand -base64 32`)
+   y cargarlo igual en `.env.local` y en el deployment
+   (`npx convex env set STORE_SERVER_SECRET …`). Para las imágenes, conectar
+   un Blob store de Vercel al proyecto, que define `BLOB_READ_WRITE_TOKEN`
+   (en local, copiarlo a `.env.local`).
 
 ## Negocios
 

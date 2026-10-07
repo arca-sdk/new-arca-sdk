@@ -56,6 +56,16 @@ export function createConvexClient(token: string): ConvexHttpClient {
 }
 
 /**
+ * A Convex client without a user, for the online store: its buyers have no
+ * session, so what it does on their behalf goes through the functions that
+ * take STORE_SERVER_SECRET instead (convex/storeServer.ts) or through the
+ * public storefront queries.
+ */
+export function createAnonymousConvexClient(): ConvexHttpClient {
+  return new ConvexHttpClient(deploymentUrl());
+}
+
+/**
  * Runs a Convex query/mutation and, on failure, rethrows with the deployment
  * URL and the root cause — a plain "fetch failed" here almost always means
  * the deployment is unreachable or `npx convex dev` isn't running.

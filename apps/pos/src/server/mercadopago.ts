@@ -1,0 +1,253 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+/*
+ * The slice of Mercado Pago's REST API the online store uses: Checkout Pro
+ * preferences, payments, and the signature of webhook notifications. Plain
+ * `fetch`, like the ARCA client, instead of the SDK. Every call runs with
+ * the access token of the business that sells, so the money goes to its
+ * account.
+ */
+
+const API_URL = "https://api.mercadopago.com";
+const TIMEOUT_MS = 15_000;
+
+export class MercadoPagoError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "MercadoPagoError";
+  }
+}
+
+async function call<T>(
+  accessToken: string,
+  path: string,
+  init: { method?: "GET" | "POST"; body?: unknown; idempotencyKey?: string } = {},
+): Promise<T> {
+  const response = await fetch(`${API_URL}${path}`, {
+    method: init.method ?? "GET",
+    headers: {
+      authorization: `Bearer ${accessToken}`,
+      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+      ...(init.idempotencyKey ? { "x-idempotency-key": init.idempotencyKey } : {}),
+    },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  const text = await response.text();
+  let json: unknown;
+  try {
+    json = text === "" ? undefined : JSON.parse(text);
+  } catch {
+    json = undefined;
+  }
+  if (!response.ok) {
+    const detail =
+      json && typeof json === "object" && "message" in json
+        ? String((json as { message: unknown }).message)
+        : text.slice(0, 200);
+    throw new MercadoPagoError(
+      `Mercado Pago respondió ${response.status}: ${detail}`,
+      response.status,
+    );
+  }
+  return json as T;
+}
+
+/** Whose account a token belongs to; fails when Mercado Pago refuses it. */
+export async function getAccount(accessToken: string) {
+  return await call<{ id: number; nickname?: string; site_id?: string }>(
+    accessToken,
+    "/users/me",
+  );
+}
+
+/** A line of the order as the buyer pays it. */
+export interface PreferenceLine {
+  name: string;
+  quantity: number;
+  /** What the line charges, after its promotion. */
+  totalCents: number;
+}
+
+export interface PreferenceInput {
+  /** The order id: the preference's external_reference. */
+  orderId: string;
+  lines: PreferenceLine[];
+  buyer: { name: string; email: string };
+  /** The order page, where Mercado Pago sends the buyer back. */
+  returnUrl: string;
+  /** The webhook; omitted where Mercado Pago cannot reach it (localhost). */
+  notificationUrl?: string;
+  /** Past this, the preference no longer takes payments. */
+  expiresAt: Date;
+}
+
+/**
+ * The ISO 8601 form Mercado Pago's examples use, in Buenos Aires time
+ * (UTC−3 all year): 2026-10-09T12:00:00.000-03:00.
+ */
+export function buenosAiresIso(date: Date): string {
+  return new Date(date.getTime() - 3 * 60 * 60 * 1000)
+    .toISOString()
+    .replace("Z", "-03:00");
+}
+
+/**
+ * The Checkout Pro preference of an order. Each line goes as one item of
+ * its whole charged amount ("Galletitas × 3"), because a promotion's total
+ * is rarely a whole number of cents per unit; Mercado Pago charges the sum,
+ * which is the order's total. auto_return needs HTTPS back URLs, so a local
+ * store returns the buyer by a click instead.
+ */
+export function preferenceBody(input: PreferenceInput) {
+  const secure = input.returnUrl.startsWith("https://");
+  return {
+    items: input.lines.map((line, index) => ({
+      id: String(index + 1),
+      title: line.quantity === 1 ? line.name : `${line.name} × ${line.quantity}`,
+      quantity: 1,
+      unit_price: line.totalCents / 100,
+      currency_id: "ARS",
+    })),
+    payer: { name: input.buyer.name, email: input.buyer.email },
+    external_reference: input.orderId,
+    back_urls: {
+      success: input.returnUrl,
+      pending: input.returnUrl,
+      failure: input.returnUrl,
+    },
+    ...(secure ? { auto_return: "approved" } : {}),
+    ...(input.notificationUrl ? { notification_url: input.notificationUrl } : {}),
+    expires: true,
+    expiration_date_to: buenosAiresIso(input.expiresAt),
+  };
+}
+
+/**
+ * Creates the preference. The order id is the idempotency key, so a retry
+ * after a lost response gets the same preference instead of a second one.
+ */
+export async function createPreference(accessToken: string, input: PreferenceInput) {
+  const preference = await call<{ id: string; init_point: string }>(
+    accessToken,
+    "/checkout/preferences",
+    { method: "POST", body: preferenceBody(input), idempotencyKey: input.orderId },
+  );
+  if (!preference.id || !preference.init_point) {
+    throw new Error("Mercado Pago no devolvió el link de pago.");
+  }
+  return { id: preference.id, checkoutUrl: preference.init_point };
+}
+
+/** A payment as Mercado Pago's API reports it (the fields the store reads). */
+export interface RawPayment {
+  id: number | string;
+  status: string;
+  status_detail?: string;
+  transaction_amount: number;
+  currency_id: string;
+  external_reference?: string | null;
+  date_created?: string;
+}
+
+/** A payment in the shape storeServer.recordPayment stores. */
+export function storePayment(raw: RawPayment) {
+  return {
+    id: String(raw.id),
+    status: raw.status,
+    statusDetail: raw.status_detail || undefined,
+    amountCents: Math.round(raw.transaction_amount * 100),
+    currency: raw.currency_id,
+  };
+}
+
+/** The payment, or null when this account has none with that id. */
+export async function getPayment(
+  accessToken: string,
+  paymentId: string,
+): Promise<RawPayment | null> {
+  try {
+    return await call<RawPayment>(
+      accessToken,
+      `/v1/payments/${encodeURIComponent(paymentId)}`,
+    );
+  } catch (error) {
+    if (error instanceof MercadoPagoError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** The payments of an order (by external_reference), newest first. */
+export async function searchOrderPayments(
+  accessToken: string,
+  orderId: string,
+): Promise<RawPayment[]> {
+  const query = new URLSearchParams({
+    external_reference: orderId,
+    sort: "date_created",
+    criteria: "desc",
+    limit: "30",
+  });
+  const result = await call<{ results?: RawPayment[] }>(
+    accessToken,
+    `/v1/payments/search?${query}`,
+  );
+  return result.results ?? [];
+}
+
+/**
+ * The payment that says the most about an order: an approved one if there
+ * is any (a buyer may have tried a card that was rejected first), else the
+ * most recent attempt.
+ */
+export function decisivePayment(payments: readonly RawPayment[]): RawPayment | undefined {
+  const approved = payments.find((payment) => payment.status === "approved");
+  if (approved) return approved;
+  return [...payments].sort((a, b) =>
+    (b.date_created ?? "").localeCompare(a.date_created ?? ""),
+  )[0];
+}
+
+/**
+ * Checks the x-signature of a webhook notification: an HMAC-SHA256, keyed
+ * with the application's webhook secret, of
+ * `id:<data.id>;request-id:<x-request-id>;ts:<ts>;` (a part whose value is
+ * missing is left out), as Mercado Pago's own SDK builds it. The id is
+ * lowercased, as Mercado Pago documents for alphanumeric ids.
+ */
+export function isValidWebhookSignature(input: {
+  xSignature: string | null;
+  xRequestId: string | null;
+  dataId: string | null;
+  secret: string;
+}): boolean {
+  if (!input.xSignature) return false;
+  let ts: string | undefined;
+  let hash: string | undefined;
+  for (const part of input.xSignature.split(",")) {
+    const separator = part.indexOf("=");
+    if (separator === -1) continue;
+    const key = part.slice(0, separator).trim().toLowerCase();
+    const value = part.slice(separator + 1).trim();
+    if (key === "ts") ts = value;
+    else if (key === "v1") hash = value;
+  }
+  if (!ts || !/^\d+$/.test(ts) || !hash) return false;
+  const parts = [];
+  const dataId = input.dataId?.trim().toLowerCase();
+  if (dataId) parts.push(`id:${dataId}`);
+  const requestId = input.xRequestId?.trim();
+  if (requestId) parts.push(`request-id:${requestId}`);
+  parts.push(`ts:${ts}`);
+  const expected = createHmac("sha256", input.secret)
+    .update(`${parts.join(";")};`)
+    .digest("hex");
+  const received = hash.toLowerCase();
+  return (
+    expected.length === received.length &&
+    timingSafeEqual(Buffer.from(expected), Buffer.from(received))
+  );
+}

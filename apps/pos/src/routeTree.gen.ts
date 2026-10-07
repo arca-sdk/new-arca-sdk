@@ -16,13 +16,21 @@ import { Route as AuthedIndexRouteImport } from './routes/_authed.index'
 import { Route as AuthedAdminRouteImport } from './routes/_authed._admin'
 import { Route as SignInSplatRouteImport } from './routes/sign-in.$'
 import { Route as SignUpSplatRouteImport } from './routes/sign-up.$'
+import { Route as StoreSlugRouteImport } from './routes/store.$slug'
 import { Route as AuthedAdminCatalogRouteImport } from './routes/_authed._admin.catalog'
 import { Route as AuthedAdminHistoryRouteImport } from './routes/_authed._admin.history'
 import { Route as AuthedAdminLabelsRouteImport } from './routes/_authed._admin.labels'
+import { Route as AuthedAdminOnlineStoreRouteImport } from './routes/_authed._admin.online-store'
 import { Route as AuthedAdminPromotionsRouteImport } from './routes/_authed._admin.promotions'
 import { Route as AuthedAdminReportsRouteImport } from './routes/_authed._admin.reports'
 import { Route as AuthedAdminSettingsRouteImport } from './routes/_authed._admin.settings'
+import { Route as ApiMercadopagoWebhookRouteImport } from './routes/api.mercadopago.webhook'
+import { Route as ApiProductImagesUploadRouteImport } from './routes/api.product-images.upload'
+import { Route as StoreSlugIndexRouteImport } from './routes/store.$slug.index'
+import { Route as StoreSlugCartRouteImport } from './routes/store.$slug.cart'
 import { Route as AuthedAdminMembersSplatRouteImport } from './routes/_authed._admin.members.$'
+import { Route as StoreSlugOrderOrderIdRouteImport } from './routes/store.$slug.order.$orderId'
+import { Route as StoreSlugProductProductIdRouteImport } from './routes/store.$slug.product.$productId'
 
 const AuthedRoute = AuthedRouteImport.update({
   id: '/_authed',
@@ -57,6 +65,11 @@ const SignUpSplatRoute = SignUpSplatRouteImport.update({
   path: '/sign-up/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const StoreSlugRoute = StoreSlugRouteImport.update({
+  id: '/store/$slug',
+  path: '/store/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthedAdminCatalogRoute = AuthedAdminCatalogRouteImport.update({
   id: '/catalog',
   path: '/catalog',
@@ -70,6 +83,11 @@ const AuthedAdminHistoryRoute = AuthedAdminHistoryRouteImport.update({
 const AuthedAdminLabelsRoute = AuthedAdminLabelsRouteImport.update({
   id: '/labels',
   path: '/labels',
+  getParentRoute: () => AuthedAdminRoute,
+} as any)
+const AuthedAdminOnlineStoreRoute = AuthedAdminOnlineStoreRouteImport.update({
+  id: '/online-store',
+  path: '/online-store',
   getParentRoute: () => AuthedAdminRoute,
 } as any)
 const AuthedAdminPromotionsRoute = AuthedAdminPromotionsRouteImport.update({
@@ -87,11 +105,42 @@ const AuthedAdminSettingsRoute = AuthedAdminSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AuthedAdminRoute,
 } as any)
+const ApiMercadopagoWebhookRoute = ApiMercadopagoWebhookRouteImport.update({
+  id: '/api/mercadopago/webhook',
+  path: '/api/mercadopago/webhook',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiProductImagesUploadRoute = ApiProductImagesUploadRouteImport.update({
+  id: '/api/product-images/upload',
+  path: '/api/product-images/upload',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StoreSlugIndexRoute = StoreSlugIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => StoreSlugRoute,
+} as any)
+const StoreSlugCartRoute = StoreSlugCartRouteImport.update({
+  id: '/cart',
+  path: '/cart',
+  getParentRoute: () => StoreSlugRoute,
+} as any)
 const AuthedAdminMembersSplatRoute = AuthedAdminMembersSplatRouteImport.update({
   id: '/members/$',
   path: '/members/$',
   getParentRoute: () => AuthedAdminRoute,
 } as any)
+const StoreSlugOrderOrderIdRoute = StoreSlugOrderOrderIdRouteImport.update({
+  id: '/order/$orderId',
+  path: '/order/$orderId',
+  getParentRoute: () => StoreSlugRoute,
+} as any)
+const StoreSlugProductProductIdRoute =
+  StoreSlugProductProductIdRouteImport.update({
+    id: '/product/$productId',
+    path: '/product/$productId',
+    getParentRoute: () => StoreSlugRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
@@ -99,13 +148,21 @@ export interface FileRoutesByFullPath {
   '/version': typeof VersionRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
+  '/store/$slug': typeof StoreSlugRouteWithChildren
   '/catalog': typeof AuthedAdminCatalogRoute
   '/history': typeof AuthedAdminHistoryRoute
   '/labels': typeof AuthedAdminLabelsRoute
+  '/online-store': typeof AuthedAdminOnlineStoreRoute
   '/promotions': typeof AuthedAdminPromotionsRoute
   '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
+  '/api/mercadopago/webhook': typeof ApiMercadopagoWebhookRoute
+  '/api/product-images/upload': typeof ApiProductImagesUploadRoute
+  '/store/$slug/cart': typeof StoreSlugCartRoute
+  '/store/$slug/': typeof StoreSlugIndexRoute
   '/members/$': typeof AuthedAdminMembersSplatRoute
+  '/store/$slug/order/$orderId': typeof StoreSlugOrderOrderIdRoute
+  '/store/$slug/product/$productId': typeof StoreSlugProductProductIdRoute
 }
 export interface FileRoutesByTo {
   '/business': typeof BusinessRoute
@@ -116,10 +173,17 @@ export interface FileRoutesByTo {
   '/catalog': typeof AuthedAdminCatalogRoute
   '/history': typeof AuthedAdminHistoryRoute
   '/labels': typeof AuthedAdminLabelsRoute
+  '/online-store': typeof AuthedAdminOnlineStoreRoute
   '/promotions': typeof AuthedAdminPromotionsRoute
   '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
+  '/api/mercadopago/webhook': typeof ApiMercadopagoWebhookRoute
+  '/api/product-images/upload': typeof ApiProductImagesUploadRoute
+  '/store/$slug/cart': typeof StoreSlugCartRoute
+  '/store/$slug': typeof StoreSlugIndexRoute
   '/members/$': typeof AuthedAdminMembersSplatRoute
+  '/store/$slug/order/$orderId': typeof StoreSlugOrderOrderIdRoute
+  '/store/$slug/product/$productId': typeof StoreSlugProductProductIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -129,14 +193,22 @@ export interface FileRoutesById {
   '/_authed/_admin': typeof AuthedAdminRouteWithChildren
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
+  '/store/$slug': typeof StoreSlugRouteWithChildren
   '/_authed/': typeof AuthedIndexRoute
   '/_authed/_admin/catalog': typeof AuthedAdminCatalogRoute
   '/_authed/_admin/history': typeof AuthedAdminHistoryRoute
   '/_authed/_admin/labels': typeof AuthedAdminLabelsRoute
+  '/_authed/_admin/online-store': typeof AuthedAdminOnlineStoreRoute
   '/_authed/_admin/promotions': typeof AuthedAdminPromotionsRoute
   '/_authed/_admin/reports': typeof AuthedAdminReportsRoute
   '/_authed/_admin/settings': typeof AuthedAdminSettingsRoute
+  '/api/mercadopago/webhook': typeof ApiMercadopagoWebhookRoute
+  '/api/product-images/upload': typeof ApiProductImagesUploadRoute
+  '/store/$slug/cart': typeof StoreSlugCartRoute
+  '/store/$slug/': typeof StoreSlugIndexRoute
   '/_authed/_admin/members/$': typeof AuthedAdminMembersSplatRoute
+  '/store/$slug/order/$orderId': typeof StoreSlugOrderOrderIdRoute
+  '/store/$slug/product/$productId': typeof StoreSlugProductProductIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -146,13 +218,21 @@ export interface FileRouteTypes {
     | '/version'
     | '/sign-in/$'
     | '/sign-up/$'
+    | '/store/$slug'
     | '/catalog'
     | '/history'
     | '/labels'
+    | '/online-store'
     | '/promotions'
     | '/reports'
     | '/settings'
+    | '/api/mercadopago/webhook'
+    | '/api/product-images/upload'
+    | '/store/$slug/cart'
+    | '/store/$slug/'
     | '/members/$'
+    | '/store/$slug/order/$orderId'
+    | '/store/$slug/product/$productId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/business'
@@ -163,10 +243,17 @@ export interface FileRouteTypes {
     | '/catalog'
     | '/history'
     | '/labels'
+    | '/online-store'
     | '/promotions'
     | '/reports'
     | '/settings'
+    | '/api/mercadopago/webhook'
+    | '/api/product-images/upload'
+    | '/store/$slug/cart'
+    | '/store/$slug'
     | '/members/$'
+    | '/store/$slug/order/$orderId'
+    | '/store/$slug/product/$productId'
   id:
     | '__root__'
     | '/_authed'
@@ -175,14 +262,22 @@ export interface FileRouteTypes {
     | '/_authed/_admin'
     | '/sign-in/$'
     | '/sign-up/$'
+    | '/store/$slug'
     | '/_authed/'
     | '/_authed/_admin/catalog'
     | '/_authed/_admin/history'
     | '/_authed/_admin/labels'
+    | '/_authed/_admin/online-store'
     | '/_authed/_admin/promotions'
     | '/_authed/_admin/reports'
     | '/_authed/_admin/settings'
+    | '/api/mercadopago/webhook'
+    | '/api/product-images/upload'
+    | '/store/$slug/cart'
+    | '/store/$slug/'
     | '/_authed/_admin/members/$'
+    | '/store/$slug/order/$orderId'
+    | '/store/$slug/product/$productId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -191,6 +286,9 @@ export interface RootRouteChildren {
   VersionRoute: typeof VersionRoute
   SignInSplatRoute: typeof SignInSplatRoute
   SignUpSplatRoute: typeof SignUpSplatRoute
+  StoreSlugRoute: typeof StoreSlugRouteWithChildren
+  ApiMercadopagoWebhookRoute: typeof ApiMercadopagoWebhookRoute
+  ApiProductImagesUploadRoute: typeof ApiProductImagesUploadRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -244,6 +342,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignUpSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/store/$slug': {
+      id: '/store/$slug'
+      path: '/store/$slug'
+      fullPath: '/store/$slug'
+      preLoaderRoute: typeof StoreSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authed/_admin/catalog': {
       id: '/_authed/_admin/catalog'
       path: '/catalog'
@@ -263,6 +368,13 @@ declare module '@tanstack/react-router' {
       path: '/labels'
       fullPath: '/labels'
       preLoaderRoute: typeof AuthedAdminLabelsRouteImport
+      parentRoute: typeof AuthedAdminRoute
+    }
+    '/_authed/_admin/online-store': {
+      id: '/_authed/_admin/online-store'
+      path: '/online-store'
+      fullPath: '/online-store'
+      preLoaderRoute: typeof AuthedAdminOnlineStoreRouteImport
       parentRoute: typeof AuthedAdminRoute
     }
     '/_authed/_admin/promotions': {
@@ -286,12 +398,54 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedAdminSettingsRouteImport
       parentRoute: typeof AuthedAdminRoute
     }
+    '/api/mercadopago/webhook': {
+      id: '/api/mercadopago/webhook'
+      path: '/api/mercadopago/webhook'
+      fullPath: '/api/mercadopago/webhook'
+      preLoaderRoute: typeof ApiMercadopagoWebhookRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/product-images/upload': {
+      id: '/api/product-images/upload'
+      path: '/api/product-images/upload'
+      fullPath: '/api/product-images/upload'
+      preLoaderRoute: typeof ApiProductImagesUploadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/store/$slug/': {
+      id: '/store/$slug/'
+      path: '/'
+      fullPath: '/store/$slug/'
+      preLoaderRoute: typeof StoreSlugIndexRouteImport
+      parentRoute: typeof StoreSlugRoute
+    }
+    '/store/$slug/cart': {
+      id: '/store/$slug/cart'
+      path: '/cart'
+      fullPath: '/store/$slug/cart'
+      preLoaderRoute: typeof StoreSlugCartRouteImport
+      parentRoute: typeof StoreSlugRoute
+    }
     '/_authed/_admin/members/$': {
       id: '/_authed/_admin/members/$'
       path: '/members/$'
       fullPath: '/members/$'
       preLoaderRoute: typeof AuthedAdminMembersSplatRouteImport
       parentRoute: typeof AuthedAdminRoute
+    }
+    '/store/$slug/order/$orderId': {
+      id: '/store/$slug/order/$orderId'
+      path: '/order/$orderId'
+      fullPath: '/store/$slug/order/$orderId'
+      preLoaderRoute: typeof StoreSlugOrderOrderIdRouteImport
+      parentRoute: typeof StoreSlugRoute
+    }
+    '/store/$slug/product/$productId': {
+      id: '/store/$slug/product/$productId'
+      path: '/product/$productId'
+      fullPath: '/store/$slug/product/$productId'
+      preLoaderRoute: typeof StoreSlugProductProductIdRouteImport
+      parentRoute: typeof StoreSlugRoute
     }
   }
 }
@@ -300,6 +454,7 @@ interface AuthedAdminRouteChildren {
   AuthedAdminCatalogRoute: typeof AuthedAdminCatalogRoute
   AuthedAdminHistoryRoute: typeof AuthedAdminHistoryRoute
   AuthedAdminLabelsRoute: typeof AuthedAdminLabelsRoute
+  AuthedAdminOnlineStoreRoute: typeof AuthedAdminOnlineStoreRoute
   AuthedAdminPromotionsRoute: typeof AuthedAdminPromotionsRoute
   AuthedAdminReportsRoute: typeof AuthedAdminReportsRoute
   AuthedAdminSettingsRoute: typeof AuthedAdminSettingsRoute
@@ -310,6 +465,7 @@ const AuthedAdminRouteChildren: AuthedAdminRouteChildren = {
   AuthedAdminCatalogRoute: AuthedAdminCatalogRoute,
   AuthedAdminHistoryRoute: AuthedAdminHistoryRoute,
   AuthedAdminLabelsRoute: AuthedAdminLabelsRoute,
+  AuthedAdminOnlineStoreRoute: AuthedAdminOnlineStoreRoute,
   AuthedAdminPromotionsRoute: AuthedAdminPromotionsRoute,
   AuthedAdminReportsRoute: AuthedAdminReportsRoute,
   AuthedAdminSettingsRoute: AuthedAdminSettingsRoute,
@@ -333,12 +489,33 @@ const AuthedRouteChildren: AuthedRouteChildren = {
 const AuthedRouteWithChildren =
   AuthedRoute._addFileChildren(AuthedRouteChildren)
 
+interface StoreSlugRouteChildren {
+  StoreSlugCartRoute: typeof StoreSlugCartRoute
+  StoreSlugIndexRoute: typeof StoreSlugIndexRoute
+  StoreSlugOrderOrderIdRoute: typeof StoreSlugOrderOrderIdRoute
+  StoreSlugProductProductIdRoute: typeof StoreSlugProductProductIdRoute
+}
+
+const StoreSlugRouteChildren: StoreSlugRouteChildren = {
+  StoreSlugCartRoute: StoreSlugCartRoute,
+  StoreSlugIndexRoute: StoreSlugIndexRoute,
+  StoreSlugOrderOrderIdRoute: StoreSlugOrderOrderIdRoute,
+  StoreSlugProductProductIdRoute: StoreSlugProductProductIdRoute,
+}
+
+const StoreSlugRouteWithChildren = StoreSlugRoute._addFileChildren(
+  StoreSlugRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   AuthedRoute: AuthedRouteWithChildren,
   BusinessRoute: BusinessRoute,
   VersionRoute: VersionRoute,
   SignInSplatRoute: SignInSplatRoute,
   SignUpSplatRoute: SignUpSplatRoute,
+  StoreSlugRoute: StoreSlugRouteWithChildren,
+  ApiMercadopagoWebhookRoute: ApiMercadopagoWebhookRoute,
+  ApiProductImagesUploadRoute: ApiProductImagesUploadRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

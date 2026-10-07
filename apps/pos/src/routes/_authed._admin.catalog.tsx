@@ -18,6 +18,8 @@ import { GlobalDiscountSelect } from "#/components/global-discount-select.tsx";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
+import { ProductImageField } from "#/components/product-image-field.tsx";
+import { PRODUCT_DESCRIPTION_MAX_LENGTH } from "#/lib/store.ts";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -35,6 +37,8 @@ import {
   FieldLabel,
 } from "@arca-sdk/ui/components/field";
 import { Input } from "@arca-sdk/ui/components/input";
+import { Separator } from "@arca-sdk/ui/components/separator";
+import { Textarea } from "@arca-sdk/ui/components/textarea";
 import {
   Select,
   SelectContent,
@@ -319,6 +323,44 @@ function globalAppliesValueOf(product: Doc<"products">): string {
   return product.globalDiscountApplies === false ? "no" : "yes";
 }
 
+const publishedItems = [
+  { value: "yes", label: "Sí" },
+  { value: "no", label: "No" },
+];
+
+/** "Publicado en la tienda": whether the online store lists the product. */
+function PublishedSelect({
+  id,
+  value,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Select
+      items={publishedItems}
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => onChange(next as string)}
+    >
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {publishedItems.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 /** The product editor's fields as they open for a stored product. */
 function editorValuesOf(product: Doc<"products">, promotions: Promotion[]) {
   return {
@@ -329,6 +371,8 @@ function editorValuesOf(product: Doc<"products">, promotions: Promotion[]) {
     ivaRateId: String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
     promotionId: promotionValueOf(product.promotionId, promotions),
     globalApplies: globalAppliesValueOf(product),
+    published: product.storePublished ? "yes" : "no",
+    description: product.description ?? "",
   };
 }
 
@@ -1181,11 +1225,14 @@ function ProductEditor({
   const priceCents = priceToSave(values.price, scaleKey);
   const netContent = parseContent(values.content);
   const stockInput = parseStock(values.stock);
+  // An article priced by its scale label has no price the store could charge.
+  const publishable = !scaleKey && priceCents !== 0;
   const canSave =
     values.name.trim() !== "" &&
     priceCents !== undefined &&
     netContent !== "invalid" &&
-    stockInput !== "invalid";
+    stockInput !== "invalid" &&
+    values.description.length <= PRODUCT_DESCRIPTION_MAX_LENGTH;
 
   return (
     <>
@@ -1297,6 +1344,35 @@ function ProductEditor({
               }
             />
           </Field>
+          <Separator />
+          <p className="text-sm font-medium">Tienda online</p>
+          <Field>
+            <FieldLabel htmlFor={`${fieldId}-published`}>
+              Publicado en la tienda
+            </FieldLabel>
+            <PublishedSelect
+              id={`${fieldId}-published`}
+              value={publishable ? values.published : "no"}
+              disabled={!publishable}
+              onChange={(published) => setValue("published", published)}
+            />
+            <FieldDescription>
+              {publishable
+                ? "Cuenta cuando la tienda muestra solo los productos publicados."
+                : "Se cobra con la etiqueta de la balanza: no se vende online."}
+            </FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${fieldId}-description`}>Descripción</FieldLabel>
+            <Textarea
+              id={`${fieldId}-description`}
+              value={values.description}
+              maxLength={PRODUCT_DESCRIPTION_MAX_LENGTH}
+              placeholder="Lo que el comprador ve debajo del nombre."
+              onChange={(event) => setValue("description", event.target.value)}
+            />
+          </Field>
+          <ProductImageField product={product} />
           {error && <p className="text-sm text-destructive">{error}</p>}
         </FieldGroup>
       </div>
@@ -1315,6 +1391,10 @@ function ProductEditor({
               netContent,
               promotionId: promotionArgOf(values.promotionId),
               globalDiscountApplies: values.globalApplies === "yes",
+              storeListing: {
+                published: publishable && values.published === "yes",
+                description: values.description,
+              },
               // Edited → correct to the counted total (empty stops
               // tracking); untouched → leave the stock alone.
               stockQuantity: !draft.stockEdited
