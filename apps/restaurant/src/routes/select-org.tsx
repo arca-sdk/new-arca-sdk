@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   OrganizationList,
   useOrganizationList,
@@ -38,6 +38,9 @@ function SelectOrgPage() {
     userMemberships: true,
   });
   const entering = useRef(false);
+  // A failed automatic entry falls back to Clerk's list, where picking the
+  // restaurant tries again.
+  const [enterFailed, setEnterFailed] = useState(false);
 
   // `count` spans every page of memberships; `data` is only the first one.
   const membership =
@@ -47,12 +50,12 @@ function SelectOrgPage() {
   useEffect(() => {
     if (!isLoaded || !membership || entering.current) return;
     entering.current = true;
-    void setActive({ organization: membership.organization.id }).then(() =>
-      router.navigate({ to: "/" }),
-    );
+    setActive({ organization: membership.organization.id })
+      .then(() => router.navigate({ to: "/" }))
+      .catch(() => setEnterFailed(true));
   }, [isLoaded, membership, setActive, router]);
 
-  if (loading || membership) {
+  if (loading || (membership && !enterFailed)) {
     return (
       <p className="py-16 text-center text-sm text-muted-foreground">
         Abriendo tu restaurante…
@@ -69,6 +72,12 @@ function SelectOrgPage() {
           si sos el encargado. Quien lo crea es el cajero; quienes invita desde
           Equipo entran como mozos.
         </p>
+        {enterFailed ? (
+          <p className="mt-2 text-sm text-destructive">
+            No se pudo abrir tu restaurante. Elegilo de la lista para
+            intentarlo de nuevo.
+          </p>
+        ) : null}
       </div>
       <OrganizationList
         hidePersonal
