@@ -15,6 +15,7 @@ import {
   type ScaleTemplate,
 } from "#/lib/barcodes.ts";
 import { GlobalDiscountSelect } from "#/components/global-discount-select.tsx";
+import { errorMessage, posErrorOf } from "#/lib/errors";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
@@ -503,7 +504,20 @@ function ProductForm({
     event.currentTarget.select();
   }
 
+  /**
+   * Opens the product loaded under `code` as if it had been scanned: the
+   * way out of a save refused because the scale article already exists
+   * under another of its codes.
+   */
+  function loadBarcode(code: string) {
+    upsert.reset();
+    setBarcode(code);
+    clearFields();
+    barcodeRef.current?.focus();
+  }
+
   const scaleKey = isScaleAmountKey(barcode.trim(), scaleTemplates);
+  const saveFailure = posErrorOf(upsert.error);
   const priceCents = priceToSave(price, scaleKey);
   const netContent = parseContent(content);
   const stockInput = parseStock(stock);
@@ -731,9 +745,19 @@ function ProductForm({
               </Field>
             </div>
             {upsert.isError && (
-              <p className="text-sm text-destructive">
-                {(upsert.error as Error).message}
-              </p>
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <p className="text-destructive">{errorMessage(upsert.error)}</p>
+                {saveFailure?._tag === "ScaleTwinError" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => loadBarcode(saveFailure.twinBarcode)}
+                  >
+                    Editar {saveFailure.twinBarcode}
+                  </Button>
+                )}
+              </div>
             )}
             {receive.isError && (
               <p className="text-sm text-destructive">
@@ -1112,7 +1136,7 @@ function useProductEditor(
               scaleTemplates={scaleTemplates}
               saving={upsert.isPending}
               error={
-                upsert.isError ? (upsert.error as Error).message : undefined
+                upsert.isError ? errorMessage(upsert.error) : undefined
               }
               onSave={(args) => upsert.mutate(args)}
               onCancel={() => leaveFor(undefined)}
@@ -1403,7 +1427,7 @@ function LegacyImportCard() {
       setParsed(undefined);
       if (fileRef.current) fileRef.current.value = "";
     } catch (error) {
-      setImportError((error as Error).message);
+      setImportError(errorMessage(error));
     } finally {
       setProgress(undefined);
     }

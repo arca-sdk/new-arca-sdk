@@ -25,7 +25,8 @@ import type { ProductDiscount } from "@arca-sdk/core/invoice";
  *    different results, and `planScaleMigration` keeps the new layout keyed
  *    in the catalog like the old one (`catalogPrefix`). Articles loaded
  *    after the migration may use the new layout's own header instead, so
- *    its labels look up both codes (`catalogPrefixes`).
+ *    its labels look up both codes (`catalogPrefixes`), and so do the old
+ *    layout's labels while it is active (`labelPrefixes`).
  */
 
 /** A scale label layout, as shown in the scale's "Configuración EAN-13" menu. */
@@ -154,6 +155,30 @@ export function catalogExamples(template: ScaleTemplate): string {
 }
 
 /**
+ * Every prefix the labels of `template` look an article up under, among
+ * the `active` layouts: its own (see catalogPrefixes) and, while another
+ * layout replaces it, that one's too. A migration keeps the PLU, so an
+ * article loaded under the new layout's own header is the one the old
+ * labels name as well, and they find it like the new ones do.
+ */
+export function labelPrefixes(
+  template: ScaleTemplate,
+  active: readonly ScaleTemplate[],
+): string[] {
+  const successor = successorOf(template, active);
+  if (
+    successor === undefined ||
+    validateScaleTemplate(successor) ||
+    pluDigits(successor) !== pluDigits(template)
+  ) {
+    return catalogPrefixes(template);
+  }
+  return [
+    ...new Set([...catalogPrefixes(template), ...catalogPrefixes(successor)]),
+  ];
+}
+
+/**
  * Whether every scale label of the article with catalog code `barcode`
  * carries its amount: some layout keys the code (one of its prefixes + PLU,
  * `200209`) and every layout that does has I digits. Such an article takes
@@ -168,7 +193,7 @@ export function isScaleAmountKey(
   templates: readonly ScaleTemplate[],
 ): boolean {
   const keying = templates.filter(
-    (template) => keyingPrefix(barcode, template) !== undefined,
+    (template) => keyingPrefix(barcode, template, templates) !== undefined,
   );
   return (
     keying.length > 0 &&
@@ -179,9 +204,10 @@ export function isScaleAmountKey(
 /**
  * The other catalog codes of the scale article with code `barcode`: the
  * same PLU under the other prefixes of every layout that keys it (see
- * catalogPrefixes), e.g. `240456` for `210456` once 210PPP00IIII was
- * migrated to 240PPPIIIIII. A label takes the first of them the catalog
- * holds, so an article must be loaded under only one.
+ * labelPrefixes), e.g. `240456` for `210456` once 210PPP00IIII was
+ * migrated to 240PPPIIIIII. Every label of the article looks up all of
+ * them and takes the first the catalog holds, so the article is loaded
+ * under only one, and any one serves.
  */
 export function scaleTwinCodes(
   barcode: string,
@@ -189,10 +215,10 @@ export function scaleTwinCodes(
 ): string[] {
   const twins: string[] = [];
   for (const template of templates) {
-    const own = keyingPrefix(barcode, template);
+    const own = keyingPrefix(barcode, template, templates);
     if (own === undefined) continue;
     const plu = barcode.slice(own.length);
-    for (const prefix of catalogPrefixes(template)) {
+    for (const prefix of labelPrefixes(template, templates)) {
       const twin = prefix + plu;
       if (twin !== barcode && !twins.includes(twin)) twins.push(twin);
     }
@@ -200,14 +226,18 @@ export function scaleTwinCodes(
   return twins;
 }
 
-/** The prefix under which a valid `template` keys `barcode`, if any. */
+/**
+ * The prefix under which the labels of a valid `template` look up
+ * `barcode`, if any (see labelPrefixes).
+ */
 function keyingPrefix(
   barcode: string,
   template: ScaleTemplate,
+  active: readonly ScaleTemplate[],
 ): string | undefined {
   if (validateScaleTemplate(template)) return undefined;
   const digits = pluDigits(template);
-  return catalogPrefixes(template).find(
+  return labelPrefixes(template, active).find(
     (prefix) =>
       barcode.length === prefix.length + digits &&
       barcode.startsWith(prefix) &&
@@ -377,8 +407,8 @@ export interface ScaleScan {
   template: ScaleTemplate;
   /**
    * The barcodes the catalog may store the article under, in lookup order:
-   * each of the layout's prefixes + PLU (see catalogPrefixes). Just header
-   * + PLU for a layout that was never migrated.
+   * each prefix the layout's labels look up + PLU (see labelPrefixes). Just
+   * header + PLU for a layout that was never migrated.
    */
   catalogBarcodes: string[];
   /** The label's total, in cents, when the template has an I field. */
@@ -399,15 +429,24 @@ export function parseScaleBarcode(
   if (!/^\d{13}$/.test(code) || !hasValidCheckDigit(code)) return undefined;
   for (const template of templates) {
     if (validateScaleTemplate(template)) continue;
-    const scan = matchTemplate(code, template);
+    const scan = matchTemplate(
+      code,
+      template,
+      labelPrefixes(template, templates),
+    );
     if (scan) return scan;
   }
   return undefined;
 }
 
+/**
+ * How `template` reads `code`, looking the article up under `prefixes`:
+ * the layout's own, unless the scan knows the other active layouts.
+ */
 function matchTemplate(
   code: string,
   template: ScaleTemplate,
+  prefixes = catalogPrefixes(template),
 ): ScaleScan | undefined {
   let plu = "";
   let amount = "";
@@ -424,7 +463,7 @@ function matchTemplate(
   // Only the fixed digits before the PLU (or the inherited ones) key the catalog.
   const scan: ScaleScan = {
     template,
-    catalogBarcodes: catalogPrefixes(template).map((prefix) => prefix + plu),
+    catalogBarcodes: prefixes.map((prefix) => prefix + plu),
   };
   if (amount !== "") {
     scan.amountCents = Number(amount) * 10 ** (2 - template.amountDecimals);
