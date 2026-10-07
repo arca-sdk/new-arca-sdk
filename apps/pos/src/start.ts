@@ -4,7 +4,6 @@ import {
   createMiddleware,
   createStart,
 } from "@tanstack/react-start";
-import { env } from "./env";
 
 const csrfMiddleware = createCsrfMiddleware({
   filter: (ctx) => ctx.handlerType === "serverFn",
