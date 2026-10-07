@@ -196,7 +196,12 @@ export function orderPagePath(slug: string, orderId: string, token: string): str
   return `/store/${slug}/order/${orderId}?token=${encodeURIComponent(token)}`;
 }
 
-/** The webhook Mercado Pago notifies a store's payments to. */
+/**
+ * The webhook Mercado Pago notifies a store's payments to. `source_news`
+ * asks for the signed Webhooks format only, not the legacy IPN one, which
+ * carries no x-signature and is refused once the store has a webhook
+ * secret.
+ */
 export function webhookPath(storeId: string): string {
-  return `/api/mercadopago/webhook?store=${encodeURIComponent(storeId)}`;
+  return `/api/mercadopago/webhook?store=${encodeURIComponent(storeId)}&source_news=webhooks`;
 }

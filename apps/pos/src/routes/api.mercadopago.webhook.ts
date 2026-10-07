@@ -15,9 +15,10 @@ import {
  * only a hint: the payment is fetched from Mercado Pago's API with the
  * store's own token, and only what that says is recorded, so a forged
  * notification can at most make the server look a real payment up. When
- * the store has a webhook secret, a notification signed with anything
- * else is refused. Anything that is not a payment of a known store is
- * acknowledged and dropped; a failure answers 500 so Mercado Pago retries.
+ * the store has a webhook secret, a notification without a valid
+ * x-signature is refused, which stops even that. Anything that is not a
+ * payment of a known store is acknowledged and dropped; a failure answers
+ * 500 so Mercado Pago retries.
  */
 export const Route = createFileRoute("/api/mercadopago/webhook")({
   server: {
@@ -48,12 +49,10 @@ export const Route = createFileRoute("/api/mercadopago/webhook")({
             storeId,
           });
           if (!store?.accessToken) return new Response("ignored", { status: 200 });
-          const signature = request.headers.get("x-signature");
           if (
             store.webhookSecret &&
-            signature !== null &&
             !isValidWebhookSignature({
-              xSignature: signature,
+              xSignature: request.headers.get("x-signature"),
               xRequestId: request.headers.get("x-request-id"),
               dataId: queryId,
               secret: decrypt(store.webhookSecret),

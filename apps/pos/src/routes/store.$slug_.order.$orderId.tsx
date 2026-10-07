@@ -7,6 +7,7 @@ import { CheckCircle2, Clock, XCircle } from "lucide-react";
 import { formatCents, formatTimestamp } from "@arca-sdk/core/format";
 import { Button, buttonVariants } from "@arca-sdk/ui/components/button";
 import { api } from "../../convex/_generated/api";
+import { StoreFrame } from "#/components/store/store-frame";
 import { useStoreCart } from "#/components/store/use-store-cart";
 import { pendingCheckoutKey } from "#/lib/store-cart";
 import { syncStoreOrder } from "#/server/store";
@@ -15,9 +16,11 @@ import { syncStoreOrder } from "#/server/store";
  * An order as its buyer follows it: where Mercado Pago sends them back,
  * and the link to keep. The order's secret travels in `token`; Mercado
  * Pago adds its own parameters, which the page ignores and asks its API
- * instead (see syncStoreOrder).
+ * instead (see syncStoreOrder). Outside the store's layout (`$slug_`): the
+ * order is found by its id and secret alone, so the link keeps working
+ * after the store closes or changes its address.
  */
-export const Route = createFileRoute("/store/$slug/order/$orderId")({
+export const Route = createFileRoute("/store/$slug_/order/$orderId")({
   validateSearch: (search: Record<string, unknown>): { token: string } => ({
     token: typeof search.token === "string" ? search.token : "",
   }),
@@ -47,11 +50,12 @@ function OrderPage() {
 
   // The webhook usually records the payment first, and the live query
   // shows it; asking Mercado Pago from here covers a late or lost webhook
-  // (and localhost, where it never comes).
+  // (and localhost, where it never comes). An expired order is asked too:
+  // a payment approved before it expired may only be heard of now.
   const attempts = useRef(0);
   const status = order?.status;
   useEffect(() => {
-    if (status !== "pending") return;
+    if (status !== "pending" && status !== "expired") return;
     const run = () => {
       if (attempts.current >= SYNC_ATTEMPTS) return;
       attempts.current += 1;
@@ -76,11 +80,15 @@ function OrderPage() {
   }, [status]);
 
   if (isPending) {
-    return <p className="py-12 text-center text-sm text-muted-foreground">Cargando el pedido…</p>;
+    return (
+      <p className="py-12 text-center text-sm text-muted-foreground">
+        Cargando el pedido…
+      </p>
+    );
   }
   if (!order) {
     return (
-      <div className="flex flex-col items-center gap-2 py-12 text-center">
+      <div className="flex flex-col items-center gap-2 px-4 py-12 text-center">
         <h1 className="text-lg font-semibold">No encontramos el pedido</h1>
         <p className="text-sm text-muted-foreground">
           Revisá que el link esté completo.
@@ -89,72 +97,79 @@ function OrderPage() {
     );
   }
 
+  const storeSlug = order.store?.slug ?? slug;
   return (
-    <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
-      <OrderStatus order={order} />
-      {order.status === "pending" && (
-        <div className="flex flex-wrap gap-2">
-          {order.checkoutUrl && (
-            <a href={order.checkoutUrl} className={buttonVariants({ size: "lg" })}>
-              {order.paymentStatus === "rejected" || order.paymentStatus === "cancelled"
-                ? "Reintentar el pago"
-                : "Pagar con Mercado Pago"}
-            </a>
-          )}
-          <Button
-            variant="outline"
-            size="lg"
-            disabled={sync.isPending}
-            onClick={() => {
-              attempts.current = 0;
-              sync.mutate();
-            }}
-          >
-            {sync.isPending ? "Consultando…" : "Ya pagué, actualizar"}
-          </Button>
-        </div>
-      )}
-      {sync.isError && (
-        <p className="text-sm text-destructive">{(sync.error as Error).message}</p>
-      )}
-      {order.store?.checkoutNote && order.status === "paid" && (
-        <p className="rounded-lg bg-muted p-3 text-sm whitespace-pre-line">
-          {order.store.checkoutNote}
-        </p>
-      )}
-      <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-medium text-muted-foreground">
-          Pedido #{orderNumber(order._id)} · {formatTimestamp(order.createdAt)}
-        </h2>
-        <ul className="flex flex-col divide-y rounded-xl border">
-          {order.items.map((item, index) => (
-            <li key={index} className="flex justify-between gap-4 px-4 py-3 text-sm">
-              <span>
-                {item.quantity} × {item.name}
-              </span>
-              <span className="tabular-nums">{formatCents(item.totalCents)}</span>
+    <StoreFrame
+      slug={storeSlug}
+      name={order.store?.name ?? "Tu pedido"}
+      showCart={false}
+    >
+      <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
+        <OrderStatus order={order} />
+        {(order.status === "pending" || order.status === "expired") && (
+          <div className="flex flex-wrap gap-2">
+            {order.checkoutUrl && (
+              <a href={order.checkoutUrl} className={buttonVariants({ size: "lg" })}>
+                {order.paymentStatus === "rejected" || order.paymentStatus === "cancelled"
+                  ? "Reintentar el pago"
+                  : "Pagar con Mercado Pago"}
+              </a>
+            )}
+            <Button
+              variant="outline"
+              size="lg"
+              disabled={sync.isPending}
+              onClick={() => {
+                attempts.current = 0;
+                sync.mutate();
+              }}
+            >
+              {sync.isPending ? "Consultando…" : "Ya pagué, actualizar"}
+            </Button>
+          </div>
+        )}
+        {sync.isError && (
+          <p className="text-sm text-destructive">{(sync.error as Error).message}</p>
+        )}
+        {order.store?.checkoutNote && order.status === "paid" && (
+          <p className="rounded-lg bg-muted p-3 text-sm whitespace-pre-line">
+            {order.store.checkoutNote}
+          </p>
+        )}
+        <section className="flex flex-col gap-2">
+          <h2 className="text-sm font-medium text-muted-foreground">
+            Pedido #{orderNumber(order._id)} · {formatTimestamp(order.createdAt)}
+          </h2>
+          <ul className="flex flex-col divide-y rounded-xl border">
+            {order.items.map((item, index) => (
+              <li key={index} className="flex justify-between gap-4 px-4 py-3 text-sm">
+                <span>
+                  {item.quantity} × {item.name}
+                </span>
+                <span className="tabular-nums">{formatCents(item.totalCents)}</span>
+              </li>
+            ))}
+            <li className="flex justify-between gap-4 px-4 py-3 font-semibold">
+              <span>Total</span>
+              <span className="tabular-nums">{formatCents(order.totalCents)}</span>
             </li>
-          ))}
-          <li className="flex justify-between gap-4 px-4 py-3 font-semibold">
-            <span>Total</span>
-            <span className="tabular-nums">{formatCents(order.totalCents)}</span>
-          </li>
-        </ul>
-      </section>
-      <p className="text-xs text-muted-foreground">
-        Guardá este link para volver a ver tu pedido.
-      </p>
-      {order.store && (
-        <Link
-          to="/store/$slug"
-          params={{ slug: order.store.slug }}
-          search={{}}
-          className={buttonVariants({ variant: "link", className: "self-start px-0" })}
-        >
-          Volver a {order.store.name}
-        </Link>
-      )}
-    </div>
+          </ul>
+        </section>
+        <p className="text-xs text-muted-foreground">
+          Guardá este link para volver a ver tu pedido.
+        </p>
+        {order.store && (
+          <Link
+            to="/store/$slug"
+            params={{ slug: order.store.slug }}
+            search={{}}
+            className={buttonVariants({ variant: "link", className: "self-start px-0" })}
+          >
+            Volver a {order.store.name}
+          </Link>
+        )}
+      </div>
+    </StoreFrame>
   );
 }
 

@@ -17,8 +17,15 @@ import {
 
 const listeners = new Set<() => void>();
 const memory = new Map<string, string>();
+/**
+ * Keys whose last write localStorage refused (a full quota, a private mode
+ * that reads but does not write): from then on they are read from memory,
+ * or the cart would keep reading the stale stored copy.
+ */
+const memoryOnly = new Set<string>();
 
 function readRaw(key: string): string | null {
+  if (memoryOnly.has(key)) return memory.get(key) ?? null;
   try {
     return window.localStorage.getItem(key);
   } catch {
@@ -31,6 +38,7 @@ function writeRaw(key: string, raw: string | null) {
     if (raw === null) window.localStorage.removeItem(key);
     else window.localStorage.setItem(key, raw);
   } catch {
+    memoryOnly.add(key);
     if (raw === null) memory.delete(key);
     else memory.set(key, raw);
   }

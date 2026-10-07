@@ -29,8 +29,8 @@ import { Route as ApiProductImagesUploadRouteImport } from './routes/api.product
 import { Route as StoreSlugIndexRouteImport } from './routes/store.$slug.index'
 import { Route as StoreSlugCartRouteImport } from './routes/store.$slug.cart'
 import { Route as AuthedAdminMembersSplatRouteImport } from './routes/_authed._admin.members.$'
-import { Route as StoreSlugOrderOrderIdRouteImport } from './routes/store.$slug.order.$orderId'
 import { Route as StoreSlugProductProductIdRouteImport } from './routes/store.$slug.product.$productId'
+import { Route as StoreSlugOrderOrderIdRouteImport } from './routes/store.$slug_.order.$orderId'
 
 const AuthedRoute = AuthedRouteImport.update({
   id: '/_authed',
@@ -130,17 +130,17 @@ const AuthedAdminMembersSplatRoute = AuthedAdminMembersSplatRouteImport.update({
   path: '/members/$',
   getParentRoute: () => AuthedAdminRoute,
 } as any)
-const StoreSlugOrderOrderIdRoute = StoreSlugOrderOrderIdRouteImport.update({
-  id: '/order/$orderId',
-  path: '/order/$orderId',
-  getParentRoute: () => StoreSlugRoute,
-} as any)
 const StoreSlugProductProductIdRoute =
   StoreSlugProductProductIdRouteImport.update({
     id: '/product/$productId',
     path: '/product/$productId',
     getParentRoute: () => StoreSlugRoute,
   } as any)
+const StoreSlugOrderOrderIdRoute = StoreSlugOrderOrderIdRouteImport.update({
+  id: '/store/$slug_/order/$orderId',
+  path: '/store/$slug/order/$orderId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthedIndexRoute
@@ -161,8 +161,8 @@ export interface FileRoutesByFullPath {
   '/store/$slug/cart': typeof StoreSlugCartRoute
   '/store/$slug/': typeof StoreSlugIndexRoute
   '/members/$': typeof AuthedAdminMembersSplatRoute
-  '/store/$slug/order/$orderId': typeof StoreSlugOrderOrderIdRoute
   '/store/$slug/product/$productId': typeof StoreSlugProductProductIdRoute
+  '/store/$slug/order/$orderId': typeof StoreSlugOrderOrderIdRoute
 }
 export interface FileRoutesByTo {
   '/business': typeof BusinessRoute
@@ -182,8 +182,8 @@ export interface FileRoutesByTo {
   '/store/$slug/cart': typeof StoreSlugCartRoute
   '/store/$slug': typeof StoreSlugIndexRoute
   '/members/$': typeof AuthedAdminMembersSplatRoute
-  '/store/$slug/order/$orderId': typeof StoreSlugOrderOrderIdRoute
   '/store/$slug/product/$productId': typeof StoreSlugProductProductIdRoute
+  '/store/$slug/order/$orderId': typeof StoreSlugOrderOrderIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -207,8 +207,8 @@ export interface FileRoutesById {
   '/store/$slug/cart': typeof StoreSlugCartRoute
   '/store/$slug/': typeof StoreSlugIndexRoute
   '/_authed/_admin/members/$': typeof AuthedAdminMembersSplatRoute
-  '/store/$slug/order/$orderId': typeof StoreSlugOrderOrderIdRoute
   '/store/$slug/product/$productId': typeof StoreSlugProductProductIdRoute
+  '/store/$slug_/order/$orderId': typeof StoreSlugOrderOrderIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -231,8 +231,8 @@ export interface FileRouteTypes {
     | '/store/$slug/cart'
     | '/store/$slug/'
     | '/members/$'
-    | '/store/$slug/order/$orderId'
     | '/store/$slug/product/$productId'
+    | '/store/$slug/order/$orderId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/business'
@@ -252,8 +252,8 @@ export interface FileRouteTypes {
     | '/store/$slug/cart'
     | '/store/$slug'
     | '/members/$'
-    | '/store/$slug/order/$orderId'
     | '/store/$slug/product/$productId'
+    | '/store/$slug/order/$orderId'
   id:
     | '__root__'
     | '/_authed'
@@ -276,8 +276,8 @@ export interface FileRouteTypes {
     | '/store/$slug/cart'
     | '/store/$slug/'
     | '/_authed/_admin/members/$'
-    | '/store/$slug/order/$orderId'
     | '/store/$slug/product/$productId'
+    | '/store/$slug_/order/$orderId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -289,6 +289,7 @@ export interface RootRouteChildren {
   StoreSlugRoute: typeof StoreSlugRouteWithChildren
   ApiMercadopagoWebhookRoute: typeof ApiMercadopagoWebhookRoute
   ApiProductImagesUploadRoute: typeof ApiProductImagesUploadRoute
+  StoreSlugOrderOrderIdRoute: typeof StoreSlugOrderOrderIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -433,19 +434,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedAdminMembersSplatRouteImport
       parentRoute: typeof AuthedAdminRoute
     }
-    '/store/$slug/order/$orderId': {
-      id: '/store/$slug/order/$orderId'
-      path: '/order/$orderId'
-      fullPath: '/store/$slug/order/$orderId'
-      preLoaderRoute: typeof StoreSlugOrderOrderIdRouteImport
-      parentRoute: typeof StoreSlugRoute
-    }
     '/store/$slug/product/$productId': {
       id: '/store/$slug/product/$productId'
       path: '/product/$productId'
       fullPath: '/store/$slug/product/$productId'
       preLoaderRoute: typeof StoreSlugProductProductIdRouteImport
       parentRoute: typeof StoreSlugRoute
+    }
+    '/store/$slug_/order/$orderId': {
+      id: '/store/$slug_/order/$orderId'
+      path: '/store/$slug/order/$orderId'
+      fullPath: '/store/$slug/order/$orderId'
+      preLoaderRoute: typeof StoreSlugOrderOrderIdRouteImport
+      parentRoute: typeof rootRouteImport
     }
   }
 }
@@ -492,14 +493,12 @@ const AuthedRouteWithChildren =
 interface StoreSlugRouteChildren {
   StoreSlugCartRoute: typeof StoreSlugCartRoute
   StoreSlugIndexRoute: typeof StoreSlugIndexRoute
-  StoreSlugOrderOrderIdRoute: typeof StoreSlugOrderOrderIdRoute
   StoreSlugProductProductIdRoute: typeof StoreSlugProductProductIdRoute
 }
 
 const StoreSlugRouteChildren: StoreSlugRouteChildren = {
   StoreSlugCartRoute: StoreSlugCartRoute,
   StoreSlugIndexRoute: StoreSlugIndexRoute,
-  StoreSlugOrderOrderIdRoute: StoreSlugOrderOrderIdRoute,
   StoreSlugProductProductIdRoute: StoreSlugProductProductIdRoute,
 }
 
@@ -516,6 +515,7 @@ const rootRouteChildren: RootRouteChildren = {
   StoreSlugRoute: StoreSlugRouteWithChildren,
   ApiMercadopagoWebhookRoute: ApiMercadopagoWebhookRoute,
   ApiProductImagesUploadRoute: ApiProductImagesUploadRoute,
+  StoreSlugOrderOrderIdRoute: StoreSlugOrderOrderIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

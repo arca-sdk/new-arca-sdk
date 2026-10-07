@@ -50,7 +50,7 @@ function requireServerSecret(secret: string) {
   if (!sameSecret(secret, expected)) throw new Error("No autorizado.");
 }
 
-/** Orders one client (an IP) may place per window. */
+/** Orders one client (an IP) may place in one store per window. */
 const ORDER_RATE_LIMIT = 10;
 const ORDER_RATE_WINDOW_MS = 10 * 60 * 1000;
 
@@ -108,7 +108,7 @@ export const createOrder = mutation({
   },
   handler: async (ctx, args) => {
     requireServerSecret(args.secret);
-    const store = await storeBySlug(ctx, args.slug);
+    const store = await storeBySlug(ctx, args.slug.trim().toLowerCase());
     if (!store || !store.enabled) {
       throw new ConvexError("La tienda no está disponible.");
     }
@@ -149,7 +149,7 @@ export const createOrder = mutation({
 
     await hitRateLimit(
       ctx,
-      `order:${args.clientKey}`,
+      `order:${store._id}:${args.clientKey}`,
       ORDER_RATE_LIMIT,
       ORDER_RATE_WINDOW_MS,
     );

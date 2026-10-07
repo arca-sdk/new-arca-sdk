@@ -520,12 +520,15 @@ comprador de la configuración dice cómo se retira el pedido.
 - **Pago**: el pedido nace "pendiente" y se crea la preferencia de
   Checkout Pro con el token del negocio, con el id del pedido como
   `external_reference` y como clave de idempotencia. Nada se reserva: el
-  stock se mueve recién con el pago aprobado. El webhook
+  stock se mueve recién con el pago aprobado, así que dos compradores que
+  pagan la última unidad a la vez la dejan en negativo, como una sobreventa
+  en la caja; el negocio lo ve en el catálogo y resuelve con el comprador. El webhook
   (`/api/mercadopago/webhook?store=<id>`) y la página del pedido, cuando el
   comprador vuelve, consultan el pago a la API de Mercado Pago y se lo pasan
   a `storeServer.recordPayment`; lo que diga la notificación nunca se toma
-  por bueno. Si el negocio cargó la clave secreta de webhooks, se rechaza la
-  notificación cuya firma `x-signature` no coincide. Un pago aprobado, en
+  por bueno. Si el negocio cargó la clave secreta de webhooks, se rechaza
+  toda notificación sin una firma `x-signature` válida (la URL pide solo el
+  formato Webhooks, que viene firmado, y no el IPN viejo). Un pago aprobado, en
   pesos y por el total exacto, marca el pedido como pagado y lo registra como
   **venta sin factura** (`paymentMethod: "other"`, con `storeOrderId`), en la
   misma transacción: descuenta stock, suma en Informes, aparece en Últimos
@@ -538,8 +541,10 @@ comprador de la configuración dice cómo se retira el pedido.
   cifrado, registrar el pago) pasa por `convex/storeServer.ts`, cuyas
   funciones exigen `STORE_SERVER_SECRET`, compartido entre este servidor y el
   deployment de Convex. El link del pedido lleva un secreto propio
-  (`token`); sin él la página no muestra nada. Crear pedidos tiene un límite
-  por IP. Las rutas de la tienda no cargan Clerk (ver `__root.tsx`), lo que
+  (`token`); sin él la página no muestra nada. La página del pedido está
+  fuera del layout de la tienda, así que el link sigue andando si la tienda
+  cierra o cambia de dirección. Crear pedidos tiene un límite por IP y por
+  tienda. Las rutas de la tienda no cargan Clerk (ver `__root.tsx`), lo que
   deja la puerta abierta a dominios propios por negocio más adelante.
 - **Imágenes**: van a Vercel Blob directo desde el navegador, achicadas a
   1200 px en WebP, con un token que emite `/api/product-images/upload` solo
