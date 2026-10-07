@@ -4,6 +4,7 @@ import { convexQuery } from "@convex-dev/react-query";
 import { buttonVariants } from "@arca-sdk/ui/components/button";
 import { api } from "../../convex/_generated/api";
 import { StoreFrame } from "#/components/store/store-frame";
+import { canonicalStoreUrl } from "#/lib/storefront-host";
 
 /**
  * The online store of one business, at /store/<slug>: what buyers browse,
@@ -18,11 +19,19 @@ export const Route = createFileRoute("/store/$slug")({
       convexQuery(api.storefront.store, { slug: params.slug }),
     );
     if (!store) throw notFound();
-    return { storeName: store.name };
+    return { storeName: store.name, domain: store.domain };
   },
-  head: ({ loaderData }) => ({
-    meta: [{ title: loaderData?.storeName ?? "Tienda" }],
-  }),
+  head: ({ loaderData, matches }) => {
+    const page = matches[matches.length - 1];
+    return {
+      meta: [{ title: loaderData?.storeName ?? "Tienda" }],
+      // With a domain of its own, the store's one address is there.
+      links:
+        loaderData?.domain && page
+          ? [{ rel: "canonical", href: canonicalStoreUrl(loaderData.domain, page.pathname) }]
+          : [],
+    };
+  },
   component: StoreLayout,
   notFoundComponent: StoreNotFound,
 });

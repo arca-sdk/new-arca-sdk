@@ -576,11 +576,17 @@ busca la tienda por dirección o por dominio (`storeByAddress`: una dirección
 nunca tiene puntos y un dominio siempre). `/api/…` y `/version` no se
 reescriben, así que el webhook de Mercado Pago llega igual, y en ese dominio
 Clerk no corre. Las rutas del POS no existen ahí: `mitienda.com/catalog` es
-un 404 de la tienda. En pos.sur.uno, la portada, los productos y el carrito
-de una tienda con dominio redirigen (308) a él; la página del pedido no,
-para que su link siga abriendo donde se hizo la compra. Si el POS suma otro
-dominio de producción, hay que agregarlo a `POS_HOSTNAMES`, o se lo tomaría
-por el de una tienda.
+un 404 de la tienda. `/store/<dirección>` en pos.sur.uno sigue andando (no
+redirige: serviría mal mientras el dominio no esté listo en Vercel, y el
+carrito guardado ahí no pasa a otro dominio), pero cada página declara como
+canónica su versión en el dominio. Si el POS suma otro dominio de
+producción, hay que agregarlo a `POS_HOSTNAMES`, o se lo tomaría por el de
+una tienda.
+
+El link de un pedido hecho en el dominio (al que vuelve Mercado Pago) es
+`mitienda.com/order/<id>?token=…`, y la página del pedido no depende de la
+tienda: si el dominio cambia, esos links siguen abriendo mientras el
+dominio viejo apunte al proyecto en Vercel.
 
 Para probarlo en local, cargar el dominio `tienda.localhost` y abrir
 `http://tienda.localhost:<PORT>/`: los navegadores resuelven `*.localhost` a

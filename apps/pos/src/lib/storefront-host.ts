@@ -101,23 +101,13 @@ export const storefrontRewrite: LocationRewrite = {
 };
 
 /**
- * A store page under the POS's production host, the way buyers reach a
- * store without a domain: `/store/<slug>`, a product or the cart. The
- * order page is left out on purpose: its link must keep opening where the
- * buyer's cart and Mercado Pago's return are.
+ * The canonical URL of a store page whose store has its own domain: the
+ * same page at the root of the domain, whichever host served it, so search
+ * engines index one address while /store/<address> keeps working (on
+ * pos.sur.uno it serves until the domain is set up in Vercel, and carts
+ * saved there stay there). `pathname` is the router's internal one.
  */
-const STORE_PAGE_PATTERN = /^\/store\/([a-z0-9-]+)(\/(?:product\/[^/]+|cart))?\/?$/;
-
-/**
- * The store page a request to the POS's production host asks for, as the
- * store's address and the path to send it to on the store's own domain;
- * undefined for any other request (another host, an order page, the POS).
- */
-export function storePageOnPos(
-  url: URL,
-): { slug: string; domainPath: string } | undefined {
-  if (!POS_HOSTNAMES.includes(url.hostname)) return undefined;
-  const match = STORE_PAGE_PATTERN.exec(url.pathname);
-  if (!match) return undefined;
-  return { slug: match[1]!, domainPath: `${match[2] ?? "/"}${url.search}` };
+export function canonicalStoreUrl(domain: string, pathname: string): string {
+  const rest = pathname.replace(/^\/store\/[^/]+/, "").replace(/\/$/, "");
+  return `https://${domain}${rest === "" ? "/" : rest}`;
 }

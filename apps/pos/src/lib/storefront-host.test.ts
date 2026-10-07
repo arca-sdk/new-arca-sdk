@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  canonicalStoreUrl,
   isPosHost,
   isValidStoreDomain,
   normalizeStoreDomain,
   storefrontRewrite,
-  storePageOnPos,
 } from "./storefront-host.ts";
 
 function input(href: string): string | undefined {
@@ -94,26 +94,12 @@ describe("storefrontRewrite", () => {
   });
 });
 
-describe("storePageOnPos", () => {
-  it("finds the store pages served on the production POS host", () => {
-    expect(storePageOnPos(new URL("https://pos.sur.uno/store/demo"))).toEqual({
-      slug: "demo",
-      domainPath: "/",
-    });
-    expect(storePageOnPos(new URL("https://pos.sur.uno/store/demo/product/abc?x=1"))).toEqual({
-      slug: "demo",
-      domainPath: "/product/abc?x=1",
-    });
-    expect(storePageOnPos(new URL("https://pos.sur.uno/store/demo/cart/"))).toEqual({
-      slug: "demo",
-      domainPath: "/cart",
-    });
-  });
-
-  it("leaves order pages, the POS, previews and local hosts alone", () => {
-    expect(storePageOnPos(new URL("https://pos.sur.uno/store/demo/order/o1?token=t"))).toBeUndefined();
-    expect(storePageOnPos(new URL("https://pos.sur.uno/catalog"))).toBeUndefined();
-    expect(storePageOnPos(new URL("https://pos-git-dev.vercel.app/store/demo"))).toBeUndefined();
-    expect(storePageOnPos(new URL("http://localhost:4001/store/demo"))).toBeUndefined();
+describe("canonicalStoreUrl", () => {
+  it("is the same page at the root of the store's domain", () => {
+    expect(canonicalStoreUrl("mitienda.com", "/store/demo")).toBe("https://mitienda.com/");
+    expect(canonicalStoreUrl("mitienda.com", "/store/demo/")).toBe("https://mitienda.com/");
+    expect(canonicalStoreUrl("mitienda.com", "/store/mitienda.com/product/abc")).toBe(
+      "https://mitienda.com/product/abc",
+    );
   });
 });

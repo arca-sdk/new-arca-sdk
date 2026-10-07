@@ -4,9 +4,7 @@ import {
   createMiddleware,
   createStart,
 } from "@tanstack/react-start";
-import { api } from "../convex/_generated/api";
-import { isPosHost, storePageOnPos } from "./lib/storefront-host";
-import { createAnonymousConvexClient } from "./server/convex";
+import { isPosHost } from "./lib/storefront-host";
 
 const csrfMiddleware = createCsrfMiddleware({
   filter: (ctx) => ctx.handlerType === "serverFn",
@@ -44,29 +42,6 @@ const noStoreMiddleware = createMiddleware({ type: "request" }).server(
 );
 
 /**
- * Sends a store page on pos.sur.uno to the store's own domain, once it has
- * one, so the store has a single address (for buyers and search engines).
- * Only on the production hosts: local development and previews keep
- * serving /store/<slug> as they are.
- */
-const storefrontCanonicalMiddleware = createMiddleware({ type: "request" }).server(
-  async ({ request, next, handlerType }) => {
-    if (handlerType !== "router" || request.method !== "GET") return next();
-    const page = storePageOnPos(new URL(request.url));
-    if (!page) return next();
-    // A failed lookup serves the page where it is rather than failing it.
-    const store = await createAnonymousConvexClient()
-      .query(api.storefront.store, { slug: page.slug })
-      .catch(() => null);
-    if (!store?.domain) return next();
-    throw new Response(null, {
-      status: 308,
-      headers: { location: `https://${store.domain}${page.domainPath}` },
-    });
-  },
-);
-
-/**
  * Parses the session cookie and publishes the auth state for the request,
  * which is what makes `auth()` (see src/server/auth.ts) work inside server
  * functions and route loaders.
@@ -95,7 +70,6 @@ export const startInstance = createStart(() => ({
   requestMiddleware: [
     noStoreMiddleware,
     csrfMiddleware,
-    storefrontCanonicalMiddleware,
     clerkOnPosHosts,
   ],
 }));

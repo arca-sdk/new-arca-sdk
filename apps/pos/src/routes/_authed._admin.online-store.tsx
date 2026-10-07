@@ -92,11 +92,17 @@ function OnlineStore() {
   );
 }
 
-/** Where buyers find the store: its own domain once it has one. */
+/**
+ * Where buyers find the store: its own domain once it has one. A
+ * `.localhost` domain is a local test, served by this same dev server.
+ */
 function storeUrl(store: { slug: string; domain?: string }): string {
-  return store.domain
-    ? `https://${store.domain}`
-    : `${window.location.origin}/store/${store.slug}`;
+  if (!store.domain) return `${window.location.origin}/store/${store.slug}`;
+  if (store.domain.endsWith(".localhost")) {
+    const port = window.location.port ? `:${window.location.port}` : "";
+    return `${window.location.protocol}//${store.domain}${port}`;
+  }
+  return `https://${store.domain}`;
 }
 
 function StoreLink({ store }: { store: NonNullable<StoreView> }) {
@@ -182,6 +188,9 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
   const [catalog, setCatalog] = useState<string>(store?.catalog ?? "published");
   const [checkoutNote, setCheckoutNote] = useState(store?.checkoutNote ?? "");
   const [domain, setDomain] = useState(store?.domain ?? "");
+  // Only an edited field sends the domain: an untouched one keeps what is
+  // stored, even a domain another admin set after this form opened.
+  const [domainEdited, setDomainEdited] = useState(false);
   const [accessToken, setAccessToken] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [removeWebhookSecret, setRemoveWebhookSecret] = useState(false);
@@ -195,8 +204,7 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
           enabled: enabled === "yes",
           catalog: catalog as "published" | "all",
           checkoutNote: checkoutNote.trim() || undefined,
-          // Emptied → removed; never set → nothing to remove.
-          domain: domainValue !== "" ? domainValue : store?.domain ? null : undefined,
+          domain: !domainEdited ? undefined : domainValue !== "" ? domainValue : null,
           mercadoPagoAccessToken: accessToken.trim() || undefined,
           mercadoPagoWebhookSecret: removeWebhookSecret
             ? null
@@ -204,6 +212,7 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
         },
       }),
     onSuccess: () => {
+      setDomainEdited(false);
       setAccessToken("");
       setWebhookSecret("");
       setRemoveWebhookSecret(false);
@@ -274,15 +283,18 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
                 value={domain}
                 placeholder="mitienda.com"
                 aria-invalid={!domainValid}
-                onChange={(event) => setDomain(event.target.value)}
+                onChange={(event) => {
+                  setDomainEdited(true);
+                  setDomain(event.target.value);
+                }}
                 onBlur={() => setDomain(normalizeStoreDomain(domain))}
               />
               <FieldDescription>
-                La tienda se abre en la raíz de ese dominio y la dirección
-                de arriba pasa a redirigir ahí. Agregalo también al proyecto
-                del POS en Vercel (Settings → Domains) y apuntá el DNS como
-                indica Vercel: un registro A para el dominio raíz, o un CNAME
-                para un subdominio como tienda.mitienda.com.
+                La tienda se abre en la raíz de ese dominio; la dirección de
+                arriba sigue andando. Agregalo también al proyecto del POS en
+                Vercel (Settings → Domains) y apuntá el DNS como indica
+                Vercel: un registro A para el dominio raíz, o un CNAME para
+                un subdominio como tienda.mitienda.com.
               </FieldDescription>
             </Field>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
