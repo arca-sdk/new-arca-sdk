@@ -4,6 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 import { routeTree } from "./routeTree.gen";
 import { env } from "./env";
+import { storefrontRewrite } from "./lib/storefront-host";
 
 export function getRouter() {
   const convexQueryClient = new ConvexQueryClient(env.VITE_CONVEX_URL);
@@ -37,6 +38,8 @@ export function getRouter() {
     scrollRestoration: true,
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,
+    /** A store on its own domain serves its pages at the root (see storefront-host.ts). */
+    rewrite: storefrontRewrite,
   });
 
   setupRouterSsrQueryIntegration({ router, queryClient });

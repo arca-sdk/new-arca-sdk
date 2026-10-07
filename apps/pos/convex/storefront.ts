@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { promotionsForOrg } from "./promotions";
 import {
   isListed,
-  storeBySlug,
+  storeByAddress,
   storefrontProduct,
 } from "./store";
 import { query, type QueryCtx } from "./_generated/server";
@@ -16,9 +16,13 @@ import { MAX_ORDER_LINES } from "../src/lib/store";
  * nothing at all for a store that is closed.
  */
 
-/** The store under an address when it is open to buyers; null otherwise. */
+/**
+ * The store an address or domain names (see storeByAddress) when it is
+ * open to buyers; null otherwise. Every function below takes either as
+ * `slug`.
+ */
 async function openStore(ctx: QueryCtx, slug: string) {
-  const store = await storeBySlug(ctx, slug.trim().toLowerCase());
+  const store = await storeByAddress(ctx, slug);
   return store?.enabled ? store : null;
 }
 
@@ -31,6 +35,7 @@ export const store = query({
     return {
       name: store.name,
       slug: store.slug,
+      domain: store.domain,
       checkoutNote: store.checkoutNote,
       acceptsOrders: store.mercadoPagoAccessToken !== undefined,
     };

@@ -1,6 +1,7 @@
-import { createFileRoute, notFound, Outlet } from "@tanstack/react-router";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { createFileRoute, Link, notFound, Outlet } from "@tanstack/react-router";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
+import { buttonVariants } from "@arca-sdk/ui/components/button";
 import { api } from "../../convex/_generated/api";
 import { StoreFrame } from "#/components/store/store-frame";
 
@@ -23,7 +24,7 @@ export const Route = createFileRoute("/store/$slug")({
     meta: [{ title: loaderData?.storeName ?? "Tienda" }],
   }),
   component: StoreLayout,
-  notFoundComponent: StoreUnavailable,
+  notFoundComponent: StoreNotFound,
 });
 
 function StoreLayout() {
@@ -36,6 +37,32 @@ function StoreLayout() {
   return (
     <StoreFrame slug={slug} name={store.name}>
       <Outlet />
+    </StoreFrame>
+  );
+}
+
+/**
+ * A 404 under the store: the store itself when it is closed or unknown,
+ * or a page the store does not have (on a store's own domain, any path of
+ * the POS, like /catalog, lands here too).
+ */
+function StoreNotFound() {
+  const { slug } = Route.useParams();
+  const { data: store } = useQuery(convexQuery(api.storefront.store, { slug }));
+  if (!store) return <StoreUnavailable />;
+  return (
+    <StoreFrame slug={slug} name={store.name}>
+      <div className="flex flex-col items-center gap-3 py-12 text-center">
+        <h1 className="text-lg font-semibold">Página no encontrada</h1>
+        <Link
+          to="/store/$slug"
+          params={{ slug }}
+          search={{}}
+          className={buttonVariants({ variant: "outline" })}
+        >
+          Ver los productos
+        </Link>
+      </div>
     </StoreFrame>
   );
 }

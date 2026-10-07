@@ -4,6 +4,7 @@ import {
   finalLineTotalsCents,
   type ProductDiscount,
 } from "@arca-sdk/core/invoice";
+import { isPosHost } from "./storefront-host";
 
 /*
  * The online store's rules that the browser, the TanStack server and Convex
@@ -194,6 +195,23 @@ export function isStorefrontPath(pathname: string): boolean {
 /** The order page a buyer's link (and Mercado Pago's return) opens. */
 export function orderPagePath(slug: string, orderId: string, token: string): string {
   return `/store/${slug}/order/${orderId}?token=${encodeURIComponent(token)}`;
+}
+
+/**
+ * The order page's full URL on the site the buyer checked out from: under
+ * /store/<slug> on the POS's hosts, at the root on the store's own domain
+ * (see storefrontRewrite).
+ */
+export function orderPageUrl(
+  origin: string,
+  slug: string,
+  orderId: string,
+  token: string,
+): string {
+  const path = isPosHost(new URL(origin).hostname)
+    ? orderPagePath(slug, orderId, token)
+    : `/order/${orderId}?token=${encodeURIComponent(token)}`;
+  return `${origin}${path}`;
 }
 
 /**

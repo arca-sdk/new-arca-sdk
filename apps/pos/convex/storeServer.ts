@@ -3,7 +3,7 @@ import { ConvexError, v } from "convex/values";
 import { applyRollups } from "./analytics";
 import { consumeStock } from "./invoices";
 import { promotionsForOrg } from "./promotions";
-import { isListed, storeBySlug } from "./store";
+import { isListed, storeByAddress } from "./store";
 import { sameSecret } from "./storefront";
 import {
   internalMutation,
@@ -99,6 +99,7 @@ async function hitRateLimit(
 export const createOrder = mutation({
   args: {
     secret: v.string(),
+    /** The store's address, or its domain when the buyer is on it. */
     slug: v.string(),
     operationId: v.string(),
     accessToken: v.string(),
@@ -108,7 +109,7 @@ export const createOrder = mutation({
   },
   handler: async (ctx, args) => {
     requireServerSecret(args.secret);
-    const store = await storeBySlug(ctx, args.slug.trim().toLowerCase());
+    const store = await storeByAddress(ctx, args.slug);
     if (!store || !store.enabled) {
       throw new ConvexError("La tienda no está disponible.");
     }

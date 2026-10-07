@@ -791,6 +791,13 @@ export default defineSchema({
     slug: v.string(),
     /** The name buyers see. */
     name: v.string(),
+    /**
+     * The store's own domain ("mitienda.com", see normalizeStoreDomain),
+     * unique across businesses: the deployment serves the store at its
+     * root there (see src/lib/storefront-host.ts). The domain must also be
+     * added to the Vercel project. Absent → only /store/<slug>.
+     */
+    domain: v.optional(v.string()),
     /** Whether buyers can see the store and order; false closes it. */
     enabled: v.boolean(),
     catalog: storeCatalogValidator,
@@ -812,7 +819,8 @@ export default defineSchema({
     mercadoPagoWebhookSecret: v.optional(encryptedValidator),
   })
     .index("by_org", ["orgId"])
-    .index("by_slug", ["slug"]),
+    .index("by_slug", ["slug"])
+    .index("by_domain", ["domain"]),
 
   /**
    * An order placed in a business's online store. The lines are priced on

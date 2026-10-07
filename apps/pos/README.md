@@ -553,6 +553,39 @@ comprador de la configuración dice cómo se retira el pedido.
   producción y para desarrollo (Vercel conecta cada store a los entornos
   que se elijan).
 
+### Dominio propio
+
+Una tienda puede tener su dominio (`mitienda.com`): el mismo deployment que
+sirve pos.sur.uno la sirve en la raíz de ese dominio, sin `/store/<dirección>`.
+
+1. En **Tienda**, un administrador carga el dominio (se guarda sin
+   `https://` ni `www.`, y no puede ser el de otra tienda ni uno del POS).
+2. En Vercel, en el proyecto del POS: **Settings → Domains → Add Domain**.
+   Conviene agregar también `www.mitienda.com` redirigido al dominio raíz.
+3. En el DNS del dominio, lo que indique Vercel: un registro `A` a
+   `76.76.21.21` (o el valor de la tarjeta del dominio) para el dominio raíz,
+   o un `CNAME` al valor propio del proyecto para un subdominio. Vercel emite
+   el certificado HTTPS al verificarlo.
+
+Cómo funciona (`src/lib/storefront-host.ts`): el host decide qué app es el
+pedido. Los del POS son `POS_HOSTNAMES` (pos.sur.uno), las URLs de Vercel
+(`*.vercel.app`) y localhost; cualquier otro es el dominio de una tienda. Ahí
+el router lee `/product/x` como `/store/<dominio>/product/x` (opción
+`rewrite` de TanStack Router) y escribe los links sin el prefijo; Convex
+busca la tienda por dirección o por dominio (`storeByAddress`: una dirección
+nunca tiene puntos y un dominio siempre). `/api/…` y `/version` no se
+reescriben, así que el webhook de Mercado Pago llega igual, y en ese dominio
+Clerk no corre. Las rutas del POS no existen ahí: `mitienda.com/catalog` es
+un 404 de la tienda. En pos.sur.uno, la portada, los productos y el carrito
+de una tienda con dominio redirigen (308) a él; la página del pedido no,
+para que su link siga abriendo donde se hizo la compra. Si el POS suma otro
+dominio de producción, hay que agregarlo a `POS_HOSTNAMES`, o se lo tomaría
+por el de una tienda.
+
+Para probarlo en local, cargar el dominio `tienda.localhost` y abrir
+`http://tienda.localhost:<PORT>/`: los navegadores resuelven `*.localhost` a
+la máquina y Vite acepta esos hosts.
+
 Para probar pagos de punta a punta hacen falta credenciales de prueba de
 Mercado Pago. En localhost el webhook no llega (Mercado Pago no puede
 alcanzarlo); la página del pedido consulta el pago sola al volver.

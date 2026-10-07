@@ -37,6 +37,7 @@ import {
   normalizeStoreSlug,
   webhookPath,
 } from "#/lib/store";
+import { isValidStoreDomain, normalizeStoreDomain } from "#/lib/storefront-host";
 import { saveStoreSettings } from "#/server/store";
 
 /**
@@ -91,8 +92,11 @@ function OnlineStore() {
   );
 }
 
-function storeUrl(slug: string): string {
-  return `${window.location.origin}/store/${slug}`;
+/** Where buyers find the store: its own domain once it has one. */
+function storeUrl(store: { slug: string; domain?: string }): string {
+  return store.domain
+    ? `https://${store.domain}`
+    : `${window.location.origin}/store/${store.slug}`;
 }
 
 function StoreLink({ store }: { store: NonNullable<StoreView> }) {
@@ -115,11 +119,11 @@ function StoreLink({ store }: { store: NonNullable<StoreView> }) {
       </CardHeader>
       <CardContent className="flex flex-wrap items-center gap-3">
         <code className="rounded bg-muted px-2 py-1 text-sm break-all">
-          {storeUrl(store.slug)}
+          {storeUrl(store)}
         </code>
         {store.enabled && (
           <a
-            href={`/store/${store.slug}`}
+            href={storeUrl(store)}
             target="_blank"
             rel="noreferrer"
             className={buttonVariants({ variant: "outline", size: "sm" })}
@@ -177,6 +181,7 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
   const [enabled, setEnabled] = useState(store?.enabled ? "yes" : "no");
   const [catalog, setCatalog] = useState<string>(store?.catalog ?? "published");
   const [checkoutNote, setCheckoutNote] = useState(store?.checkoutNote ?? "");
+  const [domain, setDomain] = useState(store?.domain ?? "");
   const [accessToken, setAccessToken] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
   const [removeWebhookSecret, setRemoveWebhookSecret] = useState(false);
@@ -190,6 +195,8 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
           enabled: enabled === "yes",
           catalog: catalog as "published" | "all",
           checkoutNote: checkoutNote.trim() || undefined,
+          // Emptied → removed; never set → nothing to remove.
+          domain: domainValue !== "" ? domainValue : store?.domain ? null : undefined,
           mercadoPagoAccessToken: accessToken.trim() || undefined,
           mercadoPagoWebhookSecret: removeWebhookSecret
             ? null
@@ -204,9 +211,12 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
   });
 
   const slugValid = isValidStoreSlug(slug);
+  const domainValue = normalizeStoreDomain(domain);
+  const domainValid = domainValue === "" || isValidStoreDomain(domainValue);
   const canSave =
     name.trim().length >= 2 &&
     slugValid &&
+    domainValid &&
     checkoutNote.length <= CHECKOUT_NOTE_MAX_LENGTH;
 
   return (
@@ -257,6 +267,24 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
                 </FieldDescription>
               </Field>
             </div>
+            <Field>
+              <FieldLabel htmlFor="store-domain">Dominio propio (opcional)</FieldLabel>
+              <Input
+                id="store-domain"
+                value={domain}
+                placeholder="mitienda.com"
+                aria-invalid={!domainValid}
+                onChange={(event) => setDomain(event.target.value)}
+                onBlur={() => setDomain(normalizeStoreDomain(domain))}
+              />
+              <FieldDescription>
+                La tienda se abre en la raíz de ese dominio y la dirección
+                de arriba pasa a redirigir ahí. Agregalo también al proyecto
+                del POS en Vercel (Settings → Domains) y apuntá el DNS como
+                indica Vercel: un registro A para el dominio raíz, o un CNAME
+                para un subdominio como tienda.mitienda.com.
+              </FieldDescription>
+            </Field>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="store-enabled">Estado</FieldLabel>

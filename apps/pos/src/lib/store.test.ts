@@ -6,6 +6,7 @@ import {
   isValidStoreSlug,
   normalizeBuyer,
   normalizeStoreSlug,
+  orderPageUrl,
   storeCartTotals,
   unitSalePriceCents,
 } from "./store.ts";
@@ -136,5 +137,22 @@ describe("isOwnProductImage", () => {
     ).toBe(false);
     expect(isOwnProductImage("org_1", { url: `${url}?x=1`, pathname })).toBe(false);
     expect(isOwnProductImage("org_1", { url: "not a url", pathname })).toBe(false);
+  });
+});
+
+describe("orderPageUrl", () => {
+  it("keeps the store's address on the POS's hosts", () => {
+    expect(orderPageUrl("https://pos.sur.uno", "demo", "o1", "a+b")).toBe(
+      "https://pos.sur.uno/store/demo/order/o1?token=a%2Bb",
+    );
+    expect(orderPageUrl("http://localhost:4001", "demo", "o1", "t")).toBe(
+      "http://localhost:4001/store/demo/order/o1?token=t",
+    );
+  });
+
+  it("is at the root on the store's own domain", () => {
+    expect(orderPageUrl("https://mitienda.com", "demo", "o1", "t")).toBe(
+      "https://mitienda.com/order/o1?token=t",
+    );
   });
 });
