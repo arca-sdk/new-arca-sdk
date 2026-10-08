@@ -118,17 +118,29 @@ function storePreference(key: string, value: string | null) {
   }
 }
 
+/**
+ * A label preference kept from an earlier visit; null when there's none,
+ * outside the browser, or when the storage is blocked (reading it throws
+ * then), so the page opens with the defaults.
+ */
+function readPreference(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 function storedPresetKey(): string {
-  if (typeof window === "undefined") return DEFAULT_PRESET_KEY;
-  return window.localStorage.getItem(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
+  return readPreference(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
 }
 
 /** The custom label size last printed from this browser, if it still reads as one. */
 function storedCustomSize(): CustomLabelSize {
-  if (typeof window === "undefined") return DEFAULT_CUSTOM_SIZE;
   try {
     const stored: unknown = JSON.parse(
-      window.localStorage.getItem(CUSTOM_SIZE_STORAGE_KEY) ?? "null",
+      readPreference(CUSTOM_SIZE_STORAGE_KEY) ?? "null",
     );
     if (
       typeof stored === "object" &&
@@ -152,14 +164,12 @@ function storedCustomSize(): CustomLabelSize {
  * show where to cut. Adhesive sheets are pre-cut, so there they're turned off.
  */
 function storedBorders(): boolean {
-  if (typeof window === "undefined") return true;
-  return window.localStorage.getItem(BORDERS_STORAGE_KEY) !== "off";
+  return readPreference(BORDERS_STORAGE_KEY) !== "off";
 }
 
 /** The thousands dot in the price defaults to on: "5.900" reads at a glance. */
 function storedThousandsDot(): boolean {
-  if (typeof window === "undefined") return true;
-  return window.localStorage.getItem(THOUSANDS_DOT_STORAGE_KEY) !== "off";
+  return readPreference(THOUSANDS_DOT_STORAGE_KEY) !== "off";
 }
 
 /**
@@ -167,10 +177,7 @@ function storedThousandsDot(): boolean {
  * automatic one (the largest the label holds), which is the default.
  */
 function storedPricePt(): number | undefined {
-  if (typeof window === "undefined") return undefined;
-  const entry = readPricePt(
-    window.localStorage.getItem(PRICE_PT_STORAGE_KEY) ?? "",
-  );
+  const entry = readPricePt(readPreference(PRICE_PT_STORAGE_KEY) ?? "");
   return entry.ok ? entry.pt : undefined;
 }
 
