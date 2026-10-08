@@ -1,5 +1,5 @@
 import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
-import type { NetContent } from "@arca-sdk/core/format";
+import { formatCentsShort, type NetContent } from "@arca-sdk/core/format";
 import { netContentOf } from "./net-content";
 
 /**
@@ -391,12 +391,27 @@ export const LABEL_PADDING_X_MM = 2;
 export const LABEL_PADDING_Y_MM = 1;
 /** The "$" next to the price, as a fraction of the price's size. */
 export const PRICE_SIGN_SCALE = 0.4;
-/* Advance widths in em of a bold sans-serif, rounded up so a price never
-   overflows: digits are ≈ 0,56 em in Arial/Helvetica Bold, "." and "," half. */
-const DIGIT_EM = 0.6;
-const PUNCTUATION_EM = 0.3;
+/* The price's advance widths in em, in Inter Display Black (see
+   .label-price in styles.css), rounded up so a price never overflows: from
+   0,41 em ("1") to 0,69 em ("4"). */
+const PRICE_DIGIT_EM: Record<string, number> = {
+  "0": 0.69,
+  "1": 0.42,
+  "2": 0.64,
+  "3": 0.64,
+  "4": 0.7,
+  "5": 0.63,
+  "6": 0.65,
+  "7": 0.58,
+  "8": 0.65,
+  "9": 0.65,
+};
+/** The "$" in Inter Display Bold, before PRICE_SIGN_SCALE. */
+const PRICE_SIGN_EM = 0.66;
 /** The gap between the "$" and the price, in em of the price. */
 const SIGN_GAP_EM = 0.1;
+/** The "." and "," between the digits. */
+const PRICE_SEPARATOR_EM = 0.27;
 /** The smallest price a label prints, whether sized to fit or by the cashier. */
 export const MIN_PRICE_PT = 8;
 
@@ -436,6 +451,17 @@ export function readPricePt(raw: string): PricePtEntry {
 /** A price size as the field shows it: "24,5", "24". */
 export function formatPricePt(pt: number): string {
   return formatTenths(pt);
+}
+
+/**
+ * The price as the label prints it, without the "$" (set apart, smaller):
+ * "5.900", or "5900" without the thousands dot, which the cashier can drop
+ * so a long price prints larger. A price with cents keeps its comma
+ * ("1234,50").
+ */
+export function labelPriceText(cents: number, thousandsDot: boolean): string {
+  const text = formatCentsShort(cents).replace(/^\$\s*/, "");
+  return thousandsDot ? text : text.replaceAll(".", "");
 }
 
 export type LabelLayout = {
@@ -482,9 +508,9 @@ export function labelLayout(
     insetYMm;
   const byHeightPt = (preset.labelHeightMm - fixedMm) / MM_PER_PT;
 
-  let widthEm = PRICE_SIGN_SCALE * DIGIT_EM + SIGN_GAP_EM;
+  let widthEm = PRICE_SIGN_SCALE * PRICE_SIGN_EM + SIGN_GAP_EM;
   for (const char of priceText) {
-    widthEm += /\d/.test(char) ? DIGIT_EM : PUNCTUATION_EM;
+    widthEm += PRICE_DIGIT_EM[char] ?? PRICE_SEPARATOR_EM;
   }
   const byWidthPt =
     (preset.labelWidthMm - 2 * LABEL_PADDING_X_MM - insetXMm) /
@@ -513,10 +539,12 @@ function worstInsets(preset: SheetPreset): { insetXMm: number; insetYMm: number 
   };
 }
 
-/* A bold capital is ≈ 0,72 em wide in Arial/Helvetica Bold, rounded up
-   like the digits so a name never overflows; M (0,83) and W (0,94) are
-   wider than that bound, so they get their own. */
+/* Advance widths in em of a bold sans-serif, rounded up so a name never
+   overflows: a capital is ≈ 0,72 em wide in Arial/Helvetica Bold and a
+   digit ≈ 0,56 em; M (0,83) and W (0,94) are wider than the capitals'
+   bound, so they get their own. */
 const CAPITAL_EM = 0.78;
+const DIGIT_EM = 0.6;
 const WIDE_CAPITAL_EM: Record<string, number> = { M: 0.9, W: 1 };
 const SPACE_EM = 0.3;
 /* The smallest type a label prints already (the code digits on the

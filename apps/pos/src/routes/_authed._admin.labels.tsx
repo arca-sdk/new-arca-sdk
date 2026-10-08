@@ -47,7 +47,6 @@ import {
 } from "@arca-sdk/core/invoice";
 import {
   formatCents,
-  formatCentsShort,
   formatIsoDate,
   formatNetContent,
   formatTime,
@@ -76,6 +75,7 @@ import {
   LABEL_PADDING_X_MM,
   LABEL_PADDING_Y_MM,
   labelLayout,
+  labelPriceText,
   type LabelInsets,
   labelSafeInsets,
   MAX_COPIES,
@@ -102,6 +102,7 @@ const PRESET_STORAGE_KEY = "label-sheet-preset";
 const CUSTOM_SIZE_STORAGE_KEY = "label-custom-size";
 const BORDERS_STORAGE_KEY = "label-borders";
 const PRICE_PT_STORAGE_KEY = "label-price-pt";
+const THOUSANDS_DOT_STORAGE_KEY = "label-thousands-dot";
 
 /**
  * Keeps a label preference for the next visit, or drops it with `null`.
@@ -117,17 +118,29 @@ function storePreference(key: string, value: string | null) {
   }
 }
 
+/**
+ * A label preference kept from an earlier visit; null when there's none,
+ * outside the browser, or when the storage is blocked (reading it throws
+ * then), so the page opens with the defaults.
+ */
+function readPreference(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 function storedPresetKey(): string {
-  if (typeof window === "undefined") return DEFAULT_PRESET_KEY;
-  return window.localStorage.getItem(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
+  return readPreference(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
 }
 
 /** The custom label size last printed from this browser, if it still reads as one. */
 function storedCustomSize(): CustomLabelSize {
-  if (typeof window === "undefined") return DEFAULT_CUSTOM_SIZE;
   try {
     const stored: unknown = JSON.parse(
-      window.localStorage.getItem(CUSTOM_SIZE_STORAGE_KEY) ?? "null",
+      readPreference(CUSTOM_SIZE_STORAGE_KEY) ?? "null",
     );
     if (
       typeof stored === "object" &&
@@ -151,8 +164,12 @@ function storedCustomSize(): CustomLabelSize {
  * show where to cut. Adhesive sheets are pre-cut, so there they're turned off.
  */
 function storedBorders(): boolean {
-  if (typeof window === "undefined") return true;
-  return window.localStorage.getItem(BORDERS_STORAGE_KEY) !== "off";
+  return readPreference(BORDERS_STORAGE_KEY) !== "off";
+}
+
+/** The thousands dot in the price defaults to on: "5.900" reads at a glance. */
+function storedThousandsDot(): boolean {
+  return readPreference(THOUSANDS_DOT_STORAGE_KEY) !== "off";
 }
 
 /**
@@ -160,10 +177,7 @@ function storedBorders(): boolean {
  * automatic one (the largest the label holds), which is the default.
  */
 function storedPricePt(): number | undefined {
-  if (typeof window === "undefined") return undefined;
-  const entry = readPricePt(
-    window.localStorage.getItem(PRICE_PT_STORAGE_KEY) ?? "",
-  );
+  const entry = readPricePt(readPreference(PRICE_PT_STORAGE_KEY) ?? "");
   return entry.ok ? entry.pt : undefined;
 }
 
@@ -267,6 +281,7 @@ function Labels() {
   const [customSize, setCustomSize] = useState(storedCustomSize);
   const [borders, setBorders] = useState(storedBorders);
   const [pricePt, setPricePt] = useState(storedPricePt);
+  const [thousandsDot, setThousandsDot] = useState(storedThousandsDot);
   const preset = sheetPresetFor(presetKey, customSize);
 
   /** Takes a size the fields already validated (see CustomSizeFields). */
@@ -284,6 +299,11 @@ function Labels() {
   function onBordersChange(next: boolean) {
     setBorders(next);
     storePreference(BORDERS_STORAGE_KEY, next ? "on" : "off");
+  }
+
+  function onThousandsDotChange(next: boolean) {
+    setThousandsDot(next);
+    storePreference(THOUSANDS_DOT_STORAGE_KEY, next ? "on" : "off");
   }
 
   /** Takes a size the field already validated, or undefined for the automatic one. */
@@ -487,7 +507,8 @@ function Labels() {
             autoadhesivas desde el diálogo de impresión del navegador; imprimí
             al 100% de escala (&ldquo;sin ajustar a página&rdquo;) para que la
             grilla coincida con las etiquetas de la hoja. En papel común, los
-            bordes marcan por dónde cortar.
+            bordes marcan por dónde cortar. Sin el punto de miles, los precios
+            largos entran más grandes.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -531,6 +552,14 @@ function Labels() {
                 onChange={(event) => onBordersChange(event.target.checked)}
               />
               Bordes para cortar
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={thousandsDot}
+                onChange={(event) => onThousandsDotChange(event.target.checked)}
+              />
+              Punto de miles en el precio
             </label>
             <PricePtField pricePt={pricePt} onChange={onPricePtChange} />
             <div className="ml-auto flex items-center gap-3">
@@ -667,6 +696,7 @@ function Labels() {
                   preset={preset}
                   borders={borders}
                   pricePt={pricePt}
+                  thousandsDot={thousandsDot}
                   isLast={index === pages.length - 1}
                 />
               ))}
@@ -1068,12 +1098,14 @@ function LabelSheet({
   preset,
   borders,
   pricePt,
+  thousandsDot,
   isLast,
 }: {
   page: Doc<"products">[];
   preset: SheetPreset;
   borders: boolean;
   pricePt: number | undefined;
+  thousandsDot: boolean;
   isLast: boolean;
 }) {
   return (
@@ -1098,6 +1130,7 @@ function LabelSheet({
           insets={labelSafeInsets(preset, index)}
           border={borders}
           pricePt={pricePt}
+          thousandsDot={thousandsDot}
         />
       ))}
     </div>
@@ -1110,7 +1143,8 @@ function LabelSheet({
  * (whole pesos, no ",00") as large as the cell allows, the price without
  * taxes and a thin barcode with its digits. The price is what the customer
  * reads from the aisle, so everything else stays small (see labelLayout);
- * the cashier can set its size lower (`pricePt`).
+ * the cashier can set its size lower (`pricePt`) and drop its thousands
+ * dot (`thousandsDot`).
  * An article without a price (sellsByScaleLabel) gets its name alone, as
  * large as the cell allows: the scale's own label brings the price, the
  * weight and the code the register reads.
@@ -1121,6 +1155,7 @@ function ProductLabel({
   insets,
   border,
   pricePt,
+  thousandsDot,
 }: {
   product: Doc<"products">;
   preset: SheetPreset;
@@ -1130,6 +1165,8 @@ function ProductLabel({
   border: boolean;
   /** The price's size in points; undefined for the largest that fits. */
   pricePt: number | undefined;
+  /** Print the price as "5.900" rather than "5900". */
+  thousandsDot: boolean;
 }) {
   return (
     <div
@@ -1160,7 +1197,12 @@ function ProductLabel({
           {product.name}
         </div>
       ) : (
-        <PricedLabelLines product={product} preset={preset} pricePt={pricePt} />
+        <PricedLabelLines
+          product={product}
+          preset={preset}
+          pricePt={pricePt}
+          thousandsDot={thousandsDot}
+        />
       )}
     </div>
   );
@@ -1171,16 +1213,14 @@ function PricedLabelLines({
   product,
   preset,
   pricePt,
+  thousandsDot,
 }: {
   product: Doc<"products">;
   preset: SheetPreset;
   pricePt: number | undefined;
+  thousandsDot: boolean;
 }) {
-  /* "$ 5.900" → "5.900": the sign is set apart, smaller than the digits. */
-  const priceText = formatCentsShort(product.unitPriceCents).replace(
-    /^\$\s*/,
-    "",
-  );
+  const priceText = labelPriceText(product.unitPriceCents, thousandsDot);
   const layout = labelLayout(preset, priceText, pricePt);
   const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
   const content = contentSummary(product);
@@ -1201,7 +1241,7 @@ function PricedLabelLines({
         </div>
       )}
       <div
-        className="flex min-h-0 w-full flex-1 items-center justify-center font-sans font-black leading-none whitespace-nowrap"
+        className="label-price flex min-h-0 w-full flex-1 items-center justify-center font-black leading-none whitespace-nowrap"
         style={{ fontSize: `${layout.pricePt}pt` }}
       >
         {/* The sign and the digits share a baseline, whatever the free
