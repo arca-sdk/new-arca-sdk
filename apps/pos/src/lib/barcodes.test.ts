@@ -8,6 +8,7 @@ import {
   gs1CheckDigit,
   isScaleAmountKey,
   keptOnScaleLabel,
+  labelPrefixes,
   lookupCandidates,
   migrationLinkProblem,
   parseScaleBarcode,
@@ -430,8 +431,11 @@ describe("resolveScan and scannedLine", () => {
     const result = resolveScan(code, templates, catalog);
     expect(result?.product).toBe(nuts);
     expect(scannedLine(code, nuts, result!.scale)).toMatchObject({ productBarcode: "240456", unitPriceCents: 123_400 });
-    // The old labels never read the new header.
-    expect(resolveScan(ean13("210456001234"), templates, catalog)).toBeUndefined();
+    // The old labels find it too, while their layout is still read: the
+    // migration kept the PLU, so it is the article they name.
+    const old456 = ean13("210456001234");
+    expect(scanLookup(old456, templates).barcodes).toEqual(expect.arrayContaining(["210456", "240456"]));
+    expect(resolveScan(old456, templates, catalog)?.product).toBe(nuts);
     // Both loaded: the inherited code wins, as it did before the migration.
     const twin = { ...nuts, barcode: "210456", name: "NUEZ VIEJA" };
     expect(resolveScan(code, templates, [nuts, twin])?.product).toBe(twin);
@@ -499,9 +503,36 @@ describe("isScaleAmountKey", () => {
     expect(isScaleAmountKey("209", [headless])).toBe(false);
   });
 
+  it("needs a price for the new header while old weight labels still read it", () => {
+    // A weight layout replaced by an amount one: its labels look up the new
+    // header too, and they bring no amount.
+    const old: ScaleTemplate = { template: "27PPPPCCCCC0", amountDecimals: 0, quantityDecimals: 3 };
+    const amount: ScaleTemplate = { template: "28PPPPIIIIII", amountDecimals: 2, quantityDecimals: 0, catalogPrefix: "27", replaces: old.template };
+    expect(isScaleAmountKey("280123", [old, amount])).toBe(false);
+    // Once the old layout is gone, only amount labels read it.
+    expect(isScaleAmountKey("280123", [amount])).toBe(true);
+  });
+
   it("ignores an invalid layout and answers no without layouts", () => {
     expect(isScaleAmountKey("200209", [{ ...weighed, amountDecimals: 5 }])).toBe(false);
     expect(isScaleAmountKey("200209", [])).toBe(false);
+  });
+});
+
+describe("labelPrefixes", () => {
+  // The store's move from 210PPP00IIII to 240PPPIIIIII.
+  const old: ScaleTemplate = { template: "210PPP00IIII", amountDecimals: 0, quantityDecimals: 0 };
+  const migrated: ScaleTemplate = { template: "240PPPIIIIII", amountDecimals: 0, quantityDecimals: 0, catalogPrefix: "210", replaces: old.template };
+
+  it("adds the prefixes of the layout replacing it to an old layout's own", () => {
+    expect(labelPrefixes(old, [old, migrated])).toEqual(["210", "240"]);
+    expect(labelPrefixes(migrated, [old, migrated])).toEqual(["210", "240"]);
+  });
+
+  it("keeps a layout's own prefixes when nothing valid with its PLU replaces it", () => {
+    expect(labelPrefixes(old, [old])).toEqual(["210"]);
+    expect(labelPrefixes(old, [old, { ...migrated, template: "240PPPPIIIII" }])).toEqual(["210"]);
+    expect(labelPrefixes(old, [old, { ...migrated, amountDecimals: 5 }])).toEqual(["210"]);
   });
 });
 

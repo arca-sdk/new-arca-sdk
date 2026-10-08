@@ -34,6 +34,7 @@
     "@tanstack/router-plugin": "catalog:",
     "@vercel/blob": "^2.8.1",
     "convex": "catalog:",
+    "effect": "^4.0.0",
     "lucide-react": "catalog:",
     "nitro": "3.0.260903-beta",
     "react": "catalog:",
