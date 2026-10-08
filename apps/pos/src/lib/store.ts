@@ -187,6 +187,22 @@ export function isOwnProductImage(
   );
 }
 
+/**
+ * Whether a picture was uploaded for this very product: the browser names
+ * the file after the product's id (see uploadProductImage) and Blob adds a
+ * random suffix (`<id>-<suffix>.webp`). Only such a file is accepted, so
+ * no two products can point at one file, and replacing or removing one
+ * product's picture never deletes a file another product still shows.
+ */
+export function isImageOfProduct(
+  orgId: string,
+  productId: string,
+  pathname: string,
+): boolean {
+  const base = `${productImagePathPrefix(orgId)}${productId}`;
+  return pathname.startsWith(`${base}-`) || pathname.startsWith(`${base}.`);
+}
+
 /** Whether a path is the online store's, which buyers open without a session. */
 export function isStorefrontPath(pathname: string): boolean {
   return pathname === "/store" || pathname.startsWith("/store/");

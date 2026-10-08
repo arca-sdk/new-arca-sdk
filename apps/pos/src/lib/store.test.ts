@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   availableUnits,
   buyerProblem,
+  isImageOfProduct,
   isOwnProductImage,
   isValidStoreSlug,
   normalizeBuyer,
@@ -154,5 +155,18 @@ describe("orderPageUrl", () => {
     expect(orderPageUrl("https://mitienda.com", "demo", "o1", "t")).toBe(
       "https://mitienda.com/order/o1?token=t",
     );
+  });
+});
+
+describe("isImageOfProduct", () => {
+  it("takes only a file named after the product", () => {
+    expect(isImageOfProduct("org_1", "p1", "products/org_1/p1-x1y2.webp")).toBe(true);
+    expect(isImageOfProduct("org_1", "p1", "products/org_1/p1.jpg")).toBe(true);
+  });
+
+  it("refuses another product's file, even one whose id starts the same", () => {
+    expect(isImageOfProduct("org_1", "p1", "products/org_1/p2-x1y2.webp")).toBe(false);
+    expect(isImageOfProduct("org_1", "p1", "products/org_1/p10-x1y2.webp")).toBe(false);
+    expect(isImageOfProduct("org_1", "p1", "products/org_2/p1-x1y2.webp")).toBe(false);
   });
 });
