@@ -772,7 +772,8 @@ function ScaleTemplatesForm({
       saveTemplates({ templates }),
   });
   // Each save sends the saved list with its own change, so a second one
-  // sent before the first lands would undo the first.
+  // sent before the first lands would undo the first. Removing and
+  // migrating wait too: their dialogs save on their own.
   const saving = add.isPending || saveRow.isPending;
 
   const rows = saved.map((template) => {
@@ -782,6 +783,8 @@ function ScaleTemplatesForm({
       template,
       row: edit ?? toRow(template),
       parsed,
+      /** What saving this row stores. */
+      list: saved.map((t) => (t === template ? parsed : t)),
       edited: edit !== undefined,
       problem: edit
         ? scaleRowProblem(parsed, saved, template.template)
@@ -790,15 +793,13 @@ function ScaleTemplatesForm({
   });
   const added = fromRow(draft);
   const addProblem = scaleRowProblem(added, saved);
-  // The layouts as they'd be once every change that can be saved is: what
-  // the warnings under the list are about.
+  // The layouts as they'd be once every change that can be saved is. Each
+  // conflict one save makes is in there, so none is missed by showing them
+  // all together under the list.
   const pending = [
     ...rows.map((r) => (r.problem === undefined ? r.parsed : r.template)),
     ...(addProblem === undefined ? [added] : []),
   ];
-  const changed =
-    addProblem === undefined ||
-    rows.some((r) => r.edited && r.problem === undefined);
   // Layouts that read some label differently: first match wins, so the
   // lower one loses those labels. A warning, not an error, since it may be
   // on purpose (a superset layout below a stricter one).
@@ -878,7 +879,7 @@ function ScaleTemplatesForm({
               Sin plantillas: las etiquetas de balanza no se reconocen.
             </p>
           )}
-          {rows.map(({ template, row, parsed, edited, problem }, index) => {
+          {rows.map(({ template, row, parsed, list, edited, problem }, index) => {
             // A layout in a migration is frozen: the old one reads the old
             // labels as printed, the new one was checked.
             const frozen = inMigration(template);
@@ -894,12 +895,7 @@ function ScaleTemplatesForm({
                   event.preventDefault();
                   if (!edited || problem !== undefined || saving) return;
                   saveRow.mutate(
-                    {
-                      row: template.template,
-                      templates: saved.map((t) =>
-                        t === template ? parsed : t,
-                      ),
-                    },
+                    { row: template.template, templates: list },
                     { onSuccess: () => undo(template) },
                   );
                 }}
@@ -977,6 +973,7 @@ function ScaleTemplatesForm({
                           // Keeps its place when hidden so the rows line up.
                           className={frozen ? "invisible" : undefined}
                           aria-label={`Migrar plantilla ${index + 1}`}
+                          disabled={saving}
                           onClick={() => setMigrating(template.template)}
                         >
                           Migrar
@@ -986,6 +983,7 @@ function ScaleTemplatesForm({
                           variant="ghost"
                           size="icon"
                           aria-label={`Quitar plantilla ${index + 1}`}
+                          disabled={saving}
                           onClick={() => setRemoving(template.template)}
                         >
                           <Trash2 />
@@ -1004,6 +1002,13 @@ function ScaleTemplatesForm({
                       {(saveRow.error as Error).message}
                     </p>
                   )}
+                {edited && problem === undefined && (
+                  <PricelessProductsWarning
+                    templates={list}
+                    priceless={priceless}
+                    saved={saved}
+                  />
+                )}
                 {note && (
                   <p className="text-sm text-muted-foreground">{note}</p>
                 )}
@@ -1082,6 +1087,13 @@ function ScaleTemplatesForm({
                 {(add.error as Error).message}
               </p>
             )}
+            {addProblem === undefined && (
+              <PricelessProductsWarning
+                templates={[...saved, added]}
+                priceless={priceless}
+                saved={saved}
+              />
+            )}
           </form>
           {/* Under the new row, so they don't push it down as it is typed. */}
           {conflicts.map((conflict) => (
@@ -1096,11 +1108,7 @@ function ScaleTemplatesForm({
               segunda. Gana la que está más arriba.
             </p>
           ))}
-          <PricelessProductsWarning
-            templates={pending}
-            priceless={priceless}
-            pending={changed}
-          />
+          <PricelessProductsWarning templates={saved} priceless={priceless} />
         </FieldGroup>
         {migratingFrom && (
           <ScaleMigrationDialog
@@ -1134,19 +1142,22 @@ const PRICELESS_SHOWN = 5;
  * code any more, or one that only prints the weight reads it too. The
  * register can't charge them until they get a price, and the catalog only
  * takes one once these layouts are saved, so this warns instead of
- * blocking the save. `pending` when `templates` are not saved yet.
+ * blocking the save. With `saved`, `templates` is one unsaved change to
+ * those layouts, and only the articles that change strands are named.
  */
 function PricelessProductsWarning({
   templates,
   priceless,
-  pending,
+  saved,
 }: {
   templates: ScaleTemplate[];
   priceless: PricelessProduct[];
-  pending: boolean;
+  saved?: ScaleTemplate[];
 }) {
   const stranded = priceless.filter(
-    (product) => !isScaleAmountKey(product.barcode, templates),
+    (product) =>
+      !isScaleAmountKey(product.barcode, templates) &&
+      (saved === undefined || isScaleAmountKey(product.barcode, saved)),
   );
   if (stranded.length === 0) return null;
   const named = stranded
@@ -1156,14 +1167,15 @@ function PricelessProductsWarning({
   const rest = stranded.length - PRICELESS_SHOWN;
   return (
     <p className="text-sm text-amber-700 dark:text-amber-400">
+      {saved ? "Con este cambio" : "Con estas plantillas"}
       {stranded.length === 1
-        ? "Con estas plantillas, 1 artículo sin precio no se puede cobrar, porque ninguna etiqueta le trae el importe: "
-        : `Con estas plantillas, ${stranded.length} artículos sin precio no se pueden cobrar, porque ninguna etiqueta les trae el importe: `}
+        ? ", 1 artículo sin precio no se puede cobrar, porque ninguna etiqueta le trae el importe: "
+        : `, ${stranded.length} artículos sin precio no se pueden cobrar, porque ninguna etiqueta les trae el importe: `}
       {named}
       {rest > 0 && ` y ${rest} más`}.{" "}
       {stranded.length === 1 ? "Cargale" : "Cargales"} el precio en el
       catálogo (por kilo, si la etiqueta trae el peso)
-      {pending && "; el campo se habilita al guardar este cambio"}.
+      {saved && "; el campo se habilita al guardar este cambio"}.
     </p>
   );
 }
@@ -1289,7 +1301,7 @@ function ScaleMigrationDialog({
             <PricelessProductsWarning
               templates={migrated}
               priceless={priceless}
-              pending
+              saved={active}
             />
           )}
           {migrate.isError && (
@@ -1366,7 +1378,7 @@ function ScaleRemovalDialog({
         <PricelessProductsWarning
           templates={rest}
           priceless={priceless}
-          pending
+          saved={saved}
         />
         {remove.isError && (
           <p className="text-sm text-destructive">
