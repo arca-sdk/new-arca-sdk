@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { OrganizationList, useOrganizationList } from "@clerk/tanstack-react-start";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import { getAuthState } from "#/server/functions";
@@ -37,6 +37,9 @@ function BusinessPage() {
     userMemberships: true,
   });
   const entering = useRef(false);
+  // A failed automatic entry falls back to Clerk's list, where picking the
+  // business tries again.
+  const [enterFailed, setEnterFailed] = useState(false);
 
   // `count` spans every page of memberships; `data` is only the first one.
   const membership =
@@ -46,12 +49,12 @@ function BusinessPage() {
   useEffect(() => {
     if (!isLoaded || !membership || entering.current) return;
     entering.current = true;
-    void setActive({ organization: membership.organization.id }).then(() =>
-      router.navigate({ to: "/" }),
-    );
+    setActive({ organization: membership.organization.id })
+      .then(() => router.navigate({ to: "/" }))
+      .catch(() => setEnterFailed(true));
   }, [isLoaded, membership, setActive, router]);
 
-  if (loading || membership) {
+  if (loading || (membership && !enterFailed)) {
     return (
       <p className="py-16 text-center text-sm text-muted-foreground">
         Abriendo tu negocio…
@@ -60,7 +63,13 @@ function BusinessPage() {
   }
 
   return (
-    <div className="flex justify-center py-8">
+    <div className="flex flex-col items-center gap-6 py-8">
+      {enterFailed ? (
+        <p className="text-sm text-destructive">
+          No se pudo abrir tu negocio. Elegilo de la lista para intentarlo de
+          nuevo.
+        </p>
+      ) : null}
       <OrganizationList
         hidePersonal
         afterSelectOrganizationUrl="/"
