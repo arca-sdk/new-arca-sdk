@@ -676,6 +676,30 @@ function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
   return rest;
 }
 
+/**
+ * `edits` with `patch` typed into the saved row `original`, kept under `id`.
+ * Only the fields that differ from it are kept: one typed back is no edit,
+ * and the rest keep following the saved row, so saving the edit doesn't
+ * undo a change saved meanwhile (from another device) to another field.
+ */
+function withEdit<Row extends object>(
+  edits: Record<string, Partial<Row>>,
+  id: string,
+  original: Row,
+  patch: Partial<Row>,
+): Record<string, Partial<Row>> {
+  const typed: Partial<Row> = { ...edits[id], ...patch };
+  const differing = Object.fromEntries(
+    Object.entries(typed).filter(
+      ([field, value]) => original[field as keyof Row] !== value,
+    ),
+  ) as Partial<Row>;
+  const rest = omitKey(edits, id);
+  return Object.keys(differing).length === 0
+    ? rest
+    : { ...rest, [id]: differing };
+}
+
 /** The optional migration fields, only when set (Convex rejects undefined). */
 function migrationFields({
   catalogPrefix,
@@ -754,8 +778,10 @@ function ScaleTemplatesForm({
   saved: ScaleTemplate[];
   priceless: PricelessProduct[];
 }) {
-  /** Unsaved edits, by the saved layout they edit; only while they differ. */
-  const [edits, setEdits] = useState<Record<string, TemplateRow>>({});
+  /** Unsaved edits, by the saved layout they edit (see withEdit). */
+  const [edits, setEdits] = useState<Record<string, Partial<TemplateRow>>>(
+    {},
+  );
   /** The layout being typed to be added. */
   const [draft, setDraft] = useState<TemplateRow>(BLANK_TEMPLATE_ROW);
   /** The saved layout being migrated to a new one. */
@@ -777,16 +803,19 @@ function ScaleTemplatesForm({
   const saving = add.isPending || saveRow.isPending;
 
   const rows = saved.map((template) => {
-    const edit = edits[template.template];
-    const parsed = edit ? fromRow(edit) : template;
+    const original = toRow(template);
+    const row = { ...original, ...edits[template.template] };
+    // Compared as rows: Convex hands back the saved objects with sorted keys.
+    const edited = JSON.stringify(row) !== JSON.stringify(original);
+    const parsed = edited ? fromRow(row) : template;
     return {
       template,
-      row: edit ?? toRow(template),
+      row,
       parsed,
       /** What saving this row stores. */
       list: saved.map((t) => (t === template ? parsed : t)),
-      edited: edit !== undefined,
-      problem: edit
+      edited,
+      problem: edited
         ? scaleRowProblem(parsed, saved, template.template)
         : undefined,
     };
@@ -808,16 +837,9 @@ function ScaleTemplatesForm({
   const removingTemplate = saved.find((t) => t.template === removing);
 
   function update(template: ScaleTemplate, patch: Partial<TemplateRow>) {
-    const original = toRow(template);
-    setEdits((current) => {
-      const row = { ...(current[template.template] ?? original), ...patch };
-      const rest = omitKey(current, template.template);
-      // Compared as rows: Convex hands back the saved objects with sorted
-      // keys. A row typed back to what is saved has nothing to save.
-      return JSON.stringify(row) === JSON.stringify(original)
-        ? rest
-        : { ...rest, [template.template]: row };
-    });
+    setEdits((current) =>
+      withEdit(current, template.template, toRow(template), patch),
+    );
   }
 
   function undo(template: ScaleTemplate) {
@@ -1226,7 +1248,12 @@ function ScaleMigrationDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    // Not dismissed while saving: the form behind would come back and could
+    // save a list from before the migration lands.
+    <Dialog
+      open
+      onOpenChange={(open) => !open && !migrate.isPending && onClose()}
+    >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Migrar la plantilla {from.template}</DialogTitle>
@@ -1311,7 +1338,12 @@ function ScaleMigrationDialog({
           )}
         </FieldGroup>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={migrate.isPending}
+            onClick={onClose}
+          >
             Cancelar
           </Button>
           {plan.kind === "reprint" ? (
@@ -1365,7 +1397,11 @@ function ScaleRemovalDialog({
   const successor = successorOf(template, saved);
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    // Not dismissed while saving, like ScaleMigrationDialog.
+    <Dialog
+      open
+      onOpenChange={(open) => !open && !remove.isPending && onClose()}
+    >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Quitar la plantilla {template.template}</DialogTitle>
@@ -1386,7 +1422,12 @@ function ScaleRemovalDialog({
           </p>
         )}
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={remove.isPending}
+            onClick={onClose}
+          >
             Cancelar
           </Button>
           <Button
@@ -1510,8 +1551,10 @@ function DepartmentsForm({
   /** Whether the IVA rate matters (a Responsable Inscripto's B/A tickets). */
   withIvaRate: boolean;
 }) {
-  /** Unsaved edits, by the saved key they edit; only while they differ. */
-  const [edits, setEdits] = useState<Record<string, DepartmentRow>>({});
+  /** Unsaved edits, by the saved key they edit (see withEdit). */
+  const [edits, setEdits] = useState<Record<string, Partial<DepartmentRow>>>(
+    {},
+  );
   /** The key being typed to be added. */
   const [draft, setDraft] = useState<DepartmentRow>(BLANK_DEPARTMENT_ROW);
   const saveDepartments = useConvexMutation(api.settings.saveDepartments);
@@ -1536,16 +1579,18 @@ function DepartmentsForm({
     : "grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_8rem] sm:items-end";
 
   const rows = saved.map((department) => {
-    const edit = edits[department.key];
-    const parsed = edit ? fromDepartmentRow(edit) : department;
+    const original = toDepartmentRow(department);
+    const row = { ...original, ...edits[department.key] };
+    const edited = JSON.stringify(row) !== JSON.stringify(original);
+    const parsed = edited ? fromDepartmentRow(row) : department;
     const list = saved.map((d) => (d === department ? parsed : d));
     return {
       department,
-      row: edit ?? toDepartmentRow(department),
+      row,
       list,
-      edited: edit !== undefined,
+      edited,
       // A repeated key shows on the row that repeats it.
-      problem: edit
+      problem: edited
         ? (validateDepartment(parsed) ?? validateDepartments(list))
         : undefined,
     };
@@ -1556,15 +1601,9 @@ function DepartmentsForm({
   const draftTouched = draft.key !== "" || draft.name !== "";
 
   function update(department: Department, patch: Partial<DepartmentRow>) {
-    const original = toDepartmentRow(department);
-    setEdits((current) => {
-      const row = { ...(current[department.key] ?? original), ...patch };
-      const rest = omitKey(current, department.key);
-      // A row typed back to what is saved has nothing to save.
-      return JSON.stringify(row) === JSON.stringify(original)
-        ? rest
-        : { ...rest, [department.key]: row };
-    });
+    setEdits((current) =>
+      withEdit(current, department.key, toDepartmentRow(department), patch),
+    );
   }
 
   function undo(department: Department) {
