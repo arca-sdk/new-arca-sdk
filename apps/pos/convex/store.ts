@@ -182,13 +182,13 @@ export const saveStore = mutation({
           : normalizeStoreDomain(args.domain) || undefined;
     if (domain !== undefined && domain !== existing?.domain) {
       if (!isValidStoreDomain(domain)) {
-        throw new Error(
+        throw new ConvexError(
           "El dominio no es válido: escribilo como mitienda.com, sin https:// ni barras.",
         );
       }
       const owner = await storeByDomain(ctx, domain);
       if (owner && owner.orgId !== orgId) {
-        throw new Error("Ese dominio ya lo usa otra tienda.");
+        throw new ConvexError("Ese dominio ya lo usa otra tienda.");
       }
     }
     const accessToken =
