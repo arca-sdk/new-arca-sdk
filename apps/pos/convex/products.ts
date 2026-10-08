@@ -633,11 +633,15 @@ export const upsertProduct = mutation({
     /**
      * How the online store shows the product: whether it is published
      * (when the store lists only published products) and the description
-     * under its name, empty for none. Absent leaves both alone (the
-     * product form and pages loaded before the store existed send none).
+     * under its name, empty for none. Absent leaves both alone, and so does
+     * an absent description: the scan form only sets `published`, the
+     * editor panel sends both.
      */
     storeListing: v.optional(
-      v.object({ published: v.boolean(), description: v.string() }),
+      v.object({
+        published: v.boolean(),
+        description: v.optional(v.string()),
+      }),
     ),
   },
   handler: async (ctx, args) => {
@@ -679,7 +683,7 @@ export const upsertProduct = mutation({
     }
     const storeListing = args.storeListing && {
       published: args.storeListing.published,
-      description: args.storeListing.description.trim(),
+      description: args.storeListing.description?.trim(),
     };
     if (storeListing?.published && unitPriceCents === 0) {
       throw new Error(
@@ -687,7 +691,7 @@ export const upsertProduct = mutation({
       );
     }
     if (
-      storeListing &&
+      storeListing?.description !== undefined &&
       storeListing.description.length > PRODUCT_DESCRIPTION_MAX_LENGTH
     ) {
       throw new Error(
@@ -722,7 +726,9 @@ export const upsertProduct = mutation({
         ? {}
         : {
             storePublished: storeListing.published ? (true as const) : undefined,
-            description: storeListing.description || undefined,
+            ...(storeListing.description === undefined
+              ? {}
+              : { description: storeListing.description || undefined }),
           }),
     };
 

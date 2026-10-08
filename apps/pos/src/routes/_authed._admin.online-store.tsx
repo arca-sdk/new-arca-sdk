@@ -316,7 +316,8 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
                   onChange={setCatalog}
                 />
                 <FieldDescription>
-                  Un producto se publica desde Catálogo, al editarlo.
+                  En Catálogo, cada producto se publica al cargarlo o con el
+                  lápiz de su fila.
                 </FieldDescription>
               </Field>
             </div>
