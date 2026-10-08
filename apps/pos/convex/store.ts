@@ -1,5 +1,5 @@
 import type { Promotion } from "@arca-sdk/core/invoice";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { requireAdminOrgId, requireOrgId } from "./auth";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import {
@@ -23,7 +23,10 @@ import {
 
 /*
  * The online store as its business manages it: the store's settings, the
- * orders it took and the product pictures. The storefront buyers browse
+ * orders it took and the product pictures. What the owner can fix is
+ * thrown as a ConvexError, whose message survives production (a plain
+ * error reaches the page as "Server Error"); see sellerFacing in
+ * src/server/store.ts. The storefront buyers browse
  * is in storefront.ts; what only the TanStack server may do (place an
  * order, record a payment) is in storeServer.ts.
  */
@@ -153,21 +156,21 @@ export const saveStore = mutation({
     const name = args.name.trim();
     const checkoutNote = args.checkoutNote?.trim() || undefined;
     if (!isValidStoreSlug(slug)) {
-      throw new Error(
+      throw new ConvexError(
         "La dirección lleva de 3 a 40 letras minúsculas, números o guiones.",
       );
     }
     if (name.length < 2 || name.length > 60) {
-      throw new Error("El nombre de la tienda lleva de 2 a 60 caracteres.");
+      throw new ConvexError("El nombre de la tienda lleva de 2 a 60 caracteres.");
     }
     if (checkoutNote !== undefined && checkoutNote.length > CHECKOUT_NOTE_MAX_LENGTH) {
-      throw new Error(
+      throw new ConvexError(
         `El texto para el comprador admite hasta ${CHECKOUT_NOTE_MAX_LENGTH} caracteres.`,
       );
     }
     const taken = await storeBySlug(ctx, slug);
     if (taken && taken.orgId !== orgId) {
-      throw new Error("Esa dirección ya la usa otra tienda. Probá con otra.");
+      throw new ConvexError("Esa dirección ya la usa otra tienda. Probá con otra.");
     }
 
     const existing = await storeForOrg(ctx, orgId);
@@ -191,7 +194,7 @@ export const saveStore = mutation({
     const accessToken =
       args.mercadoPagoAccessToken ?? existing?.mercadoPagoAccessToken;
     if (args.enabled && accessToken === undefined) {
-      throw new Error(
+      throw new ConvexError(
         "Cargá el access token de Mercado Pago para abrir la tienda: sin él no puede cobrar.",
       );
     }
@@ -267,10 +270,10 @@ export const setProductImage = mutation({
     const orgId = await requireOrgId(ctx);
     const product = await ctx.db.get(args.productId);
     if (!product || product.orgId !== orgId || product.deletedAt !== undefined) {
-      throw new Error("El producto ya no está en el catálogo.");
+      throw new ConvexError("El producto ya no está en el catálogo.");
     }
     if (args.image && !isOwnProductImage(orgId, args.image)) {
-      throw new Error("La imagen no se subió para este negocio.");
+      throw new ConvexError("La imagen no se subió para este negocio.");
     }
     await ctx.db.patch(product._id, { image: args.image ?? undefined });
     return product.image ?? null;

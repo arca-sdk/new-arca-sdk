@@ -15,6 +15,7 @@ import {
   type ScaleTemplate,
 } from "#/lib/barcodes.ts";
 import { GlobalDiscountSelect } from "#/components/global-discount-select.tsx";
+import { errorMessage, posErrorOf } from "#/lib/errors";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
@@ -448,7 +449,6 @@ function Catalog() {
         scaleTemplates={scaleTemplates}
         storeCatalog={storeCatalog}
       />
-      <ScalePlaceholderPriceCard />
       <LegacyImportCard />
       <LegacyWeightCard />
     </div>
@@ -612,7 +612,20 @@ function ProductForm({
     event.currentTarget.select();
   }
 
+  /**
+   * Opens the product loaded under `code` as if it had been scanned: the
+   * way out of a save refused because the scale article already exists
+   * under another of its codes.
+   */
+  function loadBarcode(code: string) {
+    upsert.reset();
+    setBarcode(code);
+    clearFields();
+    barcodeRef.current?.focus();
+  }
+
   const scaleKey = isScaleAmountKey(barcode.trim(), scaleTemplates);
+  const saveFailure = posErrorOf(upsert.error);
   const priceCents = priceToSave(price, scaleKey);
   // An article priced by its scale label has no price the store could charge.
   const publishable = !scaleKey && priceCents !== 0;
@@ -899,9 +912,19 @@ function ProductForm({
               </p>
             )}
             {upsert.isError && (
-              <p className="text-sm text-destructive">
-                {(upsert.error as Error).message}
-              </p>
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <p className="text-destructive">{errorMessage(upsert.error)}</p>
+                {saveFailure?._tag === "ScaleTwinError" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => loadBarcode(saveFailure.twinBarcode)}
+                  >
+                    Editar {saveFailure.twinBarcode}
+                  </Button>
+                )}
+              </div>
             )}
             {receive.isError && (
               <p className="text-sm text-destructive">
@@ -1306,7 +1329,7 @@ function useProductEditor(
               storeCatalog={storeCatalog}
               saving={upsert.isPending}
               error={
-                upsert.isError ? (upsert.error as Error).message : undefined
+                upsert.isError ? errorMessage(upsert.error) : undefined
               }
               onSave={(args) => upsert.mutate(args)}
               onCancel={() => leaveFor(undefined)}
@@ -1643,7 +1666,7 @@ function LegacyImportCard() {
       setParsed(undefined);
       if (fileRef.current) fileRef.current.value = "";
     } catch (error) {
-      setImportError((error as Error).message);
+      setImportError(errorMessage(error));
     } finally {
       setProgress(undefined);
     }
@@ -1825,77 +1848,6 @@ function LegacyWeightCard() {
         {migrate.isError && (
           <p className="text-sm text-destructive">
             {(migrate.error as Error).message}
-          </p>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-/** Products per clearScalePlaceholderPrices call. */
-const PLACEHOLDER_PRICE_PAGE_SIZE = 500;
-
-/**
- * One-time conversion of the scale articles saved at "$1" back when the
- * catalog required a price: they lose it, as if saved without one now.
- * Goes once every catalog went through it.
- */
-function ScalePlaceholderPriceCard() {
-  const clearPage = useConvexMutation(
-    api.products.clearScalePlaceholderPrices,
-  );
-  const clear = useMutation({
-    mutationFn: async () => {
-      let converted = 0;
-      let cursor: string | null = null;
-      do {
-        const page: {
-          converted: number;
-          isDone: boolean;
-          continueCursor: string;
-        } = await clearPage({
-          paginationOpts: { numItems: PLACEHOLDER_PRICE_PAGE_SIZE, cursor },
-        });
-        converted += page.converted;
-        cursor = page.isDone ? null : page.continueCursor;
-      } while (cursor !== null);
-      return converted;
-    },
-  });
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Artículos de balanza a $1</CardTitle>
-        <CardDescription>
-          Antes el catálogo pedía un precio también para los artículos de la
-          balanza, así que se cargaban a $1. Ahora quedan sin precio: el
-          importe lo pone la etiqueta de la balanza. La conversión le saca el
-          precio a todos los artículos de balanza que están a $1 o menos, de
-          una vez, y los deja pendientes de imprimir en Etiquetas para
-          reponer su etiqueta de góndola, que ahora lleva solo el nombre. Se
-          puede repetir sin efecto.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col items-start gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={clear.isPending}
-          onClick={() => clear.mutate()}
-        >
-          {clear.isPending ? "Convirtiendo…" : "Sacar el precio de $1"}
-        </Button>
-        {clear.isSuccess && (
-          <p className="text-sm text-muted-foreground">
-            {clear.data === 0
-              ? "No había nada que convertir."
-              : `Se sacó el precio a ${clear.data} artículos de balanza.`}
-          </p>
-        )}
-        {clear.isError && (
-          <p className="text-sm text-destructive">
-            {(clear.error as Error).message}
           </p>
         )}
       </CardContent>

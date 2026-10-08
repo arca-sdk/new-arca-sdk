@@ -5,9 +5,9 @@ import {
   type ProductDiscount,
   type Promotion,
 } from "@arca-sdk/core/invoice";
-import { formatCents } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
+import * as Effect from "effect/Effect";
 import { requireOrgId } from "./auth";
 import {
   bumpCatalogVersion,
@@ -16,25 +16,34 @@ import {
 } from "./products";
 import { productDiscountValidator } from "./schema";
 import { keptOnScaleLabel, sellsByScaleLabel } from "../src/lib/barcodes";
+import {
+  PromotionAboveListPriceError,
+  PromotionNotFoundError,
+  ScaleArticlePromotionError,
+} from "../src/lib/errors";
 import { COUNTED_PRODUCTS_LIMIT } from "../src/lib/promotions";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 
-/** The caller's promotion with this id, or a user-facing error. */
-export async function requirePromotion(
+/** The caller's promotion with this id. */
+export function requirePromotion(
   ctx: QueryCtx,
   orgId: string,
   id: Id<"promotions">,
-): Promise<Doc<"promotions">> {
-  const row = await ctx.db.get(id);
-  if (!row || row.orgId !== orgId) throw new Error("Promo inexistente.");
-  return row;
+): Effect.Effect<Doc<"promotions">, PromotionNotFoundError> {
+  return Effect.gen(function* () {
+    const row = yield* Effect.promise(() => ctx.db.get(id));
+    if (!row || row.orgId !== orgId) {
+      return yield* new PromotionNotFoundError();
+    }
+    return row;
+  });
 }
 
 /**
  * Checks that a rule is a real discount for a product at its list price,
- * throwing the reason with the product's name. A percentage or an NxM
+ * failing with the reason and the product's name. A percentage or an NxM
  * always is; a sale price or a pack must stay below list. An article
  * without a price takes a percentage only, the one kind its scale labels
  * keep (see keptOnScaleLabel). Run whenever a product joins a promotion,
@@ -42,27 +51,31 @@ export async function requirePromotion(
  * member never sells above list and the owner hears about the clash at the
  * moment it is made instead of at the till.
  */
-export function assertDiscountFitsProduct(
+export function checkDiscountFitsProduct(
   discount: ProductDiscount,
   product: { name: string; unitPriceCents: number },
-): void {
-  if (sellsByScaleLabel(product) && !keptOnScaleLabel(discount)) {
-    throw new Error(
-      `«${product.name}» no tiene precio en el catálogo: se cobra con el importe de la etiqueta de la balanza, que solo admite promos de porcentaje.`,
-    );
-  }
-  if (isValidProductDiscount(discount, product.unitPriceCents)) return;
-  if (discount.kind === "price") {
-    throw new Error(
-      `La oferta de ${formatCents(discount.salePriceCents)} no queda por debajo del precio de lista de «${product.name}» (${formatCents(product.unitPriceCents)}).`,
-    );
-  }
-  if (discount.kind === "pack") {
-    throw new Error(
-      `El pack ${discount.units} x ${formatCents(discount.packPriceCents)} no queda por debajo de ${discount.units} unidades de «${product.name}» a precio de lista (${formatCents(discount.units * product.unitPriceCents)}).`,
-    );
-  }
-  assertValidProductDiscount(discount, product.unitPriceCents);
+): Effect.Effect<
+  void,
+  ScaleArticlePromotionError | PromotionAboveListPriceError
+> {
+  return Effect.gen(function* () {
+    if (sellsByScaleLabel(product) && !keptOnScaleLabel(discount)) {
+      return yield* new ScaleArticlePromotionError({
+        productName: product.name,
+      });
+    }
+    if (isValidProductDiscount(discount, product.unitPriceCents)) return;
+    if (discount.kind === "price" || discount.kind === "pack") {
+      return yield* new PromotionAboveListPriceError({
+        productName: product.name,
+        unitPriceCents: product.unitPriceCents,
+        offer: discount,
+      });
+    }
+    // A percentage or an NxM fits any price, so only a malformed rule gets
+    // here: the validators keep those out, and this throws a defect.
+    assertValidProductDiscount(discount, product.unitPriceCents);
+  });
 }
 
 /** The promotion as `applyPromotions` and the pages take it. */
@@ -206,7 +219,7 @@ export const upsertPromotion = mutation({
         args.globalDiscountApplies === false ? false : undefined,
     };
     if (args.id) {
-      await requirePromotion(ctx, orgId, args.id);
+      await Effect.runPromise(requirePromotion(ctx, orgId, args.id));
       // A sale price or a pack depends on the list price, and an article
       // without one takes a percentage only: any rule but a percentage can
       // clash with a member.
@@ -220,7 +233,7 @@ export const upsertPromotion = mutation({
           );
         }
         for (const member of members) {
-          assertDiscountFitsProduct(args.discount, member);
+          Effect.runSync(checkDiscountFitsProduct(args.discount, member));
         }
       }
       await ctx.db.patch(args.id, fields);
@@ -287,7 +300,9 @@ export const addProductToPromotion = mutation({
       }
   > => {
     const orgId = await requireOrgId(ctx);
-    const promotion = await requirePromotion(ctx, orgId, args.promotionId);
+    const promotion = await Effect.runPromise(
+      requirePromotion(ctx, orgId, args.promotionId),
+    );
     const barcode = args.barcode.trim();
     const product = await productForBarcode(ctx, orgId, barcode);
     if (!product) {
@@ -308,7 +323,7 @@ export const addProductToPromotion = mutation({
       }
       // A dangling id (promotion deleted mid-removal) is no conflict.
     }
-    assertDiscountFitsProduct(promotion.discount, product);
+    Effect.runSync(checkDiscountFitsProduct(promotion.discount, product));
     const catalogVersion = await bumpCatalogVersion(ctx, orgId);
     await ctx.db.patch(product._id, {
       promotionId: promotion._id,

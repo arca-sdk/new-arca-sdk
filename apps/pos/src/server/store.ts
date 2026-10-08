@@ -18,7 +18,7 @@ import {
   webhookPath,
 } from "#/lib/store";
 import { requireSession } from "./auth";
-import { callConvex, createAnonymousConvexClient } from "./convex";
+import { createAnonymousConvexClient } from "./convex";
 import { decrypt, encrypt, type EncryptedValue } from "./crypto";
 import {
   createPreference,
@@ -61,6 +61,20 @@ async function buyerFacing<T>(fallback: string, run: () => Promise<T>): Promise<
     if (error instanceof BuyerError) throw new Error(error.message);
     console.error(`[${fallback}]`, error);
     throw new Error(fallback, { cause: error });
+  }
+}
+
+/**
+ * Calls one of the store's mutations for the signed-in owner: what they
+ * can fix arrives as a ConvexError (see convex/store.ts) and becomes the
+ * error's message, which the page shows.
+ */
+async function sellerFacing<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof ConvexError) throw new Error(String(error.data));
+    throw error;
   }
 }
 
@@ -119,8 +133,8 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
         }
         accessToken = encrypt(data.mercadoPagoAccessToken);
       }
-      await callConvex(session.convex, (client) =>
-        client.mutation(api.store.saveStore, {
+      await sellerFacing(() =>
+        session.convex.mutation(api.store.saveStore, {
           slug: data.slug,
           name: data.name,
           enabled: data.enabled,
@@ -279,8 +293,8 @@ export const setProductImage = createServerFn({ method: "POST" })
   .handler(({ data }) =>
     withErrorDetail("No se pudo guardar la imagen", async () => {
       const session = await requireSession();
-      const previous = await callConvex(session.convex, (client) =>
-        client.mutation(api.store.setProductImage, {
+      const previous = await sellerFacing(() =>
+        session.convex.mutation(api.store.setProductImage, {
           productId: data.productId as Id<"products">,
           image: data.image,
         }),
