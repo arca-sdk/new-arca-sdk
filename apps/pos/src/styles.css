@@ -35,7 +35,8 @@ body {
 }
 
 /* The shelf label's price (/labels). The optical size is pinned at the
-   display end, whatever the price's size, for labelLayout's widths. */
+   display end, whatever the price's size, for labelLayout's widths: they
+   are measured from this font, so changing it means measuring them again. */
 .label-price {
   font-family: "Inter Display", "Inter Variable", sans-serif;
   font-variation-settings: "opsz" 32;

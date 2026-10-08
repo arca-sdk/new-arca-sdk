@@ -28,7 +28,10 @@ import {
   type SheetPreset,
 } from "./labels.ts";
 
-/* Inter Display Black's digits as Chromium sets them, in em, unrounded. */
+/* Inter Display Black's digits as Chromium sets them, in em, unrounded:
+   measured from @fontsource-variable/inter's inter-latin-opsz-normal.woff2
+   at weight 900 and "opsz" 32, what .label-price sets. A change to that
+   font means measuring these again, and labelLayout's widths with them. */
 const INTER_DISPLAY_DIGIT_EM: Record<string, number> = {
   "0": 0.6816,
   "1": 0.4131,
