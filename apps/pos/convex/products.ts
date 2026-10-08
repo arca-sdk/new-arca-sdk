@@ -6,8 +6,10 @@ import {
 import { detectNetContent, isValidNetContent } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
+import * as Effect from "effect/Effect";
 import { requireOrgId } from "./auth";
-import { assertDiscountFitsProduct, requirePromotion } from "./promotions";
+import { runEffect } from "./effect";
+import { checkDiscountFitsProduct, requirePromotion } from "./promotions";
 import { netContentValidator } from "./schema";
 import { scaleTemplatesForOrg } from "./settings";
 import {
@@ -15,6 +17,11 @@ import {
   scaleTwinCodes,
   type ScaleTemplate,
 } from "../src/lib/barcodes";
+import {
+  InvalidProductError,
+  ProductDeletedError,
+  ScaleTwinError,
+} from "../src/lib/errors";
 import { labelDataChanged, MAX_PICKED_PRODUCTS } from "../src/lib/labels";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
@@ -60,21 +67,26 @@ export async function productForBarcode(ctx: QueryCtx, orgId: string, barcode: s
  * code its labels look up (see scaleTwinCodes): a label would only ever
  * find one of the two.
  */
-async function assertNoScaleTwin(
+function checkNoScaleTwin(
   ctx: QueryCtx,
   orgId: string,
   barcode: string,
   scaleTemplates: readonly ScaleTemplate[],
-) {
-  for (const twin of scaleTwinCodes(barcode, scaleTemplates)) {
-    const product = await productForBarcode(ctx, orgId, twin);
-    if (product) {
-      throw new Error(
-        `${barcode} es el mismo artículo de la balanza que ${twin} (${product.name}), ` +
-          "que ya está en el catálogo: sus etiquetas lo buscan con cualquiera de los dos códigos, así que se carga con uno solo.",
+): Effect.Effect<void, ScaleTwinError> {
+  return Effect.gen(function* () {
+    for (const twin of scaleTwinCodes(barcode, scaleTemplates)) {
+      const product = yield* Effect.promise(() =>
+        productForBarcode(ctx, orgId, twin),
       );
+      if (product) {
+        return yield* new ScaleTwinError({
+          barcode,
+          twinBarcode: twin,
+          twinName: product.name,
+        });
+      }
     }
-  }
+  });
 }
 
 /** The catalog fields a product is created or revived with. */
@@ -568,24 +580,33 @@ function validateProductFields(
     ivaRateId?: number;
   },
   scaleTemplates: readonly ScaleTemplate[] = [],
-) {
-  const barcode = args.barcode.trim();
-  const name = args.name.trim();
-  if (barcode === "") throw new Error("El código de barras es obligatorio.");
-  if (name === "") throw new Error("El nombre es obligatorio.");
-  const priceOk =
-    Number.isInteger(args.unitPriceCents) &&
-    (args.unitPriceCents > 0 ||
-      (args.unitPriceCents === 0 &&
-        isScaleAmountKey(barcode, scaleTemplates)));
-  if (!priceOk) {
-    throw new Error("El precio debe ser mayor a cero.");
-  }
-  const ivaRateId = args.ivaRateId ?? DEFAULT_IVA_RATE_ID;
-  if (!isValidIvaRateId(ivaRateId)) {
-    throw new Error("Alícuota de IVA inválida.");
-  }
-  return { barcode, name, ivaRateId };
+): Effect.Effect<
+  { barcode: string; name: string; ivaRateId: number },
+  InvalidProductError
+> {
+  return Effect.gen(function* () {
+    const barcode = args.barcode.trim();
+    const name = args.name.trim();
+    if (barcode === "") {
+      return yield* new InvalidProductError({ reason: "barcode-missing" });
+    }
+    if (name === "") {
+      return yield* new InvalidProductError({ reason: "name-missing" });
+    }
+    const priceOk =
+      Number.isInteger(args.unitPriceCents) &&
+      (args.unitPriceCents > 0 ||
+        (args.unitPriceCents === 0 &&
+          isScaleAmountKey(barcode, scaleTemplates)));
+    if (!priceOk) {
+      return yield* new InvalidProductError({ reason: "price-not-positive" });
+    }
+    const ivaRateId = args.ivaRateId ?? DEFAULT_IVA_RATE_ID;
+    if (!isValidIvaRateId(ivaRateId)) {
+      return yield* new InvalidProductError({ reason: "iva-rate-unknown" });
+    }
+    return { barcode, name, ivaRateId };
+  });
 }
 
 /**
@@ -630,90 +651,119 @@ export const upsertProduct = mutation({
      */
     productId: v.optional(v.id("products")),
   },
-  handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
+  handler: (ctx, args) =>
+    runEffect(
+      Effect.gen(function* () {
+        const orgId = yield* Effect.promise(() => requireOrgId(ctx));
 
-    const scaleTemplates = await scaleTemplatesForOrg(ctx, orgId);
-    const { barcode, name, ivaRateId } = validateProductFields(
-      args,
-      scaleTemplates,
-    );
-    // The labels of such a code bring the amount, so the article keeps no
-    // price of its own (see isScaleAmountKey): the form locks the field,
-    // and a page loaded before it did may still send one.
-    const scaleKey = isScaleAmountKey(barcode, scaleTemplates);
-    const unitPriceCents = scaleKey ? 0 : args.unitPriceCents;
-    const row = await productRowForBarcode(ctx, orgId, barcode);
-    const current = row && row.deletedAt === undefined ? row : undefined;
-    if (args.productId !== undefined && current?._id !== args.productId) {
-      throw new Error("El producto se eliminó: los cambios no se guardaron.");
-    }
-    // A scale article that stays in its promotion keeps it even when the
-    // rule is not a percentage, as clearScalePlaceholderPrices leaves it:
-    // its labels drop such a rule (scannedLine) and the pages flag it, so
-    // an edit that takes the price away is not refused over it.
-    const keepsPromotion =
-      scaleKey && current?.promotionId === args.promotionId;
-    if (args.promotionId && !keepsPromotion) {
-      const promotion = await requirePromotion(ctx, orgId, args.promotionId);
-      assertDiscountFitsProduct(promotion.discount, { name, unitPriceCents });
-    }
-    if (args.netContent !== undefined && !isValidNetContent(args.netContent)) {
-      throw new Error("El contenido debe ser una cantidad entera mayor a cero.");
-    }
-    if (
-      typeof args.stockQuantity === "number" &&
-      !Number.isInteger(args.stockQuantity)
-    ) {
-      throw new Error("El stock debe ser un número entero.");
-    }
+        const scaleTemplates = yield* Effect.promise(() =>
+          scaleTemplatesForOrg(ctx, orgId),
+        );
+        const { barcode, name, ivaRateId } = yield* validateProductFields(
+          args,
+          scaleTemplates,
+        );
+        // The labels of such a code bring the amount, so the article keeps no
+        // price of its own (see isScaleAmountKey): the form locks the field,
+        // and a page loaded before it did may still send one.
+        const scaleKey = isScaleAmountKey(barcode, scaleTemplates);
+        const unitPriceCents = scaleKey ? 0 : args.unitPriceCents;
+        const row = yield* Effect.promise(() =>
+          productRowForBarcode(ctx, orgId, barcode),
+        );
+        const current = row && row.deletedAt === undefined ? row : undefined;
+        if (args.productId !== undefined && current?._id !== args.productId) {
+          return yield* new ProductDeletedError();
+        }
+        // A scale article that stays in its promotion keeps it even when the
+        // rule is not a percentage, as clearScalePlaceholderPrices leaves it:
+        // its labels drop such a rule (scannedLine) and the pages flag it, so
+        // an edit that takes the price away is not refused over it.
+        const keepsPromotion =
+          scaleKey && current?.promotionId === args.promotionId;
+        if (args.promotionId && !keepsPromotion) {
+          const promotion = yield* requirePromotion(
+            ctx,
+            orgId,
+            args.promotionId,
+          );
+          yield* checkDiscountFitsProduct(promotion.discount, {
+            name,
+            unitPriceCents,
+          });
+        }
+        if (
+          args.netContent !== undefined &&
+          !isValidNetContent(args.netContent)
+        ) {
+          return yield* new InvalidProductError({
+            reason: "net-content-invalid",
+          });
+        }
+        if (
+          typeof args.stockQuantity === "number" &&
+          !Number.isInteger(args.stockQuantity)
+        ) {
+          return yield* new InvalidProductError({
+            reason: "stock-not-integer",
+          });
+        }
 
-    const fields = {
-      name,
-      unitPriceCents,
-      ivaRateId,
-      // Undefined deletes on patch, so saving without a content clears it.
-      // The legacy weight field is dropped as well: the form loaded it as
-      // grams, so it is already in netContent. A legacy own discount is not
-      // touched here: promotions.migrateLegacyPromotions converts it.
-      netContent: args.netContent,
-      weightGrams: undefined,
-      ...(args.promotionId === undefined
-        ? {}
-        : { promotionId: args.promotionId ?? undefined }),
-      // Only stored when opted out; undefined deletes it on patch.
-      ...(args.globalDiscountApplies === undefined
-        ? {}
-        : {
-            globalDiscountApplies: args.globalDiscountApplies
-              ? undefined
-              : false,
-          }),
-    };
+        const fields = {
+          name,
+          unitPriceCents,
+          ivaRateId,
+          // Undefined deletes on patch, so saving without a content clears it.
+          // The legacy weight field is dropped as well: the form loaded it as
+          // grams, so it is already in netContent. A legacy own discount is not
+          // touched here: promotions.migrateLegacyPromotions converts it.
+          netContent: args.netContent,
+          weightGrams: undefined,
+          ...(args.promotionId === undefined
+            ? {}
+            : { promotionId: args.promotionId ?? undefined }),
+          // Only stored when opted out; undefined deletes it on patch.
+          ...(args.globalDiscountApplies === undefined
+            ? {}
+            : {
+                globalDiscountApplies: args.globalDiscountApplies
+                  ? undefined
+                  : false,
+              }),
+        };
 
-    const catalogVersion = await bumpCatalogVersion(ctx, orgId);
-    if (current) {
-      // Only a change to what the label prints asks for a new label: saving
-      // a discount or a stock correction leaves the shelf as it is.
-      await ctx.db.patch(current._id, {
-        ...fields,
-        catalogVersion,
-        ...(labelDataChanged(current, fields) ? labelChangedNow() : {}),
-      });
-      await correctStock(ctx, current, args.stockQuantity);
-      return current._id;
-    }
-    await assertNoScaleTwin(ctx, orgId, barcode, scaleTemplates);
-    return await createProduct(
-      ctx,
-      orgId,
-      barcode,
-      fields,
-      args.stockQuantity ?? undefined,
-      row,
-      catalogVersion,
-    );
-  },
+        const catalogVersion = yield* Effect.promise(() =>
+          bumpCatalogVersion(ctx, orgId),
+        );
+        if (current) {
+          // Only a change to what the label prints asks for a new label: saving
+          // a discount or a stock correction leaves the shelf as it is.
+          yield* Effect.promise(() =>
+            ctx.db.patch(current._id, {
+              ...fields,
+              catalogVersion,
+              ...(labelDataChanged(current, fields) ? labelChangedNow() : {}),
+            }),
+          );
+          yield* Effect.promise(() =>
+            correctStock(ctx, current, args.stockQuantity),
+          );
+          return current._id;
+        }
+        yield* checkNoScaleTwin(ctx, orgId, barcode, scaleTemplates);
+        return yield* Effect.promise(() =>
+          createProduct(
+            ctx,
+            orgId,
+            barcode,
+            fields,
+            args.stockQuantity ?? undefined,
+            row,
+            catalogVersion,
+          ),
+        );
+      }),
+    ),
 });
 
 /**
@@ -781,95 +831,131 @@ export const importProducts = mutation({
       }),
     ),
   },
-  handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
-    if (args.products.length > IMPORT_BATCH_LIMIT) {
-      throw new Error(
-        `Cada lote admite hasta ${IMPORT_BATCH_LIMIT} productos.`,
-      );
-    }
+  handler: (ctx, args) =>
+    runEffect(
+      Effect.gen(function* () {
+        const orgId = yield* Effect.promise(() => requireOrgId(ctx));
+        // The page sends slices of this size and drops repeated codes (see
+        // parseLegacyCatalog), so an oversized or repeated batch is a bug.
+        if (args.products.length > IMPORT_BATCH_LIMIT) {
+          return yield* Effect.die(
+            new Error(
+              `Cada lote admite hasta ${IMPORT_BATCH_LIMIT} productos.`,
+            ),
+          );
+        }
 
-    // A scale article may come without a price, one whose labels bring the
-    // amount keeps none, and each goes under one code only, as in
-    // upsertProduct.
-    const scaleTemplates = await scaleTemplatesForOrg(ctx, orgId);
-    let created = 0;
-    let updated = 0;
-    let discountsCleared = 0;
-    const seen = new Set<string>();
-    // A re-run that changes no name or price must not send the catalog to
-    // every register again, so only rows that change for them are stamped.
-    const catalogVersion = catalogVersionOnce(ctx, orgId);
-    for (const item of args.products) {
-      const { barcode, name, ivaRateId } = validateProductFields(
-        item,
-        scaleTemplates,
-      );
-      const unitPriceCents = isScaleAmountKey(barcode, scaleTemplates)
-        ? 0
-        : item.unitPriceCents;
-      if (seen.has(barcode)) {
-        throw new Error(`Código de barras repetido en el lote: ${barcode}.`);
-      }
-      seen.add(barcode);
-      if (
-        item.stockQuantity !== undefined &&
-        !Number.isInteger(item.stockQuantity)
-      ) {
-        throw new Error(`El stock de ${barcode} debe ser un número entero.`);
-      }
+        // A scale article may come without a price, one whose labels bring the
+        // amount keeps none, and each goes under one code only, as in
+        // upsertProduct.
+        const scaleTemplates = yield* Effect.promise(() =>
+          scaleTemplatesForOrg(ctx, orgId),
+        );
+        let created = 0;
+        let updated = 0;
+        let discountsCleared = 0;
+        const seen = new Set<string>();
+        // A re-run that changes no name or price must not send the catalog to
+        // every register again, so only rows that change for them are stamped.
+        const catalogVersion = catalogVersionOnce(ctx, orgId);
+        for (const item of args.products) {
+          // A batch holds many products, so its errors name the one at fault.
+          const { barcode, name, ivaRateId } = yield* validateProductFields(
+            item,
+            scaleTemplates,
+          ).pipe(
+            Effect.mapError((error) =>
+              item.barcode.trim() === ""
+                ? error
+                : new InvalidProductError({
+                    reason: error.reason,
+                    barcode: item.barcode.trim(),
+                  }),
+            ),
+          );
+          const unitPriceCents = isScaleAmountKey(barcode, scaleTemplates)
+            ? 0
+            : item.unitPriceCents;
+          if (seen.has(barcode)) {
+            return yield* Effect.die(
+              new Error(`Código de barras repetido en el lote: ${barcode}.`),
+            );
+          }
+          seen.add(barcode);
+          if (
+            item.stockQuantity !== undefined &&
+            !Number.isInteger(item.stockQuantity)
+          ) {
+            return yield* new InvalidProductError({
+              reason: "stock-not-integer",
+              barcode,
+            });
+          }
 
-      // The legacy names carry the pack size ("Yerba mate 1kg"); a row that
-      // already has a content keeps it, since it may have been set by hand.
-      const detected = detectNetContent(name);
-      const row = await productRowForBarcode(ctx, orgId, barcode);
-      if (row && row.deletedAt === undefined) {
-        const fields = { name, unitPriceCents, ivaRateId };
-        const hasContent =
-          row.netContent !== undefined || row.weightGrams !== undefined;
-        const content = hasContent || !detected ? {} : { netContent: detected };
-        const staleDiscount =
-          row.discount !== undefined &&
-          !isValidProductDiscount(row.discount, unitPriceCents);
-        if (staleDiscount) discountsCleared++;
-        const entryChanged =
-          row.name !== name ||
-          row.unitPriceCents !== unitPriceCents ||
-          staleDiscount;
-        // A re-run that changes nothing must not queue every product for a
-        // new label, so the timestamp only moves with the data.
-        await ctx.db.patch(row._id, {
-          ...fields,
-          ...content,
-          ...(staleDiscount ? { discount: undefined } : {}),
-          ...(entryChanged ? { catalogVersion: await catalogVersion() } : {}),
-          ...(labelDataChanged(row, { ...row, ...fields, ...content })
-            ? labelChangedNow()
-            : {}),
-        });
-        updated++;
-        continue;
-      }
-      // Reads this batch's own inserts too, so a batch with both codes fails.
-      await assertNoScaleTwin(ctx, orgId, barcode, scaleTemplates);
-      await createProduct(
-        ctx,
-        orgId,
-        barcode,
-        {
-          name,
-          unitPriceCents,
-          ivaRateId,
-          netContent: detected,
-        },
-        item.stockQuantity,
-        row,
-        await catalogVersion(),
-      );
-      created++;
-    }
-    return { created, updated, discountsCleared };
-  },
+          // The legacy names carry the pack size ("Yerba mate 1kg"); a row that
+          // already has a content keeps it, since it may have been set by hand.
+          const detected = detectNetContent(name);
+          const row = yield* Effect.promise(() =>
+            productRowForBarcode(ctx, orgId, barcode),
+          );
+          if (row && row.deletedAt === undefined) {
+            const fields = { name, unitPriceCents, ivaRateId };
+            const hasContent =
+              row.netContent !== undefined || row.weightGrams !== undefined;
+            const content =
+              hasContent || !detected ? {} : { netContent: detected };
+            const staleDiscount =
+              row.discount !== undefined &&
+              !isValidProductDiscount(row.discount, unitPriceCents);
+            if (staleDiscount) discountsCleared++;
+            const entryChanged =
+              row.name !== name ||
+              row.unitPriceCents !== unitPriceCents ||
+              staleDiscount;
+            // A re-run that changes nothing must not queue every product for a
+            // new label, so the timestamp only moves with the data.
+            const version = entryChanged
+              ? yield* Effect.promise(() => catalogVersion())
+              : undefined;
+            yield* Effect.promise(() =>
+              ctx.db.patch(row._id, {
+                ...fields,
+                ...content,
+                ...(staleDiscount ? { discount: undefined } : {}),
+                ...(version === undefined ? {} : { catalogVersion: version }),
+                ...(labelDataChanged(row, { ...row, ...fields, ...content })
+                  ? labelChangedNow()
+                  : {}),
+              }),
+            );
+            updated++;
+            continue;
+          }
+          // Reads this batch's own inserts too, so a batch with both codes
+          // fails.
+          yield* checkNoScaleTwin(ctx, orgId, barcode, scaleTemplates);
+          const version = yield* Effect.promise(() => catalogVersion());
+          yield* Effect.promise(() =>
+            createProduct(
+              ctx,
+              orgId,
+              barcode,
+              {
+                name,
+                unitPriceCents,
+                ivaRateId,
+                netContent: detected,
+              },
+              item.stockQuantity,
+              row,
+              version,
+            ),
+          );
+          created++;
+        }
+        return { created, updated, discountsCleared };
+      }),
+    ),
 });
 
 /**
