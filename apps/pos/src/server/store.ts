@@ -10,6 +10,7 @@ import type { Id } from "../../convex/_generated/dataModel";
 import { env } from "#/env";
 import {
   CHECKOUT_NOTE_MAX_LENGTH,
+  isImageOfProduct,
   isOwnProductImage,
   MAX_LINE_QUANTITY,
   MAX_ORDER_LINES,
@@ -299,6 +300,7 @@ export const setProductImage = createServerFn({ method: "POST" })
         previous &&
         previous.pathname !== data.image?.pathname &&
         isOwnProductImage(session.orgId, previous) &&
+        isImageOfProduct(session.orgId, data.productId, previous.pathname) &&
         env.BLOB_READ_WRITE_TOKEN
       ) {
         await del(previous.url).catch((error: unknown) => {

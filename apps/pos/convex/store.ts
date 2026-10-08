@@ -13,6 +13,7 @@ import { withPromotion } from "../src/lib/promotions";
 import {
   availableUnits,
   CHECKOUT_NOTE_MAX_LENGTH,
+  isImageOfProduct,
   isOwnProductImage,
   isValidStoreSlug,
 } from "../src/lib/store";
@@ -212,7 +213,8 @@ export const listOrders = query({
  * Sets or removes a product's picture and returns the one it replaced, so
  * the TanStack server can delete that file from Vercel Blob. Any member
  * may, as with the rest of the catalog; the picture must be one of the
- * business's own uploads (see isOwnProductImage).
+ * business's own uploads, made for this product (see isOwnProductImage and
+ * isImageOfProduct).
  */
 export const setProductImage = mutation({
   args: {
@@ -225,8 +227,12 @@ export const setProductImage = mutation({
     if (!product || product.orgId !== orgId || product.deletedAt !== undefined) {
       throw new ConvexError("El producto ya no está en el catálogo.");
     }
-    if (args.image && !isOwnProductImage(orgId, args.image)) {
-      throw new ConvexError("La imagen no se subió para este negocio.");
+    if (
+      args.image &&
+      (!isOwnProductImage(orgId, args.image) ||
+        !isImageOfProduct(orgId, product._id, args.image.pathname))
+    ) {
+      throw new ConvexError("La imagen no se subió para este producto.");
     }
     await ctx.db.patch(product._id, { image: args.image ?? undefined });
     return product.image ?? null;
