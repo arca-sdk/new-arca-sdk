@@ -1201,7 +1201,7 @@ function PricedLabelLines({
         </div>
       )}
       <div
-        className="flex min-h-0 w-full flex-1 items-center justify-center font-sans font-black leading-none whitespace-nowrap"
+        className="label-price flex min-h-0 w-full flex-1 items-center justify-center font-black leading-none whitespace-nowrap"
         style={{ fontSize: `${layout.pricePt}pt` }}
       >
         {/* The sign and the digits share a baseline, whatever the free

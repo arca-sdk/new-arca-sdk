@@ -27,6 +27,31 @@ import {
   type SheetPreset,
 } from "./labels.ts";
 
+/* Inter Display Black's digits as Chromium sets them, in em, unrounded. */
+const INTER_DISPLAY_DIGIT_EM: Record<string, number> = {
+  "0": 0.6816,
+  "1": 0.4131,
+  "2": 0.6304,
+  "3": 0.6377,
+  "4": 0.6904,
+  "5": 0.6201,
+  "6": 0.6455,
+  "7": 0.5791,
+  "8": 0.6416,
+  "9": 0.6455,
+};
+
+/**
+ * How wide the label prints `priceText` at `pricePt`, in mm: the "$" in Inter
+ * Display Bold (0,6523 em) at 0,4 of the price and its 0,1 em gap, the digits,
+ * and the separators (0,2656 em).
+ */
+function printedPriceMm(priceText: string, pricePt: number): number {
+  let em = 0.4 * 0.6523 + 0.1;
+  for (const char of priceText) em += INTER_DISPLAY_DIGIT_EM[char] ?? 0.2656;
+  return em * pricePt * (25.4 / 72);
+}
+
 describe("chunkIntoPages", () => {
   it("splits labels into full sheets plus a remainder", () => {
     const pages = chunkIntoPages([1, 2, 3, 4, 5], 2);
@@ -129,8 +154,7 @@ describe("custom sheets", () => {
       2;
     expect(mm).toBeLessThanOrEqual(p.labelHeightMm);
     expect(l.pricePt).toBeGreaterThan(l.namePt);
-    const widthEm = 4 * 0.6 + 0.3 + 0.4 * 0.6 + 0.1;
-    expect(l.pricePt * widthEm * (25.4 / 72)).toBeLessThanOrEqual(p.labelWidthMm - 4);
+    expect(printedPriceMm("5.900", l.pricePt)).toBeLessThanOrEqual(p.labelWidthMm - 4);
   });
 
   it("names a preset or the custom sheet by the select's value", () => {
@@ -242,10 +266,33 @@ describe("labelLayout", () => {
     const short = labelLayout(preset, "5.900");
     const long = labelLayout(preset, "1.234.567,50");
     expect(long.pricePt).toBeLessThan(short.pricePt);
-    /* 12 characters: 9 digits and 3 separators, plus the "$". */
-    const widthEm = 9 * 0.6 + 3 * 0.3 + 0.4 * 0.6 + 0.1;
-    const widthMm = long.pricePt * widthEm * (25.4 / 72);
-    expect(widthMm).toBeLessThanOrEqual(preset.labelWidthMm - 4);
+    expect(printedPriceMm("1.234.567,50", long.pricePt)).toBeLessThanOrEqual(
+      preset.labelWidthMm - 4,
+    );
+  });
+
+  it("fits the price in the label's width as Inter Display prints it", () => {
+    for (const preset of SHEET_PRESETS) {
+      /* The edge columns lose the most room to the printer's margin. */
+      const insetMm = Math.max(
+        ...Array.from({ length: preset.cols }, (_, i) => {
+          const insets = labelSafeInsets(preset, i);
+          return insets.leftMm + insets.rightMm;
+        }),
+      );
+      for (const price of ["5.900", "10.000", "88.888", "100.000", "1.234.567,50"]) {
+        const { pricePt } = labelLayout(preset, price);
+        expect(printedPriceMm(price, pricePt), `${preset.key} ${price}`).toBeLessThanOrEqual(
+          preset.labelWidthMm - 4 - insetMm,
+        );
+      }
+    }
+  });
+
+  it("keeps a five-digit price at the size of a four-digit one", () => {
+    /* In Inter's text cut, "12.500" would have to shrink on these cells. */
+    const preset = presetByKey("a4-plain-36");
+    expect(labelLayout(preset, "12.500").pricePt).toBe(labelLayout(preset, "5.900").pricePt);
   });
 
   it("fits every line in the label's height", () => {
