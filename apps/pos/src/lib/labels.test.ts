@@ -10,6 +10,7 @@ import {
   formatMm,
   labelDataChanged,
   labelLayout,
+  labelPriceText,
   labelSafeInsets,
   PRINTER_SAFE_MARGIN_MM,
   MAX_COPIES,
@@ -293,6 +294,26 @@ describe("labelLayout", () => {
     /* In Inter's text cut, "12.500" would have to shrink on these cells. */
     const preset = presetByKey("a4-plain-36");
     expect(labelLayout(preset, "12.500").pricePt).toBe(labelLayout(preset, "5.900").pricePt);
+  });
+
+  it("prints the price without the sign, with or without the thousands dot", () => {
+    expect(labelPriceText(590000, true)).toBe("5.900");
+    expect(labelPriceText(590000, false)).toBe("5900");
+    expect(labelPriceText(12500000, false)).toBe("125000");
+    expect(labelPriceText(99900, false)).toBe("999");
+    /* The comma is the cents, not a separator: it stays. */
+    expect(labelPriceText(123456750, true)).toBe("1.234.567,50");
+    expect(labelPriceText(123456750, false)).toBe("1234567,50");
+  });
+
+  it("prints a long price larger without the thousands dot", () => {
+    const preset = presetByKey("a4-plain-36");
+    const withDot = labelLayout(preset, labelPriceText(12500000, true));
+    const withoutDot = labelLayout(preset, labelPriceText(12500000, false));
+    expect(withoutDot.pricePt).toBeGreaterThan(withDot.pricePt);
+    expect(printedPriceMm("125000", withoutDot.pricePt)).toBeLessThanOrEqual(
+      preset.labelWidthMm - 4,
+    );
   });
 
   it("fits every line in the label's height", () => {

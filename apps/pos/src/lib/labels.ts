@@ -1,5 +1,5 @@
 import { DEFAULT_IVA_RATE_ID } from "@arca-sdk/core/invoice";
-import type { NetContent } from "@arca-sdk/core/format";
+import { formatCentsShort, type NetContent } from "@arca-sdk/core/format";
 import { netContentOf } from "./net-content";
 
 /**
@@ -451,6 +451,17 @@ export function readPricePt(raw: string): PricePtEntry {
 /** A price size as the field shows it: "24,5", "24". */
 export function formatPricePt(pt: number): string {
   return formatTenths(pt);
+}
+
+/**
+ * The price as the label prints it, without the "$" (set apart, smaller):
+ * "5.900", or "5900" without the thousands dot, which the cashier can drop
+ * so a long price prints larger. A price with cents keeps its comma
+ * ("1234,50").
+ */
+export function labelPriceText(cents: number, thousandsDot: boolean): string {
+  const text = formatCentsShort(cents).replace(/^\$\s*/, "");
+  return thousandsDot ? text : text.replaceAll(".", "");
 }
 
 export type LabelLayout = {
