@@ -378,7 +378,6 @@ function Catalog() {
     <div className="flex flex-col gap-6">
       <ProductForm promotions={promotions} scaleTemplates={scaleTemplates} />
       <ProductList promotions={promotions} scaleTemplates={scaleTemplates} />
-      <ScalePlaceholderPriceCard />
       <LegacyImportCard />
       <LegacyWeightCard />
     </div>
@@ -1585,77 +1584,6 @@ function LegacyWeightCard() {
         {migrate.isError && (
           <p className="text-sm text-destructive">
             {(migrate.error as Error).message}
-          </p>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-/** Products per clearScalePlaceholderPrices call. */
-const PLACEHOLDER_PRICE_PAGE_SIZE = 500;
-
-/**
- * One-time conversion of the scale articles saved at "$1" back when the
- * catalog required a price: they lose it, as if saved without one now.
- * Goes once every catalog went through it.
- */
-function ScalePlaceholderPriceCard() {
-  const clearPage = useConvexMutation(
-    api.products.clearScalePlaceholderPrices,
-  );
-  const clear = useMutation({
-    mutationFn: async () => {
-      let converted = 0;
-      let cursor: string | null = null;
-      do {
-        const page: {
-          converted: number;
-          isDone: boolean;
-          continueCursor: string;
-        } = await clearPage({
-          paginationOpts: { numItems: PLACEHOLDER_PRICE_PAGE_SIZE, cursor },
-        });
-        converted += page.converted;
-        cursor = page.isDone ? null : page.continueCursor;
-      } while (cursor !== null);
-      return converted;
-    },
-  });
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Artículos de balanza a $1</CardTitle>
-        <CardDescription>
-          Antes el catálogo pedía un precio también para los artículos de la
-          balanza, así que se cargaban a $1. Ahora quedan sin precio: el
-          importe lo pone la etiqueta de la balanza. La conversión le saca el
-          precio a todos los artículos de balanza que están a $1 o menos, de
-          una vez, y los deja pendientes de imprimir en Etiquetas para
-          reponer su etiqueta de góndola, que ahora lleva solo el nombre. Se
-          puede repetir sin efecto.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col items-start gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          disabled={clear.isPending}
-          onClick={() => clear.mutate()}
-        >
-          {clear.isPending ? "Convirtiendo…" : "Sacar el precio de $1"}
-        </Button>
-        {clear.isSuccess && (
-          <p className="text-sm text-muted-foreground">
-            {clear.data === 0
-              ? "No había nada que convertir."
-              : `Se sacó el precio a ${clear.data} artículos de balanza.`}
-          </p>
-        )}
-        {clear.isError && (
-          <p className="text-sm text-destructive">
-            {(clear.error as Error).message}
           </p>
         )}
       </CardContent>
