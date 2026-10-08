@@ -508,8 +508,13 @@ comprador de la configuración dice cómo se retira el pedido.
   comprador y el access token de Mercado Pago de la cuenta que cobra
   (cifrado como la clave de ARCA; se prueba contra Mercado Pago al
   guardarlo). Todos los cajeros ven los pedidos, en vivo. En **Catálogo**,
-  el editor de un producto lo publica, le pone una descripción y una imagen.
-  Un artículo de balanza sin precio no se puede publicar.
+  cuando el negocio tiene tienda, el formulario de carga suma "Publicado en
+  la tienda" y una imagen, que se sube al guardar (el producto ya existe y
+  su id nombra el archivo); el lápiz de la fila además edita la descripción
+  y cambia o quita la imagen al instante. La lista marca con una miniatura
+  los productos con imagen y con "En la tienda" los publicados (si la
+  tienda muestra solo esos). Sin tienda, nada de esto aparece. Un artículo
+  de balanza sin precio no se puede publicar.
 - **Precios**: el carrito y el servidor precian igual que la caja
   (`storeCartTotals` en `src/lib/store.ts`, sobre `@arca-sdk/core/invoice`):
   las promociones se aplican y las unidades de una misma promo se suman
