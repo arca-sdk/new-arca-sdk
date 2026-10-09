@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -515,7 +515,18 @@ function ProductPicker({ onPick }: { onPick: (barcode: string) => void }) {
   const [filter, setFilter] = useState("");
   /** Why the last Enter could not look the product up. */
   const [lookupError, setLookupError] = useState<unknown>();
-  const [resolving, setResolving] = useState(false);
+  /**
+   * Bumped by every Enter, edit of the field, pick from the list and by
+   * leaving: only the lookup of the latest Enter, with nothing done since,
+   * may pick its product.
+   */
+  const lookup = useRef(0);
+  useEffect(
+    () => () => {
+      lookup.current += 1;
+    },
+    [],
+  );
   const text = filter.trim();
   const term = useDebounced(text, 250);
   const search = useQuery({
@@ -548,15 +559,18 @@ function ProductPicker({ onPick }: { onPick: (barcode: string) => void }) {
   }
 
   function pickTyped() {
-    if (text === "" || resolving) return;
-    setResolving(true);
+    if (text === "") return;
+    const version = ++lookup.current;
     setLookupError(undefined);
-    resolveTyped(text)
-      .then((barcode) => {
+    resolveTyped(text).then(
+      (barcode) => {
         // Nothing found: the search under the field says so.
-        if (barcode !== undefined) onPick(barcode);
-      }, setLookupError)
-      .finally(() => setResolving(false));
+        if (barcode !== undefined && lookup.current === version) onPick(barcode);
+      },
+      (error: unknown) => {
+        if (lookup.current === version) setLookupError(error);
+      },
+    );
   }
 
   return (
@@ -567,6 +581,7 @@ function ProductPicker({ onPick }: { onPick: (barcode: string) => void }) {
         className="sm:max-w-xs"
         value={filter}
         onChange={(event) => {
+          lookup.current += 1;
           setFilter(event.target.value);
           setLookupError(undefined);
         }}
@@ -622,7 +637,10 @@ function ProductPicker({ onPick }: { onPick: (barcode: string) => void }) {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => onPick(product.barcode)}
+                    onClick={() => {
+                      lookup.current += 1;
+                      onPick(product.barcode);
+                    }}
                   >
                     Ver ventas
                   </Button>
