@@ -1,0 +1,37 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "jsPlugins": ["@shadcn/lint"],
+  "settings": {
+    "shadcn": {
+      // The shared components are exported file by file, and packages/print
+      // and packages/reports have no components.json of their own: the prefix
+      // makes their imports of @arca-sdk/ui count as design-system components.
+      "ui": "@arca-sdk/ui/components"
+    }
+  },
+  // Warnings for now: they show the design-system violations without failing
+  // the lint run, and each rule can become an error once its findings are fixed.
+  "rules": {
+    "shadcn/no-restyle": ["warn", { "allow": ["layout"] }],
+    "shadcn/no-raw-colors": "warn",
+    "shadcn/no-arbitrary-values": ["warn", { "allow": ["layout"] }],
+    "shadcn/no-inline-styles": "warn",
+    "shadcn/no-unknown-classes": "warn",
+    "shadcn/require-static-classes": "warn"
+  },
+  "overrides": [
+    {
+      // The components own their look, so they restyle and use structural
+      // values freely. Their globals.css holds only the tokens (each app
+      // imports Tailwind itself), so here no-unknown-classes would not know
+      // the classes of tw-animate-css and shadcn/tailwind.css.
+      "files": ["packages/ui/src/components/**"],
+      "rules": {
+        "shadcn/no-restyle": "off",
+        "shadcn/no-arbitrary-values": "off",
+        "shadcn/require-static-classes": "off",
+        "shadcn/no-unknown-classes": "off"
+      }
+    }
+  ]
+}

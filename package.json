@@ -6,12 +6,15 @@
   "scripts": {
     "build": "turbo run build",
     "check": "turbo run check",
+    "lint": "oxlint",
     "test": "turbo run test",
     "dev": "turbo run dev",
     "worktree:setup": "node scripts/worktree-setup.mjs",
     "convex:delete-previews": "node scripts/delete-convex-previews.mjs"
   },
   "devDependencies": {
+    "@shadcn/lint": "^0.2.0",
+    "oxlint": "^1.87.0",
     "turbo": "^2.11.6"
   },
   "engines": {

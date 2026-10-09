@@ -48,6 +48,7 @@ pnpm install
 pnpm build          # builds @arca-sdk/core, then the web app
 pnpm test
 pnpm check
+pnpm lint           # Oxlint, with the shadcn design-system rules
 ```
 
 Web app first run (Convex setup, Clerk setup, environment variables, ARCA
@@ -89,9 +90,18 @@ in Convex. Endpoints:
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request and on pushes to `main`:
-`pnpm install --frozen-lockfile`, then `pnpm check` (`tsc --noEmit` in every
-package, after building `@arca-sdk/core`) and `pnpm test` (Vitest). It needs no
-secrets or env vars because the apps' `vite build` is never part of it.
+`pnpm install --frozen-lockfile`, then `pnpm lint` (Oxlint), `pnpm check`
+(`tsc --noEmit` in every package, after building `@arca-sdk/core`) and
+`pnpm test` (Vitest). It needs no secrets or env vars because the apps'
+`vite build` is never part of it.
+
+`pnpm lint` runs Oxlint over the whole repo with
+[`@shadcn/lint`](https://github.com/shadcn-ui/lint), configured in
+`.oxlintrc.json`. Its rules check how the apps use the shared components and
+the theme: no restyling a component through `className`, theme colors instead
+of the raw Tailwind palette, no arbitrary values or inline styles. They are
+warnings for now, so they don't fail CI; turn a rule into an error once its
+findings are fixed.
 
 `.github/workflows/convex-preview-cleanup.yml` runs when a pull request closes
 and deletes the Convex preview deployments Vercel created for its branch (one
