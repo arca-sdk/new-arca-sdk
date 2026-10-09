@@ -27,6 +27,11 @@ import { productSalesKey } from "@arca-sdk/core/analytics";
 import { formatTimestamp, formatVoucher } from "@arca-sdk/core/format";
 import { createSearchIndex, normalizeSearchText } from "@arca-sdk/core/search";
 import type { ReceiptKind, ReceiptStatus } from "@arca-sdk/reports/lib/receipts";
+import {
+  lookupCandidates,
+  parseScaleBarcode,
+  type ScaleTemplate,
+} from "./barcodes.ts";
 
 /**
  * A stored ticket as the screens list it, whether it came from `invoices`
@@ -258,45 +263,67 @@ export interface ProductMatch {
 
 /**
  * The receipts with a line of the product `query` names, in their order,
- * for the Comprobantes filter. A query equal to a line's code (what a scan
- * or the Informes link sends) means that product only; anything else goes
- * through the register's typo-tolerant search, over the products on these
- * receipts. Lines are grouped the way the reports count them (see
- * productSalesKey), so a scale label matches through its article's code
- * and a product renamed since is found by either name.
+ * for the Comprobantes filter. Lines are grouped the way the reports count
+ * them (see productSalesKey), by the catalog article.
+ *
+ * A query that is a product's code means that product only, resolved like
+ * the register resolves a scan: the code as stored or in another spelling
+ * (see lookupCandidates), a scale label printed on one of the lines, or
+ * through `templates` any label of the article. Anything else goes through
+ * the register's typo-tolerant search over the names on these receipts,
+ * without matching the start of a code: a code missing from the day must
+ * not match a longer one that happens to start with it.
  */
 export function receiptsWithProduct(
   receipts: readonly Receipt[],
   query: string,
+  templates: readonly ScaleTemplate[] = [],
 ): ProductMatch[] {
-  const products = new Map<string, { key: string; code?: string; names: Set<string> }>();
+  const products = new Map<
+    string,
+    { key: string; code?: string; names: Set<string>; scanned: Set<string> }
+  >();
   for (const receipt of receipts) {
     for (const item of receipt.items) {
       const key = productSalesKey(item);
-      const product = products.get(key);
-      if (product) {
-        product.names.add(item.name);
-      } else {
-        products.set(key, {
+      let product = products.get(key);
+      if (!product) {
+        product = {
           key,
           code: item.custom ? undefined : key,
-          names: new Set([item.name]),
-        });
+          names: new Set(),
+          scanned: new Set(),
+        };
+        products.set(key, product);
       }
+      product.names.add(item.name);
+      if (!item.custom) product.scanned.add(item.barcode);
     }
   }
   const entries = [...products.values()];
-  const wanted = normalizeSearchText(query);
-  const byCode = entries.filter(
-    (entry) => entry.code !== undefined && normalizeSearchText(entry.code) === wanted,
+  const code = query.trim();
+  const wanted = normalizeSearchText(code);
+  const spellings = new Set(lookupCandidates(code));
+  const isCode = (candidate: string) =>
+    spellings.has(candidate) || normalizeSearchText(candidate) === wanted;
+  let hits = entries.filter(
+    (entry) =>
+      entry.code !== undefined &&
+      (isCode(entry.code) || [...entry.scanned].some(isCode)),
   );
-  const hits =
-    byCode.length > 0
-      ? byCode
-      : createSearchIndex(entries, {
-          text: (entry) => [...entry.names],
-          code: (entry) => entry.code,
-        }).search(query);
+  if (hits.length === 0) {
+    const articles = new Set(parseScaleBarcode(code, templates)?.catalogBarcodes);
+    hits = entries.filter(
+      (entry) => entry.code !== undefined && articles.has(entry.code),
+    );
+  }
+  if (hits.length === 0) {
+    hits = createSearchIndex(entries, {
+      text: (entry) => [...entry.names],
+      code: (entry) => entry.code,
+      tuning: { minCodePrefixLength: Infinity },
+    }).search(query);
+  }
   const keys = new Set(hits.map((entry) => entry.key));
   return receipts.flatMap((receipt) => {
     const lines = receipt.items.flatMap((item, index) =>

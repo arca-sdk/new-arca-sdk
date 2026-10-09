@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated, usePaginatedQuery } from "convex/react";
+import { Authenticated, useConvex, usePaginatedQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { Button, buttonVariants } from "@arca-sdk/ui/components/button";
 import { Input } from "@arca-sdk/ui/components/input";
@@ -49,6 +49,7 @@ import {
   validateProductSearch,
   validateReportSearch,
 } from "@arca-sdk/reports/lib/search";
+import { resolveScan, scanLookup } from "#/lib/barcodes.ts";
 import { requestErrorMessage } from "#/lib/connection.ts";
 import { settingsQueryOptions } from "#/lib/queries";
 import { useDebounced } from "#/lib/use-debounced.ts";
@@ -506,29 +507,56 @@ function ProductLookup({ from, to }: { from: string; to: string }) {
 
 /**
  * The catalog search of the catalog page, to pick the product to look up.
- * Enter picks the product whose code was typed, else the first hit; a
- * scanner's code and Enter arrive before the search answers, so then the
- * code itself is looked up.
+ * Enter asks the server on the spot, so a scanner's Enter never waits on
+ * the search (see resolveTyped).
  */
 function ProductPicker({ onPick }: { onPick: (barcode: string) => void }) {
+  const convex = useConvex();
   const [filter, setFilter] = useState("");
+  /** Why the last Enter could not look the product up. */
+  const [lookupError, setLookupError] = useState<unknown>();
+  const [resolving, setResolving] = useState(false);
   const text = filter.trim();
   const term = useDebounced(text, 250);
-  const { data: hits, isPlaceholderData } = useQuery({
+  const search = useQuery({
     ...convexQuery(api.products.searchProducts, term === "" ? "skip" : { term }),
     placeholderData: keepPreviousData,
   });
-  const current = term === text && !isPlaceholderData ? hits : undefined;
+  const { data: scaleTemplates } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
+  );
+  const hits = search.data;
+  const current = term === text && !search.isPlaceholderData ? hits : undefined;
 
-  function handleKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    if (current !== undefined) {
-      const hit = current.find((product) => product.barcode === text) ?? current[0];
-      if (hit) onPick(hit.barcode);
-    } else if (/^\d+$/.test(text)) {
-      onPick(text);
-    }
+  /**
+   * The product `typed` names: the one whose code it is, resolved like the
+   * register resolves a scan (another spelling of the code, a scale label
+   * → its article); else the first product whose name matches, as listed;
+   * else the code itself, under which a product since removed from the
+   * catalog still has its sales. Undefined for a name that matches nothing.
+   */
+  async function resolveTyped(typed: string): Promise<string | undefined> {
+    const templates = scaleTemplates ?? [];
+    const { barcodes } = scanLookup(typed, templates);
+    const found = await convex.query(api.products.productsByBarcodes, { barcodes });
+    const scanned = resolveScan(typed, templates, found);
+    if (scanned) return scanned.product.barcode;
+    const [named] = await convex.query(api.products.searchProducts, { term: typed });
+    if (named) return named.barcode;
+    // A code: it has a digit and no spaces.
+    return /^\S*\d\S*$/.test(typed) ? typed : undefined;
+  }
+
+  function pickTyped() {
+    if (text === "" || resolving) return;
+    setResolving(true);
+    setLookupError(undefined);
+    resolveTyped(text)
+      .then((barcode) => {
+        // Nothing found: the search under the field says so.
+        if (barcode !== undefined) onPick(barcode);
+      }, setLookupError)
+      .finally(() => setResolving(false));
   }
 
   return (
@@ -538,9 +566,32 @@ function ProductPicker({ onPick }: { onPick: (barcode: string) => void }) {
         aria-label="Producto a buscar"
         className="sm:max-w-xs"
         value={filter}
-        onChange={(event) => setFilter(event.target.value)}
-        onKeyDown={handleKeyDown}
+        onChange={(event) => {
+          setFilter(event.target.value);
+          setLookupError(undefined);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          pickTyped();
+        }}
       />
+      {search.isError && (
+        <QueryError
+          message="No se pudo buscar en el catálogo"
+          error={search.error}
+          describe={requestErrorMessage}
+          onRetry={() => void search.refetch()}
+        />
+      )}
+      {lookupError !== undefined && (
+        <QueryError
+          message="No se pudo buscar el producto"
+          error={lookupError}
+          describe={requestErrorMessage}
+          onRetry={pickTyped}
+        />
+      )}
       {term !== "" && current?.length === 0 && (
         <p className="text-sm text-muted-foreground">
           Ningún producto coincide con «{term}».

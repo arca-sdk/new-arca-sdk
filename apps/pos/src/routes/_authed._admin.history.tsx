@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -119,17 +119,22 @@ function useProductFilter(
   const [seen, setSeen] = useState(product);
   /** The product this field last put in the URL. */
   const [written, setWritten] = useState(product);
+  /** Bumped by every change from outside, to drop the write typing left pending. */
+  const [outsideChanges, setOutsideChanges] = useState(0);
   if (product !== seen) {
     setSeen(product);
     // The URL catching up with the field is not a change from outside.
     if (product !== written) {
       setText(product ?? "");
       setWritten(product);
+      setOutsideChanges((count) => count + 1);
     }
   }
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  // A write still pending when the page goes away must not land on the next one.
-  useEffect(() => () => clearTimeout(timer.current), []);
+  // A write still pending from earlier typing would undo a change from
+  // outside, or land on the next page once this one goes away. Cleared as
+  // the change commits, before the timer can fire.
+  useLayoutEffect(() => () => clearTimeout(timer.current), [outsideChanges]);
 
   function onTextChange(next: string) {
     setText(next);
@@ -154,6 +159,11 @@ function DayReceipts({ day, filter }: { day: string; filter: ProductFilter }) {
   const { data: saleRows } = useQuery(
     convexQuery(api.sales.listSales, { from, to }),
   );
+  // For the filter to read any label of a scale-sold article; until they
+  // arrive, a label still finds the lines it was printed on.
+  const { data: scaleTemplates } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
+  );
 
   // Settings are waited for too: a ticket printed before they arrive would
   // go out without the business header.
@@ -169,7 +179,7 @@ function DayReceipts({ day, filter }: { day: string; filter: ProductFilter }) {
   const shown: ReceiptRow[] =
     filter.product === undefined
       ? receipts.map((receipt) => ({ receipt }))
-      : receiptsWithProduct(receipts, filter.product);
+      : receiptsWithProduct(receipts, filter.product, scaleTemplates);
   const issuer: Issuer | undefined = settings.configured
     ? {
         environment: settings.environment,
