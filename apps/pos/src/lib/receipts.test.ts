@@ -3,6 +3,7 @@ import {
   invoiceReceipt,
   mergeReceipts,
   printableLines,
+  receiptsWithProduct,
   saleReceipt,
   type InvoiceRow,
   type SaleRow,
@@ -338,5 +339,59 @@ describe("mergeReceipts", () => {
       2,
     );
     expect(merged.map((receipt) => receipt.createdAt)).toEqual([3_000, 2_000]);
+  });
+});
+
+describe("receiptsWithProduct", () => {
+  const yerba = { ...item, barcode: "7790001", name: "Yerba Playadito 1kg" };
+  const yerbaMedio = { ...item, barcode: "77900012", name: "Yerba Playadito 500g" };
+  const queso = {
+    ...item,
+    barcode: "2001234005005",
+    productBarcode: "1234",
+    name: "Queso cremoso",
+  };
+  const almacen = { ...item, barcode: "", custom: true, name: "Almacen" };
+  const receipts = mergeReceipts(
+    [invoice({ createdAt: 3_000, items: [queso, yerba] })],
+    [
+      sale({ _id: "s1" as never, createdAt: 2_000, items: [yerbaMedio, almacen] }),
+      sale({ _id: "s2" as never, createdAt: 1_000, items: [almacen] }),
+    ],
+    {},
+  );
+  const found = (query: string) =>
+    receiptsWithProduct(receipts, query).map(({ receipt, lines }) => [
+      receipt.createdAt,
+      lines,
+    ]);
+
+  it("keeps the receipts with a line of the product, and points at the lines", () => {
+    expect(found("playadito")).toEqual([
+      [3_000, [1]],
+      [2_000, [0]],
+    ]);
+    expect(found("yerva 500")).toEqual([[2_000, [0]]]);
+    expect(found("almacen")).toEqual([
+      [2_000, [1]],
+      [1_000, [0]],
+    ]);
+  });
+
+  it("means only that product when the query is a whole code", () => {
+    // "7790001" also starts "77900012", which a typed prefix would match.
+    expect(found("7790001")).toEqual([[3_000, [1]]]);
+    expect(found("779000")).toEqual([
+      [3_000, [1]],
+      [2_000, [0]],
+    ]);
+  });
+
+  it("finds a scale label through its article's code", () => {
+    expect(found("1234")).toEqual([[3_000, [0]]]);
+  });
+
+  it("keeps nothing when no line matches", () => {
+    expect(found("fideos")).toEqual([]);
   });
 });

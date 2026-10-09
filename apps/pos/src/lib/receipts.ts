@@ -23,7 +23,9 @@ import {
   type DiscountBreakdown,
   type RecordedLine,
 } from "@arca-sdk/core/invoice";
+import { productSalesKey } from "@arca-sdk/core/analytics";
 import { formatTimestamp, formatVoucher } from "@arca-sdk/core/format";
+import { createSearchIndex, normalizeSearchText } from "@arca-sdk/core/search";
 import type { ReceiptKind, ReceiptStatus } from "@arca-sdk/reports/lib/receipts";
 
 /**
@@ -245,4 +247,61 @@ export function mergeReceipts(
     ...sales.map((row) => saleReceipt(row, business)),
   ].sort((a, b) => b.createdAt - a.createdAt);
   return limit === undefined ? merged : merged.slice(0, limit);
+}
+
+/** A receipt the product filter kept, with the lines that matched. */
+export interface ProductMatch {
+  receipt: Receipt;
+  /** Indices into `receipt.items` of the product's lines. */
+  lines: number[];
+}
+
+/**
+ * The receipts with a line of the product `query` names, in their order,
+ * for the Comprobantes filter. A query equal to a line's code (what a scan
+ * or the Informes link sends) means that product only; anything else goes
+ * through the register's typo-tolerant search, over the products on these
+ * receipts. Lines are grouped the way the reports count them (see
+ * productSalesKey), so a scale label matches through its article's code
+ * and a product renamed since is found by either name.
+ */
+export function receiptsWithProduct(
+  receipts: readonly Receipt[],
+  query: string,
+): ProductMatch[] {
+  const products = new Map<string, { key: string; code?: string; names: Set<string> }>();
+  for (const receipt of receipts) {
+    for (const item of receipt.items) {
+      const key = productSalesKey(item);
+      const product = products.get(key);
+      if (product) {
+        product.names.add(item.name);
+      } else {
+        products.set(key, {
+          key,
+          code: item.custom ? undefined : key,
+          names: new Set([item.name]),
+        });
+      }
+    }
+  }
+  const entries = [...products.values()];
+  const wanted = normalizeSearchText(query);
+  const byCode = entries.filter(
+    (entry) => entry.code !== undefined && normalizeSearchText(entry.code) === wanted,
+  );
+  const hits =
+    byCode.length > 0
+      ? byCode
+      : createSearchIndex(entries, {
+          text: (entry) => [...entry.names],
+          code: (entry) => entry.code,
+        }).search(query);
+  const keys = new Set(hits.map((entry) => entry.key));
+  return receipts.flatMap((receipt) => {
+    const lines = receipt.items.flatMap((item, index) =>
+      keys.has(productSalesKey(item)) ? [index] : [],
+    );
+    return lines.length > 0 ? [{ receipt, lines }] : [];
+  });
 }
