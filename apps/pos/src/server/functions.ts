@@ -1277,7 +1277,7 @@ export const createReturn = createServerFn({ method: "POST" })
         };
       }
 
-      return await underOperationClaim(
+      return await underOperationClaim<CreateReturnResult>(
         session,
         data.operationId,
         (row) => {
