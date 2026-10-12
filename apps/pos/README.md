@@ -642,7 +642,10 @@ comprador de la configuración dice cómo se retira el pedido.
   cobra cada una.
 - **Pago**: el pedido nace "pendiente" y se crea la preferencia de
   Checkout Pro con el token del negocio, con el id del pedido como
-  `external_reference` y como clave de idempotencia. Nada se reserva: el
+  `external_reference` y como clave de idempotencia. La preferencia lleva el
+  teléfono del comprador y el nombre de la tienda para el resumen de la
+  tarjeta (`statement_descriptor`: sin acentos ni símbolos y cortado a los 13
+  caracteres que acepta Mercado Pago). Nada se reserva: el
   stock se mueve recién con el pago aprobado, así que dos compradores que
   pagan la última unidad a la vez la dejan en negativo, como una sobreventa
   en la caja; el negocio lo ve en el catálogo y resuelve con el comprador. El webhook
