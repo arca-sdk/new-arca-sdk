@@ -268,8 +268,9 @@ export interface ProductMatch {
  *
  * A query that is a product's code means that product only, resolved like
  * the register resolves a scan: the code as stored, else the first other
- * spelling of it that names one (see lookupCandidates), a scale label
- * printed on one of the lines, or
+ * spelling of it that names one (see lookupCandidates), else the code
+ * regardless of case and punctuation; a scale label printed on one of the
+ * lines, or
  * through `templates` any label of the article. Anything else goes through
  * the register's typo-tolerant search over the names on these receipts,
  * without matching the start of a code: a code missing from the day must
@@ -306,12 +307,13 @@ export function receiptsWithProduct(
   const wanted = normalizeSearchText(code);
   // The spellings in the register's order, most literal first, and the
   // first that names a product wins: "123" and "0000000000123" may be two
-  // products, and "123" means the first only.
-  const [literal = "", ...others] = lookupCandidates(code);
+  // products, and "123" means the first only. Last, the code as the search
+  // folds it ("ab-123" for "AB-123"), which the register does not try.
   const spellings: ((candidate: string) => boolean)[] = [
-    (candidate) => candidate === literal,
+    ...lookupCandidates(code).map(
+      (spelling) => (candidate: string) => candidate === spelling,
+    ),
     (candidate) => normalizeSearchText(candidate) === wanted,
-    ...others.map((spelling) => (candidate: string) => candidate === spelling),
   ];
   let hits: typeof entries = [];
   for (const isCode of spellings) {
