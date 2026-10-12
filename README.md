@@ -48,7 +48,7 @@ pnpm install
 pnpm build          # builds @arca-sdk/core, then the web app
 pnpm test
 pnpm check
-pnpm lint           # Oxlint, with the shadcn design-system rules
+pnpm lint           # Oxlint, with the shadcn design-system and React Compiler rules
 ```
 
 Web app first run (Convex setup, Clerk setup, environment variables, ARCA
@@ -102,6 +102,12 @@ the theme: no restyling a component through `className`, theme colors instead
 of the raw Tailwind palette, no arbitrary values or inline styles. They are
 warnings for now, so they don't fail CI; turn a rule into an error once its
 findings are fixed.
+
+The apps build with [React Compiler](https://react.dev/learn/react-compiler)
+(set up in `packages/config/src/vite.ts`), which memoizes components and hooks
+on its own and silently skips any that break the Rules of React. Oxlint's
+`react` rules (`purity`, `refs`, `immutability`, `set-state-in-effect`…) flag
+those components; they are warnings too, except `rules-of-hooks`, an error.
 
 `.github/workflows/convex-preview-cleanup.yml` runs when a pull request closes
 and deletes the Convex preview deployments Vercel created for its branch (one

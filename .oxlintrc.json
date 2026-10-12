@@ -1,5 +1,11 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Listing plugins replaces Oxlint's defaults, so the first three are those.
+  // react brings, in its correctness category, the React Compiler rules
+  // (purity, refs, immutability, incompatible-library…): a component they
+  // flag is one the build leaves unmemoized. set-state-in-effect is among
+  // them too, though it flags extra renders rather than a skipped component.
+  "plugins": ["unicorn", "typescript", "oxc", "react"],
   "jsPlugins": ["@shadcn/lint"],
   "settings": {
     "shadcn": {
@@ -17,7 +23,11 @@
     "shadcn/no-arbitrary-values": ["warn", { "allow": ["layout"] }],
     "shadcn/no-inline-styles": "warn",
     "shadcn/no-unknown-classes": "warn",
-    "shadcn/require-static-classes": "warn"
+    "shadcn/require-static-classes": "warn",
+    // Oxlint files it under pedantic, so it is off unless named. No code
+    // breaks it today, and code that did would crash at runtime, so it fails
+    // the lint run from the start.
+    "react/rules-of-hooks": "error"
   },
   "overrides": [
     {
