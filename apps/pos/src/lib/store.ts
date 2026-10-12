@@ -153,6 +153,8 @@ export interface StorePayment {
   statusDetail?: string;
   amountCents: number;
   currency: string;
+  /** What was given back of it so far; absent → nothing. */
+  refundedCents?: number;
 }
 
 /** Whether a payment settles an order: approved, in pesos, for exactly its total. */
@@ -236,6 +238,20 @@ export function paymentUpdate(
     return { kind: "patch", payment, unmatchedPayments: [...unmatched, payment] };
   }
   return { kind: "patch", payment };
+}
+
+/**
+ * The lines of a sale with the units its earlier returns left, as a
+ * return asks for them (`{ line, quantity }`): what a refunded order's sale
+ * still has to give back. Lines already given back in full are left out.
+ */
+export function linesLeftToReturn(
+  items: readonly { quantity: number }[],
+  returned: readonly number[],
+): { line: number; quantity: number }[] {
+  return items
+    .map((item, line) => ({ line, quantity: item.quantity - (returned[line] ?? 0) }))
+    .filter((entry) => entry.quantity > 0);
 }
 
 /** Whether one of an order's unmatched payments still holds the buyer's money. */

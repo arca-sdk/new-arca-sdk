@@ -3,6 +3,7 @@ import {
   availableUnits,
   buyerProblem,
   hasPaymentToReview,
+  linesLeftToReturn,
   isImageOfProduct,
   isOwnProductImage,
   isValidStoreSlug,
@@ -280,5 +281,17 @@ describe("hasPaymentToReview", () => {
     expect(hasPaymentToReview([payment])).toBe(true);
     expect(hasPaymentToReview([{ ...payment, status: "refunded" }])).toBe(false);
     expect(hasPaymentToReview(undefined)).toBe(false);
+  });
+});
+
+describe("linesLeftToReturn", () => {
+  it("asks for the units earlier returns left, skipping lines given back in full", () => {
+    const items = [{ quantity: 3 }, { quantity: 1 }, { quantity: 2 }];
+    expect(linesLeftToReturn(items, [1, 1, 0])).toEqual([
+      { line: 0, quantity: 2 },
+      { line: 2, quantity: 2 },
+    ]);
+    expect(linesLeftToReturn(items, [3, 1, 2])).toEqual([]);
+    expect(linesLeftToReturn([{ quantity: 2 }], [])).toEqual([{ line: 0, quantity: 2 }]);
   });
 });

@@ -30,6 +30,17 @@ import {
   SelectValue,
 } from "@arca-sdk/ui/components/select";
 import { Textarea } from "@arca-sdk/ui/components/textarea";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@arca-sdk/ui/components/alert-dialog";
+import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import { api } from "../../convex/_generated/api";
 import {
   CHECKOUT_NOTE_MAX_LENGTH,
@@ -38,7 +49,7 @@ import {
   webhookPath,
 } from "#/lib/store";
 import { isValidStoreDomain, normalizeStoreDomain } from "#/lib/storefront-host";
-import { saveStoreSettings } from "#/server/store";
+import { refundStorePayment, saveStoreSettings } from "#/server/store";
 
 /**
  * The business's online store: its address and Mercado Pago account (only
@@ -443,24 +454,67 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
 type OrderRow = FunctionReturnType<typeof api.store.listOrders>[number];
 type OrderPayment = OrderRow["unmatchedPayments"][number];
 
-function paymentNote(order: OrderRow): string | undefined {
+/** Whether a payment is the one that paid its order. */
+function isPayingPayment(order: OrderRow, payment: OrderPayment): boolean {
+  return order.status === "paid" && order.payment?.id === payment.id;
+}
+
+/** What the business still holds of a payment, after any partial refund. */
+function refundableCents(payment: OrderPayment): number {
+  return payment.amountCents - (payment.refundedCents ?? 0);
+}
+
+/**
+ * Where an order's payment stands, in the store page's words, and whether
+ * the note asks the business to act (shown as a warning).
+ */
+function paymentNote(order: OrderRow): { text: string; warning: boolean } | undefined {
   const payment = order.payment;
   if (!payment) return undefined;
   if (order.status === "paid") {
-    if (payment.status === "refunded") return "Pago devuelto";
-    if (payment.status === "charged_back") return "Contracargo";
+    if (order.refundedAt !== undefined) {
+      const what = payment.status === "charged_back" ? "Contracargo" : "Pago devuelto";
+      if (order.saleReturn) {
+        return {
+          text: order.saleReturn.restocked
+            ? `${what}: la venta quedó devuelta en Comprobantes y los productos volvieron al stock.`
+            : `${what}: la venta quedó devuelta en Comprobantes, sin tocar el stock.`,
+          warning: false,
+        };
+      }
+      return order.saleInvoiced
+        ? {
+            text: `${what}: la venta tiene factura, así que hacé la nota de crédito desde Comprobantes.`,
+            warning: true,
+          }
+        : { text: `${what}.`, warning: false };
+    }
+    if (payment.status === "refunded") return { text: "Pago devuelto", warning: true };
+    if (payment.status === "charged_back") return { text: "Contracargo", warning: true };
+    if (payment.status === "in_mediation") {
+      return { text: "El comprador abrió un reclamo en Mercado Pago", warning: true };
+    }
+    if (payment.refundedCents) {
+      return {
+        text: `Mercado Pago devolvió ${formatCents(payment.refundedCents)} de este pago: si corresponde, registrá la devolución de esos productos desde Comprobantes.`,
+        warning: true,
+      };
+    }
     return undefined;
   }
   // Set aside since it did not pay the order: its own note says where it stands.
   if (order.unmatchedPayments.some((entry) => entry.id === payment.id)) return undefined;
   if (payment.status === "approved") {
-    return `Pago aprobado por ${formatCents(payment.amountCents)}, distinto del total: revisalo en Mercado Pago`;
+    return {
+      text: `Pago aprobado por ${formatCents(payment.amountCents)}, distinto del total: revisalo en Mercado Pago`,
+      warning: true,
+    };
   }
-  if (payment.status === "rejected") return "Pago rechazado";
+  if (payment.status === "rejected") return { text: "Pago rechazado", warning: true };
   if (payment.status === "in_process" || payment.status === "pending") {
-    return "Pago en proceso";
+    return { text: "Pago en proceso", warning: true };
   }
-  return `Pago ${payment.status}`;
+  return { text: `Pago ${payment.status}`, warning: true };
 }
 
 /** An amount in pesos, or with its currency when Mercado Pago charged another. */
@@ -486,8 +540,8 @@ function unmatchedPaymentNote(order: OrderRow, payment: OrderPayment): string {
     return `Cobro de ${paymentAmount(payment)}: ${payment.status} (${operation}).`;
   }
   return order.status === "paid"
-    ? `El comprador pagó dos veces: Mercado Pago cobró otros ${paymentAmount(payment)} (${operation}). Devolvé ese cobro desde tu cuenta de Mercado Pago.`
-    : `Mercado Pago cobró ${paymentAmount(payment)} (${operation}), distinto del total, y el pedido no se dio por pagado. Revisalo en tu cuenta de Mercado Pago.`;
+    ? `El comprador pagó dos veces: Mercado Pago cobró otros ${paymentAmount(payment)} (${operation}). Devolvé ese cobro.`
+    : `Mercado Pago cobró ${paymentAmount(payment)} (${operation}), distinto del total, y el pedido no se dio por pagado. Revisalo con el comprador o devolvé el cobro.`;
 }
 
 function StatusBadge({ status }: { status: OrderRow["status"] }) {
@@ -498,8 +552,111 @@ function StatusBadge({ status }: { status: OrderRow["status"] }) {
 
 const warningText = "text-sm text-amber-700 dark:text-amber-400";
 
+/**
+ * Confirms giving a payment back to the buyer through Mercado Pago. For
+ * the payment that paid the order its sale is given back too, so the
+ * dialog asks whether the units go back to stock, unless the sale has a
+ * factura: then only a nota de crédito gives it back, and the dialog says
+ * so.
+ */
+function RefundDialog({
+  order,
+  payment,
+  onClose,
+}: {
+  order: OrderRow;
+  payment: OrderPayment;
+  onClose: () => void;
+}) {
+  const paying = isPayingPayment(order, payment);
+  const [restock, setRestock] = useState(true);
+  const operation = useOperationId([payment.id, restock]);
+  const refund = useMutation({
+    mutationFn: () =>
+      refundStorePayment({
+        data: {
+          orderId: order._id,
+          paymentId: payment.id,
+          restock: paying && !order.saleInvoiced && restock,
+          operationId: operation.acquire(),
+        },
+      }),
+    onSuccess: () => {
+      operation.clear();
+      onClose();
+    },
+  });
+  return (
+    <AlertDialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !refund.isPending) onClose();
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            ¿Devolverle {formatCents(refundableCents(payment))} a {order.buyer.name}?
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            Mercado Pago le devuelve el pago (operación {payment.id}) desde tu
+            cuenta. No se puede deshacer.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {paying &&
+          (order.saleInvoiced ? (
+            <p className="text-sm">
+              La venta del pedido tiene factura: después hacé la nota de crédito
+              desde Comprobantes para darla de baja.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-3 text-sm">
+              <p>La venta del pedido queda devuelta en Comprobantes y sale de los informes.</p>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-primary"
+                  checked={restock}
+                  disabled={refund.isPending}
+                  onChange={(event) => setRestock(event.target.checked)}
+                />
+                <span>
+                  Los productos vuelven al stock
+                  <span className="block text-xs text-muted-foreground">
+                    Desmarcalo si el comprador ya los retiró y no los devolvió.
+                  </span>
+                </span>
+              </label>
+            </div>
+          ))}
+        {refund.isError && (
+          <p className="text-sm text-destructive">{(refund.error as Error).message}</p>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={refund.isPending}>Cancelar</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            disabled={refund.isPending}
+            onClick={() => refund.mutate()}
+          >
+            {refund.isPending ? "Devolviendo…" : "Devolver el pago"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 function OrderItem({ order }: { order: OrderRow }) {
+  const { isAdmin } = Route.useRouteContext();
+  const [refunding, setRefunding] = useState<OrderPayment | null>(null);
   const note = paymentNote(order);
+  const payment = order.payment;
+  const canRefundSale =
+    isAdmin &&
+    order.status === "paid" &&
+    order.refundedAt === undefined &&
+    payment?.status === "approved";
   return (
     <li className="flex flex-col gap-2 py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -533,26 +690,39 @@ function OrderItem({ order }: { order: OrderRow }) {
         ))}
       </ul>
       {note && (
-        <p
-          className={
-            order.status === "paid" && order.payment?.status === "approved"
-              ? "text-sm text-muted-foreground"
-              : warningText
-          }
-        >
-          {note}
+        <p className={note.warning ? warningText : "text-sm text-muted-foreground"}>
+          {note.text}
         </p>
       )}
-      {order.unmatchedPayments.map((payment) => (
-        <p
-          key={payment.id}
-          className={
-            payment.status === "approved" ? warningText : "text-sm text-muted-foreground"
-          }
-        >
-          {unmatchedPaymentNote(order, payment)}
-        </p>
+      {order.unmatchedPayments.map((entry) => (
+        <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2">
+          <p
+            className={
+              entry.status === "approved" ? warningText : "text-sm text-muted-foreground"
+            }
+          >
+            {unmatchedPaymentNote(order, entry)}
+          </p>
+          {isAdmin && entry.status === "approved" && (
+            <Button variant="outline" size="sm" onClick={() => setRefunding(entry)}>
+              Devolver
+            </Button>
+          )}
+        </div>
       ))}
+      {canRefundSale && payment && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start"
+          onClick={() => setRefunding(payment)}
+        >
+          Devolver el pago
+        </Button>
+      )}
+      {refunding && (
+        <RefundDialog order={order} payment={refunding} onClose={() => setRefunding(null)} />
+      )}
     </li>
   );
 }

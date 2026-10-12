@@ -24,10 +24,12 @@ import { decrypt, encrypt, type EncryptedValue } from "./crypto";
 import {
   createPreference,
   getAccount,
+  getPayment,
   isTestAccount,
   type MercadoPagoAccount,
   MercadoPagoError,
   paymentsToRecord,
+  refundPayment,
   searchOrderPayments,
   storePayment,
 } from "./mercadopago";
@@ -287,6 +289,67 @@ export const syncStoreOrder = createServerFn({ method: "POST" })
         if (recorded.outcome === "paid") paid = true;
       }
       return { status: paid ? ("paid" as const) : order.status };
+    }),
+  );
+
+const refundSchema = z.object({
+  orderId: z.string().min(1).max(64),
+  paymentId: z.string().min(1).max(64),
+  /** Whether the units go back to stock; only for the payment that paid the order. */
+  restock: z.boolean(),
+  /** One per refund attempt; a retry with the same key gets the same refund. */
+  operationId: z.string().uuid(),
+});
+
+/**
+ * Gives a payment of an online order back to the buyer through Mercado
+ * Pago, for an admin on the store page: the payment that paid the order
+ * (its sale is then given back, see storeServer.recordPayment) or an
+ * unmatched one, such as the second payment of a buyer who paid twice.
+ * Convex checks the caller and the payment first. The payment is then read
+ * back from Mercado Pago and recorded, as its webhook would, so the page
+ * shows the refund at once; a refund Mercado Pago refuses only fails here
+ * when the payment did not end up refunded anyway (by an earlier attempt).
+ */
+export const refundStorePayment = createServerFn({ method: "POST" })
+  .validator(refundSchema)
+  .handler(({ data }) =>
+    withErrorDetail("No se pudo devolver el pago", async () => {
+      const session = await requireSession();
+      const { storeId } = await sellerFacing(() =>
+        session.convex.mutation(api.store.requestRefund, {
+          orderId: data.orderId,
+          paymentId: data.paymentId,
+          restock: data.restock,
+        }),
+      );
+      const secret = storeServerSecret();
+      const convex = createAnonymousConvexClient();
+      const store = await convex.query(api.storeServer.storeCredentials, {
+        secret,
+        storeId,
+      });
+      if (!store?.accessToken) {
+        throw new Error("La tienda no tiene cargado el access token de Mercado Pago.");
+      }
+      const accessToken = decrypt(store.accessToken);
+      let refundError: unknown;
+      try {
+        await refundPayment(accessToken, data.paymentId, `refund-${data.operationId}`);
+      } catch (error) {
+        refundError = error;
+      }
+      const payment = await getPayment(accessToken, data.paymentId);
+      if (payment?.external_reference) {
+        await convex.mutation(api.storeServer.recordPayment, {
+          secret,
+          storeId,
+          orderReference: payment.external_reference,
+          payment: storePayment(payment),
+        });
+      }
+      if (refundError !== undefined && payment?.status !== "refunded") throw refundError;
+      return { status: payment?.status };
     }),
   );
 

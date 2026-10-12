@@ -1,7 +1,7 @@
 import type { Promotion } from "@arca-sdk/core/invoice";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
-import { requireAdminOrgId, requireOrgId } from "./auth";
+import { requireAdminOrgId, requireOrg, requireOrgId } from "./auth";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import {
   encryptedValidator,
@@ -238,8 +238,15 @@ export const saveStore = mutation({
 /** Most orders the store page lists, newest first. */
 export const RECENT_ORDERS_LIMIT = 50;
 
-/** An order as the store page lists it: who ordered, what, and where the payment stands. */
-function orderRow(order: Doc<"storeOrders">) {
+/**
+ * An order as the store page lists it: who ordered, what, where the payment
+ * stands and, once the payment that paid it was given back, what was
+ * recorded for its sale. `saleInvoiced` tells whether a factura was issued
+ * for the sale, which then only a nota de crédito gives back.
+ */
+async function orderRow(ctx: QueryCtx, order: Doc<"storeOrders">) {
+  const sale = order.saleId ? await ctx.db.get(order.saleId) : null;
+  const saleReturn = order.returnSaleId ? await ctx.db.get(order.returnSaleId) : null;
   return {
     _id: order._id,
     createdAt: order.createdAt,
@@ -254,6 +261,13 @@ function orderRow(order: Doc<"storeOrders">) {
     payment: order.payment,
     paidAt: order.paidAt,
     unmatchedPayments: order.unmatchedPayments ?? [],
+    saleInvoiced:
+      sale !== null && (sale.invoiceId !== undefined || sale.pendingInvoice !== undefined),
+    refundedAt: order.refundedAt,
+    saleReturn: saleReturn && {
+      totalCents: saleReturn.totalCents,
+      restocked: saleReturn.restocked === true,
+    },
   };
 }
 
@@ -267,7 +281,7 @@ export const listOrders = query({
       .withIndex("by_org_createdAt", (q) => q.eq("orgId", orgId))
       .order("desc")
       .take(RECENT_ORDERS_LIMIT);
-    return orders.map(orderRow);
+    return await Promise.all(orders.map((order) => orderRow(ctx, order)));
   },
 });
 
@@ -285,7 +299,55 @@ export const listOrdersToReview = query({
       .query("storeOrders")
       .withIndex("by_org_review", (q) => q.eq("orgId", orgId).eq("paymentToReview", true))
       .paginate(args.paginationOpts);
-    return { ...page, page: page.page.map(orderRow) };
+    return {
+      ...page,
+      page: await Promise.all(page.page.map((order) => orderRow(ctx, order))),
+    };
+  },
+});
+
+/**
+ * What the TanStack server checks before it asks Mercado Pago to give a
+ * payment of an online order back (see refundStorePayment): that the
+ * caller is an admin, since the money leaves the business's account, and
+ * that the payment is the order's and still approved, either the one that
+ * paid it or an unmatched one. For the paying one it remembers whether the
+ * units go back to stock, for when Mercado Pago reports the refund (see
+ * storeServer.recordPayment). Returns the store whose token refunds it.
+ */
+export const requestRefund = mutation({
+  args: { orderId: v.string(), paymentId: v.string(), restock: v.boolean() },
+  handler: async (ctx, args) => {
+    const session = await requireOrg(ctx);
+    if (session.role !== "admin") {
+      throw new ConvexError("Solo un administrador del negocio puede devolver pagos.");
+    }
+    const id = ctx.db.normalizeId("storeOrders", args.orderId);
+    const order = id ? await ctx.db.get(id) : null;
+    if (!order || order.orgId !== session.orgId) {
+      throw new ConvexError("El pedido ya no existe.");
+    }
+    const paying =
+      order.status === "paid" && order.payment?.id === args.paymentId
+        ? order.payment
+        : undefined;
+    const payment =
+      paying ?? order.unmatchedPayments?.find((entry) => entry.id === args.paymentId);
+    if (!payment) throw new ConvexError("Ese pago no es de este pedido.");
+    if (payment.status !== "approved") {
+      throw new ConvexError("Ese pago ya no está aprobado: no queda nada para devolver.");
+    }
+    if (paying) {
+      await ctx.db.patch(order._id, {
+        refundRequest: {
+          paymentId: payment.id,
+          restock: args.restock,
+          requestedAt: Date.now(),
+          requestedBy: session.userId,
+        },
+      });
+    }
+    return { storeId: order.storeId };
   },
 });
 

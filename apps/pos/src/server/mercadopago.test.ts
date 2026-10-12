@@ -111,6 +111,19 @@ describe("buenosAiresIso", () => {
 });
 
 describe("storePayment", () => {
+  it("keeps what was refunded of a payment, in cents", () => {
+    expect(
+      storePayment({
+        id: 987,
+        status: "approved",
+        status_detail: "partially_refunded",
+        transaction_amount: 4510.51,
+        transaction_amount_refunded: 1000.1,
+        currency_id: "ARS",
+      }),
+    ).toMatchObject({ amountCents: 451_051, refundedCents: 100_010 });
+  });
+
   it("keeps the amount in exact cents", () => {
     expect(
       storePayment({
