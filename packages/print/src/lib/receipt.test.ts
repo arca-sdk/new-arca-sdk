@@ -119,6 +119,14 @@ describe("buildFacturaTicket", () => {
     expect(text).not.toContain("\nIVA:");
   });
 
+  it("prints its lookup code under the ARCA legend", () => {
+    const text = ticketText({ ...baseInvoice, lookupCode: "21786476800000" });
+    expect(text).toContain("\x1dkI\x09{C");
+    expect(text.indexOf("Para cambios y devoluciones")).toBeGreaterThan(
+      text.indexOf("Comprobante Autorizado"),
+    );
+  });
+
   it("defaults the emitter condition to Monotributo", () => {
     expect(ticketText(baseInvoice)).toContain("Resp. Monotributo");
   });
@@ -333,6 +341,20 @@ describe("buildSaleTicket", () => {
     );
     expect(narrow).toContain("TOTAL:");
     expect(narrow.length).toBeLessThan(saleText(baseSale, { name: "Almacen" }).length);
+  });
+
+  it("prints its lookup code as a CODE128 barcode at the foot, and none without one", () => {
+    const code = "11786476800000";
+    const text = saleText({ ...baseSale, lookupCode: code });
+    expect(text).toContain("Para cambios y devoluciones");
+    // GS k 73, 7 pairs + the "{C" set selector, then the pairs as bytes.
+    const pairs = code.match(/\d\d/g)!.map((pair) => String.fromCharCode(Number(pair)));
+    expect(text).toContain(`\x1dkI\x09{C${pairs.join("")}`);
+    expect(text.indexOf("Para cambios")).toBeGreaterThan(text.indexOf("TOTAL:"));
+    expect(saleText(baseSale)).not.toContain("Para cambios");
+    expect(saleText(baseSale)).not.toContain("\x1dkI");
+    // A code the barcode cannot carry is left out rather than failing the ticket.
+    expect(saleText({ ...baseSale, lookupCode: "123" })).not.toContain("Para cambios");
   });
 
   it("titles a devolución, names the original ticket and labels the refund", () => {

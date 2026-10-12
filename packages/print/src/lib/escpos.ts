@@ -78,6 +78,24 @@ export class EscPosBuilder {
       .raw(GS, 0x28, 0x6b, 3, 0, 0x31, 0x51, 0x30);
   }
 
+  /**
+   * GS k — a CODE128 barcode of `digits` in code set C (two digits per
+   * symbol, the densest for a number), printed natively with the digits
+   * under it. The command predates the QR's GS ( k, so a printer that
+   * prints the ARCA QR prints this too. `digits` must be an even count.
+   */
+  code128(digits: string, height = 60, moduleWidth = 2): this {
+    const pairs = digits.match(/\d\d/g);
+    if (!pairs || pairs.join("") !== digits) {
+      throw new Error("CODE128 set C takes an even number of digits");
+    }
+    return this.raw(GS, 0x68, height) // GS h: bar height in dots
+      .raw(GS, 0x77, moduleWidth) // GS w: narrowest bar in dots
+      .raw(GS, 0x48, 2) // GS H: the digits below the bars
+      .raw(GS, 0x66, 0) // GS f: in font A
+      .raw(GS, 0x6b, 73, pairs.length + 2, 0x7b, 0x43, ...pairs.map(Number));
+  }
+
   build(): Uint8Array {
     return Uint8Array.from(this.bytes);
   }

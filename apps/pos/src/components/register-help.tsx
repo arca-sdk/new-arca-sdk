@@ -69,6 +69,10 @@ export function RegisterHelpDialog({
               Últimos tickets: reimprimir, ver el total, devolver o cambiar
               productos (en un cambio se cobra solo la diferencia)
             </HelpRow>
+            <HelpRow hotkeys={[CART_HOTKEYS.returns]}>
+              Devolución: buscar la venta por el código del ticket, el número
+              de factura o el producto, aunque sea de otro día
+            </HelpRow>
             <HelpRow hotkeys={[EDIT_HOTKEYS.undo]}>Deshacer el último cambio</HelpRow>
             <HelpRow hotkeys={[EDIT_HOTKEYS.redo, EDIT_HOTKEYS.redoAlt]}>
               Rehacer

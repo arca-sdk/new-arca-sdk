@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { ArrowLeftRight, Minus, Plus, Undo2 } from "lucide-react";
@@ -45,6 +45,7 @@ import {
   formatYyyymmdd,
   localUtcOffsetMinutes,
 } from "@arca-sdk/core/format";
+import { productSalesKey } from "@arca-sdk/core/analytics";
 import {
   FISCAL_DEADLINE_MS,
   SALE_DEADLINE_MS,
@@ -97,6 +98,7 @@ export function ReturnDialog({
   issuer,
   onOpenChange,
   onExchange,
+  markProduct,
 }: {
   /** The ticket being given back; undefined keeps the dialog closed. */
   receipt: Receipt | undefined;
@@ -106,6 +108,11 @@ export function ReturnDialog({
   onOpenChange: (open: boolean) => void;
   /** Hands the chosen units to the register as an exchange; undefined offers no exchange. */
   onExchange?: (exchange: Exchange) => void;
+  /**
+   * A product (its productSalesKey) one unit of which starts marked: the
+   * one the cashier scanned to find the ticket.
+   */
+  markProduct?: string;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
   return (
@@ -146,6 +153,7 @@ export function ReturnDialog({
             issuer={issuer}
             onClose={() => onOpenChange(false)}
             onExchange={onExchange}
+            markProduct={markProduct}
           />
         )}
       </DialogContent>
@@ -180,12 +188,14 @@ function ReturnForm({
   issuer,
   onClose,
   onExchange,
+  markProduct,
 }: {
   receipt: Receipt;
   business: BusinessInfo;
   issuer: Issuer | undefined;
   onClose: () => void;
   onExchange?: (exchange: Exchange) => void;
+  markProduct?: string;
 }) {
   const ref = returnRef(receipt);
   // The authoritative state of the ticket: which units its earlier returns
@@ -288,25 +298,50 @@ function ReturnForm({
   // scans while it is open (see useScanner), so none reaches the register.
   const scanSeq = useRef(0);
   useScanner((code) => {
-    const seq = (scanSeq.current += 1);
-    const note = (message: string, error: boolean, line?: number) =>
-      setScanNote({ message, error, line, seq });
     if (!ticket) {
-      note(`No se marcó ${code}: el ticket todavía no cargó.`, true);
+      noteScan(`No se marcó ${code}: el ticket todavía no cargó.`, true);
       return;
     }
+    markUnit(linesWithCode(ticket.items, code, templates ?? []), code);
+  });
+
+  // A ticket found through one of its products opens with a unit of it
+  // marked, as if the cashier had scanned it here.
+  const markedProduct = useRef(false);
+  useEffect(() => {
+    if (!markProduct || !ticket || markedProduct.current) return;
+    markedProduct.current = true;
+    markUnit(
+      ticket.items.flatMap((item, index) =>
+        productSalesKey(item) === markProduct ? [index] : [],
+      ),
+      markProduct,
+    );
+    // Once, when the ticket arrives; markUnit reads the render it runs after.
+  }, [markProduct, ticket]);
+
+  function noteScan(message: string, error: boolean, line?: number) {
+    setScanNote({ message, error, line, seq: (scanSeq.current += 1) });
+  }
+
+  /**
+   * One more unit of the product on `matches` (its lines) comes back, from
+   * the first line that has one left; `label` names it when none matched.
+   */
+  function markUnit(matches: number[], label: string) {
+    if (!ticket) return;
     if (frozen) {
-      note(
-        `No se marcó ${code}: la devolución ya se envió. Para otra, cerrá y volvé a abrir.`,
+      noteScan(
+        `No se marcó ${label}: la devolución ya se envió. Para otra, cerrá y volvé a abrir.`,
         true,
       );
       return;
     }
     const scanned = markScannedUnit(
-      linesWithCode(ticket.items, code, templates ?? []),
+      matches,
       lines.map((line) => ({ remaining: line.remaining, marked: line.quantity })),
     );
-    const name = (index: number) => ticket.items[index]?.name ?? code;
+    const name = (index: number) => ticket.items[index]?.name ?? label;
     switch (scanned.kind) {
       case "marked": {
         const line = lines[scanned.line]!;
@@ -316,7 +351,7 @@ function ReturnForm({
           ...current,
           [scanned.line]: Math.min(line.remaining, (current[scanned.line] ?? 0) + 1),
         }));
-        note(
+        noteScan(
           `Vuelve ${name(scanned.line)} · ${line.quantity + 1} de ${line.remaining}`,
           false,
           scanned.line,
@@ -324,16 +359,16 @@ function ReturnForm({
         return;
       }
       case "notOnTicket":
-        note(`${code} no está en este ticket.`, true);
+        noteScan(`${label} no está en este ticket.`, true);
         return;
       case "allMarked":
-        note(`Ya marcaste todas las unidades de ${name(scanned.line)}.`, true, scanned.line);
+        noteScan(`Ya marcaste todas las unidades de ${name(scanned.line)}.`, true, scanned.line);
         return;
       case "allReturned":
-        note(`${name(scanned.line)} ya se devolvió.`, true, scanned.line);
+        noteScan(`${name(scanned.line)} ya se devolvió.`, true, scanned.line);
         return;
     }
-  });
+  }
 
   /** Sets the units of one line to give back, clamped to what remains. */
   function setQuantity(index: number, remaining: number, next: number) {

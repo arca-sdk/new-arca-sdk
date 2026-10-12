@@ -228,9 +228,27 @@ actual, no de una copia tomada al emitir.
 
 ## Devoluciones
 
-Cuando un cliente trae algo de vuelta, el ticket que lo vendió se busca en
-**Últimos tickets** (`F4`) o en **Comprobantes**, y **Devolver o cambiar**
-abre la devolución: cuántas unidades vuelven de cada línea (una parte o
+Cuando un cliente trae algo de vuelta, la venta se busca desde la caja con
+**Devolución** (`F8`), aunque sea de otro día. Un solo campo acepta:
+
+- el **código del ticket**: cada ticket y factura que imprime la caja lleva al
+  pie un código de barras (CODE128 con el tipo, 1 ticket o 2 factura, y el
+  instante de emisión en milisegundos, que las dos tablas ya indexan por
+  negocio), así que escanearlo abre esa venta; una reimpresión de un ticket
+  viejo también lo trae;
+- el **número de factura**, solo o con el punto de venta (`123`,
+  `0001-00000123`), para un ticket impreso antes del código;
+- el **producto** que trae el cliente (escaneado o, con **Por nombre**,
+  buscado): lista los últimos tickets de los 90 días anteriores que lo
+  vendieron y todavía tienen unidades por devolver. Los días salen del
+  acumulado diario por producto, así que solo se leen los días en que se
+  vendió; la búsqueda se corta en un tope de lecturas y **Buscar más atrás**
+  sigue desde ahí.
+
+Un escaneo que encuentra un solo ticket abre su devolución directamente, y
+si se lo encontró por el producto, ya con una unidad marcada. También se
+puede llegar desde **Últimos tickets** (`F4`) o **Comprobantes**. **Devolver
+o cambiar** abre la devolución: cuántas unidades vuelven de cada línea (una parte o
 todo; con el escáner, cada producto escaneado marca una unidad de su línea,
 sin buscarla), si los productos **vuelven al stock** (se desmarca cuando
 volvieron dañados o vencidos) y en qué medio se **devuelve el dinero** (por
