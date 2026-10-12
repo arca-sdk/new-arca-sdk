@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { ArrowLeftRight, Minus, Plus, Undo2 } from "lucide-react";
@@ -306,18 +306,22 @@ function ReturnForm({
   });
 
   // A ticket found through one of its products opens with a unit of it
-  // marked, as if the cashier had scanned it here.
+  // marked, as if the cashier had scanned it here: once, when the ticket
+  // arrives.
   const markedProduct = useRef(false);
+  const markFoundProduct = useEffectEvent((product: string) => {
+    if (!ticket) return;
+    markUnit(
+      ticket.items.flatMap((item, index) =>
+        productSalesKey(item) === product ? [index] : [],
+      ),
+      product,
+    );
+  });
   useEffect(() => {
     if (!markProduct || !ticket || markedProduct.current) return;
     markedProduct.current = true;
-    markUnit(
-      ticket.items.flatMap((item, index) =>
-        productSalesKey(item) === markProduct ? [index] : [],
-      ),
-      markProduct,
-    );
-    // Once, when the ticket arrives; markUnit reads the render it runs after.
+    markFoundProduct(markProduct);
   }, [markProduct, ticket]);
 
   function noteScan(message: string, error: boolean, line?: number) {

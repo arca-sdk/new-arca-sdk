@@ -391,30 +391,42 @@ export const findInvoicesByNumber = query({
 });
 
 /**
+ * Where a product search goes on from: a day, and on it only the tickets
+ * emitted before `before` (ms); without it, the whole day.
+ */
+const searchCursorValidator = v.object({
+  day: v.string(),
+  before: v.optional(v.number()),
+});
+
+/**
  * The caller's latest tickets that sold the product `key` (see
  * productSalesKey) and still have some of it to give back, newest first,
- * between `fromDay` and `toDay` (register days at `utcOffsetMinutes`).
+ * from `start` (today for the first page) back to `fromDay` (register days
+ * at `utcOffsetMinutes`).
  *
  * The days come from the product's daily rollup, so only the days it sold
- * are read, each up to the history page's daily limit: a product sold
- * once a month costs a day's tickets, not the month's. It stops after FOUND_LIMIT tickets or the
- * read budget, at a day boundary, and `continueFrom` is then the next
- * (older) day to search, passed back as `toDay`.
+ * are read: a product sold once a month costs a day's tickets, not the
+ * month's. It stops at FOUND_LIMIT tickets, at the read budget, or where a
+ * day's tickets were cut at the history page's daily limit, and
+ * `continueFrom` is then where the next page starts. A factura issued for
+ * an earlier ticket is found on its own day, where the rollup counts it,
+ * not through that ticket.
  */
 export const findTicketsWithProduct = query({
   args: {
     key: v.string(),
     fromDay: v.string(),
-    toDay: v.string(),
+    start: searchCursorValidator,
     utcOffsetMinutes: v.number(),
   },
   handler: async (
     ctx,
     args,
-  ): Promise<FoundTickets & { continueFrom?: string }> => {
+  ): Promise<FoundTickets & { continueFrom?: { day: string; before?: number } }> => {
     const orgId = await requireOrgId(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
-    if (!isIsoDate(args.fromDay) || !isIsoDate(args.toDay)) {
+    if (!isIsoDate(args.fromDay) || !isIsoDate(args.start.day)) {
       throw new Error("El rango de días no es válido.");
     }
     const periods = await ctx.db
@@ -424,77 +436,105 @@ export const findTicketsWithProduct = query({
           .eq("orgId", orgId)
           .eq("key", args.key)
           .gte("period", args.fromDay)
-          .lte("period", args.toDay),
+          .lte("period", args.start.day),
       )
       .order("desc")
       .collect();
     // Month rows ("2026-10") sort among the days; only the days are wanted.
     const days = periods.map((row) => row.period).filter(isIsoDate);
+    const sold = (items: Doc<"sales">["items"]) =>
+      items.some((item) => productSalesKey(item) === args.key);
 
     const found: FoundTickets = { invoices: [], sales: [] };
-    const seen = new Set<string>();
+    let count = 0;
     let read = 0;
     for (const day of days) {
-      if (
-        found.invoices.length + found.sales.length >= FOUND_LIMIT ||
-        read >= PRODUCT_SEARCH_READ_BUDGET
-      ) {
-        return { ...found, continueFrom: day };
+      if (count >= FOUND_LIMIT || read >= PRODUCT_SEARCH_READ_BUDGET) {
+        return { ...found, continueFrom: { day } };
       }
-      const { from, to } = dayRangeAtOffset(day, args.utcOffsetMinutes);
+      const range = dayRangeAtOffset(day, args.utcOffsetMinutes);
+      const upper =
+        day === args.start.day && args.start.before !== undefined
+          ? Math.min(args.start.before, range.to)
+          : range.to;
       const [invoices, sales] = await Promise.all([
         ctx.db
           .query("invoices")
           .withIndex("by_org_createdAt", (q) =>
-            q.eq("orgId", orgId).gte("createdAt", from).lt("createdAt", to),
+            q.eq("orgId", orgId).gte("createdAt", range.from).lt("createdAt", upper),
           )
           .order("desc")
           .take(HISTORY_DAY_LIMIT),
         ctx.db
           .query("sales")
           .withIndex("by_org_createdAt", (q) =>
-            q.eq("orgId", orgId).gte("createdAt", from).lt("createdAt", to),
+            q.eq("orgId", orgId).gte("createdAt", range.from).lt("createdAt", upper),
           )
           .order("desc")
           .take(HISTORY_DAY_LIMIT),
       ]);
       read += invoices.length + sales.length;
-      const sold = (items: Doc<"sales">["items"]) =>
-        items.some((item) => productSalesKey(item) === args.key);
-      const candidates: FoundTickets = {
-        invoices: invoices.filter((row) => isFactura(row) && sold(row.items ?? [])),
-        sales: [],
-      };
-      for (const row of sales) {
-        if (!sold(row.items)) continue;
-        const tickets = await saleForReturn(ctx, orgId, row);
-        candidates.invoices.push(...tickets.invoices);
-        candidates.sales.push(...tickets.sales);
+      // A table cut at the limit was read down to its oldest row only: the
+      // tickets before it are the next page's.
+      const cutAt = Math.max(
+        invoices.length === HISTORY_DAY_LIMIT ? invoices.at(-1)!.createdAt : -Infinity,
+        sales.length === HISTORY_DAY_LIMIT ? sales.at(-1)!.createdAt : -Infinity,
+      );
+      const candidates = [
+        ...invoices
+          .filter((row) => isFactura(row) && sold(row.items ?? []))
+          .map((row) => ({ at: row.createdAt, invoice: row, sale: undefined })),
+        ...sales
+          .filter((row) => isOpenSale(row) && sold(row.items))
+          .map((row) => ({ at: row.createdAt, invoice: undefined, sale: row })),
+      ]
+        .filter((candidate) => candidate.at >= cutAt)
+        .sort((a, b) => b.at - a.at);
+      for (const candidate of candidates) {
+        if (count >= FOUND_LIMIT) {
+          // This one is the next page's first.
+          return { ...found, continueFrom: { day, before: candidate.at + 1 } };
+        }
+        if (candidate.invoice) {
+          const row = candidate.invoice;
+          const items = row.items ?? [];
+          const returns = await creditNotesOf(ctx, orgId, row._id);
+          const returned = returnedQuantities(
+            items.length,
+            returns.map((nc) => ({ items: nc.items ?? [] })),
+          );
+          if (leftOfProduct(items, returned, args.key) > 0) {
+            found.invoices.push(row);
+            count += 1;
+          }
+        } else if (candidate.sale) {
+          const row = candidate.sale;
+          const returned = returnedQuantities(
+            row.items.length,
+            await returnsOf(ctx, orgId, row._id),
+          );
+          if (leftOfProduct(row.items, returned, args.key) > 0) {
+            found.sales.push(row);
+            count += 1;
+          }
+        }
       }
-      for (const row of candidates.invoices) {
-        if (seen.has(row._id)) continue;
-        seen.add(row._id);
-        const returns = await creditNotesOf(ctx, orgId, row._id);
-        const items = row.items ?? [];
-        const returned = returnedQuantities(
-          items.length,
-          returns.map((nc) => ({ items: nc.items ?? [] })),
-        );
-        if (leftOfProduct(items, returned, args.key) > 0) found.invoices.push(row);
-      }
-      for (const row of candidates.sales) {
-        if (seen.has(row._id)) continue;
-        seen.add(row._id);
-        const returned = returnedQuantities(
-          row.items.length,
-          await returnsOf(ctx, orgId, row._id),
-        );
-        if (leftOfProduct(row.items, returned, args.key) > 0) found.sales.push(row);
+      if (cutAt > -Infinity) {
+        return { ...found, continueFrom: { day, before: cutAt } };
       }
     }
     return found;
   },
 });
+
+/**
+ * A ticket without invoice that is still a sale of its own: not a
+ * devolución, and not one that got its factura afterwards (that factura is
+ * the ticket now).
+ */
+function isOpenSale(row: Doc<"sales">) {
+  return row.returnedSaleId === undefined && row.invoiceId === undefined;
+}
 
 /** The units of the product `key` a ticket's lines still have to give back. */
 function leftOfProduct(

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { useConvex } from "convex/react";
@@ -56,6 +56,8 @@ interface SaleSearch {
   product?: { key: string; name: string } | null;
   /** Grows per search, so the same code scanned again opens again. */
   seq: number;
+  /** The register's day when it was searched: a product's sales are searched back from it. */
+  today: string;
 }
 
 /** The return dialog over the search, with the product that found the ticket. */
@@ -141,8 +143,8 @@ function FindSaleSearch({
   const [search, setSearch] = useState<SaleSearch | undefined>();
   const [returning, setReturning] = useState<Returning | undefined>();
   const [paletteOpen, setPaletteOpen] = useState(false);
-  /** The older days a product search went on to (see findTicketsWithProduct). */
-  const [olderPages, setOlderPages] = useState<string[]>([]);
+  /** Where each further page of a product search starts (see findTicketsWithProduct). */
+  const [olderPages, setOlderPages] = useState<SearchCursor[]>([]);
   const searchSeq = useRef(0);
   /** The search whose single ticket was opened, so it opens once. */
   const openedFor = useRef(0);
@@ -176,6 +178,7 @@ function FindSaleSearch({
       voucher: ticket || scanned ? undefined : parseVoucherNumber(query),
       product: ticket ? null : undefined,
       seq,
+      today: toIsoDate(Date.now()),
     });
     if (ticket) return;
     void resolveProduct(query)
@@ -195,26 +198,35 @@ function FindSaleSearch({
       scanned: false,
       product,
       seq: (searchSeq.current += 1),
+      today: toIsoDate(Date.now()),
     });
   }
 
   // The dialog takes the scans while it is open (the return over it takes
-  // them while that is open): a ticket's code or a product's.
+  // them while that is open): a ticket's code or a product's. The search by
+  // name has no scanner of its own, so a scan there closes it and searches.
   useScanner((code) => {
+    setPaletteOpen(false);
     setText("");
     submit(code, true);
   });
 
-  /** A scan that found exactly one ticket to give back opens it. */
-  function openIfSingle(receipts: readonly Receipt[], markProduct?: string) {
+  /**
+   * A scan that found exactly one ticket to give back opens it; not when
+   * the search stopped before the end (`complete` false), where there may
+   * be more.
+   */
+  function openIfSingle(
+    receipts: readonly Receipt[],
+    complete: boolean,
+    markProduct?: string,
+  ) {
     if (!search?.scanned || openedFor.current === search.seq) return;
     openedFor.current = search.seq;
-    const only = receipts.length === 1 ? receipts[0] : undefined;
+    const only = complete && receipts.length === 1 ? receipts[0] : undefined;
     if (only?.returnable) setReturning({ receipt: only, markProduct });
   }
 
-  const today = toIsoDate(Date.now());
-  const fromDay = shiftIsoDate(today, -PRODUCT_SEARCH_DAYS);
   const product = search?.product ?? undefined;
 
   return (
@@ -257,7 +269,7 @@ function FindSaleSearch({
           key={search.seq}
           ticket={search.ticket}
           business={business}
-          onLoaded={(receipts) => openIfSingle(receipts)}
+          onLoaded={(receipts) => openIfSingle(receipts, true)}
           onOpen={(receipt) => setReturning({ receipt })}
         />
       )}
@@ -280,7 +292,7 @@ function FindSaleSearch({
           buscarlo por nombre, usá <span className="font-medium">Por nombre</span>.
         </p>
       )}
-      {product && (
+      {product && search && (
         <section className="flex flex-col gap-2">
           <h3 className="font-medium">
             Ventas de {product.name}{" "}
@@ -288,22 +300,23 @@ function FindSaleSearch({
               · últimos {PRODUCT_SEARCH_DAYS} días
             </span>
           </h3>
-          {[today, ...olderPages].map((toDay, index, pages) => (
+          {[{ day: search.today }, ...olderPages].map((start, index, pages) => (
             <ProductResultsPage
               // Keyed by search too, so a new search starts from today.
-              key={`${search?.seq}:${toDay}`}
+              key={`${search.seq}:${start.day}:${start.before}`}
               productKey={product.key}
-              fromDay={fromDay}
-              toDay={toDay}
+              fromDay={shiftIsoDate(search.today, -PRODUCT_SEARCH_DAYS)}
+              start={start}
               business={business}
               first={index === 0}
               last={index === pages.length - 1}
               onLoaded={
                 index === 0
-                  ? (receipts) => openIfSingle(receipts, product.key)
+                  ? (receipts, complete) =>
+                      openIfSingle(receipts, complete, product.key)
                   : undefined
               }
-              onMore={(day) => setOlderPages((pages) => [...pages, day])}
+              onMore={(next) => setOlderPages((pages) => [...pages, next])}
               onOpen={(receipt) =>
                 setReturning({ receipt, markProduct: product.key })
               }
@@ -390,14 +403,24 @@ function VoucherResults({
   );
 }
 
+/** Where a page of a product search starts: a day, and on it the tickets before `before` (ms). */
+interface SearchCursor {
+  day: string;
+  before?: number;
+}
+
 /**
- * One stretch of a product search: the tickets from `toDay` back that sold
- * it, up to what one query reads, and the button to go further back.
+ * One stretch of a product search: the tickets from `start` back that sold
+ * it, up to what one query lists, and the button to go further back.
+ *
+ * Fetched once rather than kept live: the next page starts where this one
+ * stopped, and a page that moved under it (a sale, a return meanwhile)
+ * would repeat or skip tickets.
  */
 function ProductResultsPage({
   productKey,
   fromDay,
-  toDay,
+  start,
   business,
   first,
   last,
@@ -407,36 +430,45 @@ function ProductResultsPage({
 }: {
   productKey: string;
   fromDay: string;
-  toDay: string;
+  start: SearchCursor;
   business: BusinessInfo;
   /** The page that starts today; the rest go on from where the one before stopped. */
   first: boolean;
   /** The page with the button to go on, if there is anything older. */
   last: boolean;
-  onLoaded?: (receipts: Receipt[]) => void;
-  onMore: (toDay: string) => void;
+  /** With whether the search got to the end of the period (`complete`). */
+  onLoaded?: (receipts: Receipt[], complete: boolean) => void;
+  onMore: (start: SearchCursor) => void;
   onOpen: (receipt: Receipt) => void;
 }) {
-  const { data, isError } = useQuery(
-    convexQuery(api.returns.findTicketsWithProduct, {
-      key: productKey,
-      fromDay,
-      toDay,
-      utcOffsetMinutes: localUtcOffsetMinutes(),
-    }),
-  );
+  const convex = useConvex();
+  const args = {
+    key: productKey,
+    fromDay,
+    start,
+    utcOffsetMinutes: localUtcOffsetMinutes(),
+  };
+  const { data, isError } = useQuery({
+    queryKey: ["returns.findTicketsWithProduct", args],
+    queryFn: () => convex.query(api.returns.findTicketsWithProduct, args),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
   const receipts = data && mergeReceipts(data.invoices, data.sales, business);
-  useLoaded(receipts, onLoaded);
   const continueFrom = data?.continueFrom;
+  useLoaded(receipts, onLoaded && ((found) => onLoaded(found, !continueFrom)));
   return (
     <>
       <FoundGroup
         receipts={receipts}
         isError={isError}
         empty={
-          first
-            ? "No se vendió en ese tiempo, o ya se devolvió todo."
-            : "No hay más ventas con unidades por devolver."
+          continueFrom
+            ? "Ninguna en estos días: buscá más atrás."
+            : first
+              ? "No se vendió en ese tiempo, o ya se devolvió todo."
+              : "No hay más ventas con unidades por devolver."
         }
         lines={(receipt) =>
           receipt.items
@@ -460,17 +492,17 @@ function ProductResultsPage({
   );
 }
 
-/** Calls `onLoaded` once, when the results first arrive. */
+/** Calls `onLoaded` once, when the results first arrive (a search is a new mount, see the keys above). */
 function useLoaded(
   receipts: Receipt[] | undefined,
   onLoaded: ((receipts: Receipt[]) => void) | undefined,
 ) {
   const called = useRef(false);
+  const loaded = useEffectEvent((found: Receipt[]) => onLoaded?.(found));
   useEffect(() => {
     if (!receipts || called.current) return;
     called.current = true;
-    onLoaded?.(receipts);
-    // Once per mount: a search is a new mount (see the keys above).
+    loaded(receipts);
   }, [receipts]);
 }
 
