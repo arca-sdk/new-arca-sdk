@@ -17,9 +17,11 @@ import { withPromotion } from "../src/lib/promotions";
 import {
   availableUnits,
   buyerProblem,
+  hasPaymentToReview,
   MAX_LINE_QUANTITY,
   MAX_ORDER_LINES,
   normalizeBuyer,
+  paymentUpdate,
   STORE_ORDER_TTL_MS,
   STORE_UTC_OFFSET_MINUTES,
   storeCartTotals,
@@ -275,9 +277,11 @@ export const orderForSync = query({
  * never taken). An approved payment of the order's exact total in pesos
  * makes it paid: the order becomes a sale without invoice, in the same
  * transaction, which consumes its stock and counts in the reports, and
- * which the business can invoice later from its lists. Anything else is
- * only remembered, for the order pages to show. Idempotent: a paid order
- * is never recorded twice, whichever notification comes again.
+ * which the business can invoice later from its lists. Any other approved
+ * payment (the buyer paid twice, or another amount) is kept apart for the
+ * business to review; anything else is only remembered, for the order
+ * pages to show (see paymentUpdate). Idempotent: a paid order is never
+ * recorded twice, whichever notification comes again.
  * `orderReference` is the payment's external_reference, the order id.
  */
 export const recordPayment = mutation({
@@ -294,22 +298,19 @@ export const recordPayment = mutation({
     if (!order || order.storeId !== args.storeId) {
       return { outcome: "ignored" as const };
     }
-    if (order.status === "paid") {
-      // A later state of the payment that paid it (refunded, charged
-      // back) is shown; another payment of the same order is not, the
-      // business refunds it from Mercado Pago.
-      if (order.payment?.id === args.payment.id) {
-        await ctx.db.patch(order._id, { payment: args.payment });
+    const update = paymentUpdate(order, args.payment);
+    if (update.kind !== "pay") {
+      if (update.kind === "patch") {
+        const unmatchedPayments = update.unmatchedPayments ?? order.unmatchedPayments;
+        await ctx.db.patch(order._id, {
+          ...(update.payment ? { payment: update.payment } : {}),
+          unmatchedPayments,
+          paymentToReview: hasPaymentToReview(unmatchedPayments) ? true : undefined,
+        });
       }
-      return { outcome: "already_paid" as const };
-    }
-    const paidInFull =
-      args.payment.status === "approved" &&
-      args.payment.currency === "ARS" &&
-      args.payment.amountCents === order.totalCents;
-    if (!paidInFull) {
-      await ctx.db.patch(order._id, { payment: args.payment });
-      return { outcome: "updated" as const };
+      return {
+        outcome: order.status === "paid" ? ("already_paid" as const) : ("updated" as const),
+      };
     }
 
     const paidAt = Date.now();

@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   availableUnits,
   buyerProblem,
+  hasPaymentToReview,
   isImageOfProduct,
   isOwnProductImage,
   isValidStoreSlug,
   normalizeBuyer,
   normalizeStoreSlug,
   orderPageUrl,
+  paymentUpdate,
   storeCartTotals,
   unitSalePriceCents,
 } from "./store.ts";
@@ -168,5 +170,77 @@ describe("isImageOfProduct", () => {
     expect(isImageOfProduct("org_1", "p1", "products/org_1/p2-x1y2.webp")).toBe(false);
     expect(isImageOfProduct("org_1", "p1", "products/org_1/p10-x1y2.webp")).toBe(false);
     expect(isImageOfProduct("org_1", "p1", "products/org_2/p1-x1y2.webp")).toBe(false);
+  });
+});
+
+describe("paymentUpdate", () => {
+  const approved = {
+    id: "p1",
+    status: "approved",
+    amountCents: 1_000,
+    currency: "ARS",
+  };
+  const pending = { status: "pending" as const, totalCents: 1_000 };
+
+  it("pays an unpaid order with an approved payment of its exact total in pesos", () => {
+    expect(paymentUpdate(pending, approved)).toEqual({ kind: "pay" });
+    expect(paymentUpdate({ ...pending, status: "expired" }, approved)).toEqual({ kind: "pay" });
+  });
+
+  it("keeps the latest attempt of an unpaid order", () => {
+    const rejected = { ...approved, status: "rejected" };
+    expect(paymentUpdate(pending, rejected)).toEqual({ kind: "patch", payment: rejected });
+  });
+
+  it("sets aside an approved payment for another amount or currency", () => {
+    const short = { ...approved, amountCents: 900 };
+    expect(paymentUpdate(pending, short)).toEqual({
+      kind: "patch",
+      payment: short,
+      unmatchedPayments: [short],
+    });
+    const dollars = { ...approved, id: "p2", currency: "USD" };
+    expect(paymentUpdate({ ...pending, unmatchedPayments: [short] }, dollars)).toEqual({
+      kind: "patch",
+      payment: dollars,
+      unmatchedPayments: [short, dollars],
+    });
+  });
+
+  it("sets aside a second approved payment of a paid order", () => {
+    const paid = { status: "paid" as const, totalCents: 1_000, payment: approved };
+    const second = { ...approved, id: "p2" };
+    expect(paymentUpdate(paid, second)).toEqual({
+      kind: "patch",
+      unmatchedPayments: [second],
+    });
+    expect(paymentUpdate(paid, { ...second, status: "rejected" })).toEqual({ kind: "ignore" });
+  });
+
+  it("follows the later states of the paying payment and of the ones set aside", () => {
+    const refunded = { ...approved, status: "refunded" };
+    const paid = { status: "paid" as const, totalCents: 1_000, payment: approved };
+    expect(paymentUpdate(paid, refunded)).toEqual({ kind: "patch", payment: refunded });
+
+    const second = { ...approved, id: "p2" };
+    const secondRefunded = { ...second, status: "refunded" };
+    expect(
+      paymentUpdate({ ...paid, unmatchedPayments: [second] }, secondRefunded),
+    ).toEqual({ kind: "patch", unmatchedPayments: [secondRefunded] });
+
+    const short = { ...approved, amountCents: 900 };
+    const shortRefunded = { ...short, status: "refunded" };
+    expect(
+      paymentUpdate({ ...pending, payment: short, unmatchedPayments: [short] }, shortRefunded),
+    ).toEqual({ kind: "patch", payment: shortRefunded, unmatchedPayments: [shortRefunded] });
+  });
+});
+
+describe("hasPaymentToReview", () => {
+  it("is true while a set-aside payment is still approved", () => {
+    const payment = { id: "p1", status: "approved", amountCents: 1, currency: "ARS" };
+    expect(hasPaymentToReview([payment])).toBe(true);
+    expect(hasPaymentToReview([{ ...payment, status: "refunded" }])).toBe(false);
+    expect(hasPaymentToReview(undefined)).toBe(false);
   });
 });

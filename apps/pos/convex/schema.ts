@@ -888,11 +888,27 @@ export default defineSchema({
     paidAt: v.optional(v.number()),
     /** The sale the order was recorded as when paid. */
     saleId: v.optional(v.id("sales")),
+    /**
+     * Approved payments of the order that did not pay it: a second one
+     * after it was paid (the buyer paid twice) or one for another amount
+     * than its total. Mercado Pago took that money, so the business has to
+     * look at it. Each keeps its latest state, so a refund shows. Oldest
+     * first; absent → none (see paymentUpdate in src/lib/store.ts).
+     */
+    unmatchedPayments: v.optional(v.array(storePaymentValidator)),
+    /**
+     * Set while one of unmatchedPayments is still approved: the store page
+     * lists these orders however old they are. Only ever stored as true,
+     * like products.labelPending, so by_org_review holds exactly them.
+     */
+    paymentToReview: v.optional(v.literal(true)),
   })
     .index("by_org_createdAt", ["orgId", "createdAt"])
     .index("by_store_operation", ["storeId", "operationId"])
     /** The expiry sweep: pending orders, oldest first. */
-    .index("by_status_createdAt", ["status", "createdAt"]),
+    .index("by_status_createdAt", ["status", "createdAt"])
+    /** The orders with a payment for the business to review. */
+    .index("by_org_review", ["orgId", "paymentToReview"]),
 
   /**
    * Fixed-window counters that cap how often one client may do something

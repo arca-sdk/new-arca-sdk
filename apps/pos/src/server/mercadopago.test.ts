@@ -2,9 +2,9 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   buenosAiresIso,
-  decisivePayment,
   isTestAccount,
   isValidWebhookSignature,
+  paymentsToRecord,
   preferenceBody,
   statementDescriptor,
   storePayment,
@@ -130,7 +130,7 @@ describe("storePayment", () => {
   });
 });
 
-describe("decisivePayment", () => {
+describe("paymentsToRecord", () => {
   const rejected = {
     id: 1,
     status: "rejected",
@@ -140,11 +140,17 @@ describe("decisivePayment", () => {
   };
   const pending = { ...rejected, id: 2, status: "in_process", date_created: "2026-10-07T11:00:00.000-03:00" };
   const approved = { ...rejected, id: 3, status: "approved", date_created: "2026-10-07T09:00:00.000-03:00" };
+  const approvedAgain = { ...approved, id: 4, date_created: "2026-10-07T12:00:00.000-03:00" };
 
-  it("prefers an approved payment, else the newest", () => {
-    expect(decisivePayment([rejected, pending, approved])?.id).toBe(3);
-    expect(decisivePayment([rejected, pending])?.id).toBe(2);
-    expect(decisivePayment([])).toBeUndefined();
+  it("keeps every approved payment, oldest first", () => {
+    expect(
+      paymentsToRecord([approvedAgain, rejected, pending, approved]).map((payment) => payment.id),
+    ).toEqual([3, 4]);
+  });
+
+  it("keeps only the latest attempt when none is approved", () => {
+    expect(paymentsToRecord([rejected, pending]).map((payment) => payment.id)).toEqual([2]);
+    expect(paymentsToRecord([])).toEqual([]);
   });
 });
 

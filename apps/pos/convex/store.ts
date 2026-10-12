@@ -237,10 +237,26 @@ export const saveStore = mutation({
 /** Most orders the store page lists, newest first. */
 export const RECENT_ORDERS_LIMIT = 50;
 
-/**
- * The caller's latest online orders, for the store page: who ordered, what,
- * and where the payment stands. Live, so a paid order shows up at once.
- */
+/** An order as the store page lists it: who ordered, what, and where the payment stands. */
+function orderRow(order: Doc<"storeOrders">) {
+  return {
+    _id: order._id,
+    createdAt: order.createdAt,
+    status: order.status,
+    buyer: order.buyer,
+    items: order.items.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      totalCents: item.totalCents ?? item.unitPriceCents * item.quantity,
+    })),
+    totalCents: order.totalCents,
+    payment: order.payment,
+    paidAt: order.paidAt,
+    unmatchedPayments: order.unmatchedPayments ?? [],
+  };
+}
+
+/** The caller's latest online orders, for the store page. Live, so a paid order shows up at once. */
 export const listOrders = query({
   args: {},
   handler: async (ctx) => {
@@ -250,20 +266,24 @@ export const listOrders = query({
       .withIndex("by_org_createdAt", (q) => q.eq("orgId", orgId))
       .order("desc")
       .take(RECENT_ORDERS_LIMIT);
-    return orders.map((order) => ({
-      _id: order._id,
-      createdAt: order.createdAt,
-      status: order.status,
-      buyer: order.buyer,
-      items: order.items.map((item) => ({
-        name: item.name,
-        quantity: item.quantity,
-        totalCents: item.totalCents ?? item.unitPriceCents * item.quantity,
-      })),
-      totalCents: order.totalCents,
-      payment: order.payment,
-      paidAt: order.paidAt,
-    }));
+    return orders.map(orderRow);
+  },
+});
+
+/**
+ * The caller's orders with a payment that did not pay them still approved
+ * (see storeOrders.unmatchedPayments), however old: Mercado Pago holds
+ * money the business has to look at, so the store page puts them first.
+ */
+export const listOrdersToReview = query({
+  args: {},
+  handler: async (ctx) => {
+    const orgId = await requireOrgId(ctx);
+    const orders = await ctx.db
+      .query("storeOrders")
+      .withIndex("by_org_review", (q) => q.eq("orgId", orgId).eq("paymentToReview", true))
+      .take(RECENT_ORDERS_LIMIT);
+    return orders.map(orderRow);
   },
 });
 

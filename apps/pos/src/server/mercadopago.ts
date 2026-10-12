@@ -246,16 +246,17 @@ export async function searchOrderPayments(
 }
 
 /**
- * The payment that says the most about an order: an approved one if there
- * is any (a buyer may have tried a card that was rejected first), else the
- * most recent attempt.
+ * The payments of an order worth recording, oldest first: every approved
+ * one (one pays the order; another is money the business has to look at),
+ * or, when none is, only the latest attempt, for the order page to show.
  */
-export function decisivePayment(payments: readonly RawPayment[]): RawPayment | undefined {
-  const approved = payments.find((payment) => payment.status === "approved");
-  if (approved) return approved;
-  return [...payments].sort((a, b) =>
-    (b.date_created ?? "").localeCompare(a.date_created ?? ""),
-  )[0];
+export function paymentsToRecord(payments: readonly RawPayment[]): RawPayment[] {
+  const oldestFirst = [...payments].sort((a, b) =>
+    (a.date_created ?? "").localeCompare(b.date_created ?? ""),
+  );
+  const approved = oldestFirst.filter((payment) => payment.status === "approved");
+  if (approved.length > 0) return approved;
+  return oldestFirst.slice(-1);
 }
 
 /**

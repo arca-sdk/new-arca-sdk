@@ -23,11 +23,11 @@ import { createAnonymousConvexClient } from "./convex";
 import { decrypt, encrypt, type EncryptedValue } from "./crypto";
 import {
   createPreference,
-  decisivePayment,
   getAccount,
   isTestAccount,
   type MercadoPagoAccount,
   MercadoPagoError,
+  paymentsToRecord,
   searchOrderPayments,
   storePayment,
 } from "./mercadopago";
@@ -273,17 +273,20 @@ export const syncStoreOrder = createServerFn({ method: "POST" })
         storeId: order.storeId,
       });
       if (!store?.accessToken) return { status: order.status };
-      const payment = decisivePayment(
+      const payments = paymentsToRecord(
         await searchOrderPayments(decrypt(store.accessToken), order.orderId),
       );
-      if (!payment) return { status: order.status };
-      const recorded = await convex.mutation(api.storeServer.recordPayment, {
-        secret,
-        storeId: order.storeId,
-        orderReference: order.orderId,
-        payment: storePayment(payment),
-      });
-      return { status: recorded.outcome === "paid" ? ("paid" as const) : order.status };
+      let paid = false;
+      for (const payment of payments) {
+        const recorded = await convex.mutation(api.storeServer.recordPayment, {
+          secret,
+          storeId: order.storeId,
+          orderReference: order.orderId,
+          payment: storePayment(payment),
+        });
+        if (recorded.outcome === "paid") paid = true;
+      }
+      return { status: paid ? ("paid" as const) : order.status };
     }),
   );
 
