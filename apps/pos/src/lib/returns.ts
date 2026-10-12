@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { FunctionReturnType } from "convex/server";
-import { refundCents } from "@arca-sdk/core/invoice";
+import { PAYMENT_METHODS, refundCents, type PaymentMethod } from "@arca-sdk/core/invoice";
 import type { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import type { CreateReturnResult, ReturnRef } from "#/server/functions";
@@ -91,6 +91,21 @@ export interface Exchange {
    */
   returnOperationId: string;
   /**
+   * Set (and stored) right before the return is first sent: how it was
+   * priced and in which payment method. Its answer may be lost while the
+   * server records it all the same, and then the ticket no longer shows
+   * those units to give back; the register keeps charging what was sent,
+   * under the same key, so the retry replays the return instead of being
+   * refused, and the exchange cannot be dropped until the server says the
+   * return was not recorded (see returnStateByOperation).
+   */
+  attempt?: {
+    paymentMethod: PaymentMethod;
+    credit: ReadyCredit;
+    /** When it was first sent (ms). */
+    at: number;
+  };
+  /**
    * The return once recorded. From then on only the new sale is missing,
    * and the refund's payment method is the one the difference moves in.
    */
@@ -102,11 +117,37 @@ export type ExchangeCredit =
   | { status: "loading" }
   /** The ticket can no longer give these units back (another return took them). */
   | { status: "unavailable"; reason: string }
-  | {
-      status: "ready";
-      lines: { name: string; quantity: number; refundCents: number }[];
-      totalCents: number;
+  | ReadyCredit;
+
+export interface ReadyCredit {
+  status: "ready";
+  lines: { name: string; quantity: number; refundCents: number }[];
+  totalCents: number;
+}
+
+/**
+ * The credit an exchange carries: what its return refunded once recorded;
+ * what was sent, once it was sent (the ticket may already count those
+ * units as returned); before that, the units priced against the ticket as
+ * it stands. `ticket` is the getReturnable answer (undefined while it
+ * loads, null when there is no such ticket to return), `ticketError` its
+ * failure.
+ */
+export function exchangeCredit(
+  exchange: Exchange,
+  ticket: Pick<ReturnableTicket, "items"> | null | undefined,
+  ticketError: boolean,
+): ExchangeCredit {
+  if (exchange.returned) return recordedCredit(exchange.returned);
+  if (exchange.attempt) return exchange.attempt.credit;
+  if (ticketError) {
+    return {
+      status: "unavailable",
+      reason: "No se pudo cargar el ticket que se devuelve.",
     };
+  }
+  return priceExchange(exchange.lines, ticket);
+}
 
 /**
  * Prices the units an exchange gives back the way the server will (see
@@ -122,7 +163,7 @@ export function priceExchange(
   if (ticket === null) {
     return { status: "unavailable", reason: "Ese ticket ya no admite devoluciones." };
   }
-  const priced: Extract<ExchangeCredit, { status: "ready" }>["lines"] = [];
+  const priced: ReadyCredit["lines"] = [];
   for (const { line, quantity } of lines) {
     const item = ticket.items[line];
     if (!item) {
@@ -152,7 +193,7 @@ export function priceExchange(
 }
 
 /** The credit of a return already recorded: what it refunded, line by line. */
-export function recordedCredit(returned: CreateReturnResult): ExchangeCredit {
+export function recordedCredit(returned: CreateReturnResult): ReadyCredit {
   return {
     status: "ready",
     lines: returned.items.map((item) => ({
@@ -248,7 +289,20 @@ export function parseExchange(value: unknown): Exchange | undefined {
     ) &&
     typeof exchange.restock === "boolean" &&
     typeof exchange.returnOperationId === "string" &&
+    (exchange.attempt === undefined || isAttempt(exchange.attempt)) &&
     (exchange.returned === undefined ||
       (typeof exchange.returned === "object" && exchange.returned !== null));
   return valid ? (exchange as Exchange) : undefined;
+}
+
+function isAttempt(value: unknown): value is Exchange["attempt"] {
+  if (typeof value !== "object" || value === null) return false;
+  const attempt = value as NonNullable<Exchange["attempt"]>;
+  return (
+    PAYMENT_METHODS.includes(attempt.paymentMethod) &&
+    typeof attempt.at === "number" &&
+    attempt.credit?.status === "ready" &&
+    Array.isArray(attempt.credit.lines) &&
+    typeof attempt.credit.totalCents === "number"
+  );
 }

@@ -129,8 +129,7 @@ import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
 import { printableLines } from "#/lib/receipts.ts";
 import {
-  priceExchange,
-  recordedCredit,
+  exchangeCredit,
   returnableArgs,
   saveExchange,
   useExchange,
@@ -436,24 +435,28 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: exchangeTicket, isError: exchangeTicketError } = useQuery(
     convexQuery(
       api.returns.getReturnable,
-      exchange && !exchange.returned ? returnableArgs(exchange.ref) : "skip",
+      exchange && !exchange.returned && !exchange.attempt
+        ? returnableArgs(exchange.ref)
+        : "skip",
     ),
   );
-  const credit: ExchangeCredit | undefined = !exchange
-    ? undefined
-    : exchange.returned
-      ? recordedCredit(exchange.returned)
-      : exchangeTicketError
-        ? {
-            status: "unavailable",
-            reason: "No se pudo cargar el ticket que se devuelve.",
-          }
-        : priceExchange(exchange.lines, exchangeTicket);
-  // Once the return is recorded its refund went out in one payment method,
-  // and the new sale is charged in the same one: then the method's total
-  // moves by the difference, which is what the customer actually paid or
-  // got back.
-  const lockedPaymentMethod = exchange?.returned?.paymentMethod;
+  const credit: ExchangeCredit | undefined =
+    exchange && exchangeCredit(exchange, exchangeTicket, exchangeTicketError);
+  // A return sent whose answer never came back: whether the server has it.
+  const { data: exchangeReturnState } = useQuery(
+    convexQuery(
+      api.returns.returnStateByOperation,
+      exchange?.attempt && !exchange.returned
+        ? { operationId: exchange.returnOperationId }
+        : "skip",
+    ),
+  );
+  // Once the return is sent its refund goes out in one payment method, and
+  // the new sale is charged in the same one: then the method's total moves
+  // by the difference, which is what the customer actually paid or got
+  // back.
+  const lockedPaymentMethod =
+    exchange?.returned?.paymentMethod ?? exchange?.attempt?.paymentMethod;
   const [exchangeOutcome, setExchangeOutcome] = useState<
     ExchangeOutcome | undefined
   >();
@@ -543,7 +546,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             ref: pending.ref,
             lines: pending.lines,
             restock: pending.restock,
-            paymentMethod,
+            paymentMethod: pending.attempt?.paymentMethod ?? paymentMethod,
             operationId: pending.returnOperationId,
             utcOffsetMinutes: localUtcOffsetMinutes(),
           },
@@ -552,7 +555,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     );
     const creditNote = returned.creditNote;
     if (creditNote?.status === "rejected") {
-      saveExchange({ ...pending, returnOperationId: crypto.randomUUID() });
+      saveExchange({
+        ...pending,
+        returnOperationId: crypto.randomUUID(),
+        attempt: undefined,
+      });
       const reasons = creditNote.errors
         .map((error) => `[${error.code}] ${error.msg}`)
         .join(" · ");
@@ -919,7 +926,28 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     setRecentOpen(false);
   }
 
-  /** Drops an exchange whose return was not recorded: nothing of it happened. */
+  /**
+   * The exchange as this charge sends it. Its first charge stores the
+   * attempt (the credit and the payment method) before anything goes out,
+   * so a retry after a lost answer sends the same return (see
+   * Exchange.attempt).
+   */
+  function exchangeForCharge(): Exchange | undefined {
+    if (!exchange || exchange.returned || exchange.attempt) return exchange;
+    if (credit?.status !== "ready") return exchange;
+    const attempted: Exchange = {
+      ...exchange,
+      attempt: { paymentMethod, credit, at: Date.now() },
+    };
+    saveExchange(attempted);
+    return attempted;
+  }
+
+  /**
+   * Drops an exchange whose return was not recorded: nothing of it
+   * happened. Once sent, only when the server says nothing is stored or in
+   * flight under its key (see ExchangePanel).
+   */
   function cancelExchange() {
     if (busy || exchange?.returned) return;
     saveExchange(undefined);
@@ -1110,7 +1138,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: cartItems(),
       print,
       operationId: invoiceOperation.acquire(),
-      exchange,
+      exchange: exchangeForCharge(),
     });
   }
 
@@ -1127,7 +1155,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: cartItems(),
       print,
       operationId: saleOperation.acquire(),
-      exchange,
+      exchange: exchangeForCharge(),
     });
   }
 
@@ -1265,7 +1293,14 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <ExchangePanel
               exchange={exchange}
               credit={credit}
+              returnState={exchangeReturnState}
               disabled={busy}
+              // The sale may have been recorded: ending the exchange now
+              // would say to refund what the customer just paid with.
+              saleUnconfirmed={
+                (mutation.isError && isConnectionError(mutation.error)) ||
+                (saleMutation.isError && isConnectionError(saleMutation.error))
+              }
               onCancel={cancelExchange}
               onEndWithoutSale={endExchangeWithoutSale}
             />
@@ -1756,10 +1791,13 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         business={businessInfo(settings)}
         issuer={issuer}
         // Not while a ticket is being charged (the exchange would change
-        // under it), nor over an exchange whose return is recorded and
-        // waits for its sale.
+        // under it), nor over an exchange whose return was sent and may be
+        // recorded, waiting for its sale.
         onExchange={
-          mutation.isPending || saleMutation.isPending || exchange?.returned
+          mutation.isPending ||
+          saleMutation.isPending ||
+          exchange?.attempt ||
+          exchange?.returned
             ? undefined
             : startExchange
         }
@@ -1917,28 +1955,59 @@ function DiscountRow({ label, cents }: { label: string; cents: number }) {
 }
 
 /**
+ * How long after its return was sent an exchange may be dropped, once the
+ * server says nothing is stored under its key: by then a request whose
+ * answer was lost has either landed or given up.
+ */
+const RETURN_SETTLE_MS = 2 * 60_000;
+
+/**
  * The units an exchange gives back, on top of the ticket, so the customer
  * sees them credited line by line against what they take. Until the
- * return is recorded the exchange can be dropped and nothing of it
- * happened; once it is, only the new sale is missing, or the cashier ends
- * it as a plain return and refunds it all.
+ * return is sent the exchange can be dropped and nothing of it happened;
+ * once sent, only when the server confirms it was not recorded (charging
+ * again is always safe: it replays it); once recorded, only the new sale
+ * is missing, or the cashier ends it as a plain return and refunds it all.
  */
 function ExchangePanel({
   exchange,
   credit,
+  returnState,
   disabled,
+  saleUnconfirmed,
   onCancel,
   onEndWithoutSale,
 }: {
   exchange: Exchange;
   credit: ExchangeCredit;
+  /** What the server holds for a return sent without an answer (see returnStateByOperation). */
+  returnState: "recorded" | "pending" | "none" | undefined;
   /** A charge or a scan is in flight. */
   disabled: boolean;
+  /** The last charge failed on the link: the sale may be recorded. */
+  saleUnconfirmed: boolean;
   onCancel: () => void;
   onEndWithoutSale: () => void;
 }) {
-  const { original, returned } = exchange;
+  const { original, attempt, returned } = exchange;
   const creditNote = returned?.creditNote;
+  // The attempt (by when it was sent) whose settle time has passed, set by
+  // a timer so the cancel button enables then without reading the clock
+  // while rendering.
+  const [settledFor, setSettledFor] = useState<number | undefined>();
+  useEffect(() => {
+    if (!attempt || returned) return;
+    const timer = setTimeout(
+      () => setSettledFor(attempt.at),
+      Math.max(0, attempt.at + RETURN_SETTLE_MS - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [attempt, returned]);
+  const settled =
+    attempt !== undefined &&
+    returnState === "none" &&
+    settledFor === attempt.at;
+  const cancellable = !attempt || settled;
   return (
     <div className="shrink-0 border-b bg-sky-600/5 p-4 dark:bg-sky-400/5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -1957,9 +2026,13 @@ function ExchangePanel({
           <Button
             variant="outline"
             size="sm"
-            disabled={disabled}
+            disabled={disabled || saleUnconfirmed}
             onClick={onEndWithoutSale}
-            title={`Deja solo la devolución: hay que reintegrar ${formatCents(returned.totalCents)}`}
+            title={
+              saleUnconfirmed
+                ? "La venta pudo haberse registrado: volvé a cobrar antes de terminar"
+                : `Deja solo la devolución: hay que reintegrar ${formatCents(returned.totalCents)}`
+            }
           >
             Terminar sin cambio
           </Button>
@@ -1967,7 +2040,7 @@ function ExchangePanel({
           <Button
             variant="ghost"
             size="sm"
-            disabled={disabled}
+            disabled={disabled || !cancellable}
             onClick={onCancel}
           >
             <X />
@@ -2007,13 +2080,21 @@ function ExchangePanel({
                 ? `${invoiceClassLabel(creditNote.voucherType)} ${formatVoucher(creditNote.pointOfSale, creditNote.voucherNumber)} emitida`
                 : "Devolución registrada"
             }: falta cobrar lo que se lleva.`
-          : `Al cobrar se registra ${
-              exchange.ref.kind === "invoice"
-                ? "la nota de crédito"
-                : "la devolución sin factura"
-            } de lo devuelto, que ${
-              exchange.restock ? "vuelve al stock" : "no vuelve al stock"
-            }, y después lo que se lleva.`}
+          : attempt
+            ? returnState === "recorded"
+              ? "La devolución quedó registrada aunque no llegó la respuesta: volvé a cobrar para terminar el cambio, no se repite."
+              : returnState === "pending"
+                ? "ARCA todavía no confirmó la nota de crédito: volvé a cobrar, se consulta antes de emitir otra."
+                : settled
+                  ? "La devolución no llegó a registrarse: volvé a cobrar, o cancelá el cambio."
+                  : "No se sabe si la devolución se registró: volvé a cobrar, si ya estaba no se repite."
+            : `Al cobrar se registra ${
+                exchange.ref.kind === "invoice"
+                  ? "la nota de crédito"
+                  : "la devolución sin factura"
+              } de lo devuelto, que ${
+                exchange.restock ? "vuelve al stock" : "no vuelve al stock"
+              }, y después lo que se lleva.`}
       </p>
     </div>
   );

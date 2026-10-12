@@ -278,12 +278,18 @@ quedan en el mismo medio de pago, así ese medio se mueve solo por la
 diferencia, que es lo que de verdad cambió de manos.
 
 El cambio en curso se guarda en la pestaña (sobrevive a una recarga) con la
-clave de idempotencia de su devolución. Si ARCA rechaza la nota de crédito no
-se registra nada y se puede volver a cobrar; si la devolución quedó
-registrada y la venta no (factura rechazada, corte), lo devuelto queda
-marcado como registrado y el próximo cobro solo hace la venta, en el mismo
+clave de idempotencia de su devolución. Antes de mandar la devolución se
+guarda también lo que se manda (el reintegro y el medio de pago): si la
+respuesta se pierde, el servidor pudo registrarla igual y el ticket ya no
+muestra esas unidades, así que la caja vuelve a mandar lo mismo con la misma
+clave y el servidor la repite en vez de rechazarla. Desde ahí el cambio no se
+puede cancelar hasta que el servidor confirma que no quedó nada registrado ni
+pendiente en ARCA con esa clave (y pasaron dos minutos); volver a cobrar
+siempre es seguro. Si ARCA rechaza la nota de crédito no se registra nada y
+se puede volver a cobrar; si la devolución quedó registrada y la venta no
+(factura rechazada, corte), el próximo cobro solo hace la venta, en el mismo
 medio de pago. **Terminar sin cambio** deja solo la devolución, para
-reintegrarla entera.
+reintegrarla entera (no mientras la venta pudo haberse registrado).
 
 ## Facturar un ticket sin factura
 

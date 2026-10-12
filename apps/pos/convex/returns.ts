@@ -223,3 +223,38 @@ export const recordSaleReturn = mutation({
     return (await ctx.db.get(returnId))!;
   },
 });
+
+/**
+ * What became of the return sent under `operationId`, for an exchange whose
+ * answer never reached the register (see Exchange.attempt in
+ * src/lib/returns.ts):
+ *
+ * - "recorded": a devolución, or an approved nota de crédito, is stored
+ *   under the key; charging again replays it.
+ * - "pending": a nota de crédito was claimed and ARCA may hold it (its
+ *   answer was lost, or it is still on its way); charging again settles it.
+ * - "none": nothing is stored or in flight under the key.
+ */
+export const returnStateByOperation = query({
+  args: { operationId: v.string() },
+  handler: async (ctx, args): Promise<"recorded" | "pending" | "none"> => {
+    const orgId = await requireOrgId(ctx);
+    const devolucion = await ctx.db
+      .query("sales")
+      .withIndex("by_org_operation", (q) =>
+        q.eq("orgId", orgId).eq("operationId", args.operationId),
+      )
+      .first();
+    if (devolucion) return "recorded";
+    const claim = await ctx.db
+      .query("invoiceOperations")
+      .withIndex("by_org_operation", (q) =>
+        q.eq("orgId", orgId).eq("operationId", args.operationId),
+      )
+      .first();
+    if (!claim) return "none";
+    if (claim.status !== "recorded") return "pending";
+    const creditNote = claim.invoiceId && (await ctx.db.get(claim.invoiceId));
+    return creditNote && creditNote.status === "approved" ? "recorded" : "none";
+  },
+});

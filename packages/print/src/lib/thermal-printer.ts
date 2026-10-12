@@ -12,6 +12,13 @@ import { forgetUsbPrinters, printUsb } from "./usb-printer";
 let printing: Promise<unknown> = Promise.resolve();
 
 /**
+ * Longest a print waits for the one before it. A printer out of paper or
+ * with its cover open can leave a USB or serial write hanging for good;
+ * past this, the next ticket is sent anyway rather than never.
+ */
+const QUEUE_WAIT_MS = 30_000;
+
+/**
  * Prints one ticket. Tickets asked for together (an exchange's nota de
  * crédito and its factura) go out one after the other, in the order they
  * were asked for: two jobs at once would fight over the same device.
@@ -21,7 +28,10 @@ export function printRaw(
   config: PrinterConfig = loadPrinterConfig(),
 ): Promise<void> {
   const job = printing.then(() => send(bytes, config));
-  printing = job.catch(() => {});
+  printing = Promise.race([
+    job,
+    new Promise((resolve) => setTimeout(resolve, QUEUE_WAIT_MS)),
+  ]).catch(() => {});
   return job;
 }
 

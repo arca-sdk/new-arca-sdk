@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  exchangeCredit,
   markScannedUnit,
   parseExchange,
   priceExchange,
@@ -133,6 +134,18 @@ describe("parseExchange", () => {
 
   it("takes back what was stored", () => {
     expect(parseExchange(JSON.parse(JSON.stringify(exchange)))).toEqual(exchange);
+    const attempted: Exchange = {
+      ...exchange,
+      attempt: {
+        paymentMethod: "transfer",
+        at: 2_000,
+        credit: { status: "ready", lines: [], totalCents: 100 },
+      },
+    };
+    expect(parseExchange(JSON.parse(JSON.stringify(attempted)))).toEqual(attempted);
+    expect(
+      parseExchange({ ...attempted, attempt: { ...attempted.attempt, paymentMethod: "gold" } }),
+    ).toBeUndefined();
   });
 
   it("drops anything that is not an exchange", () => {
@@ -141,5 +154,64 @@ describe("parseExchange", () => {
     expect(parseExchange({ ...exchange, lines: [] })).toBeUndefined();
     expect(parseExchange({ ...exchange, lines: [{ line: 0, quantity: 0 }] })).toBeUndefined();
     expect(parseExchange({ ...exchange, returnOperationId: undefined })).toBeUndefined();
+  });
+});
+
+describe("exchangeCredit", () => {
+  const exchange: Exchange = {
+    ref: { kind: "sale", id: "s1" },
+    original: { title: "Ticket sin factura", createdAt: 1_000 },
+    lines: [{ line: 0, quantity: 1 }],
+    restock: true,
+    returnOperationId: "op",
+  };
+  const ticket = {
+    items: [
+      {
+        barcode: "1",
+        name: "Remera",
+        unitPriceCents: 5000,
+        quantity: 1,
+        totalCents: 5000,
+        returnedQuantity: 0,
+      },
+    ],
+  };
+  const sent = {
+    status: "ready" as const,
+    lines: [{ name: "Remera", quantity: 1, refundCents: 5000 }],
+    totalCents: 5000,
+  };
+
+  it("prices the units against the ticket until the return is sent", () => {
+    expect(exchangeCredit(exchange, ticket, false)).toEqual(sent);
+    expect(exchangeCredit(exchange, undefined, true)).toMatchObject({
+      status: "unavailable",
+    });
+  });
+
+  it("keeps what was sent once sent, though the ticket already counts it returned", () => {
+    const attempted = {
+      ...exchange,
+      attempt: { paymentMethod: "debit" as const, credit: sent, at: 2_000 },
+    };
+    const returnedTicket = {
+      items: [{ ...ticket.items[0]!, returnedQuantity: 1 }],
+    };
+    expect(exchangeCredit(attempted, returnedTicket, false)).toEqual(sent);
+    expect(exchangeCredit(attempted, undefined, true)).toEqual(sent);
+  });
+
+  it("is what the recorded return refunded, once recorded", () => {
+    const returned = {
+      createdAt: 3_000,
+      items: [{ name: "Remera", quantity: 1, totalCents: 4500 }],
+      totalCents: 4500,
+      paymentMethod: "cash" as const,
+      restocked: true,
+    };
+    expect(exchangeCredit({ ...exchange, returned }, ticket, false)).toMatchObject({
+      totalCents: 4500,
+    });
   });
 });

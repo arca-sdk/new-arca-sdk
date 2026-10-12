@@ -273,8 +273,8 @@ function ReceiptList({
   /** The ticket without invoice whose factura dialog is open. */
   const [invoicing, setInvoicing] = useState<Receipt | undefined>();
   // An exchange is charged on the register, which takes it from here. One
-  // whose return is already recorded is waiting there for its new sale,
-  // and must not be replaced by another.
+  // whose return was sent (and may be recorded) is waiting there for its
+  // new sale, and must not be replaced by another.
   const navigate = useNavigate();
   const pendingExchange = useExchange();
 
@@ -296,7 +296,7 @@ function ReceiptList({
           if (!open) setReturning(undefined);
         }}
         onExchange={
-          pendingExchange?.returned
+          pendingExchange?.returned || pendingExchange?.attempt
             ? undefined
             : (exchange) => {
                 saveExchange(exchange);
