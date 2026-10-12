@@ -49,7 +49,7 @@ async function returnsOf(ctx: QueryCtx, orgId: string, id: Id<"sales">) {
  * invoice is not the caller's, was not approved, is itself an NC, or has no
  * line detail to give back.
  */
-async function returnableInvoice(
+export async function returnableInvoice(
   ctx: QueryCtx,
   orgId: string,
   id: Id<"invoices">,

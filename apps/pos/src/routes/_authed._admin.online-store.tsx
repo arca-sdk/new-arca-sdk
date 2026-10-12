@@ -543,9 +543,13 @@ function paymentNote(order: OrderRow): { text: string; warning: boolean } | unde
 }
 
 /** An amount in pesos, or with its currency when Mercado Pago charged another. */
+function formatPaymentCents(cents: number, currency: string): string {
+  const amount = formatCents(cents);
+  return currency === "ARS" ? amount : `${amount} ${currency}`;
+}
+
 function paymentAmount(payment: OrderPayment): string {
-  const amount = formatCents(payment.amountCents);
-  return payment.currency === "ARS" ? amount : `${amount} ${payment.currency}`;
+  return formatPaymentCents(payment.amountCents, payment.currency);
 }
 
 /**
@@ -626,7 +630,8 @@ function RefundDialog({
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            ¿Devolverle {formatCents(refundableCents(payment))} a {order.buyer.name}?
+            ¿Devolverle {formatPaymentCents(refundableCents(payment), payment.currency)} a{" "}
+            {order.buyer.name}?
           </AlertDialogTitle>
           <AlertDialogDescription>
             Mercado Pago le devuelve el pago (operación {payment.id}) desde tu
@@ -679,7 +684,13 @@ function RefundDialog({
 
 function OrderItem({ order }: { order: OrderRow }) {
   const { isAdmin } = Route.useRouteContext();
-  const [refunding, setRefunding] = useState<OrderPayment | null>(null);
+  // The id, not the payment: the dialog shows the payment as the live order
+  // has it now (a partial refund may land while it is open), and closes if
+  // it is no longer there to refund.
+  const [refundingId, setRefundingId] = useState<string | null>(null);
+  const refunding = [order.payment, ...order.unmatchedPayments].find(
+    (entry) => entry !== undefined && entry.id === refundingId && entry.status === "approved",
+  );
   const note = paymentNote(order);
   const payment = order.payment;
   const canRefundSale =
@@ -735,7 +746,7 @@ function OrderItem({ order }: { order: OrderRow }) {
             {unmatchedPaymentNote(order, entry)}
           </p>
           {isAdmin && entry.status === "approved" && (
-            <Button variant="outline" size="sm" onClick={() => setRefunding(entry)}>
+            <Button variant="outline" size="sm" onClick={() => setRefundingId(entry.id)}>
               Devolver
             </Button>
           )}
@@ -746,13 +757,13 @@ function OrderItem({ order }: { order: OrderRow }) {
           variant="outline"
           size="sm"
           className="self-start"
-          onClick={() => setRefunding(payment)}
+          onClick={() => setRefundingId(payment.id)}
         >
           Devolver el pago
         </Button>
       )}
       {refunding && (
-        <RefundDialog order={order} payment={refunding} onClose={() => setRefunding(null)} />
+        <RefundDialog order={order} payment={refunding} onClose={() => setRefundingId(null)} />
       )}
     </li>
   );

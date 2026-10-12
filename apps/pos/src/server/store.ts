@@ -29,6 +29,7 @@ import {
   type MercadoPagoAccount,
   MercadoPagoError,
   paymentsToRecord,
+  type RawPayment,
   refundPayment,
   searchOrderPayments,
   storePayment,
@@ -344,7 +345,23 @@ export const refundStorePayment = createServerFn({ method: "POST" })
       } catch (error) {
         refundError = error;
       }
-      const payment = await getPayment(accessToken, data.paymentId);
+      const dropRequest = () =>
+        session.convex.mutation(api.store.dropRefundRequest, {
+          orderId: data.orderId,
+          paymentId: data.paymentId,
+        });
+      let payment: RawPayment | null;
+      try {
+        payment = await getPayment(accessToken, data.paymentId);
+      } catch (readError) {
+        if (refundError === undefined) throw readError;
+        // Mercado Pago answered no: nothing was refunded. Any other failure
+        // may have refunded it, so the request stays for the webhook.
+        if (refundError instanceof MercadoPagoError && refundError.status < 500) {
+          await dropRequest();
+        }
+        throw refundError;
+      }
       if (payment?.external_reference) {
         await convex.mutation(api.storeServer.recordPayment, {
           secret,
@@ -354,10 +371,7 @@ export const refundStorePayment = createServerFn({ method: "POST" })
         });
       }
       if (refundError !== undefined && payment?.status !== "refunded") {
-        await session.convex.mutation(api.store.dropRefundRequest, {
-          orderId: data.orderId,
-          paymentId: data.paymentId,
-        });
+        await dropRequest();
         throw refundError;
       }
       return { status: payment?.status };

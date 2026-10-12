@@ -2,8 +2,7 @@ import type { Promotion } from "@arca-sdk/core/invoice";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { requireAdminOrgId, requireOrg, requireOrgId } from "./auth";
-import { creditNotesOf } from "./invoices";
-import { returnableSale } from "./returns";
+import { returnableInvoice, returnableSale } from "./returns";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import {
   encryptedValidator,
@@ -246,9 +245,10 @@ export const RECENT_ORDERS_LIMIT = 50;
  * order: whether any of it was (a devolución at the register, or a nota de
  * crédito of its factura) and, once the order's payment was refunded or
  * charged back without a devolución being recorded (see
- * storeServer.giveBackOrder), what the business still has to do: a nota de
- * crédito for the factura, wait for the factura ARCA has not answered, or
- * record the devolución of a sale whose factura never came.
+ * storeServer.giveBackOrder), what the business still has to do while
+ * units are left: notas de crédito for the factura, wait for the factura
+ * ARCA has not answered, or record the devolución of a sale whose factura
+ * never came.
  */
 async function saleStanding(
   ctx: QueryCtx,
@@ -263,18 +263,18 @@ async function saleStanding(
   if (sale.pendingInvoice !== undefined) {
     return { givenBack: false, missing: refunded ? "pending_invoice" : undefined };
   }
-  if (sale.invoiceId !== undefined) {
-    const notes = await creditNotesOf(ctx, order.orgId, sale.invoiceId);
-    return {
-      givenBack: notes.length > 0,
-      missing: refunded && notes.length === 0 ? "credit_note" : undefined,
-    };
-  }
-  const ticket = await returnableSale(ctx, order.orgId, sale._id);
-  if (!ticket) return { givenBack: false };
+  const invoiced = sale.invoiceId !== undefined;
+  const ticket = invoiced
+    ? await returnableInvoice(ctx, order.orgId, sale.invoiceId!)
+    : await returnableSale(ctx, order.orgId, sale._id);
+  // A factura without its lines cannot be told apart: it still asks for its nota.
+  if (!ticket) return { givenBack: false, missing: refunded && invoiced ? "credit_note" : undefined };
   const givenBack = ticket.returned.some((units) => units > 0);
   const left = linesLeftToReturn(ticket.items, ticket.returned).length > 0;
-  return { givenBack, missing: refunded && left ? "return" : undefined };
+  return {
+    givenBack,
+    missing: refunded && left ? (invoiced ? "credit_note" : "return") : undefined,
+  };
 }
 
 /**
