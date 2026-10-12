@@ -399,6 +399,23 @@ describe("receiptsWithProduct", () => {
     expect(found("0000007790001")).toEqual([[3_000, [1]]]);
   });
 
+  it("takes the code as stored over another spelling that is another product", () => {
+    const short = { ...item, barcode: "123", name: "Pan casero" };
+    const padded = { ...item, barcode: "0000000000123", name: "Pan lactal" };
+    const both = mergeReceipts(
+      [],
+      [
+        sale({ _id: "p1" as never, createdAt: 2_000, items: [short] }),
+        sale({ _id: "p2" as never, createdAt: 1_000, items: [padded] }),
+      ],
+      {},
+    );
+    expect(found("123", both)).toEqual([[2_000, [0]]]);
+    expect(found("0000000000123", both)).toEqual([[1_000, [0]]]);
+    // With only one of them on the day, the other spelling still finds it.
+    expect(found("123", both.slice(1))).toEqual([[1_000, [0]]]);
+  });
+
   it("never matches a code by its start, also on a day without the product", () => {
     expect(found("779000")).toEqual([]);
     const withoutYerba = receipts.filter((receipt) => receipt.createdAt !== 3_000);

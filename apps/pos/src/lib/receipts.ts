@@ -267,8 +267,9 @@ export interface ProductMatch {
  * them (see productSalesKey), by the catalog article.
  *
  * A query that is a product's code means that product only, resolved like
- * the register resolves a scan: the code as stored or in another spelling
- * (see lookupCandidates), a scale label printed on one of the lines, or
+ * the register resolves a scan: the code as stored, else the first other
+ * spelling of it that names one (see lookupCandidates), a scale label
+ * printed on one of the lines, or
  * through `templates` any label of the article. Anything else goes through
  * the register's typo-tolerant search over the names on these receipts,
  * without matching the start of a code: a code missing from the day must
@@ -303,14 +304,24 @@ export function receiptsWithProduct(
   const entries = [...products.values()];
   const code = query.trim();
   const wanted = normalizeSearchText(code);
-  const spellings = new Set(lookupCandidates(code));
-  const isCode = (candidate: string) =>
-    spellings.has(candidate) || normalizeSearchText(candidate) === wanted;
-  let hits = entries.filter(
-    (entry) =>
-      entry.code !== undefined &&
-      (isCode(entry.code) || [...entry.scanned].some(isCode)),
-  );
+  // The spellings in the register's order, most literal first, and the
+  // first that names a product wins: "123" and "0000000000123" may be two
+  // products, and "123" means the first only.
+  const [literal = "", ...others] = lookupCandidates(code);
+  const spellings: ((candidate: string) => boolean)[] = [
+    (candidate) => candidate === literal,
+    (candidate) => normalizeSearchText(candidate) === wanted,
+    ...others.map((spelling) => (candidate: string) => candidate === spelling),
+  ];
+  let hits: typeof entries = [];
+  for (const isCode of spellings) {
+    hits = entries.filter(
+      (entry) =>
+        entry.code !== undefined &&
+        (isCode(entry.code) || [...entry.scanned].some(isCode)),
+    );
+    if (hits.length > 0) break;
+  }
   if (hits.length === 0) {
     const articles = new Set(parseScaleBarcode(code, templates)?.catalogBarcodes);
     hits = entries.filter(
