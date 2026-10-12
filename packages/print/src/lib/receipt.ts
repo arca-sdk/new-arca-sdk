@@ -1,5 +1,6 @@
 import {
   formatCuit,
+  formatIsoDate,
   formatVoucher,
   formatYyyymmdd,
   isoDateInBuenosAires,
@@ -80,6 +81,12 @@ export interface PrintableInvoice {
    * ("Asociado: Factura B 0002-00000005") under the receiver block.
    */
   asociado?: { label: string; voucher: string };
+  /**
+   * Notas de crédito without a voucher to credit (a return without its
+   * sale): the period of sales they adjust, as `YYYY-MM-DD` days, printed
+   * where the reference to the factura goes.
+   */
+  periodoAsociado?: { from: string; to: string };
   /** The code a register scans to find this ticket again (see lookupCodeLines). */
   lookupCode?: string;
 }
@@ -208,10 +215,11 @@ export interface PrintableSale {
   globalDiscount?: PrintableGlobalDiscount;
   /**
    * Devoluciones: the non-invoiced ticket this one gives back (its emission
-   * timestamp). The ticket then titles "DEVOLUCION", names the original
-   * under the date and prints the amount as what was refunded.
+   * timestamp; none for a return without its sale). The ticket then titles
+   * "DEVOLUCION", names the original under the date and prints the amount
+   * as what was refunded.
    */
-  returnOf?: { createdAt: number };
+  returnOf?: { createdAt?: number };
   /** The code a register scans to find this ticket again (see lookupCodeLines). */
   lookupCode?: string;
 }
@@ -535,6 +543,14 @@ export function buildFacturaTicket(
       p.line(l);
     }
   }
+  if (invoice.periodoAsociado) {
+    for (const l of wrap(
+      `Periodo asociado: ${formatIsoDate(invoice.periodoAsociado.from)} al ${formatIsoDate(invoice.periodoAsociado.to)}`,
+      cols,
+    )) {
+      p.line(l);
+    }
+  }
   p.line(separator);
 
   itemLines(p, invoice.items, invoice.globalDiscount, cols);
@@ -620,7 +636,11 @@ export function buildSaleTicket(
 
   p.line(`FECHA: ${displayDateTime(sale.createdAt)}`);
   if (sale.returnOf) {
-    p.line(`Ticket original: ${displayDateTime(sale.returnOf.createdAt)}`);
+    p.line(
+      sale.returnOf.createdAt === undefined
+        ? "Sin ticket original"
+        : `Ticket original: ${displayDateTime(sale.returnOf.createdAt)}`,
+    );
   }
   p.line(separator);
 

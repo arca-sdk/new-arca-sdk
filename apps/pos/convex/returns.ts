@@ -13,7 +13,7 @@ import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
 import { creditNotesOf, HISTORY_DAY_LIMIT, restoreStock } from "./invoices";
 import { mutation, query, type QueryCtx } from "./_generated/server";
-import { paymentMethodValidator } from "./schema";
+import { invoiceItemValidator, paymentMethodValidator } from "./schema";
 import type { Doc, Id } from "./_generated/dataModel";
 
 /**
@@ -90,6 +90,7 @@ async function returnableSale(ctx: QueryCtx, orgId: string, id: Id<"sales">) {
     !row ||
     row.orgId !== orgId ||
     row.returnedSaleId !== undefined ||
+    row.returnWithoutTicket === true ||
     row.invoiceId !== undefined ||
     row.pendingInvoice !== undefined ||
     row.items.length === 0
@@ -264,6 +265,89 @@ export const returnStateByOperation = query({
   },
 });
 
+/**
+ * Records a devolución without its sale: an admin's, for goods whose sale
+ * nobody could find, at the price agreed (today's or less, which
+ * createUnlinkedReturn checks against the catalog before calling this).
+ * Like recordSaleReturn, it restores the stock when the goods are fit for
+ * sale and takes the amount out of the rollups, in one transaction, and is
+ * idempotent on `operationId`.
+ */
+export const recordUnlinkedSaleReturn = mutation({
+  args: {
+    createdAt: v.number(),
+    items: v.array(invoiceItemValidator),
+    /** Whether the returned units go back to stock. */
+    restock: v.boolean(),
+    /** How the money went back to the customer. */
+    paymentMethod: v.optional(paymentMethodValidator),
+    operationId: v.string(),
+    utcOffsetMinutes: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const { orgId, userId, role } = await requireOrg(ctx);
+    if (role !== "admin") {
+      throw new Error("Solo un administrador puede devolver sin comprobante.");
+    }
+    assertValidUtcOffset(args.utcOffsetMinutes);
+    const existing = await ctx.db
+      .query("sales")
+      .withIndex("by_org_operation", (q) =>
+        q.eq("orgId", orgId).eq("operationId", args.operationId),
+      )
+      .first();
+    if (existing) return existing;
+
+    if (
+      args.items.length === 0 ||
+      args.items.some(
+        (item) =>
+          !Number.isInteger(item.quantity) ||
+          item.quantity <= 0 ||
+          !Number.isInteger(item.unitPriceCents) ||
+          item.unitPriceCents <= 0 ||
+          item.totalCents !== item.unitPriceCents * item.quantity,
+      )
+    ) {
+      throw new Error("La devolución tiene líneas sin cantidad o importe válidos.");
+    }
+    const totalCents = args.items.reduce(
+      (sum, item) => sum + item.unitPriceCents * item.quantity,
+      0,
+    );
+    const returnId = await ctx.db.insert("sales", {
+      orgId,
+      createdBy: userId,
+      createdAt: args.createdAt,
+      totalCents,
+      paymentMethod: args.paymentMethod,
+      items: args.items,
+      returnWithoutTicket: true,
+      restocked: args.restock,
+      operationId: args.operationId,
+      rolledUpAt: Date.now(),
+    });
+    if (args.restock) {
+      await restoreStock(ctx, orgId, args.items, { saleId: returnId });
+    }
+    await applyRollups(
+      ctx,
+      orgId,
+      {
+        createdAt: args.createdAt,
+        utcOffsetMinutes: args.utcOffsetMinutes,
+        items: args.items,
+        totalCents,
+        invoiced: false,
+        paymentMethod: args.paymentMethod,
+      },
+      -1,
+      { countTicket: false },
+    );
+    return (await ctx.db.get(returnId))!;
+  },
+});
+
 /* -------------------------------------------------------------------------
  * Finding the sale a customer brings something back from, at the register:
  * by the code printed on its ticket, by its factura's number, or by a
@@ -307,7 +391,9 @@ async function saleForReturn(
   orgId: string,
   row: Doc<"sales">,
 ): Promise<FoundTickets> {
-  if (row.returnedSaleId !== undefined) return { invoices: [], sales: [] };
+  if (row.returnedSaleId !== undefined || row.returnWithoutTicket === true) {
+    return { invoices: [], sales: [] };
+  }
   if (row.invoiceId === undefined) return { invoices: [], sales: [row] };
   const invoice = await ctx.db.get(row.invoiceId);
   return invoice && invoice.orgId === orgId && isFactura(invoice)
@@ -552,11 +638,15 @@ export const findTicketsWithProduct = query({
 
 /**
  * A ticket without invoice that is still a sale of its own: not a
- * devolución, and not one that got its factura afterwards (that factura is
- * the ticket now).
+ * devolución (of a sale or of none), and not one that got its factura
+ * afterwards (that factura is the ticket now).
  */
 function isOpenSale(row: Doc<"sales">) {
-  return row.returnedSaleId === undefined && row.invoiceId === undefined;
+  return (
+    row.returnedSaleId === undefined &&
+    row.returnWithoutTicket !== true &&
+    row.invoiceId === undefined
+  );
 }
 
 /** The units of the product `key` a ticket's lines still have to give back. */

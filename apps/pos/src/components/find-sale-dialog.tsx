@@ -27,6 +27,7 @@ import {
 } from "@arca-sdk/reports/components/receipt-status";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
 import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
+import { UnlinkedReturnDialog } from "#/components/unlinked-return-dialog.tsx";
 import { resolveScan, scanLookup } from "#/lib/barcodes";
 import type { CatalogIndexState } from "#/lib/catalog-index.ts";
 import { mergeReceipts, type Receipt } from "#/lib/receipts.ts";
@@ -78,7 +79,9 @@ interface Returning {
  * lists the latest tickets that sold it and still have some of it to give
  * back; Por nombre finds the product by name. Each ticket found opens its
  * return (see ReturnDialog), where the cashier gives it back or exchanges
- * it; a scan that finds a single ticket opens it at once.
+ * it; a scan that finds a single ticket opens it at once. When the sale
+ * cannot be found, an admin may give the goods back without it, at
+ * today's price or less (see UnlinkedReturnDialog).
  */
 export function FindSaleDialog({
   open,
@@ -86,6 +89,7 @@ export function FindSaleDialog({
   business,
   issuer,
   catalog,
+  canReturnWithoutSale,
   onExchange,
   returnFocusTo,
 }: {
@@ -95,6 +99,8 @@ export function FindSaleDialog({
   issuer: Issuer;
   /** The register's catalog copy, which a product's code is resolved against. */
   catalog: CatalogIndexState;
+  /** Whether the user may give goods back without their sale (an admin). */
+  canReturnWithoutSale: boolean;
   /** Takes a ticket's returned units to the register as an exchange; undefined offers none. */
   onExchange?: (exchange: Exchange) => void;
   returnFocusTo: React.RefObject<HTMLElement | null>;
@@ -119,6 +125,7 @@ export function FindSaleDialog({
           business={business}
           issuer={issuer}
           catalog={catalog}
+          canReturnWithoutSale={canReturnWithoutSale}
           onExchange={onExchange}
         />
       </DialogContent>
@@ -131,11 +138,13 @@ function FindSaleSearch({
   business,
   issuer,
   catalog,
+  canReturnWithoutSale,
   onExchange,
 }: {
   business: BusinessInfo;
   issuer: Issuer;
   catalog: CatalogIndexState;
+  canReturnWithoutSale: boolean;
   onExchange?: (exchange: Exchange) => void;
 }) {
   const convex = useConvex();
@@ -147,6 +156,8 @@ function FindSaleSearch({
   const [search, setSearch] = useState<SaleSearch | undefined>();
   const [returning, setReturning] = useState<Returning | undefined>();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  /** Whether the return without its sale is open. */
+  const [unlinkedOpen, setUnlinkedOpen] = useState(false);
   /** Where each further page of a product search starts (see findTicketsWithProduct). */
   const [olderPages, setOlderPages] = useState<SearchCursor[]>([]);
   const searchSeq = useRef(0);
@@ -337,6 +348,29 @@ function FindSaleSearch({
         </section>
       )}
 
+      <section className="flex flex-col gap-1 border-t pt-3">
+        {canReturnWithoutSale ? (
+          <>
+            <Button
+              variant="outline"
+              className="self-start"
+              onClick={() => setUnlinkedOpen(true)}
+            >
+              Devolver sin comprobante
+            </Button>
+            <p className="text-xs text-muted-foreground">
+              Si la venta no aparece: se devuelve al precio de hoy, o a uno
+              menor.
+            </p>
+          </>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            ¿No aparece la venta? Una devolución sin comprobante la hace un
+            administrador.
+          </p>
+        )}
+      </section>
+
       <ProductSearchPalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
@@ -347,6 +381,19 @@ function FindSaleSearch({
         }}
         returnFocusTo={inputRef}
       />
+
+      {canReturnWithoutSale && (
+        <UnlinkedReturnDialog
+          open={unlinkedOpen}
+          onOpenChange={setUnlinkedOpen}
+          business={business}
+          issuer={issuer}
+          catalog={catalog}
+          // The product searched, if it was one, starts on the return.
+          initialCode={product?.key}
+          onExchange={onExchange}
+        />
+      )}
 
       <ReturnDialog
         receipt={returning?.receipt}

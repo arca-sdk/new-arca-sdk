@@ -7,6 +7,7 @@ import {
   type RollupTicket,
 } from "@arca-sdk/core/analytics";
 import { isIsoDate, isValidUtcOffset } from "@arca-sdk/core/format";
+import { isCreditNoteType } from "@arca-sdk/core/invoice";
 import { requireOrgId } from "./auth";
 import { productForBarcode } from "./products";
 import { internalMutation, query, type MutationCtx } from "./_generated/server";
@@ -370,8 +371,9 @@ export const backfill = internalMutation({
       // hand to rebuild the rollups.
       const isReturn =
         table === "invoices"
-          ? (row as Doc<"invoices">).annulsId !== undefined
-          : (row as Doc<"sales">).returnedSaleId !== undefined;
+          ? isCreditNoteType((row as Doc<"invoices">).voucherType)
+          : (row as Doc<"sales">).returnedSaleId !== undefined ||
+            (row as Doc<"sales">).returnWithoutTicket === true;
       if (ticket && isReturn) {
         await applyRollups(ctx, row.orgId, ticket, -1, { countTicket: false });
       } else if (ticket) {

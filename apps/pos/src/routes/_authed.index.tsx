@@ -135,6 +135,7 @@ import {
   CHARGE_SETTLE_MS,
   earlierCharge,
   exchangeCredit,
+  exchangeOriginal,
   returnableArgs,
   saveExchange,
   updateExchange,
@@ -143,6 +144,7 @@ import {
   type Exchange,
   type ExchangeCharge,
   type ExchangeCredit,
+  type ExchangeOriginal,
 } from "#/lib/returns.ts";
 import {
   formatCents,
@@ -156,11 +158,13 @@ import {
   createInvoice,
   createReturn,
   createSale,
+  createUnlinkedReturn,
   type CartRequestItem,
   type CreateInvoiceResult,
   type CreateReturnResult,
   type CreateSaleResult,
   type SettingsView,
+  type UnlinkedReturnRequest,
 } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
@@ -208,7 +212,8 @@ type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
 
 /** The return of the exchange just charged (or ended without a sale), shown with the sale. */
 interface ExchangeOutcome {
-  original: Exchange["original"];
+  /** The ticket given back; undefined for goods returned without their sale. */
+  original?: ExchangeOriginal;
   returned: CreateReturnResult;
   /** Whether the refund went toward the new sale rather than back to the customer. */
   appliedToSale: boolean;
@@ -356,7 +361,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whether the search for the sale a customer returns something from (F8) is open. */
   const [findOpen, setFindOpen] = useState(false);
   /** Loaded on mount so the search answers at once when F3 is pressed. */
-  const { orgId } = Route.useRouteContext();
+  const { orgId, isAdmin } = Route.useRouteContext();
   const catalog = useCatalogIndex(orgId);
   // A line is scanned with the promotions known at that moment. When the
   // list arrives later (a scan before it loaded) or changes while the ticket
@@ -445,7 +450,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const { data: exchangeTicket, isError: exchangeTicketError } = useQuery(
     convexQuery(
       api.returns.getReturnable,
-      exchange && !exchange.returned && !exchange.attempt
+      exchange && "ref" in exchange && !exchange.returned && !exchange.attempt
         ? returnableArgs(exchange.ref)
         : "skip",
     ),
@@ -550,19 +555,39 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     pending: Exchange,
   ): Promise<CreateReturnResult> {
     if (pending.returned) return pending.returned;
+    const method = pending.attempt?.paymentMethod ?? paymentMethod;
+    const asCreditNote = pending.attempt?.creditNote ?? undefined;
     const returned = await send(
       () =>
-        createReturn({
-          data: {
-            ref: pending.ref,
-            lines: pending.lines,
-            restock: pending.restock,
-            paymentMethod: pending.attempt?.paymentMethod ?? paymentMethod,
-            operationId: pending.returnOperationId,
-            utcOffsetMinutes: localUtcOffsetMinutes(),
-          },
-        }),
-      pending.ref.kind === "invoice" ? FISCAL_DEADLINE_MS : SALE_DEADLINE_MS,
+        "ref" in pending
+          ? createReturn({
+              data: {
+                ref: pending.ref,
+                lines: pending.lines,
+                restock: pending.restock,
+                paymentMethod: method,
+                operationId: pending.returnOperationId,
+                utcOffsetMinutes: localUtcOffsetMinutes(),
+              },
+            })
+          : createUnlinkedReturn({
+              data: {
+                items: pending.unlinked.map((line) => ({
+                  barcode: line.barcode,
+                  quantity: line.quantity,
+                  unitPriceCents: line.unitPriceCents,
+                })),
+                restock: pending.restock,
+                paymentMethod: method,
+                creditNote: asCreditNote,
+                operationId: pending.returnOperationId,
+                utcOffsetMinutes: localUtcOffsetMinutes(),
+              },
+            }),
+      // Only a nota de crédito goes through ARCA.
+      ("ref" in pending ? pending.ref.kind === "invoice" : asCreditNote)
+        ? FISCAL_DEADLINE_MS
+        : SALE_DEADLINE_MS,
     );
     const creditNote = returned.creditNote;
     if (creditNote?.status === "rejected") {
@@ -617,7 +642,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   /** The exchange is over: its return leaves the ticket for the result cards. */
   function finishExchange(
-    original: Exchange["original"],
+    original: ExchangeOriginal | undefined,
     returned: CreateReturnResult,
     appliedToSale: boolean,
   ) {
@@ -696,7 +721,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         setPaymentMethod("cash");
         // Nor does the last item: Enter must not add it to the next ticket.
         leaveInField();
-        if (pending && returned) finishExchange(pending.original, returned, true);
+        if (pending && returned) {
+          finishExchange(exchangeOriginal(pending), returned, true);
+        }
       }
     },
     // An error the server answered with, unlike one of the link (see
@@ -750,7 +777,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setPaymentMethod("cash");
       leaveInField();
       saleOperation.clear();
-      if (pending && returned) finishExchange(pending.original, returned, true);
+      if (pending && returned) {
+        finishExchange(exchangeOriginal(pending), returned, true);
+      }
     },
     onError: (error, { operationId }) => {
       if (!isConnectionError(error)) noteChargeAnswered(operationId);
@@ -1040,14 +1069,24 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * The exchange as this charge sends it. Its first charge stores the
    * attempt (the credit and the payment method) before anything goes out,
    * so a retry after a lost answer sends the same return (see
-   * Exchange.attempt).
+   * Exchange.attempt). Goods given back without their sale go out as a
+   * nota de crédito of the factura's class and receiver when the charge
+   * is a factura (`creditNote`), as a devolución sin factura when it is a
+   * ticket (null).
    */
-  function exchangeForCharge(): Exchange | undefined {
+  function exchangeForCharge(
+    creditNote: UnlinkedReturnRequest["creditNote"] | null,
+  ): Exchange | undefined {
     if (!exchange || exchange.returned || exchange.attempt) return exchange;
     if (credit?.status !== "ready") return exchange;
     const attempted: Exchange = {
       ...exchange,
-      attempt: { paymentMethod, credit, at: Date.now() },
+      attempt: {
+        paymentMethod,
+        credit,
+        at: Date.now(),
+        creditNote: "unlinked" in exchange ? creditNote : undefined,
+      },
     };
     saveExchange(orgId, attempted);
     return attempted;
@@ -1073,7 +1112,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     if (busy || !exchange?.returned || saleMayBeRecorded) return;
     startNewTicketView();
     setPrintRequested(false);
-    finishExchange(exchange.original, exchange.returned, false);
+    finishExchange(exchangeOriginal(exchange), exchange.returned, false);
     inputRef.current?.focus();
   }
 
@@ -1099,7 +1138,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     setPaymentMethod("cash");
     leaveInField();
     setPrintRequested(false);
-    finishExchange(exchange.original, exchange.returned, true);
+    finishExchange(exchangeOriginal(exchange), exchange.returned, true);
     inputRef.current?.focus();
   }
 
@@ -1276,7 +1315,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: cartItems(),
       print,
       operationId,
-      exchange: exchangeForCharge(),
+      exchange: exchangeForCharge({
+        invoiceClass,
+        receptorCuit: isFacturaAFamily(invoiceClass)
+          ? receptorCuit.trim()
+          : undefined,
+        receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+          ? Number(receptorCondicionIVAId)
+          : undefined,
+        receptorDoc:
+          invoiceClass === "B" && receptorDoc.trim() !== ""
+            ? receptorDoc.trim()
+            : undefined,
+      }),
     });
   }
 
@@ -1295,7 +1346,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: cartItems(),
       print,
       operationId,
-      exchange: exchangeForCharge(),
+      exchange: exchangeForCharge(null),
     });
   }
 
@@ -1964,6 +2015,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         business={businessInfo(settings)}
         issuer={issuer}
         catalog={catalog}
+        canReturnWithoutSale={isAdmin}
         onExchange={exchangeStart}
         returnFocusTo={inputRef}
       />
@@ -2178,7 +2230,8 @@ function ExchangePanel({
   onEndWithoutSale: () => void;
   onCloseCharged: () => void;
 }) {
-  const { original, attempt, returned } = exchange;
+  const { attempt, returned } = exchange;
+  const original = exchangeOriginal(exchange);
   const creditNote = returned?.creditNote;
   const returnSettled = useElapsed(
     returned ? undefined : attempt?.at,
@@ -2195,11 +2248,17 @@ function ExchangePanel({
           Cambio
         </Badge>
         <span className="min-w-0 flex-1 text-sm text-muted-foreground">
-          Devuelve de {original.title}
-          {original.voucher && (
-            <span className="font-mono"> {original.voucher}</span>
-          )}{" "}
-          · {formatTimestamp(original.createdAt)}
+          {original ? (
+            <>
+              Devuelve de {original.title}
+              {original.voucher && (
+                <span className="font-mono"> {original.voucher}</span>
+              )}{" "}
+              · {formatTimestamp(original.createdAt)}
+            </>
+          ) : (
+            "Devuelve sin comprobante, al precio acordado"
+          )}
         </span>
         {returned && chargedBefore === "recorded" ? (
           <Button size="sm" disabled={disabled} onClick={onCloseCharged}>
@@ -2294,9 +2353,11 @@ function ExchangePanel({
                   ? "La devolución no llegó a registrarse: volvé a cobrar, o cancelá el cambio."
                   : "No se sabe si la devolución se registró: volvé a cobrar, si ya estaba no se repite."
             : `Al cobrar se registra ${
-                exchange.ref.kind === "invoice"
-                  ? "la nota de crédito"
-                  : "la devolución sin factura"
+                !("ref" in exchange)
+                  ? "la nota de crédito (al facturar) o la devolución sin factura (con ticket)"
+                  : exchange.ref.kind === "invoice"
+                    ? "la nota de crédito"
+                    : "la devolución sin factura"
               } de lo devuelto, que ${
                 exchange.restock ? "vuelve al stock" : "no vuelve al stock"
               }, y después lo que se lleva.`}
