@@ -9,7 +9,8 @@
     "./vitest": "./src/vitest.ts"
   },
   "scripts": {
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "@babel/core": "^7.29.7",
@@ -23,6 +24,7 @@
     "vitest": "catalog:"
   },
   "devDependencies": {
+    "@types/babel__core": "^7.20.5",
     "@types/node": "catalog:",
     "typescript": "catalog:"
   }
