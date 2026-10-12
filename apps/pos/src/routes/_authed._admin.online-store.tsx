@@ -451,9 +451,9 @@ function paymentNote(order: OrderRow): string | undefined {
     if (payment.status === "charged_back") return "Contracargo";
     return undefined;
   }
+  // Set aside since it did not pay the order: its own note says where it stands.
+  if (order.unmatchedPayments.some((entry) => entry.id === payment.id)) return undefined;
   if (payment.status === "approved") {
-    // Set aside since it did not pay the order: its own note says so.
-    if (order.unmatchedPayments.some((entry) => entry.id === payment.id)) return undefined;
     return `Pago aprobado por ${formatCents(payment.amountCents)}, distinto del total: revisalo en Mercado Pago`;
   }
   if (payment.status === "rejected") return "Pago rechazado";

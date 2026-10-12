@@ -236,6 +236,32 @@ describe("paymentUpdate", () => {
   });
 });
 
+describe("paymentUpdate with reads that arrive out of order", () => {
+  const approved = { id: "p1", status: "approved", amountCents: 1_000, currency: "ARS" };
+  const refunded = { ...approved, status: "refunded" };
+
+  it("never pays an order with an older read of a payment already refunded", () => {
+    expect(
+      paymentUpdate({ status: "pending", totalCents: 1_000, payment: refunded }, approved),
+    ).toEqual({ kind: "ignore" });
+  });
+
+  it("keeps a refund and an approval over older states of the same payment", () => {
+    const paid = { status: "paid" as const, totalCents: 1_000, payment: refunded };
+    expect(paymentUpdate(paid, approved)).toEqual({ kind: "ignore" });
+    expect(
+      paymentUpdate({ ...paid, payment: approved }, { ...approved, status: "in_process" }),
+    ).toEqual({ kind: "ignore" });
+    const second = { ...refunded, id: "p2" };
+    expect(
+      paymentUpdate({ ...paid, unmatchedPayments: [second] }, { ...second, status: "approved" }),
+    ).toEqual({ kind: "ignore" });
+    expect(
+      paymentUpdate({ ...paid, payment: refunded }, { ...approved, status: "charged_back" }),
+    ).toEqual({ kind: "patch", payment: { ...approved, status: "charged_back" } });
+  });
+});
+
 describe("hasPaymentToReview", () => {
   it("is true while a set-aside payment is still approved", () => {
     const payment = { id: "p1", status: "approved", amountCents: 1, currency: "ARS" };

@@ -172,6 +172,25 @@ export interface OrderPayments {
   unmatchedPayments?: StorePayment[];
 }
 
+/** Whether a payment's money went back to the buyer: refunded, or taken back by a chargeback. */
+export function moneyReturned(status: string): boolean {
+  return status === "refunded" || status === "charged_back";
+}
+
+const WAITING_STATUSES = new Set(["pending", "in_process", "authorized"]);
+
+/**
+ * Whether `next` is an older state of the payment `previous` already
+ * recorded: two reads of Mercado Pago's API that committed out of order.
+ * A refund or chargeback is final for the store, and an approved payment
+ * does not go back to waiting, so such a report is dropped.
+ */
+function isStaleState(previous: StorePayment | undefined, next: StorePayment): boolean {
+  if (!previous || previous.id !== next.id) return false;
+  if (moneyReturned(previous.status)) return !moneyReturned(next.status);
+  return previous.status === "approved" && WAITING_STATUSES.has(next.status);
+}
+
 /**
  * What a payment Mercado Pago reports does to an order: "pay" when it
  * settles the order, "patch" with the fields to store, "ignore" when there
@@ -182,7 +201,8 @@ export interface OrderPayments {
  * business sees money it has to give back; later states of a payment
  * already there replace it. While the order is unpaid, `payment` follows
  * the latest attempt, for the order pages; once paid, it stays the payment
- * that paid, and only its own later states (a refund) replace it.
+ * that paid, and only its own later states (a refund) replace it. A
+ * state older than the one recorded is ignored (see isStaleState).
  */
 export function paymentUpdate(
   order: OrderPayments,
@@ -193,6 +213,8 @@ export function paymentUpdate(
   | { kind: "ignore" } {
   const unmatched = order.unmatchedPayments ?? [];
   const index = unmatched.findIndex((entry) => entry.id === payment.id);
+  const recorded = index !== -1 ? unmatched[index] : order.payment;
+  if (isStaleState(recorded, payment)) return { kind: "ignore" };
   if (index !== -1) {
     return {
       kind: "patch",
