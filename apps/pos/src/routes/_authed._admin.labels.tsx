@@ -605,7 +605,9 @@ function Labels() {
                   disabled={products.length === 0 || pickedAll}
                   title={title}
                   onMouseDown={keepFocus}
-                  onClick={() => setCopies(pickOneOfEach(copies, products))}
+                  onClick={() =>
+                    setCopies((current) => pickOneOfEach(current, products))
+                  }
                 >
                   {label}
                 </Button>
