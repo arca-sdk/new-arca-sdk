@@ -23,8 +23,15 @@ import {
   type DiscountBreakdown,
   type RecordedLine,
 } from "@arca-sdk/core/invoice";
+import { productSalesKey } from "@arca-sdk/core/analytics";
 import { formatTimestamp, formatVoucher } from "@arca-sdk/core/format";
+import { createSearchIndex, normalizeSearchText } from "@arca-sdk/core/search";
 import type { ReceiptKind, ReceiptStatus } from "@arca-sdk/reports/lib/receipts";
+import {
+  lookupCandidates,
+  parseScaleBarcode,
+  type ScaleTemplate,
+} from "./barcodes.ts";
 
 /**
  * A stored ticket as the screens list it, whether it came from `invoices`
@@ -245,4 +252,96 @@ export function mergeReceipts(
     ...sales.map((row) => saleReceipt(row, business)),
   ].sort((a, b) => b.createdAt - a.createdAt);
   return limit === undefined ? merged : merged.slice(0, limit);
+}
+
+/** A receipt the product filter kept, with the lines that matched. */
+export interface ProductMatch {
+  receipt: Receipt;
+  /** Indices into `receipt.items` of the product's lines. */
+  lines: number[];
+}
+
+/**
+ * The receipts with a line of the product `query` names, in their order,
+ * for the Comprobantes filter. Lines are grouped the way the reports count
+ * them (see productSalesKey), by the catalog article.
+ *
+ * A query that is a product's code means that product only, resolved like
+ * the register resolves a scan: the code as stored, else the first other
+ * spelling of it that names one (see lookupCandidates), else the code
+ * regardless of case and punctuation; a scale label printed on one of the
+ * lines, or
+ * through `templates` any label of the article. Anything else goes through
+ * the register's typo-tolerant search over the names on these receipts,
+ * without matching the start of a code: a code missing from the day must
+ * not match a longer one that happens to start with it.
+ */
+export function receiptsWithProduct(
+  receipts: readonly Receipt[],
+  query: string,
+  templates: readonly ScaleTemplate[] = [],
+): ProductMatch[] {
+  const products = new Map<
+    string,
+    { key: string; code?: string; names: Set<string>; scanned: Set<string> }
+  >();
+  for (const receipt of receipts) {
+    for (const item of receipt.items) {
+      const key = productSalesKey(item);
+      let product = products.get(key);
+      if (!product) {
+        product = {
+          key,
+          code: item.custom ? undefined : key,
+          names: new Set(),
+          scanned: new Set(),
+        };
+        products.set(key, product);
+      }
+      product.names.add(item.name);
+      if (!item.custom) product.scanned.add(item.barcode);
+    }
+  }
+  const entries = [...products.values()];
+  const code = query.trim();
+  const wanted = normalizeSearchText(code);
+  // The spellings in the register's order, most literal first, and the
+  // first that names a product wins: "123" and "0000000000123" may be two
+  // products, and "123" means the first only. Last, the code as the search
+  // folds it ("ab-123" for "AB-123"), which the register does not try.
+  const spellings: ((candidate: string) => boolean)[] = [
+    ...lookupCandidates(code).map(
+      (spelling) => (candidate: string) => candidate === spelling,
+    ),
+    (candidate) => normalizeSearchText(candidate) === wanted,
+  ];
+  let hits: typeof entries = [];
+  for (const isCode of spellings) {
+    hits = entries.filter(
+      (entry) =>
+        entry.code !== undefined &&
+        (isCode(entry.code) || [...entry.scanned].some(isCode)),
+    );
+    if (hits.length > 0) break;
+  }
+  if (hits.length === 0) {
+    const articles = new Set(parseScaleBarcode(code, templates)?.catalogBarcodes);
+    hits = entries.filter(
+      (entry) => entry.code !== undefined && articles.has(entry.code),
+    );
+  }
+  if (hits.length === 0) {
+    hits = createSearchIndex(entries, {
+      text: (entry) => [...entry.names],
+      code: (entry) => entry.code,
+      tuning: { minCodePrefixLength: Infinity },
+    }).search(query);
+  }
+  const keys = new Set(hits.map((entry) => entry.key));
+  return receipts.flatMap((receipt) => {
+    const lines = receipt.items.flatMap((item, index) =>
+      keys.has(productSalesKey(item)) ? [index] : [],
+    );
+    return lines.length > 0 ? [{ receipt, lines }] : [];
+  });
 }

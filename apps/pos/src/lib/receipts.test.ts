@@ -3,10 +3,13 @@ import {
   invoiceReceipt,
   mergeReceipts,
   printableLines,
+  receiptsWithProduct,
   saleReceipt,
   type InvoiceRow,
+  type Receipt,
   type SaleRow,
 } from "./receipts.ts";
+import { gs1CheckDigit, type ScaleTemplate } from "./barcodes.ts";
 import { sumReceipts } from "@arca-sdk/reports/lib/receipts";
 
 const item = {
@@ -338,5 +341,116 @@ describe("mergeReceipts", () => {
       2,
     );
     expect(merged.map((receipt) => receipt.createdAt)).toEqual([3_000, 2_000]);
+  });
+});
+
+describe("receiptsWithProduct", () => {
+  /** The store's scale layout: header 200, 3-digit PLU, whole-peso amount. */
+  const weighed: ScaleTemplate = {
+    template: "200PPPIIII00",
+    amountDecimals: 0,
+    quantityDecimals: 0,
+  };
+  const ean13 = (body: string) => body + gs1CheckDigit(body);
+  const yerba = { ...item, barcode: "7790001", name: "Yerba Playadito 1kg" };
+  const yerbaMedio = { ...item, barcode: "77900012", name: "Yerba Playadito 500g" };
+  // PLU 232 at $3.450: sold through the label, counted under article 200232.
+  const queso = {
+    ...item,
+    barcode: ean13("200232345000"),
+    productBarcode: "200232",
+    name: "Queso cremoso",
+  };
+  const almacen = { ...item, barcode: "", custom: true, name: "Almacen" };
+  const receipts = mergeReceipts(
+    [invoice({ createdAt: 3_000, items: [queso, yerba] })],
+    [
+      sale({ _id: "s1" as never, createdAt: 2_000, items: [yerbaMedio, almacen] }),
+      sale({ _id: "s2" as never, createdAt: 1_000, items: [almacen] }),
+    ],
+    {},
+  );
+  const found = (
+    query: string,
+    on: Receipt[] = receipts,
+    templates: ScaleTemplate[] = [],
+  ) =>
+    receiptsWithProduct(on, query, templates).map(({ receipt, lines }) => [
+      receipt.createdAt,
+      lines,
+    ]);
+
+  it("keeps the receipts with a line of the product, and points at the lines", () => {
+    expect(found("playadito")).toEqual([
+      [3_000, [1]],
+      [2_000, [0]],
+    ]);
+    expect(found("yerva 500")).toEqual([[2_000, [0]]]);
+    expect(found("almacen")).toEqual([
+      [2_000, [1]],
+      [1_000, [0]],
+    ]);
+  });
+
+  it("means only that product when the query is a whole code", () => {
+    // "7790001" also starts "77900012", which a typed prefix would match.
+    expect(found("7790001")).toEqual([[3_000, [1]]]);
+    // Padded to 13 digits, as an in-store code comes back from a scanner.
+    expect(found("0000007790001")).toEqual([[3_000, [1]]]);
+  });
+
+  it("takes the code as stored over another spelling that is another product", () => {
+    const short = { ...item, barcode: "123", name: "Pan casero" };
+    const padded = { ...item, barcode: "0000000000123", name: "Pan lactal" };
+    const both = mergeReceipts(
+      [],
+      [
+        sale({ _id: "p1" as never, createdAt: 2_000, items: [short] }),
+        sale({ _id: "p2" as never, createdAt: 1_000, items: [padded] }),
+      ],
+      {},
+    );
+    expect(found("123", both)).toEqual([[2_000, [0]]]);
+    expect(found("0000000000123", both)).toEqual([[1_000, [0]]]);
+    // With only one of them on the day, the other spelling still finds it.
+    expect(found("123", both.slice(1))).toEqual([[1_000, [0]]]);
+  });
+
+  it("tries every spelling of a code before the code regardless of punctuation", () => {
+    const dotted = { ...item, barcode: "1.23", name: "Pan dulce" };
+    const padded = { ...item, barcode: "0000000000123", name: "Pan lactal" };
+    const lettered = { ...item, barcode: "AB-123", name: "Pan de molde" };
+    const day = mergeReceipts(
+      [],
+      [
+        sale({ _id: "d1" as never, createdAt: 3_000, items: [dotted] }),
+        sale({ _id: "d2" as never, createdAt: 2_000, items: [padded] }),
+        sale({ _id: "d3" as never, createdAt: 1_000, items: [lettered] }),
+      ],
+      {},
+    );
+    // "1.23" folds to "123" too, but the padded spelling names a product first.
+    expect(found("123", day)).toEqual([[2_000, [0]]]);
+    expect(found("123", day.slice(0, 1))).toEqual([[3_000, [0]]]);
+    expect(found("ab-123", day)).toEqual([[1_000, [0]]]);
+  });
+
+  it("never matches a code by its start, also on a day without the product", () => {
+    expect(found("779000")).toEqual([]);
+    const withoutYerba = receipts.filter((receipt) => receipt.createdAt !== 3_000);
+    expect(found("7790001", withoutYerba)).toEqual([]);
+  });
+
+  it("finds a scale-sold article by its code, its label, or another of its labels", () => {
+    expect(found("200232")).toEqual([[3_000, [0]]]);
+    expect(found(queso.barcode)).toEqual([[3_000, [0]]]);
+    // Another weight of the same cheese: only the layout knows it is PLU 232.
+    const otherLabel = ean13("200232120000");
+    expect(found(otherLabel)).toEqual([]);
+    expect(found(otherLabel, receipts, [weighed])).toEqual([[3_000, [0]]]);
+  });
+
+  it("keeps nothing when no line matches", () => {
+    expect(found("fideos")).toEqual([]);
   });
 });

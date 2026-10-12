@@ -698,5 +698,7 @@ export default defineSchema({
     tickets: v.number(),
   })
     .index("by_org_period_key", ["orgId", "period", "key"])
-    .index("by_org_period", ["orgId", "period"]),
+    .index("by_org_period", ["orgId", "period"])
+    /** One product's periods in order, for the days it sold (see listProductDays). */
+    .index("by_org_key_period", ["orgId", "key", "period"]),
 });

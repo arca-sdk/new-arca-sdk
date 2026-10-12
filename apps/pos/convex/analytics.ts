@@ -172,6 +172,42 @@ export const listProductSales = query({
 });
 
 /**
+ * Most rows one product's lookup reads: a report range's days
+ * (MAX_REPORT_RANGE_DAYS in @arca-sdk/reports) plus the month rows that
+ * interleave with them, so a range the page accepts is never cut.
+ */
+export const PRODUCT_DAYS_LIMIT = 1200;
+
+/**
+ * The day rows of one product (its productSales key, the catalog barcode)
+ * with `fromDay <= day <= toDay`, oldest first: on which days of a report
+ * it sold, and how much. Each is net of that day's returns, so a day with
+ * only a return has negative units and no tickets.
+ */
+export const listProductDays = query({
+  args: { key: v.string(), fromDay: v.string(), toDay: v.string() },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    if (!isIsoDate(args.fromDay) || !isIsoDate(args.toDay)) {
+      throw new Error("El rango de fechas no es válido.");
+    }
+    const rows = await ctx.db
+      .query("productSales")
+      .withIndex("by_org_key_period", (q) =>
+        q
+          .eq("orgId", orgId)
+          .eq("key", args.key)
+          .gte("period", args.fromDay)
+          .lte("period", args.toDay),
+      )
+      .take(PRODUCT_DAYS_LIMIT);
+    // A month key ("2026-10") sorts among the days of the range; only the
+    // days are wanted.
+    return rows.filter((row) => isIsoDate(row.period));
+  },
+});
+
+/**
  * Products with stock on hand that sold at some point but not since
  * `before`, oldest sale first: money sitting on the shelf. Products that
  * never sold since `lastSoldAt` exists are not listed — on a freshly
