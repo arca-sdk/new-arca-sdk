@@ -8,10 +8,24 @@ import { loadPrinterConfig, type PrinterConfig } from "./printer-config";
 import { forgetSerialPrinters, printSerial } from "./serial-printer";
 import { forgetUsbPrinters, printUsb } from "./usb-printer";
 
-export async function printRaw(
+/** The print being sent; the next one starts once it is over (see printRaw). */
+let printing: Promise<unknown> = Promise.resolve();
+
+/**
+ * Prints one ticket. Tickets asked for together (an exchange's nota de
+ * crédito and its factura) go out one after the other, in the order they
+ * were asked for: two jobs at once would fight over the same device.
+ */
+export function printRaw(
   bytes: Uint8Array,
   config: PrinterConfig = loadPrinterConfig(),
 ): Promise<void> {
+  const job = printing.then(() => send(bytes, config));
+  printing = job.catch(() => {});
+  return job;
+}
+
+async function send(bytes: Uint8Array, config: PrinterConfig): Promise<void> {
   switch (config.transport) {
     case "serial":
       return printSerial(bytes, config.serial);

@@ -3,7 +3,15 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated, useConvex } from "convex/react";
-import { History, PencilLine, Redo2, Search, Undo2 } from "lucide-react";
+import {
+  ArrowLeftRight,
+  History,
+  PencilLine,
+  Redo2,
+  Search,
+  Undo2,
+  X,
+} from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -109,6 +117,7 @@ import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { RegisterHeader } from "#/components/register-header.tsx";
 import { RegisterHelpDialog } from "#/components/register-help.tsx";
 import { RecentReceiptsDialog } from "#/components/recent-receipts.tsx";
+import { ReturnResult } from "#/components/return-dialog.tsx";
 import { ScanErrorDialog } from "#/components/scan-error-dialog.tsx";
 import { isTextTarget, useScanner } from "#/lib/use-scanner.ts";
 import {
@@ -120,7 +129,17 @@ import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
 import { printableLines } from "#/lib/receipts.ts";
 import {
+  priceExchange,
+  recordedCredit,
+  returnableArgs,
+  saveExchange,
+  useExchange,
+  type Exchange,
+  type ExchangeCredit,
+} from "#/lib/returns.ts";
+import {
   formatCents,
+  formatTimestamp,
   formatVoucher,
   formatYyyymmdd,
   localUtcOffsetMinutes,
@@ -128,9 +147,11 @@ import {
 } from "@arca-sdk/core/format";
 import {
   createInvoice,
+  createReturn,
   createSale,
   type CartRequestItem,
   type CreateInvoiceResult,
+  type CreateReturnResult,
   type CreateSaleResult,
   type SettingsView,
 } from "#/server/functions";
@@ -177,6 +198,14 @@ interface LastRemoved {
 }
 
 type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
+
+/** The return of the exchange just charged (or ended without a sale), shown with the sale. */
+interface ExchangeOutcome {
+  original: Exchange["original"];
+  returned: CreateReturnResult;
+  /** Whether the refund went toward the new sale rather than back to the customer. */
+  appliedToSale: boolean;
+}
 
 /**
  * The register fills the viewport and faces the customer as much as the
@@ -263,6 +292,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     issuerCondition,
     settings.facturaALeyenda,
   );
+  /** The issuer as a nota de crédito's ticket prints it. */
+  const issuer = {
+    environment: settings.environment,
+    cuit: settings.cuit,
+    invoiceClasses: classes,
+  };
   const convex = useConvex();
   const { data: hasProducts } = useQuery(
     convexQuery(api.products.hasProducts, {}),
@@ -391,6 +426,37 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * only touches it for a card or a transfer.
    */
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
+  /**
+   * The exchange this ticket pays for, if any (see Exchange): units of an
+   * earlier ticket the customer gives back toward what they take now. They
+   * are credited against this ticket, and the charge records their return
+   * first, then this sale.
+   */
+  const exchange = useExchange();
+  const { data: exchangeTicket, isError: exchangeTicketError } = useQuery(
+    convexQuery(
+      api.returns.getReturnable,
+      exchange && !exchange.returned ? returnableArgs(exchange.ref) : "skip",
+    ),
+  );
+  const credit: ExchangeCredit | undefined = !exchange
+    ? undefined
+    : exchange.returned
+      ? recordedCredit(exchange.returned)
+      : exchangeTicketError
+        ? {
+            status: "unavailable",
+            reason: "No se pudo cargar el ticket que se devuelve.",
+          }
+        : priceExchange(exchange.lines, exchangeTicket);
+  // Once the return is recorded its refund went out in one payment method,
+  // and the new sale is charged in the same one: then the method's total
+  // moves by the difference, which is what the customer actually paid or
+  // got back.
+  const lockedPaymentMethod = exchange?.returned?.paymentMethod;
+  const [exchangeOutcome, setExchangeOutcome] = useState<
+    ExchangeOutcome | undefined
+  >();
   const inputRef = useRef<HTMLInputElement>(null);
   // The entry left in the scan field is selected, so the next keystroke or
   // scan replaces it instead of landing after it. With the focus elsewhere
@@ -433,6 +499,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const globalDiscountInvalid =
     globalDiscount.trim() !== "" && globalDiscountPercent === undefined;
   const totals = cartTotals(lines, globalDiscountPercent);
+  /** What the customer pays (positive) or gets back (negative) in an exchange. */
+  const balanceCents =
+    credit?.status === "ready" ? totals.totalCents - credit.totalCents : undefined;
 
   // Idempotency keys, one per pending request. The factura's covers the
   // fiscal fields too — class and receiver — so a retry can never replay a
@@ -455,23 +524,78 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // hanging, and the cashier gets the cart back to keep scanning.
   const { offline, send } = useServerRequest();
 
+  /**
+   * Records the return of the exchange a cart pays for, before its sale:
+   * only once (a recorded return is not asked for again), under the key
+   * stored with the exchange, so a retry replays it, and in the payment
+   * method the difference moves in. A rejected nota de crédito recorded
+   * nothing, so the charge stops there and the next one asks ARCA again,
+   * under a new key.
+   */
+  async function recordExchangeReturn(
+    pending: Exchange,
+  ): Promise<CreateReturnResult> {
+    if (pending.returned) return pending.returned;
+    const returned = await send(
+      () =>
+        createReturn({
+          data: {
+            ref: pending.ref,
+            lines: pending.lines,
+            restock: pending.restock,
+            paymentMethod,
+            operationId: pending.returnOperationId,
+            utcOffsetMinutes: localUtcOffsetMinutes(),
+          },
+        }),
+      pending.ref.kind === "invoice" ? FISCAL_DEADLINE_MS : SALE_DEADLINE_MS,
+    );
+    const creditNote = returned.creditNote;
+    if (creditNote?.status === "rejected") {
+      saveExchange({ ...pending, returnOperationId: crypto.randomUUID() });
+      const reasons = creditNote.errors
+        .map((error) => `[${error.code}] ${error.msg}`)
+        .join(" · ");
+      throw new Error(
+        `ARCA rechazó la nota de crédito del cambio${reasons ? `: ${reasons}` : ""}. ` +
+          "No se registró nada: corregí la causa y volvé a cobrar.",
+      );
+    }
+    saveExchange({ ...pending, returned });
+    return returned;
+  }
+
+  /** The exchange is over: its return leaves the ticket for the result cards. */
+  function finishExchange(
+    original: Exchange["original"],
+    returned: CreateReturnResult,
+    appliedToSale: boolean,
+  ) {
+    setExchangeOutcome({ original, returned, appliedToSale });
+    saveExchange(undefined);
+  }
+
   const mutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       items,
       operationId,
+      exchange: pending,
     }: {
       items: CartRequestItem[];
       print: boolean;
       operationId: string;
-    }) =>
-      send(
+      /** The exchange the cart pays for: its return is recorded first. */
+      exchange?: Exchange;
+    }) => {
+      const returned = pending && (await recordExchangeReturn(pending));
+      const invoice = await send(
         () =>
           createInvoice({
             data: {
               items,
               invoiceClass,
               globalDiscountPercent,
-              paymentMethod,
+              paymentMethod: returned?.paymentMethod ?? paymentMethod,
               operationId,
               // The rollup day is the register's local day, not the server's.
               utcOffsetMinutes: localUtcOffsetMinutes(),
@@ -488,8 +612,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             },
           }),
         FISCAL_DEADLINE_MS,
-      ),
-    onSuccess: (invoice, { print }) => {
+      );
+      return { invoice, returned };
+    },
+    onSuccess: ({ invoice, returned }, { print, exchange: pending }) => {
       setPrintRequested(print);
       if (invoice.status === "pending") {
         // ARCA's answer never came (or ARCA could not be reached): the
@@ -513,6 +639,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         setPaymentMethod("cash");
         // Nor does the last item: Enter must not add it to the next ticket.
         leaveInField();
+        if (pending && returned) finishExchange(pending.original, returned, true);
       }
     },
     onSettled: () => inputRef.current?.focus(),
@@ -521,28 +648,34 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // The non-fiscal path: same cart, no ARCA, optionally straight to the
   // printer.
   const saleMutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       items,
       operationId,
+      exchange: pending,
     }: {
       items: CartRequestItem[];
       print: boolean;
       operationId: string;
-    }) =>
-      send(
+      /** The exchange the cart pays for: its return is recorded first. */
+      exchange?: Exchange;
+    }) => {
+      const returned = pending && (await recordExchangeReturn(pending));
+      const sale = await send(
         () =>
           createSale({
             data: {
               items,
               globalDiscountPercent,
-              paymentMethod,
+              paymentMethod: returned?.paymentMethod ?? paymentMethod,
               operationId,
               utcOffsetMinutes: localUtcOffsetMinutes(),
             },
           }),
         SALE_DEADLINE_MS,
-      ),
-    onSuccess: (sale, { print }) => {
+      );
+      return { sale, returned };
+    },
+    onSuccess: ({ sale, returned }, { print, exchange: pending }) => {
       setSaleResult(sale);
       setInvoicePending(false);
       setPrintRequested(print);
@@ -552,6 +685,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setPaymentMethod("cash");
       leaveInField();
       saleOperation.clear();
+      if (pending && returned) finishExchange(pending.original, returned, true);
     },
     onSettled: () => inputRef.current?.focus(),
   });
@@ -769,8 +903,40 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     setResult(undefined);
     setSaleResult(undefined);
     setInvoicePending(false);
+    setExchangeOutcome(undefined);
     mutation.reset();
     saleMutation.reset();
+  }
+
+  /**
+   * The units a ticket gives back (picked in its return dialog) come to
+   * this ticket as an exchange; one already on it that was not recorded
+   * yet is replaced.
+   */
+  function startExchange(next: Exchange) {
+    startNewTicketView();
+    saveExchange(next);
+    setRecentOpen(false);
+  }
+
+  /** Drops an exchange whose return was not recorded: nothing of it happened. */
+  function cancelExchange() {
+    if (busy || exchange?.returned) return;
+    saveExchange(undefined);
+    inputRef.current?.focus();
+  }
+
+  /**
+   * Ends an exchange whose return is recorded without a new sale (the
+   * customer took nothing, or gave up): it stays a plain return, and its
+   * result says what to refund.
+   */
+  function endExchangeWithoutSale() {
+    if (busy || !exchange?.returned) return;
+    startNewTicketView();
+    setPrintRequested(false);
+    finishExchange(exchange.original, exchange.returned, false);
+    inputRef.current?.focus();
   }
 
   /**
@@ -897,6 +1063,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   const busy =
     mutation.isPending || saleMutation.isPending || pendingScans > 0;
+  // An exchange charges once what comes back is priced, or recorded.
+  const exchangeReady = !exchange || credit?.status === "ready";
   // Nothing is billed while the server is unreachable: the request could
   // only fail, and the cashier is better told before pressing than after.
   // Scanning is not held back by it, only by `busy`.
@@ -904,11 +1072,16 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     lines.length > 0 &&
     receptorReady &&
     !globalDiscountInvalid &&
+    exchangeReady &&
     !busy &&
     !offline;
   // A sale without invoice needs no receiver, only a non-empty cart.
   const canSell =
-    lines.length > 0 && !globalDiscountInvalid && !busy && !offline;
+    lines.length > 0 &&
+    !globalDiscountInvalid &&
+    exchangeReady &&
+    !busy &&
+    !offline;
 
   // Catalog lines travel as code + count (the server prices them); custom
   // lines travel with the name and price the cashier typed.
@@ -937,6 +1110,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: cartItems(),
       print,
       operationId: invoiceOperation.acquire(),
+      exchange,
     });
   }
 
@@ -953,6 +1127,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: cartItems(),
       print,
       operationId: saleOperation.acquire(),
+      exchange,
     });
   }
 
@@ -1086,13 +1261,24 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           aria-label="Ticket"
           className="flex min-h-0 min-w-0 flex-1 flex-col"
         >
+          {exchange && credit && (
+            <ExchangePanel
+              exchange={exchange}
+              credit={credit}
+              disabled={busy}
+              onCancel={cancelExchange}
+              onEndWithoutSale={endExchangeWithoutSale}
+            />
+          )}
           {lines.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-1 p-8 text-center">
               <p className="text-2xl font-medium text-muted-foreground">
-                Ticket vacío
+                {exchange ? "Lo que se lleva" : "Ticket vacío"}
               </p>
               <p className="text-sm text-muted-foreground">
-                Escaneá el primer producto.
+                {exchange
+                  ? "Escaneá lo que se lleva el cliente a cambio."
+                  : "Escaneá el primer producto."}
               </p>
             </div>
           ) : (
@@ -1126,14 +1312,24 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           <div className="flex flex-col gap-1">
             <div className="flex items-baseline justify-between">
               <span className="text-sm font-medium uppercase tracking-wide text-muted-foreground">
-                Total
+                {balanceCents === undefined
+                  ? "Total"
+                  : balanceCents > 0
+                    ? "A cobrar"
+                    : balanceCents < 0
+                      ? "A devolver"
+                      : "Sin diferencia"}
               </span>
               <span className="text-sm tabular-nums text-muted-foreground">
                 {itemCount} artículo{itemCount === 1 ? "" : "s"}
               </span>
             </div>
             <p className="text-right text-5xl font-bold tabular-nums tracking-tight">
-              {formatCents(totals.totalCents)}
+              {formatCents(
+                balanceCents === undefined
+                  ? totals.totalCents
+                  : Math.abs(balanceCents),
+              )}
             </p>
             {/*
               The customer reads this from the other side of the counter, so
@@ -1161,6 +1357,24 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                     cents={totals.globalDiscountCents}
                   />
                 )}
+              </div>
+            )}
+            {/* An exchange: what the customer takes, less what they gave
+                back, is the amount above. */}
+            {exchange && (
+              <div className="mt-1 flex flex-col gap-1 text-base tabular-nums">
+                <div className="flex items-center justify-between">
+                  <span>Lleva</span>
+                  <span>{formatCents(totals.totalCents)}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Devuelve</span>
+                  <span>
+                    {credit?.status === "ready"
+                      ? `−${formatCents(credit.totalCents)}`
+                      : "…"}
+                  </span>
+                </div>
               </div>
             )}
           </div>
@@ -1333,27 +1547,43 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               </p>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm text-muted-foreground">Medio de pago</span>
+              <span className="text-sm text-muted-foreground">
+                {balanceCents !== undefined && balanceCents < 0
+                  ? "Se devuelve en"
+                  : exchange
+                    ? "Paga la diferencia con"
+                    : "Medio de pago"}
+              </span>
               <div
                 role="radiogroup"
                 aria-label="Medio de pago"
                 className="flex flex-wrap justify-end gap-1"
               >
-                {PAYMENT_METHODS.map((method) => (
-                  <Button
-                    key={method}
-                    type="button"
-                    role="radio"
-                    aria-checked={paymentMethod === method}
-                    size="sm"
-                    variant={paymentMethod === method ? "default" : "outline"}
-                    onClick={() => setPaymentMethod(method)}
-                  >
-                    {paymentMethodLabel(method)}
-                  </Button>
-                ))}
+                {PAYMENT_METHODS.map((method) => {
+                  const checked = (lockedPaymentMethod ?? paymentMethod) === method;
+                  return (
+                    <Button
+                      key={method}
+                      type="button"
+                      role="radio"
+                      aria-checked={checked}
+                      size="sm"
+                      variant={checked ? "default" : "outline"}
+                      disabled={lockedPaymentMethod !== undefined}
+                      onClick={() => setPaymentMethod(method)}
+                    >
+                      {paymentMethodLabel(method)}
+                    </Button>
+                  );
+                })}
               </div>
             </div>
+            {lockedPaymentMethod !== undefined && (
+              <p className="text-xs text-muted-foreground">
+                Es el medio en que salió la devolución del cambio, así la
+                diferencia queda en él.
+              </p>
+            )}
             {classes.length > 1 && (
               <>
                 <InvoiceClassSelector
@@ -1438,6 +1668,19 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             <BillingError error={saleMutation.error} />
           )}
 
+          {/* Before the sale's card, so with "e imprimir" the return's
+              ticket comes out first. */}
+          {exchangeOutcome && (
+            <ReturnResult
+              result={exchangeOutcome.returned}
+              original={exchangeOutcome.original}
+              business={businessInfo(settings)}
+              issuer={issuer}
+              printOnMount={printRequested && exchangeOutcome.appliedToSale}
+              appliedToSale={exchangeOutcome.appliedToSale}
+            />
+          )}
+
           {result && (
             <InvoiceResult
               result={result}
@@ -1511,11 +1754,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         open={recentOpen}
         onOpenChange={setRecentOpen}
         business={businessInfo(settings)}
-        issuer={{
-          environment: settings.environment,
-          cuit: settings.cuit,
-          invoiceClasses: classes,
-        }}
+        issuer={issuer}
+        // Not while a ticket is being charged (the exchange would change
+        // under it), nor over an exchange whose return is recorded and
+        // waits for its sale.
+        onExchange={
+          mutation.isPending || saleMutation.isPending || exchange?.returned
+            ? undefined
+            : startExchange
+        }
         returnFocusTo={inputRef}
       />
     </RegisterScreen>
@@ -1665,6 +1912,109 @@ function DiscountRow({ label, cents }: { label: string; cents: number }) {
       <span>{label}</span>
       {/* The amount never leaves the row: a long label wraps under it. */}
       <span className="ml-auto shrink-0">−{formatCents(cents)}</span>
+    </div>
+  );
+}
+
+/**
+ * The units an exchange gives back, on top of the ticket, so the customer
+ * sees them credited line by line against what they take. Until the
+ * return is recorded the exchange can be dropped and nothing of it
+ * happened; once it is, only the new sale is missing, or the cashier ends
+ * it as a plain return and refunds it all.
+ */
+function ExchangePanel({
+  exchange,
+  credit,
+  disabled,
+  onCancel,
+  onEndWithoutSale,
+}: {
+  exchange: Exchange;
+  credit: ExchangeCredit;
+  /** A charge or a scan is in flight. */
+  disabled: boolean;
+  onCancel: () => void;
+  onEndWithoutSale: () => void;
+}) {
+  const { original, returned } = exchange;
+  const creditNote = returned?.creditNote;
+  return (
+    <div className="shrink-0 border-b bg-sky-600/5 p-4 dark:bg-sky-400/5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Badge className="bg-sky-600/15 text-sky-700 dark:bg-sky-400/15 dark:text-sky-400">
+          <ArrowLeftRight />
+          Cambio
+        </Badge>
+        <span className="min-w-0 flex-1 text-sm text-muted-foreground">
+          Devuelve de {original.title}
+          {original.voucher && (
+            <span className="font-mono"> {original.voucher}</span>
+          )}{" "}
+          · {formatTimestamp(original.createdAt)}
+        </span>
+        {returned ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={disabled}
+            onClick={onEndWithoutSale}
+            title={`Deja solo la devolución: hay que reintegrar ${formatCents(returned.totalCents)}`}
+          >
+            Terminar sin cambio
+          </Button>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            onClick={onCancel}
+          >
+            <X />
+            Cancelar cambio
+          </Button>
+        )}
+      </div>
+      {credit.status === "loading" && (
+        <p className="mt-2 text-sm text-muted-foreground">
+          Cargando lo que se devuelve…
+        </p>
+      )}
+      {credit.status === "unavailable" && (
+        <p className="mt-2 text-sm text-destructive">
+          {credit.reason} Cancelá el cambio y empezalo de nuevo desde el
+          ticket.
+        </p>
+      )}
+      {credit.status === "ready" && (
+        <ul className="mt-2 flex max-h-32 flex-col gap-1 overflow-y-auto text-base">
+          {credit.lines.map((line, index) => (
+            <li key={index} className="flex items-baseline justify-between gap-3">
+              <span className="min-w-0 break-words">
+                {line.quantity} × {line.name}
+              </span>
+              <span className="shrink-0 tabular-nums">
+                −{formatCents(line.refundCents)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-2 text-xs text-muted-foreground">
+        {returned
+          ? `${
+              creditNote
+                ? `${invoiceClassLabel(creditNote.voucherType)} ${formatVoucher(creditNote.pointOfSale, creditNote.voucherNumber)} emitida`
+                : "Devolución registrada"
+            }: falta cobrar lo que se lleva.`
+          : `Al cobrar se registra ${
+              exchange.ref.kind === "invoice"
+                ? "la nota de crédito"
+                : "la devolución sin factura"
+            } de lo devuelto, que ${
+              exchange.restock ? "vuelve al stock" : "no vuelve al stock"
+            }, y después lo que se lleva.`}
+      </p>
     </div>
   );
 }

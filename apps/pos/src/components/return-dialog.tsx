@@ -1,9 +1,8 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Minus, Plus, Undo2 } from "lucide-react";
+import { ArrowLeftRight, Minus, Plus, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
-import type { Id } from "../../convex/_generated/dataModel";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -23,6 +22,7 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
+import { cn } from "@arca-sdk/ui/lib/utils";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import {
   buildFacturaTicket,
@@ -52,7 +52,13 @@ import {
   requestErrorMessage,
   useServerRequest,
 } from "#/lib/connection.ts";
-import type { Receipt } from "#/lib/receipts.ts";
+import { linesWithCode, type Receipt } from "#/lib/receipts.ts";
+import {
+  markScannedUnit,
+  returnableArgs,
+  type Exchange,
+} from "#/lib/returns.ts";
+import { useScanner } from "#/lib/use-scanner.ts";
 import {
   createReturn,
   type CreateReturnResult,
@@ -69,25 +75,28 @@ export interface Issuer {
 
 /**
  * The return of some (or all) of what one ticket sold, opened from a row of
- * the latest tickets (F4) or of the history page. The cashier picks how
- * many units of each line come back, whether they go back on the shelf and
- * how the money goes back; the dialog prices the refund the same way the
- * server will (each line's charged total shared out per unit) and shows it
- * before anything is sent.
+ * the latest tickets (F4) or of the history page. The cashier scans each
+ * unit the customer brings back, or picks how many of each line come back,
+ * whether they go back on the shelf and how the money goes back; the
+ * dialog prices the refund the same way the server will (each line's
+ * charged total shared out per unit) and shows it before anything is sent.
  *
  * An invoiced ticket gets a nota de crédito through ARCA, printed with the
  * CAE and the reference to the factura; a ticket without invoice gets a
  * non-fiscal devolución. Either way the units are given back line by line,
  * so a second visit can return what the first left and never more.
  *
- * An exchange is this plus a new ticket: once the return is recorded the
- * cashier scans what the customer takes instead.
+ * With `onExchange`, the units may instead go toward new items: the
+ * register takes them (see Exchange), the cashier scans what the customer
+ * takes, and one charge records the return and the new sale, so only the
+ * difference changes hands.
  */
 export function ReturnDialog({
   receipt,
   business,
   issuer,
   onOpenChange,
+  onExchange,
 }: {
   /** The ticket being given back; undefined keeps the dialog closed. */
   receipt: Receipt | undefined;
@@ -95,6 +104,8 @@ export function ReturnDialog({
   /** Undefined while ARCA is not configured: no nota de crédito can be emitted. */
   issuer: Issuer | undefined;
   onOpenChange: (open: boolean) => void;
+  /** Hands the chosen units to the register as an exchange; undefined offers no exchange. */
+  onExchange?: (exchange: Exchange) => void;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
   return (
@@ -122,9 +133,8 @@ export function ReturnDialog({
                 · {formatCents(receipt.totalCents)}.{" "}
               </>
             )}
-            Elegí cuántas unidades vuelven de cada línea. Para un cambio,
-            registrá la devolución y después cobrá los productos nuevos en un
-            ticket nuevo.
+            Escaneá lo que trae el cliente o elegí cuántas unidades vuelven de
+            cada línea.
           </DialogDescription>
         </DialogHeader>
         {receipt && (
@@ -135,6 +145,7 @@ export function ReturnDialog({
             business={business}
             issuer={issuer}
             onClose={() => onOpenChange(false)}
+            onExchange={onExchange}
           />
         )}
       </DialogContent>
@@ -149,6 +160,16 @@ function returnRef(receipt: Receipt): ReturnRef {
     : { kind: "sale", id: receipt.key };
 }
 
+/** What the last scan did, said under the lines. */
+interface ScanNote {
+  message: string;
+  error: boolean;
+  /** The line it marked, flashed. */
+  line?: number;
+  /** Grows per scan, so a second scan of the same line flashes it again. */
+  seq: number;
+}
+
 /**
  * The dialog's body for one ticket: its lines with steppers, the restock
  * and refund-method choices, the running refund, and once sent, the result.
@@ -158,22 +179,23 @@ function ReturnForm({
   business,
   issuer,
   onClose,
+  onExchange,
 }: {
   receipt: Receipt;
   business: BusinessInfo;
   issuer: Issuer | undefined;
   onClose: () => void;
+  onExchange?: (exchange: Exchange) => void;
 }) {
   const ref = returnRef(receipt);
   // The authoritative state of the ticket: which units its earlier returns
   // already gave back. The row in the list only knows the ticket as sold.
   const { data: ticket, isError } = useQuery(
-    convexQuery(api.returns.getReturnable, {
-      ref:
-        ref.kind === "invoice"
-          ? { kind: "invoice", id: ref.id as Id<"invoices"> }
-          : { kind: "sale", id: ref.id as Id<"sales"> },
-    }),
+    convexQuery(api.returns.getReturnable, returnableArgs(ref)),
+  );
+  // A scanned scale label is matched to its article through the layouts.
+  const { data: templates } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
   );
   /** Units to give back, by line index; absent → 0. */
   const [quantities, setQuantities] = useState<Record<number, number>>({});
@@ -182,6 +204,7 @@ function ReturnForm({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | undefined>();
   const [result, setResult] = useState<CreateReturnResult | undefined>();
   const [printRequested, setPrintRequested] = useState(false);
+  const [scanNote, setScanNote] = useState<ScanNote | undefined>();
 
   const lines = (ticket?.items ?? []).map((item, index) => {
     const remaining = item.quantity - item.returnedQuantity;
@@ -247,6 +270,71 @@ function ReturnForm({
     },
   });
 
+  // A rejected nota de crédito recorded nothing, so the same form may be
+  // sent again (under a new key) without reopening the dialog.
+  const locked =
+    result !== undefined && result.creditNote?.status !== "rejected";
+  // A request that failed on the link may have been recorded all the same.
+  // Sent again as it is, it carries the same key and the server replays it;
+  // edited, it would carry a new key and be recorded as a second return,
+  // refunded on top of the first. So what makes up the key stays as it was
+  // sent until the retry lands, or until the dialog is reopened and shows
+  // what the ticket has already given back.
+  const unconfirmed = mutation.isError && isConnectionError(mutation.error);
+  const frozen = locked || mutation.isPending || unconfirmed;
+
+  // The scanner marks what the customer brings back, one unit per scan,
+  // so the cashier does not have to find the line. The dialog takes the
+  // scans while it is open (see useScanner), so none reaches the register.
+  const scanSeq = useRef(0);
+  useScanner((code) => {
+    const seq = (scanSeq.current += 1);
+    const note = (message: string, error: boolean, line?: number) =>
+      setScanNote({ message, error, line, seq });
+    if (!ticket) {
+      note(`No se marcó ${code}: el ticket todavía no cargó.`, true);
+      return;
+    }
+    if (frozen) {
+      note(
+        `No se marcó ${code}: la devolución ya se envió. Para otra, cerrá y volvé a abrir.`,
+        true,
+      );
+      return;
+    }
+    const scanned = markScannedUnit(
+      linesWithCode(ticket.items, code, templates ?? []),
+      lines.map((line) => ({ remaining: line.remaining, marked: line.quantity })),
+    );
+    const name = (index: number) => ticket.items[index]?.name ?? code;
+    switch (scanned.kind) {
+      case "marked": {
+        const line = lines[scanned.line]!;
+        // On top of the latest count: two scans may land before a render.
+        setResult(undefined);
+        setQuantities((current) => ({
+          ...current,
+          [scanned.line]: Math.min(line.remaining, (current[scanned.line] ?? 0) + 1),
+        }));
+        note(
+          `Vuelve ${name(scanned.line)} · ${line.quantity + 1} de ${line.remaining}`,
+          false,
+          scanned.line,
+        );
+        return;
+      }
+      case "notOnTicket":
+        note(`${code} no está en este ticket.`, true);
+        return;
+      case "allMarked":
+        note(`Ya marcaste todas las unidades de ${name(scanned.line)}.`, true, scanned.line);
+        return;
+      case "allReturned":
+        note(`${name(scanned.line)} ya se devolvió.`, true, scanned.line);
+        return;
+    }
+  });
+
   /** Sets the units of one line to give back, clamped to what remains. */
   function setQuantity(index: number, remaining: number, next: number) {
     setResult(undefined);
@@ -269,6 +357,22 @@ function ReturnForm({
     if (chosen.length === 0 || mutation.isPending || offline) return;
     setResult(undefined);
     mutation.mutate({ operationId: operation.acquire(), print });
+  }
+
+  /** Hands the chosen units to the register, which records them with the new sale. */
+  function exchange() {
+    if (!onExchange || chosen.length === 0 || frozen) return;
+    onExchange({
+      ref,
+      original: {
+        title: receipt.title,
+        voucher: receipt.voucher,
+        createdAt: receipt.createdAt,
+      },
+      lines: chosen.map((line) => ({ line: line.index, quantity: line.quantity })),
+      restock,
+      returnOperationId: crypto.randomUUID(),
+    });
   }
 
   if (isError) {
@@ -298,18 +402,6 @@ function ReturnForm({
     );
   }
   const submitLabel = fiscal ? "Emitir nota de crédito" : "Registrar devolución";
-  // A rejected nota de crédito recorded nothing, so the same form may be
-  // sent again (under a new key) without reopening the dialog.
-  const locked =
-    result !== undefined && result.creditNote?.status !== "rejected";
-  // A request that failed on the link may have been recorded all the same.
-  // Sent again as it is, it carries the same key and the server replays it;
-  // edited, it would carry a new key and be recorded as a second return,
-  // refunded on top of the first. So what makes up the key stays as it was
-  // sent until the retry lands, or until the dialog is reopened and shows
-  // what the ticket has already given back.
-  const unconfirmed = mutation.isError && isConnectionError(mutation.error);
-  const frozen = locked || mutation.isPending || unconfirmed;
   const canSubmit =
     chosen.length > 0 && !mutation.isPending && !locked && !offline;
 
@@ -326,7 +418,15 @@ function ReturnForm({
         </TableHeader>
         <TableBody>
           {lines.map(({ index, item, remaining, quantity, refundCents }) => (
-            <TableRow key={index}>
+            // Keyed by scan on the line just scanned, so the flash replays.
+            <TableRow
+              key={scanNote?.line === index ? `${index}#${scanNote.seq}` : index}
+              className={cn(
+                scanNote?.line === index &&
+                  !scanNote.error &&
+                  "animate-line-added motion-reduce:animate-none",
+              )}
+            >
               <TableCell className="font-medium whitespace-normal break-words">
                 {item.name}
                 {item.custom && (
@@ -381,6 +481,16 @@ function ReturnForm({
           ))}
         </TableBody>
       </Table>
+
+      {scanNote && (
+        <p
+          role="status"
+          aria-live="polite"
+          className={scanNote.error ? "text-destructive" : undefined}
+        >
+          {scanNote.message}
+        </p>
+      )}
 
       {nothingLeft ? (
         <p className="text-muted-foreground">
@@ -465,6 +575,24 @@ function ReturnForm({
               {fiscal ? "Emitir e imprimir" : "Registrar e imprimir"}
             </Button>
           </div>
+          {onExchange && (
+            <div className="flex flex-col gap-1">
+              <Button
+                size="lg"
+                variant="secondary"
+                className="h-11"
+                disabled={chosen.length === 0 || frozen}
+                onClick={exchange}
+              >
+                <ArrowLeftRight />
+                Cambiar por otros productos
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                Vuelve a la caja con lo devuelto a favor del cliente: escaneás
+                lo que se lleva y se cobra, o se devuelve, solo la diferencia.
+              </p>
+            </div>
+          )}
         </>
       )}
 
@@ -485,7 +613,7 @@ function ReturnForm({
       {result && (
         <ReturnResult
           result={result}
-          receipt={receipt}
+          original={receipt}
           business={business}
           issuer={issuer}
           printOnMount={printRequested}
@@ -499,21 +627,27 @@ function ReturnForm({
 /**
  * The return just recorded: the refund, the nota de crédito's number and
  * CAE (or ARCA's errors when it was rejected), and the ticket to print.
+ * The register shows it too, for the return of an exchange.
  */
-function ReturnResult({
+export function ReturnResult({
   result,
-  receipt,
+  original,
   business,
   issuer,
   printOnMount,
+  appliedToSale = false,
   onClose,
 }: {
   result: CreateReturnResult;
-  receipt: Receipt;
+  /** The ticket given back, as listed: the printed return names it. */
+  original: { title: string; voucher?: string; createdAt: number };
   business: BusinessInfo;
   issuer: Issuer | undefined;
   printOnMount: boolean;
-  onClose: () => void;
+  /** The refund went toward the new sale of an exchange, not back to the customer. */
+  appliedToSale?: boolean;
+  /** Undefined shows no close button. */
+  onClose?: () => void;
 }) {
   const creditNote = result.creditNote;
   const rejected = creditNote?.status === "rejected";
@@ -542,8 +676,8 @@ function ReturnResult({
         netAmount: creditNote.netCents / 100,
         ivaAmount: creditNote.ivaCents / 100,
         items,
-        asociado: receipt.voucher
-          ? { label: receipt.title, voucher: receipt.voucher }
+        asociado: original.voucher
+          ? { label: original.title, voucher: original.voucher }
           : undefined,
       };
       buildTicket = (width) => buildFacturaTicket(printable, business, width);
@@ -553,7 +687,7 @@ function ReturnResult({
       createdAt: result.createdAt,
       amount: result.totalCents / 100,
       items,
-      returnOf: { createdAt: receipt.createdAt },
+      returnOf: { createdAt: original.createdAt },
     };
     buildTicket = (width) => buildSaleTicket(printable, business, width);
   }
@@ -587,8 +721,9 @@ function ReturnResult({
       </p>
       {!rejected && (
         <p>
-          Reintegro −{formatCents(result.totalCents)} en{" "}
-          {paymentMethodLabel(result.paymentMethod)}
+          {appliedToSale
+            ? `A cuenta del cambio −${formatCents(result.totalCents)}`
+            : `Reintegro −${formatCents(result.totalCents)} en ${paymentMethodLabel(result.paymentMethod)}`}
           {result.restocked
             ? " · los productos volvieron al stock"
             : " · sin reponer stock"}
@@ -633,10 +768,12 @@ function ReturnResult({
             printOnMount={printOnMount}
           />
         )}
-        <Button variant="outline" onClick={onClose}>
-          Cerrar
-          <Kbd>Esc</Kbd>
-        </Button>
+        {onClose && (
+          <Button variant="outline" onClick={onClose}>
+            Cerrar
+            <Kbd>Esc</Kbd>
+          </Button>
+        )}
       </div>
     </div>
   );
