@@ -199,7 +199,9 @@ function isStaleState(previous: StorePayment | undefined, next: StorePayment): b
  * An approved payment that does not pay the order (a second one once it is
  * paid, or one for another amount) goes to `unmatchedPayments`, so the
  * business sees money it has to give back; later states of a payment
- * already there replace it. While the order is unpaid, `payment` follows
+ * already there replace it. One reported already refunded or charged back
+ * goes there too, so that its approval, if read earlier and saved later,
+ * is recognized as older. While the order is unpaid, `payment` follows
  * the latest attempt, for the order pages; once paid, it stays the payment
  * that paid, and only its own later states (a refund) replace it. A
  * state older than the one recorded is ignored (see isStaleState).
@@ -222,16 +224,15 @@ export function paymentUpdate(
       ...(order.payment?.id === payment.id ? { payment } : {}),
     };
   }
+  const tookMoney = payment.status === "approved" || moneyReturned(payment.status);
   if (order.status === "paid") {
     if (order.payment?.id === payment.id) return { kind: "patch", payment };
-    if (payment.status === "approved") {
-      return { kind: "patch", unmatchedPayments: [...unmatched, payment] };
-    }
+    if (tookMoney) return { kind: "patch", unmatchedPayments: [...unmatched, payment] };
     // Another attempt that took no money.
     return { kind: "ignore" };
   }
   if (paysOrder(payment, order.totalCents)) return { kind: "pay" };
-  if (payment.status === "approved") {
+  if (tookMoney) {
     return { kind: "patch", payment, unmatchedPayments: [...unmatched, payment] };
   }
   return { kind: "patch", payment };

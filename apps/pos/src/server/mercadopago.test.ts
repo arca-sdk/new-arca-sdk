@@ -142,10 +142,13 @@ describe("paymentsToRecord", () => {
   const approved = { ...rejected, id: 3, status: "approved", date_created: "2026-10-07T09:00:00.000-03:00" };
   const approvedAgain = { ...approved, id: 4, date_created: "2026-10-07T12:00:00.000-03:00" };
 
-  it("keeps every approved payment, oldest first", () => {
+  it("keeps every payment that took money, oldest first", () => {
+    const refunded = { ...approved, id: 5, status: "refunded", date_created: "2026-10-07T08:00:00.000-03:00" };
     expect(
-      paymentsToRecord([approvedAgain, rejected, pending, approved]).map((payment) => payment.id),
-    ).toEqual([3, 4]);
+      paymentsToRecord([approvedAgain, rejected, pending, approved, refunded]).map(
+        (payment) => payment.id,
+      ),
+    ).toEqual([5, 3, 4]);
   });
 
   it("keeps only the latest attempt when none is approved", () => {

@@ -260,6 +260,18 @@ describe("paymentUpdate with reads that arrive out of order", () => {
       paymentUpdate({ ...paid, payment: refunded }, { ...approved, status: "charged_back" }),
     ).toEqual({ kind: "patch", payment: { ...approved, status: "charged_back" } });
   });
+
+  it("keeps a second payment seen refunded first, so its late approval changes nothing", () => {
+    const paid = { status: "paid" as const, totalCents: 1_000, payment: approved };
+    const second = { ...refunded, id: "p2" };
+    expect(paymentUpdate(paid, second)).toEqual({
+      kind: "patch",
+      unmatchedPayments: [second],
+    });
+    expect(
+      paymentUpdate({ ...paid, unmatchedPayments: [second] }, { ...second, status: "approved" }),
+    ).toEqual({ kind: "ignore" });
+  });
 });
 
 describe("hasPaymentToReview", () => {

@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { moneyReturned } from "#/lib/store";
 
 /*
  * The slice of Mercado Pago's REST API the online store uses: Checkout Pro
@@ -246,16 +247,19 @@ export async function searchOrderPayments(
 }
 
 /**
- * The payments of an order worth recording, oldest first: every approved
- * one (one pays the order; another is money the business has to look at),
- * or, when none is, only the latest attempt, for the order page to show.
+ * The payments of an order worth recording, oldest first: every one that
+ * took money, approved or since refunded or charged back (one pays the
+ * order; another is money the business has to look at, or already gave
+ * back), or, when none did, only the latest attempt, for the order page.
  */
 export function paymentsToRecord(payments: readonly RawPayment[]): RawPayment[] {
   const oldestFirst = [...payments].sort((a, b) =>
     (a.date_created ?? "").localeCompare(b.date_created ?? ""),
   );
-  const approved = oldestFirst.filter((payment) => payment.status === "approved");
-  if (approved.length > 0) return approved;
+  const tookMoney = oldestFirst.filter(
+    (payment) => payment.status === "approved" || moneyReturned(payment.status),
+  );
+  if (tookMoney.length > 0) return tookMoney;
   return oldestFirst.slice(-1);
 }
 
