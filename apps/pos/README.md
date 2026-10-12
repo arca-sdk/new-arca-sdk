@@ -659,9 +659,15 @@ comprador de la configuración dice cómo se retira el pedido.
   **venta sin factura** (`paymentMethod: "other"`, con `storeOrderId`), en la
   misma transacción: descuenta stock, suma en Informes, aparece en Últimos
   tickets y se puede facturar después como cualquier venta. Una
-  notificación repetida no registra nada dos veces. Los pedidos sin pagar
-  vencen a las 48 h (cron horario de `storeServer.expireOrders`); un pago que
-  llega después igual se registra.
+  notificación repetida no registra nada dos veces. Un pago aprobado que no
+  paga el pedido (un segundo pago de un pedido ya pagado, o uno por otro
+  monto) queda aparte en `unmatchedPayments` con su último estado, y la
+  página de la Tienda lista esos pedidos en **Cobros para revisar**, por
+  viejos que sean, hasta que el cobro se devuelve. La página del pedido,
+  cuando consulta a Mercado Pago, registra todos los pagos aprobados que
+  encuentra, no solo uno. Los pedidos sin pagar vencen a las 48 h (cron
+  horario de `storeServer.expireOrders`); un pago que llega después igual se
+  registra.
 - **Seguridad**: los compradores no tienen sesión de Clerk, así que lo que
   el servidor hace por ellos en Convex (crear el pedido, leer el token
   cifrado, registrar el pago) pasa por `convex/storeServer.ts`, cuyas
