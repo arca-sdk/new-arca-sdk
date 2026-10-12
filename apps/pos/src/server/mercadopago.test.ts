@@ -6,6 +6,7 @@ import {
   isTestAccount,
   isValidWebhookSignature,
   preferenceBody,
+  statementDescriptor,
   storePayment,
 } from "./mercadopago.ts";
 
@@ -27,11 +28,12 @@ describe("isTestAccount", () => {
 describe("preferenceBody", () => {
   const input = {
     orderId: "order123",
+    storeName: "Almacén Don Pepe",
     lines: [
       { name: "Galletitas", quantity: 3, totalCents: 1_001 },
       { name: "Yerba", quantity: 1, totalCents: 450_050 },
     ],
-    buyer: { name: "Ana Pérez", email: "ana@example.com" },
+    buyer: { name: "Ana Pérez", email: "ana@example.com", phone: "+54 9 11 5555-1234" },
     returnUrl: "https://pos.example/store/demo/order/order123?token=t",
     notificationUrl: "https://pos.example/api/mercadopago/webhook?store=s1",
     expiresAt: new Date("2026-10-09T15:00:00.000Z"),
@@ -58,6 +60,19 @@ describe("preferenceBody", () => {
     expect(body.expiration_date_to).toBe("2026-10-09T12:00:00.000-03:00");
   });
 
+  it("sends the buyer's phone digits and the store's name for the card statement", () => {
+    const body = preferenceBody(input);
+    expect(body.payer).toEqual({
+      name: "Ana Pérez",
+      email: "ana@example.com",
+      phone: { number: "5491155551234" },
+    });
+    expect(body.statement_descriptor).toBe("Almacen Don P");
+    expect(preferenceBody({ ...input, storeName: "★★" })).not.toHaveProperty(
+      "statement_descriptor",
+    );
+  });
+
   it("returns automatically and notifies only over HTTPS", () => {
     expect(preferenceBody(input)).toMatchObject({
       auto_return: "approved",
@@ -70,6 +85,20 @@ describe("preferenceBody", () => {
     });
     expect(local).not.toHaveProperty("auto_return");
     expect(local).not.toHaveProperty("notification_url");
+  });
+});
+
+describe("statementDescriptor", () => {
+  it("keeps plain letters, digits and spaces, up to 13 characters", () => {
+    expect(statementDescriptor("Kiosco 24hs")).toBe("Kiosco 24hs");
+    expect(statementDescriptor("  Ñandú & Cía.  ")).toBe("Nandu Cia");
+    expect(statementDescriptor("Almacén Don Pepe")).toBe("Almacen Don P");
+    expect(statementDescriptor("Supermercado Central")).toBe("Supermercado");
+  });
+
+  it("is undefined when the name has nothing printable", () => {
+    expect(statementDescriptor("")).toBeUndefined();
+    expect(statementDescriptor("★ ★")).toBeUndefined();
   });
 });
 
