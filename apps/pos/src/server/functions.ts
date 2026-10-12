@@ -1631,8 +1631,28 @@ export const createUnlinkedReturn = createServerFn({ method: "POST" })
       }
       const session = await requireSession();
       const choice = data.creditNote;
+      // One key is one return, whichever kind it is asked as now: whatever
+      // already went out under it is replayed (or waited for), never
+      // recorded a second time as the other kind.
+      const devolucion = (await callConvex(session.convex, (convex) =>
+        convex.query(api.sales.getSaleByOperation, {
+          operationId: data.operationId,
+        }),
+      )) as Doc<"sales"> | null;
+      if (devolucion) return devolucionResult(devolucion);
 
       if (!choice) {
+        const claimed = await callConvex(session.convex, (convex) =>
+          convex.query(api.returns.creditNoteByOperation, {
+            operationId: data.operationId,
+          }),
+        );
+        if (claimed.state === "recorded") return returnOfCreditNote(claimed.invoice);
+        if (claimed.state === "pending") {
+          throw new Error(
+            "Esta devolución ya se mandó como nota de crédito y ARCA no confirmó la respuesta. Reintentala como nota de crédito: se consulta antes de emitir otra.",
+          );
+        }
         const items = await priceUnlinkedReturn(session, data.items);
         const row = (await callConvex(session.convex, (convex) =>
           convex.mutation(api.returns.recordUnlinkedSaleReturn, {

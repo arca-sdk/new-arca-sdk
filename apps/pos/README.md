@@ -348,6 +348,10 @@ Sale como una de estas dos, o como el primer comprobante de un cambio:
   negocio confirme que lo acepta para devoluciones;
 - una **devolución sin factura**, el ticket "DEVOLUCION" sin ticket original.
 
+Las dos salen con la misma clave de idempotencia: si la respuesta de una se
+pierde y se aprieta la otra, el servidor repite (o espera) la que ya salió
+en vez de devolver la mercadería dos veces.
+
 En un cambio, lo devuelto sin comprobante sale como nota de crédito si lo
 nuevo se factura (de la misma clase y al mismo receptor) y como devolución
 sin factura si se cobra con ticket. Las filas llevan `periodoAsoc` (la nota

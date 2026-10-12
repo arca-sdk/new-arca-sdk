@@ -229,6 +229,34 @@ export const recordSaleReturn = mutation({
 });
 
 /**
+ * The nota de crédito claimed under `operationId`, if any: "pending" while
+ * ARCA may hold it (its answer was lost, or it is on its way), "recorded"
+ * with the approved NC, "none" when nothing was claimed or ARCA rejected it.
+ */
+async function creditNoteOfOperation(
+  ctx: QueryCtx,
+  orgId: string,
+  operationId: string,
+): Promise<
+  | { state: "none" }
+  | { state: "pending" }
+  | { state: "recorded"; invoice: Doc<"invoices"> }
+> {
+  const claim = await ctx.db
+    .query("invoiceOperations")
+    .withIndex("by_org_operation", (q) =>
+      q.eq("orgId", orgId).eq("operationId", operationId),
+    )
+    .first();
+  if (!claim) return { state: "none" };
+  if (claim.status !== "recorded") return { state: "pending" };
+  const invoice = claim.invoiceId && (await ctx.db.get(claim.invoiceId));
+  return invoice && invoice.status === "approved"
+    ? { state: "recorded", invoice }
+    : { state: "none" };
+}
+
+/**
  * What became of the request sent under `operationId`, for an exchange
  * whose answer never reached the register: its return (see
  * Exchange.attempt in src/lib/returns.ts) or the sale that follows it (see
@@ -252,16 +280,21 @@ export const returnStateByOperation = query({
       )
       .first();
     if (devolucion) return "recorded";
-    const claim = await ctx.db
-      .query("invoiceOperations")
-      .withIndex("by_org_operation", (q) =>
-        q.eq("orgId", orgId).eq("operationId", args.operationId),
-      )
-      .first();
-    if (!claim) return "none";
-    if (claim.status !== "recorded") return "pending";
-    const creditNote = claim.invoiceId && (await ctx.db.get(claim.invoiceId));
-    return creditNote && creditNote.status === "approved" ? "recorded" : "none";
+    return (await creditNoteOfOperation(ctx, orgId, args.operationId)).state;
+  },
+});
+
+/**
+ * The nota de crédito claimed under `operationId` (see
+ * creditNoteOfOperation), for a return without its sale asked to go out as
+ * a devolución under a key that already went out as a nota de crédito: the
+ * same key is the same return, so it replays (or waits for) that NC.
+ */
+export const creditNoteByOperation = query({
+  args: { operationId: v.string() },
+  handler: async (ctx, args) => {
+    const orgId = await requireOrgId(ctx);
+    return await creditNoteOfOperation(ctx, orgId, args.operationId);
   },
 });
 
@@ -297,6 +330,14 @@ export const recordUnlinkedSaleReturn = mutation({
       )
       .first();
     if (existing) return existing;
+    // The same key already went out as a nota de crédito: one return, not
+    // two (createUnlinkedReturn replays that NC before getting here; this
+    // closes the gap of two requests at once).
+    if ((await creditNoteOfOperation(ctx, orgId, args.operationId)).state !== "none") {
+      throw new Error(
+        "Esta devolución ya se mandó como nota de crédito: reintentala igual, no como devolución sin factura.",
+      );
+    }
 
     if (
       args.items.length === 0 ||

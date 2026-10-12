@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { useConvex } from "convex/react";
@@ -177,12 +177,13 @@ function UnlinkedReturnForm({
     unitPriceCents: line.cents ?? 0,
   }));
 
-  // One key per return as it will be sent, per kind: a nota de crédito and
-  // a devolución of the same goods are different requests. Keyed on the
-  // lines as held (a new array only when they change); the refund method
-  // is not fiscal, so changing it keeps the key.
-  const fiscalOperation = useOperationId([lines, restock]);
-  const plainOperation = useOperationId([lines, restock]);
+  // One key per return as it will be sent, whichever kind it goes out as:
+  // a nota de crédito whose answer was lost and a devolución pressed after
+  // it are the same return, and the server replays the first rather than
+  // recording the goods twice (see createUnlinkedReturn). An exchange
+  // carries the key too. Keyed on the lines as held (a new array only when
+  // they change); the refund method is not fiscal, so changing it keeps it.
+  const operation = useOperationId([lines, restock]);
   const { offline, send } = useServerRequest();
 
   const mutation = useMutation({
@@ -212,10 +213,11 @@ function UnlinkedReturnForm({
           }),
         fiscal ? FISCAL_DEADLINE_MS : SALE_DEADLINE_MS,
       ),
-    onSuccess: (recorded, { fiscal, print }) => {
+    onSuccess: (recorded, { print }) => {
       setResult(recorded);
       setPrintRequested(print);
-      (fiscal ? fiscalOperation : plainOperation).clear();
+      // A rejected nota de crédito recorded nothing: the next try is new.
+      operation.clear();
     },
   });
 
@@ -278,13 +280,14 @@ function UnlinkedReturnForm({
 
   useScanner((code) => void addCode(code));
 
-  // The product searched before coming here starts on the return.
+  // The product searched before coming here starts on the return: once,
+  // when the scale layouts are in.
   const startedWith = useRef(false);
+  const startWith = useEffectEvent((code: string) => void addCode(code));
   useEffect(() => {
     if (!initialCode || startedWith.current || templates === undefined) return;
     startedWith.current = true;
-    void addCode(initialCode);
-    // Once, when the scale layouts are in: addCode reads this render.
+    startWith(initialCode);
   }, [initialCode, templates]);
 
   function setLine(index: number, update: (line: Line) => Line | undefined) {
@@ -304,7 +307,7 @@ function UnlinkedReturnForm({
     mutation.mutate({
       fiscal,
       print,
-      operationId: (fiscal ? fiscalOperation : plainOperation).acquire(),
+      operationId: operation.acquire(),
     });
   }
 
@@ -313,7 +316,9 @@ function UnlinkedReturnForm({
     onExchange({
       unlinked: items,
       restock,
-      returnOperationId: crypto.randomUUID(),
+      // A return already sent from here, whose answer did not come back,
+      // is the one the register replays.
+      returnOperationId: operation.acquire(),
     });
   }
 
