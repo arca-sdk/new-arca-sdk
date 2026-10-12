@@ -49,6 +49,7 @@ import {
   webhookPath,
 } from "#/lib/store";
 import { isValidStoreDomain, normalizeStoreDomain } from "#/lib/storefront-host";
+import { isConnectionError } from "#/lib/connection";
 import { refundStorePayment, saveStoreSettings } from "#/server/store";
 
 /**
@@ -482,12 +483,25 @@ function paymentNote(order: OrderRow): { text: string; warning: boolean } | unde
           warning: false,
         };
       }
-      return order.saleInvoiced
-        ? {
-            text: `${what}: la venta tiene factura, así que hacé la nota de crédito desde Comprobantes.`,
-            warning: true,
-          }
-        : { text: `${what}.`, warning: false };
+      if (order.refundMissing === "credit_note") {
+        return {
+          text: `${what}: la venta tiene factura, así que hacé la nota de crédito desde Comprobantes.`,
+          warning: true,
+        };
+      }
+      if (order.refundMissing === "pending_invoice") {
+        return {
+          text: `${what}: la factura de la venta todavía espera la respuesta de ARCA. Cuando llegue, hacé la nota de crédito o la devolución desde Comprobantes.`,
+          warning: true,
+        };
+      }
+      if (order.refundMissing === "return") {
+        return {
+          text: `${what}: registrá la devolución de la venta desde Comprobantes.`,
+          warning: true,
+        };
+      }
+      return { text: `${what}.`, warning: false };
     }
     if (payment.status === "refunded") return { text: "Pago devuelto", warning: true };
     if (payment.status === "charged_back") return { text: "Contracargo", warning: true };
@@ -495,9 +509,20 @@ function paymentNote(order: OrderRow): { text: string; warning: boolean } | unde
       return { text: "El comprador abrió un reclamo en Mercado Pago", warning: true };
     }
     if (payment.refundedCents) {
+      return order.saleGivenBack
+        ? {
+            text: `Mercado Pago devolvió ${formatCents(payment.refundedCents)} de este pago.`,
+            warning: false,
+          }
+        : {
+            text: `Mercado Pago devolvió ${formatCents(payment.refundedCents)} de este pago: si corresponde, registrá la devolución de esos productos desde Comprobantes.`,
+            warning: true,
+          };
+    }
+    if (order.saleGivenBack) {
       return {
-        text: `Mercado Pago devolvió ${formatCents(payment.refundedCents)} de este pago: si corresponde, registrá la devolución de esos productos desde Comprobantes.`,
-        warning: true,
+        text: "Parte de la venta ya se devolvió desde Comprobantes: lo que falte se devuelve desde Mercado Pago.",
+        warning: false,
       };
     }
     return undefined;
@@ -585,6 +610,11 @@ function RefundDialog({
       operation.clear();
       onClose();
     },
+    // Mercado Pago answered (a refusal): a new attempt gets a new key. A
+    // lost response keeps it, so the retry finds the refund already made.
+    onError: (error) => {
+      if (!isConnectionError(error)) operation.clear();
+    },
   });
   return (
     <AlertDialog
@@ -656,6 +686,7 @@ function OrderItem({ order }: { order: OrderRow }) {
     isAdmin &&
     order.status === "paid" &&
     order.refundedAt === undefined &&
+    !order.saleGivenBack &&
     payment?.status === "approved";
   return (
     <li className="flex flex-col gap-2 py-4">

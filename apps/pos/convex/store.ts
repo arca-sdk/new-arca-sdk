@@ -2,6 +2,8 @@ import type { Promotion } from "@arca-sdk/core/invoice";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { requireAdminOrgId, requireOrg, requireOrgId } from "./auth";
+import { creditNotesOf } from "./invoices";
+import { returnableSale } from "./returns";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import {
   encryptedValidator,
@@ -18,6 +20,7 @@ import {
   isImageOfProduct,
   isOwnProductImage,
   isValidStoreSlug,
+  linesLeftToReturn,
 } from "../src/lib/store";
 import {
   isValidStoreDomain,
@@ -239,14 +242,51 @@ export const saveStore = mutation({
 export const RECENT_ORDERS_LIMIT = 50;
 
 /**
+ * What an order's sale was given back so far, outside the refund of its
+ * order: whether any of it was (a devolución at the register, or a nota de
+ * crédito of its factura) and, once the order's payment was refunded or
+ * charged back without a devolución being recorded (see
+ * storeServer.giveBackOrder), what the business still has to do: a nota de
+ * crédito for the factura, wait for the factura ARCA has not answered, or
+ * record the devolución of a sale whose factura never came.
+ */
+async function saleStanding(
+  ctx: QueryCtx,
+  order: Doc<"storeOrders">,
+  sale: Doc<"sales"> | null,
+): Promise<{
+  givenBack: boolean;
+  missing?: "credit_note" | "pending_invoice" | "return";
+}> {
+  if (!sale) return { givenBack: false };
+  const refunded = order.refundedAt !== undefined && order.returnSaleId === undefined;
+  if (sale.pendingInvoice !== undefined) {
+    return { givenBack: false, missing: refunded ? "pending_invoice" : undefined };
+  }
+  if (sale.invoiceId !== undefined) {
+    const notes = await creditNotesOf(ctx, order.orgId, sale.invoiceId);
+    return {
+      givenBack: notes.length > 0,
+      missing: refunded && notes.length === 0 ? "credit_note" : undefined,
+    };
+  }
+  const ticket = await returnableSale(ctx, order.orgId, sale._id);
+  if (!ticket) return { givenBack: false };
+  const givenBack = ticket.returned.some((units) => units > 0);
+  const left = linesLeftToReturn(ticket.items, ticket.returned).length > 0;
+  return { givenBack, missing: refunded && left ? "return" : undefined };
+}
+
+/**
  * An order as the store page lists it: who ordered, what, where the payment
- * stands and, once the payment that paid it was given back, what was
- * recorded for its sale. `saleInvoiced` tells whether a factura was issued
- * for the sale, which then only a nota de crédito gives back.
+ * stands and, for a paid one, where its sale stands: whether it has a
+ * factura (then only a nota de crédito gives it back), what was given back
+ * of it and, once its payment went back to the buyer, what was recorded.
  */
 async function orderRow(ctx: QueryCtx, order: Doc<"storeOrders">) {
   const sale = order.saleId ? await ctx.db.get(order.saleId) : null;
   const saleReturn = order.returnSaleId ? await ctx.db.get(order.returnSaleId) : null;
+  const standing = await saleStanding(ctx, order, sale);
   return {
     _id: order._id,
     createdAt: order.createdAt,
@@ -263,11 +303,13 @@ async function orderRow(ctx: QueryCtx, order: Doc<"storeOrders">) {
     unmatchedPayments: order.unmatchedPayments ?? [],
     saleInvoiced:
       sale !== null && (sale.invoiceId !== undefined || sale.pendingInvoice !== undefined),
+    saleGivenBack: standing.givenBack,
     refundedAt: order.refundedAt,
     saleReturn: saleReturn && {
       totalCents: saleReturn.totalCents,
       restocked: saleReturn.restocked === true,
     },
+    refundMissing: standing.missing,
   };
 }
 
@@ -338,6 +380,13 @@ export const requestRefund = mutation({
       throw new ConvexError("Ese pago ya no está aprobado: no queda nada para devolver.");
     }
     if (paying) {
+      const sale = order.saleId ? await ctx.db.get(order.saleId) : null;
+      if ((await saleStanding(ctx, order, sale)).givenBack) {
+        // A full refund would pay back again what the register already did.
+        throw new ConvexError(
+          "Parte de la venta ya se devolvió desde Comprobantes. Devolvé lo que falte desde Mercado Pago.",
+        );
+      }
       await ctx.db.patch(order._id, {
         refundRequest: {
           paymentId: payment.id,
@@ -348,6 +397,23 @@ export const requestRefund = mutation({
       });
     }
     return { storeId: order.storeId };
+  },
+});
+
+/**
+ * Forgets the refund an admin asked for when Mercado Pago refused it, so
+ * its choice about the stock is not applied to a later refund made from
+ * Mercado Pago, or to a chargeback (see refundStorePayment).
+ */
+export const dropRefundRequest = mutation({
+  args: { orderId: v.string(), paymentId: v.string() },
+  handler: async (ctx, args) => {
+    const orgId = await requireAdminOrgId(ctx);
+    const id = ctx.db.normalizeId("storeOrders", args.orderId);
+    const order = id ? await ctx.db.get(id) : null;
+    if (order?.orgId === orgId && order.refundRequest?.paymentId === args.paymentId) {
+      await ctx.db.patch(order._id, { refundRequest: undefined });
+    }
   },
 });
 

@@ -680,10 +680,13 @@ comprador de la configuración dice cómo se retira el pedido.
   panel o por un contracargo), `storeServer.recordPayment` registra una
   **devolución** de todo lo que le queda a la venta, con el mismo código que
   las devoluciones de la caja: sale de Informes y, solo si el administrador
-  lo pidió al devolver desde la Tienda, los productos vuelven al stock. Si la
-  venta ya tiene factura, se da de baja con una nota de crédito desde
-  Comprobantes, y la Tienda lo avisa. Una devolución parcial hecha en
-  Mercado Pago solo se muestra.
+  lo pidió al devolver desde la Tienda, los productos vuelven al stock (si
+  Mercado Pago rechaza la devolución, el pedido lo olvida). Si la venta ya
+  tiene factura, o todavía espera la respuesta de ARCA, la Tienda avisa que
+  falta la nota de crédito o la devolución en Comprobantes. Si parte de la
+  venta ya se devolvió desde Comprobantes, la Tienda no ofrece devolver el
+  pago entero: lo que falte se devuelve desde Mercado Pago. Una devolución
+  parcial hecha en Mercado Pago solo se muestra.
 - **Seguridad**: los compradores no tienen sesión de Clerk, así que lo que
   el servidor hace por ellos en Convex (crear el pedido, leer el token
   cifrado, registrar el pago) pasa por `convex/storeServer.ts`, cuyas

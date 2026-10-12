@@ -22,6 +22,7 @@ import {
   hasPaymentToReview,
   linesLeftToReturn,
   MAX_LINE_QUANTITY,
+  moneyReturned,
   MAX_ORDER_LINES,
   normalizeBuyer,
   paymentUpdate,
@@ -274,29 +275,26 @@ export const orderForSync = query({
   },
 });
 
-/** Whether a payment's money went back to the buyer: refunded, or taken back by a chargeback. */
-function moneyReturned(status: string): boolean {
-  return status === "refunded" || status === "charged_back";
-}
-
 /**
  * Once the payment that paid an order went back to the buyer, records a
  * devolución of everything its sale has left to give back, dated now: the
- * money leaves the reports and, when an admin asked for the refund with
+ * money leaves the reports and, when an admin asked for this refund with
  * the units back to stock (see store.requestRefund), the units return. A
  * refund made from Mercado Pago itself, or a chargeback, leaves the stock
- * alone: nobody said the goods came back. A sale with a factura is left to
- * its nota de crédito, which only ARCA can authorize; the store page asks
- * for it.
+ * alone: nobody said the goods came back. A sale with a factura, or still
+ * waiting on one, is left to the business (a nota de crédito only ARCA can
+ * authorize); the store page says what is missing (see store.orderRow).
  */
 async function giveBackOrder(
   ctx: MutationCtx,
   order: Doc<"storeOrders">,
-  paymentId: string,
+  payment: { id: string; status: string },
 ) {
   const now = Date.now();
   const request =
-    order.refundRequest?.paymentId === paymentId ? order.refundRequest : undefined;
+    payment.status === "refunded" && order.refundRequest?.paymentId === payment.id
+      ? order.refundRequest
+      : undefined;
   let returnSaleId: Id<"sales"> | undefined;
   const ticket = order.saleId
     ? await returnableSale(ctx, order.orgId, order.saleId)
@@ -366,7 +364,7 @@ export const recordPayment = mutation({
           update.payment &&
           moneyReturned(update.payment.status)
         ) {
-          await giveBackOrder(ctx, order, update.payment.id);
+          await giveBackOrder(ctx, order, update.payment);
         }
       }
       return {

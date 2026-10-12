@@ -308,8 +308,9 @@ const refundSchema = z.object({
  * unmatched one, such as the second payment of a buyer who paid twice.
  * Convex checks the caller and the payment first. The payment is then read
  * back from Mercado Pago and recorded, as its webhook would, so the page
- * shows the refund at once; a refund Mercado Pago refuses only fails here
- * when the payment did not end up refunded anyway (by an earlier attempt).
+ * shows the refund at once. A refund Mercado Pago refuses only fails here
+ * when the payment did not end up refunded anyway (by an earlier attempt),
+ * and then the request is dropped (see store.dropRefundRequest).
  */
 export const refundStorePayment = createServerFn({ method: "POST" })
   .validator(refundSchema)
@@ -335,7 +336,11 @@ export const refundStorePayment = createServerFn({ method: "POST" })
       const accessToken = decrypt(store.accessToken);
       let refundError: unknown;
       try {
-        await refundPayment(accessToken, data.paymentId, `refund-${data.operationId}`);
+        await refundPayment(
+          accessToken,
+          data.paymentId,
+          `refund-${data.paymentId}-${data.operationId}`,
+        );
       } catch (error) {
         refundError = error;
       }
@@ -348,7 +353,13 @@ export const refundStorePayment = createServerFn({ method: "POST" })
           payment: storePayment(payment),
         });
       }
-      if (refundError !== undefined && payment?.status !== "refunded") throw refundError;
+      if (refundError !== undefined && payment?.status !== "refunded") {
+        await session.convex.mutation(api.store.dropRefundRequest, {
+          orderId: data.orderId,
+          paymentId: data.paymentId,
+        });
+        throw refundError;
+      }
       return { status: payment?.status };
     }),
   );
