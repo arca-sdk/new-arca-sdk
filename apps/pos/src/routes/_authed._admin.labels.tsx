@@ -524,17 +524,21 @@ function Labels() {
   }
 
   /**
-   * Takes the entries off the queue and drops their picks, which had no
-   * labels to print; picks off the queue stay. Like confirmPrinted, the
-   * prompt stays open on a failure so it can be retried.
+   * Takes the entries off the queue and drops the picks it cleared, which
+   * had no labels to print. Picks off the queue stay, and so does one
+   * edited while the prompt was open: it's still pending, with new data to
+   * print. Like confirmPrinted, the prompt stays open on a failure so it
+   * can be retried.
    */
   async function confirmClearUnprinted(entries: QueueEntry[]) {
+    let cleared: Set<Id<"products">>;
     try {
-      await clearUnprinted.mutateAsync({ printed: entries });
+      cleared = new Set(
+        await clearUnprinted.mutateAsync({ printed: entries }),
+      );
     } catch {
       return; // Rendered from clearUnprinted.error below.
     }
-    const cleared = new Set(entries.map(({ id }) => id));
     setCopies(
       (current) =>
         new Map(Array.from(current).filter(([id]) => !cleared.has(id))),

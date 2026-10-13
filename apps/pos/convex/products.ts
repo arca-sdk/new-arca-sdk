@@ -249,7 +249,7 @@ function checkPickedCount(count: number) {
  * Each entry carries the labelChangedAt of the data that went on paper: a
  * product edited after that (while the print dialog was open, say) keeps
  * its pending mark, because the label just printed is already stale.
- * Unknown, removed or foreign ids are skipped.
+ * Unknown, removed or foreign ids are skipped. Returns the ids it cleared.
  */
 export const markLabelsPrinted = mutation({
   args: {
@@ -263,7 +263,7 @@ export const markLabelsPrinted = mutation({
   handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
     checkPickedCount(args.printed.length);
-    let cleared = 0;
+    const cleared: Id<"products">[] = [];
     for (const { id, labelChangedAt } of args.printed) {
       const product = await ctx.db.get(id);
       if (
@@ -276,7 +276,7 @@ export const markLabelsPrinted = mutation({
         continue;
       }
       await ctx.db.patch(id, { labelPending: undefined });
-      cleared++;
+      cleared.push(id);
     }
     return cleared;
   },
