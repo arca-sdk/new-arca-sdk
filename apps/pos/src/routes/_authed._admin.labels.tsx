@@ -10,6 +10,7 @@ import type { Doc, Id } from "../../convex/_generated/dataModel";
 import {
   AlertDialog,
   AlertDialogAction,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -210,10 +211,13 @@ function referencePrice(unitPriceCents: number, content: NetContent): string {
   return `${formatCents(perReference)}/${referenceUnitLabel(content.unit)}`;
 }
 
+/** A pending product and the labelChangedAt of the data its label carries. */
+type QueueEntry = { id: Id<"products">; labelChangedAt?: number };
+
 /** What went to the printer: the picks as printed and the queue entries to clear. */
 type PrintRun = {
   picks: Selection[];
-  printed: { id: Id<"products">; labelChangedAt?: number }[];
+  printed: QueueEntry[];
 };
 
 function LabelsPage() {
@@ -245,6 +249,11 @@ function Labels() {
   const markPrinted = useMutation({
     mutationFn: useConvexMutation(api.products.markLabelsPrinted),
   });
+  // The same mutation, for the queue entries cleared without printing; its
+  // own state keeps a failure in one prompt from showing in the other.
+  const clearUnprinted = useMutation({
+    mutationFn: useConvexMutation(api.products.markLabelsPrinted),
+  });
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
@@ -273,6 +282,7 @@ function Labels() {
   const scanGeneration = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
+  const clearPromptRef = useRef<HTMLDivElement>(null);
   const pickEachLabelId = useId();
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
@@ -444,24 +454,33 @@ function Labels() {
    * printer just answers no, and the picks stay to print again.
    */
   const [pendingRun, setPendingRun] = useState<PrintRun | null>(null);
+  /**
+   * The pending picks waiting for the cashier to confirm taking them off the
+   * queue without printing (their shelf label is already right, say).
+   */
+  const [unprintedRun, setUnprintedRun] = useState<QueueEntry[] | null>(null);
+
+  /**
+   * The picks on the queue, with the timestamps of the data their labels
+   * carry now (see products.markLabelsPrinted): what a print run or
+   * "Sacar de pendientes" clears. A label printed again for a product off
+   * the queue (one that got lost or torn) has nothing to clear.
+   */
+  const pendingPicked: QueueEntry[] = selected
+    .filter(({ product }) => product.labelPending === true)
+    .map(({ product }) => ({
+      id: product._id,
+      labelChangedAt: product.labelChangedAt,
+    }));
 
   /**
    * Opens the print dialog and, once it closes, asks how it went. Only the
-   * pending products are asked about: a label printed again for a product
-   * off the queue (one that got lost or torn) has nothing to clear.
+   * pending products are asked about (see pendingPicked).
    */
   function print() {
-    const run: PrintRun = {
-      picks: selected,
-      // The timestamps of the data that goes on paper, captured before the
-      // dialog opens (see products.markLabelsPrinted).
-      printed: selected
-        .filter(({ product }) => product.labelPending === true)
-        .map(({ product }) => ({
-          id: product._id,
-          labelChangedAt: product.labelChangedAt,
-        })),
-    };
+    // Captured before the dialog opens, so a product edited while it's open
+    // stays pending.
+    const run: PrintRun = { picks: selected, printed: pendingPicked };
     window.print();
     if (run.printed.length === 0) return;
     markPrinted.reset(); // A previous run's error is not this one's.
@@ -493,6 +512,40 @@ function Labels() {
     setPendingRun(null);
   }
 
+  /**
+   * Asks before taking the pending picks off the queue without printing:
+   * nothing brings them back until their label data changes again. Taken
+   * now, like a print run, so a product edited while the prompt is open
+   * stays pending.
+   */
+  function askClearUnprinted() {
+    clearUnprinted.reset(); // A previous try's error is not this one's.
+    setUnprintedRun(pendingPicked);
+  }
+
+  /**
+   * Takes the entries off the queue and drops the picks it cleared, which
+   * had no labels to print. Picks off the queue stay, and so does one
+   * edited while the prompt was open: it's still pending, with new data to
+   * print. Like confirmPrinted, the prompt stays open on a failure so it
+   * can be retried.
+   */
+  async function confirmClearUnprinted(entries: QueueEntry[]) {
+    let cleared: Set<Id<"products">>;
+    try {
+      cleared = new Set(
+        await clearUnprinted.mutateAsync({ printed: entries }),
+      );
+    } catch {
+      return; // Rendered from clearUnprinted.error below.
+    }
+    setCopies(
+      (current) =>
+        new Map(Array.from(current).filter(([id]) => !cleared.has(id))),
+    );
+    setUnprintedRun(null);
+  }
+
   /** The selection expanded to one entry per physical label, in pick order. */
   const labels = selected.flatMap(({ product, count }) =>
     Array.from({ length: count }, () => product),
@@ -513,7 +566,9 @@ function Labels() {
             precio, IVA o contenido (no de stock ni descuento) desde la última
             vez que se imprimió su etiqueta, del cambio más reciente al más
             antiguo; al cerrarse el diálogo de impresión, la página pregunta
-            si salieron bien y recién entonces los saca de pendientes. Para
+            si salieron bien y recién entonces los saca de pendientes; para
+            sacar a los elegidos sin imprimirlos (si la etiqueta de la góndola
+            ya está bien, por ejemplo), usá «Sacar de pendientes». Para
             reponer la etiqueta de cualquier otro producto (una que se perdió
             o se rompió), buscalo por nombre o escaneá su código: cada escaneo
             suma una etiqueta. Elegí cuántas etiquetas imprimir de cada
@@ -587,7 +642,8 @@ function Labels() {
           </div>
           {/* None of these buttons takes the focus from the search field
               (see keepFocus): a scanner's Enter on one would press it
-              again, and on Limpiar it would drop every label picked. */}
+              again, and on Quitar selección it would drop every label
+              picked. */}
           <div className="flex flex-wrap items-center gap-3">
             <div
               role="group"
@@ -626,9 +682,19 @@ function Labels() {
                   onMouseDown={keepFocus}
                   onClick={() => setCopies(new Map())}
                 >
-                  Limpiar
+                  Quitar selección
                 </Button>
               )}
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pendingPicked.length === 0}
+                title="Saca de pendientes los productos elegidos sin imprimir sus etiquetas"
+                onMouseDown={keepFocus}
+                onClick={askClearUnprinted}
+              >
+                Sacar de pendientes
+              </Button>
               <Button
                 type="button"
                 disabled={labels.length === 0 || pendingRun !== null}
@@ -678,6 +744,54 @@ function Labels() {
                   onClick={() => pendingRun && void confirmPrinted(pendingRun)}
                 >
                   {markPrinted.isPending ? "Actualizando…" : "Sí, se imprimieron"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+          {/* Opens on itself and hands the focus back to the search field,
+              like the prompt above, so a scanner's Enter neither confirms
+              it nor misses the field afterwards. Escape cancels it, unless
+              the products are already being taken off the queue. */}
+          <AlertDialog
+            open={unprintedRun !== null}
+            onOpenChange={(open) => {
+              if (!open && !clearUnprinted.isPending) setUnprintedRun(null);
+            }}
+          >
+            <AlertDialogContent
+              ref={clearPromptRef}
+              initialFocus={clearPromptRef}
+              finalFocus={searchRef}
+            >
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {unprintedRun &&
+                    `¿Sacar ${unprintedRun.length === 1 ? "1 producto" : `${unprintedRun.length} productos`} de pendientes sin imprimir?`}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {unprintedRun &&
+                    `${unprintedRun.length === 1 ? "Vuelve" : "Cada uno vuelve"} a la lista la próxima vez que cambie su nombre, precio, IVA o contenido.`}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              {clearUnprinted.isError && (
+                <p role="alert" className="text-sm text-destructive">
+                  No se pudieron sacar de pendientes:{" "}
+                  {(clearUnprinted.error as Error).message} Probá de nuevo.
+                </p>
+              )}
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={clearUnprinted.isPending}>
+                  Cancelar
+                </AlertDialogCancel>
+                <AlertDialogAction
+                  disabled={clearUnprinted.isPending}
+                  onClick={() =>
+                    unprintedRun && void confirmClearUnprinted(unprintedRun)
+                  }
+                >
+                  {clearUnprinted.isPending
+                    ? "Actualizando…"
+                    : "Sacar de pendientes"}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
