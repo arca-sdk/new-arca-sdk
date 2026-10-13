@@ -273,6 +273,7 @@ function Labels() {
   const scanGeneration = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
+  const pickEachLabelId = useId();
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
     new Map(),
@@ -384,6 +385,26 @@ function Labels() {
 
   const unpicked = visible?.filter((product) => !copies.has(product._id)) ?? [];
   const pickedAll = copies.size >= MAX_PICKED_PRODUCTS;
+  /** What each "una etiqueta a cada uno" button picks: all, by scale or not. */
+  const pickEachGroups = [
+    {
+      label: "Todos",
+      title: "Una etiqueta de cada producto listado que todavía no tiene",
+      products: unpicked,
+    },
+    {
+      label: "De balanza",
+      title:
+        "Una etiqueta de cada producto de balanza listado que todavía no tiene",
+      products: unpicked.filter((product) => sellsByScaleLabel(product)),
+    },
+    {
+      label: "Sin balanza",
+      title:
+        "Una etiqueta de cada producto listado que no es de balanza y todavía no tiene",
+      products: unpicked.filter((product) => !sellsByScaleLabel(product)),
+    },
+  ];
 
   /**
    * The picks with their current data, from a subscription on their ids:
@@ -496,11 +517,12 @@ function Labels() {
             reponer la etiqueta de cualquier otro producto (una que se perdió
             o se rompió), buscalo por nombre o escaneá su código: cada escaneo
             suma una etiqueta. Elegí cuántas etiquetas imprimir de cada
-            producto: cada una lleva el nombre, el precio final bien grande
-            (lo más grande que entra, o el tamaño en puntos que elijas en
-            «Tamaño del precio»), el precio sin impuestos, un código de
-            barras chico y, si el
-            producto tiene contenido cargado, el contenido y el precio por
+            producto, o una de cada uno de los listados (de todos, solo de los
+            de balanza o solo del resto): cada una lleva el nombre, el precio
+            final bien grande (lo más grande que entra, o el tamaño en puntos
+            que elijas en «Tamaño del precio»), el precio sin impuestos, un
+            código de barras chico y, si el producto tiene contenido cargado,
+            el contenido y el precio por
             kilo, por litro o por unidad. Los artículos de balanza sin precio
             en el catálogo llevan solo el nombre, bien grande: el precio lo
             pone la etiqueta de la balanza. Se imprimen en hojas A4 comunes o
@@ -562,25 +584,41 @@ function Labels() {
               Punto de miles en el precio
             </label>
             <PricePtField pricePt={pricePt} onChange={onPricePtChange} />
-            <div className="ml-auto flex items-center gap-3">
+          </div>
+          {/* None of these buttons takes the focus from the search field
+              (see keepFocus): a scanner's Enter on one would press it
+              again, and on Limpiar it would drop every label picked. */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="group"
+              aria-labelledby={pickEachLabelId}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <span id={pickEachLabelId} className="text-sm">
+                Una etiqueta a cada uno:
+              </span>
+              {pickEachGroups.map(({ label, title, products }) => (
+                <Button
+                  key={label}
+                  type="button"
+                  variant="outline"
+                  disabled={products.length === 0 || pickedAll}
+                  title={title}
+                  onMouseDown={keepFocus}
+                  onClick={() =>
+                    setCopies((current) => pickOneOfEach(current, products))
+                  }
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+            <div className="ml-auto flex flex-wrap items-center gap-3">
               <span className="text-sm text-muted-foreground tabular-nums">
                 {labels.length === 0
                   ? "Sin etiquetas"
                   : `${labels.length} etiqueta${labels.length === 1 ? "" : "s"} · ${pages.length} hoja${pages.length === 1 ? "" : "s"}`}
               </span>
-              {/* None of these takes the focus from the search field (see
-                  keepFocus): a scanner's Enter on one would press it again,
-                  and on Limpiar it would drop every label picked. */}
-              <Button
-                type="button"
-                variant="outline"
-                disabled={unpicked.length === 0 || pickedAll}
-                title="Una etiqueta de cada producto listado que todavía no tiene"
-                onMouseDown={keepFocus}
-                onClick={() => setCopies(pickOneOfEach(copies, visible ?? []))}
-              >
-                Una a cada uno
-              </Button>
               {copies.size > 0 && (
                 <Button
                   type="button"
