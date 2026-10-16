@@ -1050,17 +1050,19 @@ function StandIns({
   return blocks;
 }
 
+type StandInBlockProps = {
+  products: Doc<"products">[];
+  from: number;
+  to: number;
+  virtualizer: Virtualizer<HTMLDivElement, Element>;
+};
+
 const StandInBlock = memo(function StandInBlock({
   products,
   from,
   to,
   virtualizer,
-}: {
-  products: Doc<"products">[];
-  from: number;
-  to: number;
-  virtualizer: Virtualizer<HTMLDivElement, Element>;
-}) {
+}: StandInBlockProps) {
   const standIns = [];
   let height = 0;
   for (let index = from; index < to; index++) {
@@ -1088,7 +1090,29 @@ const StandInBlock = memo(function StandInBlock({
       {standIns}
     </div>
   );
-});
+}, sameStandIns);
+
+/**
+ * Whether a block would render the same stand-ins. Each page of the queue
+ * that lands makes a new list that keeps the products already loaded, so
+ * the block's own products are compared, not the list: otherwise every
+ * block rendered again for each page, and on a slow computer loading a
+ * whole catalog took a third longer, in jerks.
+ */
+function sameStandIns(before: StandInBlockProps, after: StandInBlockProps) {
+  if (
+    before.from !== after.from ||
+    before.to !== after.to ||
+    before.virtualizer !== after.virtualizer
+  ) {
+    return false;
+  }
+  if (before.products === after.products) return true;
+  for (let index = after.from; index < after.to; index++) {
+    if (before.products[index] !== after.products[index]) return false;
+  }
+  return true;
+}
 
 /**
  * Hides a stand-in until the browser's find lands on it. React 19 only
