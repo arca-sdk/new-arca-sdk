@@ -604,6 +604,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     return next;
   }
 
+  /**
+   * One scan's turn in the queue: prices the code and adds `quantity` of it,
+   * or says why it did not go in. On an add the code stays in the scan
+   * field, selected, for Enter to add another (see leaveInField).
+   */
   async function lookupAndAdd(code: string, quantity: number) {
     const templates = scaleTemplates ?? [];
     let line: ScannedProduct;
@@ -854,6 +859,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     void submitEntry(text);
   }
 
+  /** Esc empties the scan field, the code left there after an add too. */
   function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
     if (event.key === "Escape") clearQuery();
   }
