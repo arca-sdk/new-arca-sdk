@@ -53,6 +53,10 @@ export function RegisterHelpDialog({
             <HelpRow keys={["Enter"]}>
               Agregar el código o PLU tipeado en el campo
             </HelpRow>
+            <HelpRow keys={["Enter"]}>
+              Otra unidad del último producto: su código queda seleccionado en
+              el campo, y escribir o escanear lo reemplaza
+            </HelpRow>
             <HelpRow hotkeys={[CART_HOTKEYS.search]}>
               Buscar un producto por nombre o código
             </HelpRow>

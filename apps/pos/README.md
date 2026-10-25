@@ -48,8 +48,17 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    escaneado quede siempre abajo, junto al total. Una cantidad adelante
    del código (`3*1234`, también `3x1234`) agrega esa cantidad de una vez,
    como la tecla × de una registradora; también vale tipear `3*` en el
-   campo y escanear. Una barra adelante de un número (`/10`, la tecla ÷
-   del teclado numérico) pone ese porcentaje de descuento global al
+   campo y escanear. Después de agregar, el código queda en el campo,
+   seleccionado, como en el campo de código del **Catálogo**: Enter agrega
+   otra unidad, para el producto que venía de a dos y se escaneó una sola
+   vez, y lo próximo que se tipee o escanee lo reemplaza. Queda solo el
+   código, sin la cantidad (después de `3*1234`, Enter agrega una), y una
+   tecla de departamento queda igual (`a1500`). Un ítem manual vacía el
+   campo, para que Enter nunca agregue algo que ya no es lo último
+   agregado, y también facturar o registrar la venta, para que no pase al
+   ticket del cliente siguiente. Ese código no es algo que tipeó el cajero,
+   así que `Ctrl+Z` sigue deshaciendo el ticket y no el campo. Una barra
+   adelante de un número (`/10`, la tecla ÷ del teclado numérico) pone ese porcentaje de descuento global al
    ticket, el mismo que el campo **Descuento global** de abajo, y `/` sola
    lo saca; un porcentaje mal tipeado queda en el campo con su error, no
    se pierde en silencio. La pantalla de la caja la ve también el cliente, así
@@ -186,7 +195,9 @@ cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
 descripción arranca en la primera tecla de departamento ("Almacen" con las
 teclas por defecto; "Varios" sin teclas) y el foco cae en el precio (si ya había un
 precio tipeado en el campo de código al apretar `F2`, el formulario arranca
-con él), así que `F2` → precio → `Enter` también alcanza. El
+con él; el código que dejó ahí el último producto no cuenta, porque todo
+código de barras se lee como un precio), así que `F2` → precio → `Enter`
+también alcanza. El
 ítem entra al ticket como una línea más (se edita y se deshace igual que una
 escaneada) pero **no** se guarda en el catálogo: sirve para un servicio, una
 bolsa o un producto sin código; lo que se vende seguido va al catálogo. Es la
