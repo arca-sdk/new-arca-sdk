@@ -36,13 +36,21 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    entera otra vez. Tanto la búsqueda por nombre
    como cada lectura del lector se resuelven contra esa copia, sin ir al
    servidor. El lector se reconoce por el ritmo
-   de las teclas (todo el código en milisegundos y Enter al final), así
-   que una lectura entra al ticket aunque el foco esté en la búsqueda, el
-   ítem manual o el descuento: lo que el lector tipeó en ese campo se
-   retira y su Enter no dispara nada más. Con la ayuda (`F1`) o los
-   últimos tickets (`F4`) abiertos el lector no hace nada: esos diálogos
-   no son parte del ticket que se está armando, y una línea agregada
-   detrás de ellos pasaría inadvertida hasta el cobro. Si el
+   de las teclas (todo el código en milisegundos y Enter al final), y una
+   lectura entra al ticket solo desde el campo de código. Con la ayuda
+   (`F1`), el ítem manual (`F2`), la búsqueda (`F3`) o los últimos
+   tickets (`F4`) abiertos no se agrega: esas ventanas tapan el ticket, y
+   una línea agregada detrás de ellas pasaría inadvertida hasta el cobro.
+   Tampoco con el cursor en otro campo, como el descuento o el CUIT del
+   receptor, donde el cajero estaba tipeando otra cosa; el foco vuelve al
+   campo de código. En los dos casos la caja avisa que no se agregó y que
+   hay que escanearlo de nuevo; con una ventana abierta, el aviso que
+   frena la caja aparece aunque esté apagado en **Configuración**, porque
+   la ventana tapa el error en rojo. Lo que el lector tipeó en el campo se
+   retira y su Enter no dispara nada: no envía el ítem manual con el
+   código como precio. Con el foco fuera de todo campo (en la página o en
+   un botón, después de tocar +/− en una línea o el medio de pago) la
+   lectura sí entra, y el foco vuelve al campo de código. Si el
    código ya está en el ticket **no** se crea otra línea: se
    suma 1 a la cantidad y la línea se mueve al final, para que lo último
    escaneado quede siempre abajo, junto al total. Una cantidad adelante
