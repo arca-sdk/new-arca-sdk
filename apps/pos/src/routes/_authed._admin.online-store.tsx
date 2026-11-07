@@ -95,6 +95,24 @@ function storeUrl(slug: string): string {
   return `${window.location.origin}/store/${slug}`;
 }
 
+type MercadoPagoAccountView = NonNullable<StoreView>["mercadoPagoAccount"];
+
+/**
+ * What the token's badge says: whether it is a test or a production one, or
+ * only that it is set when it was saved before the account was recorded.
+ */
+function tokenBadgeLabel(account: MercadoPagoAccountView): string {
+  if (!account) return "Cargado";
+  return account.test ? "Cuenta de prueba" : "Producción";
+}
+
+function accountNote(account: NonNullable<MercadoPagoAccountView>): string {
+  const nickname = account.nickname ? ` (${account.nickname})` : "";
+  return account.test
+    ? `Es de una cuenta de prueba${nickname}: los pagos son simulados y no se cobra dinero.`
+    : `Es de una cuenta de producción${nickname}: los pagos son reales.`;
+}
+
 function StoreLink({ store }: { store: NonNullable<StoreView> }) {
   return (
     <Card>
@@ -106,11 +124,16 @@ function StoreLink({ store }: { store: NonNullable<StoreView> }) {
           ) : (
             <Badge variant="secondary">Cerrada</Badge>
           )}
+          {store.mercadoPagoAccount?.test && (
+            <Badge variant="outline">Pagos de prueba</Badge>
+          )}
         </CardTitle>
         <CardDescription>
-          {store.enabled
-            ? "Compartí este link con tus clientes."
-            : "Los compradores no la ven hasta que la abras."}
+          {!store.enabled
+            ? "Los compradores no la ven hasta que la abras."
+            : store.mercadoPagoAccount?.test
+              ? "Cobra con una cuenta de prueba de Mercado Pago, así que los pagos son simulados. Para cobrar de verdad, cargá el access token de producción."
+              : "Compartí este link con tus clientes."}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap items-center gap-3">
@@ -298,7 +321,11 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
             <Field>
               <FieldLabel htmlFor="store-token">
                 Access token de Mercado Pago
-                {store?.hasMercadoPago && <Badge variant="secondary">Cargado</Badge>}
+                {store?.hasMercadoPago && (
+                  <Badge variant={store.mercadoPagoAccount?.test ? "outline" : "secondary"}>
+                    {tokenBadgeLabel(store.mercadoPagoAccount)}
+                  </Badge>
+                )}
               </FieldLabel>
               <Input
                 id="store-token"
@@ -309,9 +336,13 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
                 onChange={(event) => setAccessToken(event.target.value)}
               />
               <FieldDescription>
+                {store?.mercadoPagoAccount && (
+                  <>{accountNote(store.mercadoPagoAccount)} </>
+                )}
                 En Mercado Pago: Tus integraciones → tu aplicación →
                 Credenciales de producción. Para probar, usá las credenciales
-                de una cuenta de prueba.
+                de prueba: empiezan igual, con APP_USR-, y al guardarlas se
+                indica que son de prueba.
               </FieldDescription>
             </Field>
             <Field>

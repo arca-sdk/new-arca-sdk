@@ -56,12 +56,30 @@ async function call<T>(
   return json as T;
 }
 
+/** The account a token belongs to (the fields the store reads). */
+export interface MercadoPagoAccount {
+  id: number;
+  nickname?: string;
+  site_id?: string;
+  tags?: string[];
+}
+
 /** Whose account a token belongs to; fails when Mercado Pago refuses it. */
 export async function getAccount(accessToken: string) {
-  return await call<{ id: number; nickname?: string; site_id?: string }>(
-    accessToken,
-    "/users/me",
-  );
+  return await call<MercadoPagoAccount>(accessToken, "/users/me");
+}
+
+/**
+ * Whether a token collects into a test account, whose payments are
+ * simulated. The prefix doesn't tell: today's test credentials start with
+ * APP_USR- like production ones (TEST- is the older kind). The account
+ * does: Mercado Pago tags a test account "test_user".
+ */
+export function isTestAccount(
+  accessToken: string,
+  account: Pick<MercadoPagoAccount, "tags">,
+): boolean {
+  return accessToken.startsWith("TEST-") || (account.tags ?? []).includes("test_user");
 }
 
 /** A line of the order as the buyer pays it. */

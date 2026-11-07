@@ -3,10 +3,26 @@ import { describe, expect, it } from "vitest";
 import {
   buenosAiresIso,
   decisivePayment,
+  isTestAccount,
   isValidWebhookSignature,
   preferenceBody,
   storePayment,
 } from "./mercadopago.ts";
+
+describe("isTestAccount", () => {
+  it("tells a test token by its account, since it starts with APP_USR- too", () => {
+    expect(isTestAccount("APP_USR-123", { tags: ["test_user", "normal"] })).toBe(true);
+    expect(isTestAccount("APP_USR-123", { tags: ["normal"] })).toBe(false);
+  });
+
+  it("takes an account without tags as a production one", () => {
+    expect(isTestAccount("APP_USR-123", {})).toBe(false);
+  });
+
+  it("takes the older TEST- credentials as test ones", () => {
+    expect(isTestAccount("TEST-123", { tags: ["normal"] })).toBe(true);
+  });
+});
 
 describe("preferenceBody", () => {
   const input = {

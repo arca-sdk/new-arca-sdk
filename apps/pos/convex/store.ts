@@ -6,6 +6,7 @@ import {
   encryptedValidator,
   productImageValidator,
   storeCatalogValidator,
+  storeMercadoPagoAccountValidator,
 } from "./schema";
 import type { Doc } from "./_generated/dataModel";
 import { netContentOf } from "../src/lib/net-content";
@@ -84,7 +85,8 @@ export type StorefrontProduct = ReturnType<typeof storefrontProduct>;
 
 /**
  * The caller's store as the settings page edits it: the Mercado Pago
- * secrets only as whether they are set. Null before the store is created.
+ * secrets only as whether they are set, plus whose account the token
+ * collects into. Null before the store is created.
  */
 export const getStore = query({
   args: {},
@@ -100,6 +102,7 @@ export const getStore = query({
       catalog: store.catalog,
       checkoutNote: store.checkoutNote,
       hasMercadoPago: store.mercadoPagoAccessToken !== undefined,
+      mercadoPagoAccount: store.mercadoPagoAccount,
       hasWebhookSecret: store.mercadoPagoWebhookSecret !== undefined,
     };
   },
@@ -111,6 +114,8 @@ export const getStore = query({
  * secrets come encrypted by the TanStack server (see saveStoreSettings);
  * an absent one keeps what is stored, and `null` clears the webhook
  * secret. A store can only be open with a token to collect payments.
+ * `mercadoPagoAccount` describes a new token and only counts with one: a
+ * kept token keeps the account recorded with it.
  */
 export const saveStore = mutation({
   args: {
@@ -120,6 +125,7 @@ export const saveStore = mutation({
     catalog: storeCatalogValidator,
     checkoutNote: v.optional(v.string()),
     mercadoPagoAccessToken: v.optional(encryptedValidator),
+    mercadoPagoAccount: v.optional(storeMercadoPagoAccountValidator),
     mercadoPagoWebhookSecret: v.optional(v.union(encryptedValidator, v.null())),
   },
   handler: async (ctx, args) => {
@@ -153,6 +159,10 @@ export const saveStore = mutation({
         "Cargá el access token de Mercado Pago para abrir la tienda: sin él no puede cobrar.",
       );
     }
+    const mercadoPagoAccount =
+      args.mercadoPagoAccessToken !== undefined
+        ? args.mercadoPagoAccount
+        : existing?.mercadoPagoAccount;
     const webhookSecret =
       args.mercadoPagoWebhookSecret === undefined
         ? existing?.mercadoPagoWebhookSecret
@@ -166,6 +176,7 @@ export const saveStore = mutation({
       catalog: args.catalog,
       checkoutNote,
       mercadoPagoAccessToken: accessToken,
+      mercadoPagoAccount,
       mercadoPagoWebhookSecret: webhookSecret,
     };
     if (existing) {

@@ -25,6 +25,8 @@ import {
   createPreference,
   decisivePayment,
   getAccount,
+  isTestAccount,
+  type MercadoPagoAccount,
   MercadoPagoError,
   searchOrderPayments,
   storePayment,
@@ -105,8 +107,8 @@ const saveStoreSchema = z.object({
 /**
  * Saves the store's settings. A new Mercado Pago token is tried against
  * Mercado Pago first, so a typo is caught here and not at a buyer's
- * checkout; then both secrets are encrypted, so Convex only stores
- * ciphertext.
+ * checkout, and the account it answers with is recorded, test or not;
+ * then both secrets are encrypted, so Convex only stores ciphertext.
  */
 export const saveStoreSettings = createServerFn({ method: "POST" })
   .validator(saveStoreSchema)
@@ -114,14 +116,14 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
     withErrorDetail("Guardado de la tienda", async () => {
       const session = await requireSession();
       let accessToken: EncryptedValue | undefined;
+      let mercadoPagoAccount: { nickname?: string; test: boolean } | undefined;
       if (data.mercadoPagoAccessToken !== undefined) {
         if (!MERCADO_PAGO_TOKEN_PATTERN.test(data.mercadoPagoAccessToken)) {
-          throw new Error(
-            "El access token de Mercado Pago empieza con APP_USR- (o TEST- para pruebas).",
-          );
+          throw new Error("El access token de Mercado Pago empieza con APP_USR-.");
         }
+        let account: MercadoPagoAccount;
         try {
-          await getAccount(data.mercadoPagoAccessToken);
+          account = await getAccount(data.mercadoPagoAccessToken);
         } catch (error) {
           throw new Error(
             error instanceof MercadoPagoError && error.status === 401
@@ -130,6 +132,10 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
             { cause: error },
           );
         }
+        mercadoPagoAccount = {
+          nickname: account.nickname || undefined,
+          test: isTestAccount(data.mercadoPagoAccessToken, account),
+        };
         accessToken = encrypt(data.mercadoPagoAccessToken);
       }
       await sellerFacing(() =>
@@ -140,6 +146,7 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
           catalog: data.catalog,
           checkoutNote: data.checkoutNote || undefined,
           mercadoPagoAccessToken: accessToken,
+          mercadoPagoAccount,
           mercadoPagoWebhookSecret:
             data.mercadoPagoWebhookSecret === undefined
               ? undefined
