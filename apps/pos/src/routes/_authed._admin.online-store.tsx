@@ -123,6 +123,24 @@ function accountNote(account: NonNullable<MercadoPagoAccountView>): string {
     : `Es de una cuenta de producción${nickname}: los pagos son reales.`;
 }
 
+type MercadoPagoAccountView = NonNullable<StoreView>["mercadoPagoAccount"];
+
+/**
+ * What the token's badge says: whether it is a test or a production one, or
+ * only that it is set when it was saved before the account was recorded.
+ */
+function tokenBadgeLabel(account: MercadoPagoAccountView): string {
+  if (!account) return "Cargado";
+  return account.test ? "Cuenta de prueba" : "Producción";
+}
+
+function accountNote(account: NonNullable<MercadoPagoAccountView>): string {
+  const nickname = account.nickname ? ` (${account.nickname})` : "";
+  return account.test
+    ? `Es de una cuenta de prueba${nickname}: los pagos son simulados y no se cobra dinero.`
+    : `Es de una cuenta de producción${nickname}: los pagos son reales.`;
+}
+
 function StoreLink({ store }: { store: NonNullable<StoreView> }) {
   return (
     <Card>
