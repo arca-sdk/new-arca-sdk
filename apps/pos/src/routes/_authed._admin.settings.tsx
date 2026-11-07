@@ -1448,7 +1448,8 @@ function ScaleRemovalDialog({
 
 /**
  * Whether a scan that did not reach the ticket holds the register with a
- * dialog (see ScanErrorDialog) or is only said under the scan field.
+ * dialog (see ScanErrorDialog) or is only said under the scan field. One
+ * read under another dialog always holds it: that dialog covers the line.
  */
 function ScanErrorDialogCard() {
   const { data: saved } = useQuery(
@@ -1470,7 +1471,10 @@ function ScanErrorDialogCard() {
           aviso, la caja se frena hasta que el cajero lo cierra con Esc o con
           el botón (el escáner no lo cierra), así no se embolsa sin cobrar
           por seguir escaneando sin mirar la pantalla. Sin el aviso, solo se
-          ve el error en rojo debajo del campo de código.
+          ve el error en rojo debajo del campo de código. Lo que se escanea
+          con la ayuda, el ítem manual, la búsqueda o los últimos tickets
+          abiertos tampoco entra, y muestra el aviso siempre, porque esa
+          ventana tapa el error en rojo.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">

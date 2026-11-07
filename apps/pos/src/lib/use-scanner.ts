@@ -23,7 +23,10 @@ import { createScanDetector, DEFAULT_SCAN_DETECTOR } from "./scan-detector.ts";
  *
  * `onScan` also gets the element the scan landed in, with the scanned
  * characters already taken out: whatever the cashier had typed there before
- * the scan (a `3*` in the scan field) is what is left in it.
+ * the scan (a `3*` in the scan field) is what is left in it. Whether a scan
+ * read there counts is up to `onScan`; the hook takes it either way, since
+ * turned off it would let the scanner type into the field and its Enter
+ * submit the form or press the button that has the focus.
  */
 export function useScanner(
   onScan: (code: string, target: EventTarget | null) => void,
@@ -116,7 +119,8 @@ function isHoldable(event: KeyboardEvent): boolean {
   );
 }
 
-function isTextTarget(target: EventTarget): boolean {
+/** An element that takes typed text: an input, a textarea, an editable. */
+export function isTextTarget(target: EventTarget): boolean {
   return (
     target instanceof HTMLInputElement ||
     target instanceof HTMLTextAreaElement ||
