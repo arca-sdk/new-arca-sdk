@@ -3,7 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
-import { Trash2 } from "lucide-react";
+import { Trash2, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import {
   catalogExample,
@@ -591,14 +591,7 @@ function ScaleTemplatesCard() {
     convexQuery(api.products.listProductsWithoutPrice, {}),
   );
   if (!saved || !priceless) return null;
-  // Keyed on the stored value so the form resets to what was last saved.
-  return (
-    <ScaleTemplatesForm
-      key={JSON.stringify(saved)}
-      initial={saved}
-      priceless={priceless}
-    />
-  );
+  return <ScaleTemplatesForm saved={saved} priceless={priceless} />;
 }
 
 /** An article without a price, as products.listProductsWithoutPrice lists it. */
@@ -635,6 +628,78 @@ function fromRow(row: TemplateRow): ScaleTemplate {
   };
 }
 
+const BLANK_TEMPLATE_ROW: TemplateRow = {
+  template: "",
+  amountDecimals: "0",
+  quantityDecimals: "0",
+};
+
+/**
+ * Why `template` can't be saved in place of the saved layout `own` (or
+ * added, without one), or undefined: its own problem or a repeated layout.
+ */
+function scaleRowProblem(
+  template: ScaleTemplate,
+  saved: readonly ScaleTemplate[],
+  own?: string,
+): string | undefined {
+  const problem = validateScaleTemplate(template);
+  if (problem) return problem;
+  if (
+    template.template !== own &&
+    saved.some((t) => t.template === template.template)
+  ) {
+    return `La plantilla ${template.template} ya está cargada.`;
+  }
+  return undefined;
+}
+
+/**
+ * The saved layouts without `removed`. Removing the old layout of a
+ * migration ends it, so the new layout drops its link (the server rejects
+ * a link left dangling).
+ */
+function withoutTemplate(
+  saved: readonly ScaleTemplate[],
+  removed: string,
+): ScaleTemplate[] {
+  return saved
+    .filter((t) => t.template !== removed)
+    .map(({ replaces, ...t }) =>
+      replaces === undefined || replaces === removed ? t : { ...t, replaces },
+    );
+}
+
+/** `record` without `key`. */
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const { [key]: _omitted, ...rest } = record;
+  return rest;
+}
+
+/**
+ * `edits` with `patch` typed into the saved row `original`, kept under `id`.
+ * Only the fields that differ from it are kept: one typed back is no edit,
+ * and the rest keep following the saved row, so saving the edit doesn't
+ * undo a change saved meanwhile (from another device) to another field.
+ */
+function withEdit<Row extends object>(
+  edits: Record<string, Partial<Row>>,
+  id: string,
+  original: Row,
+  patch: Partial<Row>,
+): Record<string, Partial<Row>> {
+  const typed: Partial<Row> = { ...edits[id], ...patch };
+  const differing = Object.fromEntries(
+    Object.entries(typed).filter(
+      ([field, value]) => original[field as keyof Row] !== value,
+    ),
+  ) as Partial<Row>;
+  const rest = omitKey(edits, id);
+  return Object.keys(differing).length === 0
+    ? rest
+    : { ...rest, [id]: differing };
+}
+
 /** The optional migration fields, only when set (Convex rejects undefined). */
 function migrationFields({
   catalogPrefix,
@@ -656,6 +721,13 @@ const quantityDecimalsItems = ["0", "1", "2", "3"].map((value) => ({
   value,
   label: value,
 }));
+
+/**
+ * The columns of a layout row, the new one included. The buttons get a
+ * fixed width so the fields line up whatever each row shows there.
+ */
+const SCALE_ROW_GRID =
+  "grid grid-cols-1 gap-4 sm:grid-cols-[1fr_8rem_8rem_9rem] sm:items-end";
 
 function OptionSelect({
   items,
@@ -693,71 +765,90 @@ function OptionSelect({
 
 /**
  * Editor for the scale label layouts (see src/lib/barcodes.ts). Each row
- * mirrors one entry of the scale's "Configuración EAN-13" menu. Migrating
- * a row saves on its own (ScaleMigrationDialog), so it is only offered
- * while the list has nothing unsaved.
+ * mirrors one entry of the scale's "Configuración EAN-13" menu. Every
+ * action saves on its own: adding a layout, an edited row's Guardar,
+ * removing one (ScaleRemovalDialog) and migrating one (ScaleMigrationDialog).
+ * An edit is kept under the saved layout it edits until saved or undone, so
+ * saving another row leaves it as typed.
  */
 function ScaleTemplatesForm({
-  initial,
+  saved,
   priceless,
 }: {
-  initial: ScaleTemplate[];
+  saved: ScaleTemplate[];
   priceless: PricelessProduct[];
 }) {
-  const [rows, setRows] = useState<TemplateRow[]>(initial.map(toRow));
-  /** Index of the saved layout whose scale is being migrated to a new one. */
-  const [migrating, setMigrating] = useState<number>();
-  const save = useMutation({
-    mutationFn: useConvexMutation(api.settings.saveScaleTemplates),
+  /** Unsaved edits, by the saved layout they edit (see withEdit). */
+  const [edits, setEdits] = useState<Record<string, Partial<TemplateRow>>>(
+    {},
+  );
+  /** The layout being typed to be added. */
+  const [draft, setDraft] = useState<TemplateRow>(BLANK_TEMPLATE_ROW);
+  /** The saved layout being migrated to a new one. */
+  const [migrating, setMigrating] = useState<string>();
+  /** The saved layout whose removal is being confirmed. */
+  const [removing, setRemoving] = useState<string>();
+  const saveTemplates = useConvexMutation(api.settings.saveScaleTemplates);
+  const add = useMutation({
+    mutationFn: (templates: ScaleTemplate[]) => saveTemplates({ templates }),
   });
+  /** Saves the edit of the saved layout `row`, named so that row shows it. */
+  const saveRow = useMutation({
+    mutationFn: ({ templates }: { row: string; templates: ScaleTemplate[] }) =>
+      saveTemplates({ templates }),
+  });
+  // Each save sends the saved list with its own change, so a second one
+  // sent before the first lands would undo the first. Removing and
+  // migrating wait too: their dialogs save on their own.
+  const saving = add.isPending || saveRow.isPending;
 
-  const parsed: ScaleTemplate[] = rows.map(fromRow);
-  const problems = parsed.map(validateScaleTemplate);
-  // Compared as rows: Convex hands back the saved objects with sorted keys.
-  const dirty = JSON.stringify(rows) !== JSON.stringify(initial.map(toRow));
-  // Nothing to save until something changed; that also keeps a list the
-  // server has since moved past from being written back unchanged.
-  const canSave =
-    dirty && problems.every((p) => p === undefined) && !save.isPending;
+  const rows = saved.map((template) => {
+    const original = toRow(template);
+    const row = { ...original, ...edits[template.template] };
+    // Compared as rows: Convex hands back the saved objects with sorted keys.
+    const edited = JSON.stringify(row) !== JSON.stringify(original);
+    const parsed = edited ? fromRow(row) : template;
+    return {
+      template,
+      row,
+      parsed,
+      /** What saving this row stores. */
+      list: saved.map((t) => (t === template ? parsed : t)),
+      edited,
+      problem: edited
+        ? scaleRowProblem(parsed, saved, template.template)
+        : undefined,
+    };
+  });
+  const added = fromRow(draft);
+  const addProblem = scaleRowProblem(added, saved);
+  // The layouts as they'd be once every change that can be saved is. Each
+  // conflict one save makes is in there, so none is missed by showing them
+  // all together under the list.
+  const pending = [
+    ...rows.map((r) => (r.problem === undefined ? r.parsed : r.template)),
+    ...(addProblem === undefined ? [added] : []),
+  ];
   // Layouts that read some label differently: first match wins, so the
   // lower one loses those labels. A warning, not an error, since it may be
   // on purpose (a superset layout below a stricter one).
-  const conflicts = templateConflicts(
-    parsed.filter((_, i) => problems[i] === undefined),
-  );
+  const conflicts = templateConflicts(pending);
+  const migratingFrom = saved.find((t) => t.template === migrating);
+  const removingTemplate = saved.find((t) => t.template === removing);
 
-  function update(index: number, patch: Partial<TemplateRow>) {
-    setRows((current) =>
-      current.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+  function update(template: ScaleTemplate, patch: Partial<TemplateRow>) {
+    setEdits((current) =>
+      withEdit(current, template.template, toRow(template), patch),
     );
   }
 
-  /**
-   * Removes a row. Removing the old layout of a migration ends it, so the
-   * new layout drops its link (the server rejects a link left dangling).
-   * A duplicate of that layout typed by hand and removed again is not the
-   * old layout: the link only goes when no row with it is left.
-   */
-  function remove(index: number) {
-    setRows((current) => {
-      const removed = current[index]!.template.trim().toUpperCase();
-      const rest = current.filter((_, i) => i !== index);
-      if (rest.some((row) => row.template.trim().toUpperCase() === removed)) {
-        return rest;
-      }
-      return rest.map(({ replaces, ...row }) =>
-        replaces === removed
-          ? row
-          : { ...row, ...(replaces === undefined ? {} : { replaces }) },
-      );
-    });
+  function undo(template: ScaleTemplate) {
+    setEdits((current) => omitKey(current, template.template));
   }
 
-  /** The row's place in a migration, if any: shown under its fields. */
-  function migrationNote(index: number): string | undefined {
-    if (problems[index] !== undefined) return undefined;
-    const template = parsed[index]!;
-    const successor = successorOf(template, parsed);
+  /** The layout's place in a migration, if any: shown under its fields. */
+  function migrationNote(template: ScaleTemplate): string | undefined {
+    const successor = successorOf(template, saved);
     if (successor) {
       return `Migrada a ${successor.template}. No se edita: quitala cuando no queden etiquetas viejas en góndola.`;
     }
@@ -766,19 +857,18 @@ function ScaleTemplatesForm({
       prefixes.length > 1
         ? `los artículos van con la cabecera ${prefixes.join(" o ")} (por ejemplo ${catalogExamples(template)})`
         : undefined;
-    const predecessor = predecessorOf(template, parsed);
+    const predecessor = predecessorOf(template, saved);
     if (predecessor) {
       return `Reemplaza a ${predecessor.template}${catalogNote ? `; ${catalogNote}` : ""}. No se edita mientras dure la migración.`;
     }
     return catalogNote && `En el catálogo ${catalogNote}.`;
   }
 
-  /** Whether the row is one side of a migration in progress. */
-  function inMigration(index: number): boolean {
-    const template = parsed[index]!;
+  /** Whether the saved layout is one side of a migration in progress. */
+  function inMigration(template: ScaleTemplate): boolean {
     return (
-      successorOf(template, parsed) !== undefined ||
-      predecessorOf(template, parsed) !== undefined
+      successorOf(template, saved) !== undefined ||
+      predecessorOf(template, saved) !== undefined
     );
   }
 
@@ -805,21 +895,34 @@ function ScaleTemplatesForm({
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (canSave) save.mutate({ templates: parsed });
-          }}
-        >
-          <FieldGroup>
-            {rows.length === 0 && (
-              <p className="text-sm text-muted-foreground">
-                Sin plantillas: las etiquetas de balanza no se reconocen.
-              </p>
-            )}
-            {rows.map((row, index) => (
-              <div key={index} className="flex flex-col gap-1">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_8rem_8rem_auto] sm:items-end">
+        <FieldGroup>
+          {rows.length === 0 && (
+            <p className="text-sm text-muted-foreground">
+              Sin plantillas: las etiquetas de balanza no se reconocen.
+            </p>
+          )}
+          {rows.map(({ template, row, parsed, list, edited, problem }, index) => {
+            // A layout in a migration is frozen: the old one reads the old
+            // labels as printed, the new one was checked.
+            const frozen = inMigration(template);
+            const rowSaving =
+              saveRow.isPending && saveRow.variables.row === template.template;
+            const note =
+              problem === undefined ? migrationNote(parsed) : undefined;
+            return (
+              <form
+                key={template.template}
+                className="flex flex-col gap-1"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!edited || problem !== undefined || saving) return;
+                  saveRow.mutate(
+                    { row: template.template, templates: list },
+                    { onSuccess: () => undo(template) },
+                  );
+                }}
+              >
+                <div className={SCALE_ROW_GRID}>
                   <Field>
                     <FieldLabel htmlFor={`scale-template-${index}`}>
                       Plantilla
@@ -831,15 +934,11 @@ function ScaleTemplatesForm({
                       autoComplete="off"
                       placeholder="200PPPIIII00"
                       value={row.template}
-                      // A layout in a migration is frozen: the old one reads
-                      // the old labels as printed, the new one was checked.
-                      disabled={inMigration(index)}
+                      disabled={frozen || rowSaving}
                       onChange={(event) =>
-                        update(index, { template: event.target.value })
+                        update(template, { template: event.target.value })
                       }
-                      aria-invalid={
-                        row.template !== "" && problems[index] !== undefined
-                      }
+                      aria-invalid={row.template !== "" && problem !== undefined}
                     />
                   </Field>
                   <Field>
@@ -848,10 +947,10 @@ function ScaleTemplatesForm({
                       items={amountDecimalsItems}
                       value={row.amountDecimals}
                       onChange={(value) =>
-                        update(index, { amountDecimals: value })
+                        update(template, { amountDecimals: value })
                       }
                       ariaLabel={`Decimales del importe de la plantilla ${index + 1}`}
-                      disabled={inMigration(index)}
+                      disabled={frozen || rowSaving}
                     />
                   </Field>
                   <Field>
@@ -860,102 +959,195 @@ function ScaleTemplatesForm({
                       items={quantityDecimalsItems}
                       value={row.quantityDecimals}
                       onChange={(value) =>
-                        update(index, { quantityDecimals: value })
+                        update(template, { quantityDecimals: value })
                       }
                       ariaLabel={`Decimales de la cantidad de la plantilla ${index + 1}`}
-                      disabled={inMigration(index)}
+                      disabled={frozen || rowSaving}
                     />
                   </Field>
                   <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      // Keeps its place when hidden so the rows line up.
-                      className={inMigration(index) ? "invisible" : undefined}
-                      aria-label={`Migrar plantilla ${index + 1}`}
-                      disabled={dirty || problems[index] !== undefined}
-                      onClick={() => setMigrating(index)}
-                    >
-                      Migrar
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`Quitar plantilla ${index + 1}`}
-                      onClick={() => remove(index)}
-                    >
-                      <Trash2 />
-                    </Button>
+                    {edited ? (
+                      <>
+                        <Button
+                          type="submit"
+                          aria-label={`Guardar plantilla ${index + 1}`}
+                          disabled={problem !== undefined || saving}
+                        >
+                          {rowSaving ? "Guardando…" : "Guardar"}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          title="Deshacer"
+                          aria-label={`Deshacer los cambios de la plantilla ${index + 1}`}
+                          disabled={rowSaving}
+                          onClick={() => undo(template)}
+                        >
+                          <Undo2 />
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          // Keeps its place when hidden so the rows line up.
+                          className={frozen ? "invisible" : undefined}
+                          aria-label={`Migrar plantilla ${index + 1}`}
+                          disabled={saving}
+                          onClick={() => setMigrating(template.template)}
+                        >
+                          Migrar
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Quitar plantilla ${index + 1}`}
+                          disabled={saving}
+                          onClick={() => setRemoving(template.template)}
+                        >
+                          <Trash2 />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
-                {row.template !== "" && problems[index] && (
-                  <p className="text-sm text-destructive">{problems[index]}</p>
+                {row.template !== "" && problem && (
+                  <p className="text-sm text-destructive">{problem}</p>
                 )}
-                {migrationNote(index) && (
-                  <p className="text-sm text-muted-foreground">
-                    {migrationNote(index)}
-                  </p>
+                {edited &&
+                  saveRow.isError &&
+                  saveRow.variables.row === template.template && (
+                    <p className="text-sm text-destructive">
+                      {(saveRow.error as Error).message}
+                    </p>
+                  )}
+                {edited && problem === undefined && (
+                  <PricelessProductsWarning
+                    templates={list}
+                    priceless={priceless}
+                    saved={saved}
+                  />
                 )}
+                {note && (
+                  <p className="text-sm text-muted-foreground">{note}</p>
+                )}
+              </form>
+            );
+          })}
+          <form
+            className="flex flex-col gap-1"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (addProblem !== undefined || saving) return;
+              add.mutate([...saved, added], {
+                onSuccess: () => setDraft(BLANK_TEMPLATE_ROW),
+              });
+            }}
+          >
+            <div className={SCALE_ROW_GRID}>
+              <Field>
+                <FieldLabel htmlFor="scale-template-new">
+                  Nueva plantilla
+                </FieldLabel>
+                <Input
+                  id="scale-template-new"
+                  className="font-mono"
+                  maxLength={12}
+                  autoComplete="off"
+                  placeholder="200PPPIIII00"
+                  value={draft.template}
+                  disabled={add.isPending}
+                  onChange={(event) =>
+                    setDraft({ ...draft, template: event.target.value })
+                  }
+                  aria-invalid={
+                    draft.template !== "" && addProblem !== undefined
+                  }
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Decimales importe</FieldLabel>
+                <OptionSelect
+                  items={amountDecimalsItems}
+                  value={draft.amountDecimals}
+                  onChange={(value) =>
+                    setDraft({ ...draft, amountDecimals: value })
+                  }
+                  ariaLabel="Decimales del importe de la nueva plantilla"
+                  disabled={add.isPending}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Decimales cantidad</FieldLabel>
+                <OptionSelect
+                  items={quantityDecimalsItems}
+                  value={draft.quantityDecimals}
+                  onChange={(value) =>
+                    setDraft({ ...draft, quantityDecimals: value })
+                  }
+                  ariaLabel="Decimales de la cantidad de la nueva plantilla"
+                  disabled={add.isPending}
+                />
+              </Field>
+              <div className="flex items-center">
+                <Button
+                  type="submit"
+                  disabled={addProblem !== undefined || saving}
+                >
+                  {add.isPending ? "Agregando…" : "Agregar plantilla"}
+                </Button>
               </div>
-            ))}
-            {conflicts.map((conflict) => (
-              <p
-                key={conflict.code}
-                className="text-sm text-amber-700 dark:text-amber-400"
-              >
-                Las plantillas {conflict.first.template.template} y{" "}
-                {conflict.second.template.template} se confunden: la etiqueta{" "}
-                {conflict.code} se lee como {describeScan(conflict.first)} con
-                la primera y como {describeScan(conflict.second)} con la
-                segunda. Gana la que está más arriba.
+            </div>
+            {draft.template !== "" && addProblem && (
+              <p className="text-sm text-destructive">{addProblem}</p>
+            )}
+            {add.isError && (
+              <p className="text-sm text-destructive">
+                {(add.error as Error).message}
               </p>
-            ))}
-            {problems.every((problem) => problem === undefined) && (
+            )}
+            {addProblem === undefined && (
               <PricelessProductsWarning
-                templates={parsed}
+                templates={[...saved, added]}
                 priceless={priceless}
+                saved={saved}
               />
             )}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() =>
-                  setRows((current) => [
-                    ...current,
-                    { template: "", amountDecimals: "0", quantityDecimals: "0" },
-                  ])
-                }
-              >
-                Agregar plantilla
-              </Button>
-              <Button type="submit" disabled={!canSave}>
-                {save.isPending ? "Guardando…" : "Guardar plantillas"}
-              </Button>
-            </div>
-            {dirty && (
-              <p className="text-sm text-muted-foreground">
-                Cambios sin guardar; Migrar se habilita al guardarlos.
-              </p>
-            )}
-            {save.isSuccess && (
-              <p className="text-sm text-muted-foreground">Plantillas guardadas.</p>
-            )}
-            {save.isError && (
-              <p className="text-sm text-destructive">
-                {(save.error as Error).message}
-              </p>
-            )}
-          </FieldGroup>
-        </form>
-        {migrating !== undefined && initial[migrating] && (
+          </form>
+          {/* Under the new row, so they don't push it down as it is typed. */}
+          {conflicts.map((conflict) => (
+            <p
+              key={conflict.code}
+              className="text-sm text-amber-700 dark:text-amber-400"
+            >
+              Las plantillas {conflict.first.template.template} y{" "}
+              {conflict.second.template.template} se confunden: la etiqueta{" "}
+              {conflict.code} se lee como {describeScan(conflict.first)} con
+              la primera y como {describeScan(conflict.second)} con la
+              segunda. Gana la que está más arriba.
+            </p>
+          ))}
+          <PricelessProductsWarning templates={saved} priceless={priceless} />
+        </FieldGroup>
+        {migratingFrom && (
           <ScaleMigrationDialog
-            key={migrating}
-            from={initial[migrating]}
-            active={initial}
+            key={migratingFrom.template}
+            from={migratingFrom}
+            active={saved}
             priceless={priceless}
             onClose={() => setMigrating(undefined)}
+          />
+        )}
+        {removingTemplate && (
+          <ScaleRemovalDialog
+            key={removingTemplate.template}
+            template={removingTemplate}
+            saved={saved}
+            priceless={priceless}
+            onClose={() => setRemoving(undefined)}
           />
         )}
       </CardContent>
@@ -972,17 +1164,22 @@ const PRICELESS_SHOWN = 5;
  * code any more, or one that only prints the weight reads it too. The
  * register can't charge them until they get a price, and the catalog only
  * takes one once these layouts are saved, so this warns instead of
- * blocking the save.
+ * blocking the save. With `saved`, `templates` is one unsaved change to
+ * those layouts, and only the articles that change strands are named.
  */
 function PricelessProductsWarning({
   templates,
   priceless,
+  saved,
 }: {
   templates: ScaleTemplate[];
   priceless: PricelessProduct[];
+  saved?: ScaleTemplate[];
 }) {
   const stranded = priceless.filter(
-    (product) => !isScaleAmountKey(product.barcode, templates),
+    (product) =>
+      !isScaleAmountKey(product.barcode, templates) &&
+      (saved === undefined || isScaleAmountKey(product.barcode, saved)),
   );
   if (stranded.length === 0) return null;
   const named = stranded
@@ -992,14 +1189,15 @@ function PricelessProductsWarning({
   const rest = stranded.length - PRICELESS_SHOWN;
   return (
     <p className="text-sm text-amber-700 dark:text-amber-400">
+      {saved ? "Con este cambio" : "Con estas plantillas"}
       {stranded.length === 1
-        ? "Con estas plantillas, 1 artículo sin precio no se puede cobrar, porque ninguna etiqueta le trae el importe: "
-        : `Con estas plantillas, ${stranded.length} artículos sin precio no se pueden cobrar, porque ninguna etiqueta les trae el importe: `}
+        ? ", 1 artículo sin precio no se puede cobrar, porque ninguna etiqueta le trae el importe: "
+        : `, ${stranded.length} artículos sin precio no se pueden cobrar, porque ninguna etiqueta les trae el importe: `}
       {named}
       {rest > 0 && ` y ${rest} más`}.{" "}
       {stranded.length === 1 ? "Cargale" : "Cargales"} el precio en el
-      catálogo (por kilo, si la etiqueta trae el peso); el campo se habilita
-      al guardar este cambio.
+      catálogo (por kilo, si la etiqueta trae el peso)
+      {saved && "; el campo se habilita al guardar este cambio"}.
     </p>
   );
 }
@@ -1045,14 +1243,17 @@ function ScaleMigrationDialog({
   function submit(replace: boolean) {
     migrate.mutate(
       { from: from.template, to, replace },
-      // The saved list changes underneath, which remounts the form and
-      // this dialog with it; closing here covers the no-change case.
       { onSuccess: onClose },
     );
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    // Not dismissed while saving: the form behind would come back and could
+    // save a list from before the migration lands.
+    <Dialog
+      open
+      onOpenChange={(open) => !open && !migrate.isPending && onClose()}
+    >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Migrar la plantilla {from.template}</DialogTitle>
@@ -1127,6 +1328,7 @@ function ScaleMigrationDialog({
             <PricelessProductsWarning
               templates={migrated}
               priceless={priceless}
+              saved={active}
             />
           )}
           {migrate.isError && (
@@ -1136,7 +1338,12 @@ function ScaleMigrationDialog({
           )}
         </FieldGroup>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={migrate.isPending}
+            onClick={onClose}
+          >
             Cancelar
           </Button>
           {plan.kind === "reprint" ? (
@@ -1168,8 +1375,81 @@ function ScaleMigrationDialog({
 }
 
 /**
+ * Confirms removing a saved layout, which saves at once: the labels printed
+ * with it are no longer read, and removing the old layout of a migration
+ * ends the migration.
+ */
+function ScaleRemovalDialog({
+  template,
+  saved,
+  priceless,
+  onClose,
+}: {
+  template: ScaleTemplate;
+  saved: ScaleTemplate[];
+  priceless: PricelessProduct[];
+  onClose: () => void;
+}) {
+  const remove = useMutation({
+    mutationFn: useConvexMutation(api.settings.saveScaleTemplates),
+  });
+  const rest = withoutTemplate(saved, template.template);
+  const successor = successorOf(template, saved);
+
+  return (
+    // Not dismissed while saving, like ScaleMigrationDialog.
+    <Dialog
+      open
+      onOpenChange={(open) => !open && !remove.isPending && onClose()}
+    >
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Quitar la plantilla {template.template}</DialogTitle>
+          <DialogDescription>
+            {successor
+              ? `Termina la migración a ${successor.template}: las etiquetas impresas con ${template.template} que queden en góndola ya no se reconocen al escanearlas.`
+              : "Las etiquetas impresas con esta plantilla ya no se reconocen al escanearlas."}
+          </DialogDescription>
+        </DialogHeader>
+        <PricelessProductsWarning
+          templates={rest}
+          priceless={priceless}
+          saved={saved}
+        />
+        {remove.isError && (
+          <p className="text-sm text-destructive">
+            {(remove.error as Error).message}
+          </p>
+        )}
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={remove.isPending}
+            onClick={onClose}
+          >
+            Cancelar
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={remove.isPending}
+            onClick={() =>
+              remove.mutate({ templates: rest }, { onSuccess: onClose })
+            }
+          >
+            {remove.isPending ? "Quitando…" : "Quitar"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
  * Whether a scan that did not reach the ticket holds the register with a
- * dialog (see ScanErrorDialog) or is only said under the scan field.
+ * dialog (see ScanErrorDialog) or is only said under the scan field. One
+ * read under another dialog always holds it: that dialog covers the line.
  */
 function ScanErrorDialogCard() {
   const { data: saved } = useQuery(
@@ -1191,7 +1471,10 @@ function ScanErrorDialogCard() {
           aviso, la caja se frena hasta que el cajero lo cierra con Esc o con
           el botón (el escáner no lo cierra), así no se embolsa sin cobrar
           por seguir escaneando sin mirar la pantalla. Sin el aviso, solo se
-          ve el error en rojo debajo del campo de código.
+          ve el error en rojo debajo del campo de código. Lo que se escanea
+          con la ayuda, el ítem manual, la búsqueda o los últimos tickets
+          abiertos tampoco entra, y muestra el aviso siempre, porque esa
+          ventana tapa el error en rojo.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
@@ -1219,14 +1502,7 @@ function DepartmentsCard({ withIvaRate }: { withIvaRate: boolean }) {
     convexQuery(api.settings.getDepartments, {}),
   );
   if (!saved) return null;
-  // Keyed on the stored value so the form resets to what was last saved.
-  return (
-    <DepartmentsForm
-      key={JSON.stringify(saved)}
-      initial={saved}
-      withIvaRate={withIvaRate}
-    />
-  );
+  return <DepartmentsForm saved={saved} withIvaRate={withIvaRate} />;
 }
 
 interface DepartmentRow {
@@ -1241,48 +1517,101 @@ const ivaRateItems = IVA_RATES.map((rate) => ({
   label: rate.label,
 }));
 
+const BLANK_DEPARTMENT_ROW: DepartmentRow = {
+  key: "",
+  name: "",
+  ivaRateId: String(DEFAULT_IVA_RATE_ID),
+};
+
+function toDepartmentRow(department: Department): DepartmentRow {
+  return {
+    key: department.key,
+    name: department.name,
+    ivaRateId: String(department.ivaRateId ?? DEFAULT_IVA_RATE_ID),
+  };
+}
+
+function fromDepartmentRow(row: DepartmentRow): Department {
+  const ivaRateId = Number(row.ivaRateId);
+  return {
+    key: normalizeDepartmentKey(row.key),
+    name: row.name.trim(),
+    // Only stored when it differs from the default, as the register reads it.
+    ...(ivaRateId === DEFAULT_IVA_RATE_ID ? {} : { ivaRateId }),
+  };
+}
+
 /**
  * Editor for the department keys (see src/lib/departments.ts): the letters
- * the cashier types before a price to add an item without a code.
+ * the cashier types before a price to add an item without a code. Like the
+ * scale layouts (ScaleTemplatesForm), every action saves on its own and an
+ * edit is kept under the saved key it edits until saved or undone.
  */
 function DepartmentsForm({
-  initial,
+  saved,
   withIvaRate,
 }: {
-  initial: Department[];
+  saved: Department[];
   /** Whether the IVA rate matters (a Responsable Inscripto's B/A tickets). */
   withIvaRate: boolean;
 }) {
-  const [rows, setRows] = useState<DepartmentRow[]>(
-    initial.map((d) => ({
-      key: d.key,
-      name: d.name,
-      ivaRateId: String(d.ivaRateId ?? DEFAULT_IVA_RATE_ID),
-    })),
+  /** Unsaved edits, by the saved key they edit (see withEdit). */
+  const [edits, setEdits] = useState<Record<string, Partial<DepartmentRow>>>(
+    {},
   );
-  const save = useMutation({
-    mutationFn: useConvexMutation(api.settings.saveDepartments),
+  /** The key being typed to be added. */
+  const [draft, setDraft] = useState<DepartmentRow>(BLANK_DEPARTMENT_ROW);
+  const saveDepartments = useConvexMutation(api.settings.saveDepartments);
+  const add = useMutation({
+    mutationFn: (departments: Department[]) =>
+      saveDepartments({ departments }),
   });
+  /** Saves an edit or removal of the saved key `row`, named so it shows there. */
+  const saveRow = useMutation({
+    mutationFn: ({
+      departments,
+    }: {
+      row: string;
+      departments: Department[];
+    }) => saveDepartments({ departments }),
+  });
+  // Each save sends the saved list with its own change, so a second one
+  // sent before the first lands would undo the first.
+  const saving = add.isPending || saveRow.isPending;
+  const grid = withIvaRate
+    ? "grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_8rem_8rem] sm:items-end"
+    : "grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_8rem] sm:items-end";
 
-  const parsed: Department[] = rows.map((row) => {
-    const ivaRateId = Number(row.ivaRateId);
+  const rows = saved.map((department) => {
+    const original = toDepartmentRow(department);
+    const row = { ...original, ...edits[department.key] };
+    const edited = JSON.stringify(row) !== JSON.stringify(original);
+    const parsed = edited ? fromDepartmentRow(row) : department;
+    const list = saved.map((d) => (d === department ? parsed : d));
     return {
-      key: normalizeDepartmentKey(row.key),
-      name: row.name.trim(),
-      // Only stored when it differs from the default, as the register reads it.
-      ...(ivaRateId === DEFAULT_IVA_RATE_ID ? {} : { ivaRateId }),
+      department,
+      row,
+      list,
+      edited,
+      // A repeated key shows on the row that repeats it.
+      problem: edited
+        ? (validateDepartment(parsed) ?? validateDepartments(list))
+        : undefined,
     };
   });
-  const problems = parsed.map(validateDepartment);
-  const rowsValid = problems.every((p) => p === undefined);
-  // A repeated key is a problem of the list, not of one row.
-  const listProblem = rowsValid ? validateDepartments(parsed) : undefined;
-  const canSave = rowsValid && listProblem === undefined && !save.isPending;
+  const added = fromDepartmentRow(draft);
+  const addList = [...saved, added];
+  const addProblem = validateDepartment(added) ?? validateDepartments(addList);
+  const draftTouched = draft.key !== "" || draft.name !== "";
 
-  function update(index: number, patch: Partial<DepartmentRow>) {
-    setRows((current) =>
-      current.map((row, i) => (i === index ? { ...row, ...patch } : row)),
+  function update(department: Department, patch: Partial<DepartmentRow>) {
+    setEdits((current) =>
+      withEdit(current, department.key, toDepartmentRow(department), patch),
     );
+  }
+
+  function undo(department: Department) {
+    setEdits((current) => omitKey(current, department.key));
   }
 
   return (
@@ -1304,130 +1633,209 @@ function DepartmentsForm({
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (canSave) save.mutate({ departments: parsed });
-          }}
-        >
-          <FieldGroup>
-            {rows.length === 0 && (
-              <p className="text-sm text-muted-foreground">
-                Sin teclas: un ítem fuera del catálogo se carga solo con el
-                ítem manual (F2).
-              </p>
-            )}
-            {rows.map((row, index) => {
-              const touched = row.key !== "" || row.name !== "";
-              return (
-                <div key={index} className="flex flex-col gap-1">
-                  <div
-                    className={
-                      withIvaRate
-                        ? "grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_8rem_auto] sm:items-end"
-                        : "grid grid-cols-1 gap-4 sm:grid-cols-[6rem_1fr_auto] sm:items-end"
-                    }
-                  >
-                    <Field>
-                      <FieldLabel htmlFor={`department-key-${index}`}>
-                        Tecla
-                      </FieldLabel>
-                      <Input
-                        id={`department-key-${index}`}
-                        className="font-mono"
-                        maxLength={MAX_DEPARTMENT_KEY_LENGTH}
-                        autoComplete="off"
-                        autoCapitalize="off"
-                        placeholder="a"
-                        value={row.key}
-                        onChange={(event) =>
-                          update(index, { key: event.target.value })
-                        }
-                        aria-invalid={touched && problems[index] !== undefined}
-                      />
-                    </Field>
-                    <Field>
-                      <FieldLabel htmlFor={`department-name-${index}`}>
-                        Descripción
-                      </FieldLabel>
-                      <Input
-                        id={`department-name-${index}`}
-                        maxLength={MAX_DEPARTMENT_NAME_LENGTH}
-                        autoComplete="off"
-                        placeholder="Almacen"
-                        value={row.name}
-                        onChange={(event) =>
-                          update(index, { name: event.target.value })
-                        }
-                      />
-                    </Field>
-                    {withIvaRate && (
-                      <Field>
-                        <FieldLabel>Alícuota IVA</FieldLabel>
-                        <OptionSelect
-                          items={ivaRateItems}
-                          value={row.ivaRateId}
-                          onChange={(value) =>
-                            update(index, { ivaRateId: value })
-                          }
-                          ariaLabel={`Alícuota de IVA de la tecla ${index + 1}`}
-                        />
-                      </Field>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`Quitar tecla ${index + 1}`}
-                      onClick={() =>
-                        setRows((current) =>
-                          current.filter((_, i) => i !== index),
-                        )
-                      }
-                    >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                  {touched && problems[index] && (
-                    <p className="text-sm text-destructive">{problems[index]}</p>
-                  )}
-                </div>
-              );
-            })}
-            {listProblem && (
-              <p className="text-sm text-destructive">{listProblem}</p>
-            )}
-            <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() =>
-                  setRows((current) => [
-                    ...current,
-                    {
-                      key: "",
-                      name: "",
-                      ivaRateId: String(DEFAULT_IVA_RATE_ID),
-                    },
-                  ])
-                }
+        <FieldGroup>
+          {rows.length === 0 && (
+            <p className="text-sm text-muted-foreground">
+              Sin teclas: un ítem fuera del catálogo se carga solo con el
+              ítem manual (F2).
+            </p>
+          )}
+          {rows.map(({ department, row, list, edited, problem }, index) => {
+            const touched = row.key !== "" || row.name !== "";
+            const rowSaving =
+              saveRow.isPending && saveRow.variables.row === department.key;
+            return (
+              <form
+                key={department.key}
+                className="flex flex-col gap-1"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!edited || problem !== undefined || saving) return;
+                  saveRow.mutate(
+                    { row: department.key, departments: list },
+                    { onSuccess: () => undo(department) },
+                  );
+                }}
               >
-                Agregar tecla
-              </Button>
-              <Button type="submit" disabled={!canSave}>
-                {save.isPending ? "Guardando…" : "Guardar teclas"}
-              </Button>
+                <div className={grid}>
+                  <Field>
+                    <FieldLabel htmlFor={`department-key-${index}`}>
+                      Tecla
+                    </FieldLabel>
+                    <Input
+                      id={`department-key-${index}`}
+                      className="font-mono"
+                      maxLength={MAX_DEPARTMENT_KEY_LENGTH}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      placeholder="a"
+                      value={row.key}
+                      disabled={rowSaving}
+                      onChange={(event) =>
+                        update(department, { key: event.target.value })
+                      }
+                      aria-invalid={touched && problem !== undefined}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor={`department-name-${index}`}>
+                      Descripción
+                    </FieldLabel>
+                    <Input
+                      id={`department-name-${index}`}
+                      maxLength={MAX_DEPARTMENT_NAME_LENGTH}
+                      autoComplete="off"
+                      placeholder="Almacen"
+                      value={row.name}
+                      disabled={rowSaving}
+                      onChange={(event) =>
+                        update(department, { name: event.target.value })
+                      }
+                    />
+                  </Field>
+                  {withIvaRate && (
+                    <Field>
+                      <FieldLabel>Alícuota IVA</FieldLabel>
+                      <OptionSelect
+                        items={ivaRateItems}
+                        value={row.ivaRateId}
+                        onChange={(value) =>
+                          update(department, { ivaRateId: value })
+                        }
+                        ariaLabel={`Alícuota de IVA de la tecla ${index + 1}`}
+                        disabled={rowSaving}
+                      />
+                    </Field>
+                  )}
+                  <div className="flex items-center gap-2">
+                    {edited ? (
+                      <>
+                        <Button
+                          type="submit"
+                          aria-label={`Guardar tecla ${index + 1}`}
+                          disabled={problem !== undefined || saving}
+                        >
+                          {rowSaving ? "Guardando…" : "Guardar"}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          title="Deshacer"
+                          aria-label={`Deshacer los cambios de la tecla ${index + 1}`}
+                          disabled={rowSaving}
+                          onClick={() => undo(department)}
+                        >
+                          <Undo2 />
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Quitar tecla ${index + 1}`}
+                        disabled={saving}
+                        onClick={() =>
+                          saveRow.mutate({
+                            row: department.key,
+                            departments: saved.filter((d) => d !== department),
+                          })
+                        }
+                      >
+                        <Trash2 />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                {touched && problem && (
+                  <p className="text-sm text-destructive">{problem}</p>
+                )}
+                {saveRow.isError && saveRow.variables.row === department.key && (
+                  <p className="text-sm text-destructive">
+                    {(saveRow.error as Error).message}
+                  </p>
+                )}
+              </form>
+            );
+          })}
+          <form
+            className="flex flex-col gap-1"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (addProblem !== undefined || saving) return;
+              add.mutate(addList, {
+                onSuccess: () => setDraft(BLANK_DEPARTMENT_ROW),
+              });
+            }}
+          >
+            <div className={grid}>
+              <Field>
+                <FieldLabel htmlFor="department-key-new">Nueva tecla</FieldLabel>
+                <Input
+                  id="department-key-new"
+                  className="font-mono"
+                  maxLength={MAX_DEPARTMENT_KEY_LENGTH}
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  placeholder="a"
+                  value={draft.key}
+                  disabled={add.isPending}
+                  onChange={(event) =>
+                    setDraft({ ...draft, key: event.target.value })
+                  }
+                  aria-invalid={draftTouched && addProblem !== undefined}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="department-name-new">
+                  Descripción
+                </FieldLabel>
+                <Input
+                  id="department-name-new"
+                  maxLength={MAX_DEPARTMENT_NAME_LENGTH}
+                  autoComplete="off"
+                  placeholder="Almacen"
+                  value={draft.name}
+                  disabled={add.isPending}
+                  onChange={(event) =>
+                    setDraft({ ...draft, name: event.target.value })
+                  }
+                />
+              </Field>
+              {withIvaRate && (
+                <Field>
+                  <FieldLabel>Alícuota IVA</FieldLabel>
+                  <OptionSelect
+                    items={ivaRateItems}
+                    value={draft.ivaRateId}
+                    onChange={(value) =>
+                      setDraft({ ...draft, ivaRateId: value })
+                    }
+                    ariaLabel="Alícuota de IVA de la nueva tecla"
+                    disabled={add.isPending}
+                  />
+                </Field>
+              )}
+              <div className="flex items-center">
+                <Button
+                  type="submit"
+                  disabled={addProblem !== undefined || saving}
+                >
+                  {add.isPending ? "Agregando…" : "Agregar tecla"}
+                </Button>
+              </div>
             </div>
-            {save.isSuccess && (
-              <p className="text-sm text-muted-foreground">Teclas guardadas.</p>
+            {draftTouched && addProblem && (
+              <p className="text-sm text-destructive">{addProblem}</p>
             )}
-            {save.isError && (
+            {add.isError && (
               <p className="text-sm text-destructive">
-                {(save.error as Error).message}
+                {(add.error as Error).message}
               </p>
             )}
-          </FieldGroup>
-        </form>
+          </form>
+        </FieldGroup>
       </CardContent>
     </Card>
   );

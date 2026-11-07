@@ -10,6 +10,7 @@ import type { Doc, Id } from "../../convex/_generated/dataModel";
 import {
   AlertDialog,
   AlertDialogAction,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -47,7 +48,6 @@ import {
 } from "@arca-sdk/core/invoice";
 import {
   formatCents,
-  formatCentsShort,
   formatIsoDate,
   formatNetContent,
   formatTime,
@@ -76,6 +76,7 @@ import {
   LABEL_PADDING_X_MM,
   LABEL_PADDING_Y_MM,
   labelLayout,
+  labelPriceText,
   type LabelInsets,
   labelSafeInsets,
   MAX_COPIES,
@@ -102,6 +103,7 @@ const PRESET_STORAGE_KEY = "label-sheet-preset";
 const CUSTOM_SIZE_STORAGE_KEY = "label-custom-size";
 const BORDERS_STORAGE_KEY = "label-borders";
 const PRICE_PT_STORAGE_KEY = "label-price-pt";
+const THOUSANDS_DOT_STORAGE_KEY = "label-thousands-dot";
 
 /**
  * Keeps a label preference for the next visit, or drops it with `null`.
@@ -117,17 +119,29 @@ function storePreference(key: string, value: string | null) {
   }
 }
 
+/**
+ * A label preference kept from an earlier visit; null when there's none,
+ * outside the browser, or when the storage is blocked (reading it throws
+ * then), so the page opens with the defaults.
+ */
+function readPreference(key: string): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 function storedPresetKey(): string {
-  if (typeof window === "undefined") return DEFAULT_PRESET_KEY;
-  return window.localStorage.getItem(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
+  return readPreference(PRESET_STORAGE_KEY) ?? DEFAULT_PRESET_KEY;
 }
 
 /** The custom label size last printed from this browser, if it still reads as one. */
 function storedCustomSize(): CustomLabelSize {
-  if (typeof window === "undefined") return DEFAULT_CUSTOM_SIZE;
   try {
     const stored: unknown = JSON.parse(
-      window.localStorage.getItem(CUSTOM_SIZE_STORAGE_KEY) ?? "null",
+      readPreference(CUSTOM_SIZE_STORAGE_KEY) ?? "null",
     );
     if (
       typeof stored === "object" &&
@@ -151,8 +165,12 @@ function storedCustomSize(): CustomLabelSize {
  * show where to cut. Adhesive sheets are pre-cut, so there they're turned off.
  */
 function storedBorders(): boolean {
-  if (typeof window === "undefined") return true;
-  return window.localStorage.getItem(BORDERS_STORAGE_KEY) !== "off";
+  return readPreference(BORDERS_STORAGE_KEY) !== "off";
+}
+
+/** The thousands dot in the price defaults to on: "5.900" reads at a glance. */
+function storedThousandsDot(): boolean {
+  return readPreference(THOUSANDS_DOT_STORAGE_KEY) !== "off";
 }
 
 /**
@@ -160,10 +178,7 @@ function storedBorders(): boolean {
  * automatic one (the largest the label holds), which is the default.
  */
 function storedPricePt(): number | undefined {
-  if (typeof window === "undefined") return undefined;
-  const entry = readPricePt(
-    window.localStorage.getItem(PRICE_PT_STORAGE_KEY) ?? "",
-  );
+  const entry = readPricePt(readPreference(PRICE_PT_STORAGE_KEY) ?? "");
   return entry.ok ? entry.pt : undefined;
 }
 
@@ -196,10 +211,13 @@ function referencePrice(unitPriceCents: number, content: NetContent): string {
   return `${formatCents(perReference)}/${referenceUnitLabel(content.unit)}`;
 }
 
+/** A pending product and the labelChangedAt of the data its label carries. */
+type QueueEntry = { id: Id<"products">; labelChangedAt?: number };
+
 /** What went to the printer: the picks as printed and the queue entries to clear. */
 type PrintRun = {
   picks: Selection[];
-  printed: { id: Id<"products">; labelChangedAt?: number }[];
+  printed: QueueEntry[];
 };
 
 function LabelsPage() {
@@ -231,6 +249,11 @@ function Labels() {
   const markPrinted = useMutation({
     mutationFn: useConvexMutation(api.products.markLabelsPrinted),
   });
+  // The same mutation, for the queue entries cleared without printing; its
+  // own state keeps a failure in one prompt from showing in the other.
+  const clearUnprinted = useMutation({
+    mutationFn: useConvexMutation(api.products.markLabelsPrinted),
+  });
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
@@ -259,6 +282,8 @@ function Labels() {
   const scanGeneration = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
+  const clearPromptRef = useRef<HTMLDivElement>(null);
+  const pickEachLabelId = useId();
   /** Product → the product and the number of label copies, in pick order. */
   const [copies, setCopies] = useState<Map<Id<"products">, Selection>>(
     new Map(),
@@ -267,6 +292,7 @@ function Labels() {
   const [customSize, setCustomSize] = useState(storedCustomSize);
   const [borders, setBorders] = useState(storedBorders);
   const [pricePt, setPricePt] = useState(storedPricePt);
+  const [thousandsDot, setThousandsDot] = useState(storedThousandsDot);
   const preset = sheetPresetFor(presetKey, customSize);
 
   /** Takes a size the fields already validated (see CustomSizeFields). */
@@ -284,6 +310,11 @@ function Labels() {
   function onBordersChange(next: boolean) {
     setBorders(next);
     storePreference(BORDERS_STORAGE_KEY, next ? "on" : "off");
+  }
+
+  function onThousandsDotChange(next: boolean) {
+    setThousandsDot(next);
+    storePreference(THOUSANDS_DOT_STORAGE_KEY, next ? "on" : "off");
   }
 
   /** Takes a size the field already validated, or undefined for the automatic one. */
@@ -364,6 +395,26 @@ function Labels() {
 
   const unpicked = visible?.filter((product) => !copies.has(product._id)) ?? [];
   const pickedAll = copies.size >= MAX_PICKED_PRODUCTS;
+  /** What each "una etiqueta a cada uno" button picks: all, by scale or not. */
+  const pickEachGroups = [
+    {
+      label: "Todos",
+      title: "Una etiqueta de cada producto listado que todavía no tiene",
+      products: unpicked,
+    },
+    {
+      label: "De balanza",
+      title:
+        "Una etiqueta de cada producto de balanza listado que todavía no tiene",
+      products: unpicked.filter((product) => sellsByScaleLabel(product)),
+    },
+    {
+      label: "Sin balanza",
+      title:
+        "Una etiqueta de cada producto listado que no es de balanza y todavía no tiene",
+      products: unpicked.filter((product) => !sellsByScaleLabel(product)),
+    },
+  ];
 
   /**
    * The picks with their current data, from a subscription on their ids:
@@ -403,24 +454,33 @@ function Labels() {
    * printer just answers no, and the picks stay to print again.
    */
   const [pendingRun, setPendingRun] = useState<PrintRun | null>(null);
+  /**
+   * The pending picks waiting for the cashier to confirm taking them off the
+   * queue without printing (their shelf label is already right, say).
+   */
+  const [unprintedRun, setUnprintedRun] = useState<QueueEntry[] | null>(null);
+
+  /**
+   * The picks on the queue, with the timestamps of the data their labels
+   * carry now (see products.markLabelsPrinted): what a print run or
+   * "Sacar de pendientes" clears. A label printed again for a product off
+   * the queue (one that got lost or torn) has nothing to clear.
+   */
+  const pendingPicked: QueueEntry[] = selected
+    .filter(({ product }) => product.labelPending === true)
+    .map(({ product }) => ({
+      id: product._id,
+      labelChangedAt: product.labelChangedAt,
+    }));
 
   /**
    * Opens the print dialog and, once it closes, asks how it went. Only the
-   * pending products are asked about: a label printed again for a product
-   * off the queue (one that got lost or torn) has nothing to clear.
+   * pending products are asked about (see pendingPicked).
    */
   function print() {
-    const run: PrintRun = {
-      picks: selected,
-      // The timestamps of the data that goes on paper, captured before the
-      // dialog opens (see products.markLabelsPrinted).
-      printed: selected
-        .filter(({ product }) => product.labelPending === true)
-        .map(({ product }) => ({
-          id: product._id,
-          labelChangedAt: product.labelChangedAt,
-        })),
-    };
+    // Captured before the dialog opens, so a product edited while it's open
+    // stays pending.
+    const run: PrintRun = { picks: selected, printed: pendingPicked };
     window.print();
     if (run.printed.length === 0) return;
     markPrinted.reset(); // A previous run's error is not this one's.
@@ -452,6 +512,40 @@ function Labels() {
     setPendingRun(null);
   }
 
+  /**
+   * Asks before taking the pending picks off the queue without printing:
+   * nothing brings them back until their label data changes again. Taken
+   * now, like a print run, so a product edited while the prompt is open
+   * stays pending.
+   */
+  function askClearUnprinted() {
+    clearUnprinted.reset(); // A previous try's error is not this one's.
+    setUnprintedRun(pendingPicked);
+  }
+
+  /**
+   * Takes the entries off the queue and drops the picks it cleared, which
+   * had no labels to print. Picks off the queue stay, and so does one
+   * edited while the prompt was open: it's still pending, with new data to
+   * print. Like confirmPrinted, the prompt stays open on a failure so it
+   * can be retried.
+   */
+  async function confirmClearUnprinted(entries: QueueEntry[]) {
+    let cleared: Set<Id<"products">>;
+    try {
+      cleared = new Set(
+        await clearUnprinted.mutateAsync({ printed: entries }),
+      );
+    } catch {
+      return; // Rendered from clearUnprinted.error below.
+    }
+    setCopies(
+      (current) =>
+        new Map(Array.from(current).filter(([id]) => !cleared.has(id))),
+    );
+    setUnprintedRun(null);
+  }
+
   /** The selection expanded to one entry per physical label, in pick order. */
   const labels = selected.flatMap(({ product, count }) =>
     Array.from({ length: count }, () => product),
@@ -472,22 +566,26 @@ function Labels() {
             precio, IVA o contenido (no de stock ni descuento) desde la última
             vez que se imprimió su etiqueta, del cambio más reciente al más
             antiguo; al cerrarse el diálogo de impresión, la página pregunta
-            si salieron bien y recién entonces los saca de pendientes. Para
+            si salieron bien y recién entonces los saca de pendientes; para
+            sacar a los elegidos sin imprimirlos (si la etiqueta de la góndola
+            ya está bien, por ejemplo), usá «Sacar de pendientes». Para
             reponer la etiqueta de cualquier otro producto (una que se perdió
             o se rompió), buscalo por nombre o escaneá su código: cada escaneo
             suma una etiqueta. Elegí cuántas etiquetas imprimir de cada
-            producto: cada una lleva el nombre, el precio final bien grande
-            (lo más grande que entra, o el tamaño en puntos que elijas en
-            «Tamaño del precio»), el precio sin impuestos, un código de
-            barras chico y, si el
-            producto tiene contenido cargado, el contenido y el precio por
+            producto, o una de cada uno de los listados (de todos, solo de los
+            de balanza o solo del resto): cada una lleva el nombre, el precio
+            final bien grande (lo más grande que entra, o el tamaño en puntos
+            que elijas en «Tamaño del precio»), el precio sin impuestos, un
+            código de barras chico y, si el producto tiene contenido cargado,
+            el contenido y el precio por
             kilo, por litro o por unidad. Los artículos de balanza sin precio
             en el catálogo llevan solo el nombre, bien grande: el precio lo
             pone la etiqueta de la balanza. Se imprimen en hojas A4 comunes o
             autoadhesivas desde el diálogo de impresión del navegador; imprimí
             al 100% de escala (&ldquo;sin ajustar a página&rdquo;) para que la
             grilla coincida con las etiquetas de la hoja. En papel común, los
-            bordes marcan por dónde cortar.
+            bordes marcan por dónde cortar. Sin el punto de miles, los precios
+            largos entran más grandes.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -532,26 +630,51 @@ function Labels() {
               />
               Bordes para cortar
             </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={thousandsDot}
+                onChange={(event) => onThousandsDotChange(event.target.checked)}
+              />
+              Punto de miles en el precio
+            </label>
             <PricePtField pricePt={pricePt} onChange={onPricePtChange} />
-            <div className="ml-auto flex items-center gap-3">
+          </div>
+          {/* None of these buttons takes the focus from the search field
+              (see keepFocus): a scanner's Enter on one would press it
+              again, and on Quitar selección it would drop every label
+              picked. */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="group"
+              aria-labelledby={pickEachLabelId}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <span id={pickEachLabelId} className="text-sm">
+                Una etiqueta a cada uno:
+              </span>
+              {pickEachGroups.map(({ label, title, products }) => (
+                <Button
+                  key={label}
+                  type="button"
+                  variant="outline"
+                  disabled={products.length === 0 || pickedAll}
+                  title={title}
+                  onMouseDown={keepFocus}
+                  onClick={() =>
+                    setCopies((current) => pickOneOfEach(current, products))
+                  }
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+            <div className="ml-auto flex flex-wrap items-center gap-3">
               <span className="text-sm text-muted-foreground tabular-nums">
                 {labels.length === 0
                   ? "Sin etiquetas"
                   : `${labels.length} etiqueta${labels.length === 1 ? "" : "s"} · ${pages.length} hoja${pages.length === 1 ? "" : "s"}`}
               </span>
-              {/* None of these takes the focus from the search field (see
-                  keepFocus): a scanner's Enter on one would press it again,
-                  and on Limpiar it would drop every label picked. */}
-              <Button
-                type="button"
-                variant="outline"
-                disabled={unpicked.length === 0 || pickedAll}
-                title="Una etiqueta de cada producto listado que todavía no tiene"
-                onMouseDown={keepFocus}
-                onClick={() => setCopies(pickOneOfEach(copies, visible ?? []))}
-              >
-                Una a cada uno
-              </Button>
               {copies.size > 0 && (
                 <Button
                   type="button"
@@ -559,9 +682,19 @@ function Labels() {
                   onMouseDown={keepFocus}
                   onClick={() => setCopies(new Map())}
                 >
-                  Limpiar
+                  Quitar selección
                 </Button>
               )}
+              <Button
+                type="button"
+                variant="outline"
+                disabled={pendingPicked.length === 0}
+                title="Saca de pendientes los productos elegidos sin imprimir sus etiquetas"
+                onMouseDown={keepFocus}
+                onClick={askClearUnprinted}
+              >
+                Sacar de pendientes
+              </Button>
               <Button
                 type="button"
                 disabled={labels.length === 0 || pendingRun !== null}
@@ -611,6 +744,54 @@ function Labels() {
                   onClick={() => pendingRun && void confirmPrinted(pendingRun)}
                 >
                   {markPrinted.isPending ? "Actualizando…" : "Sí, se imprimieron"}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+          {/* Opens on itself and hands the focus back to the search field,
+              like the prompt above, so a scanner's Enter neither confirms
+              it nor misses the field afterwards. Escape cancels it, unless
+              the products are already being taken off the queue. */}
+          <AlertDialog
+            open={unprintedRun !== null}
+            onOpenChange={(open) => {
+              if (!open && !clearUnprinted.isPending) setUnprintedRun(null);
+            }}
+          >
+            <AlertDialogContent
+              ref={clearPromptRef}
+              initialFocus={clearPromptRef}
+              finalFocus={searchRef}
+            >
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  {unprintedRun &&
+                    `¿Sacar ${unprintedRun.length === 1 ? "1 producto" : `${unprintedRun.length} productos`} de pendientes sin imprimir?`}
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  {unprintedRun &&
+                    `${unprintedRun.length === 1 ? "Vuelve" : "Cada uno vuelve"} a la lista la próxima vez que cambie su nombre, precio, IVA o contenido.`}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              {clearUnprinted.isError && (
+                <p role="alert" className="text-sm text-destructive">
+                  No se pudieron sacar de pendientes:{" "}
+                  {(clearUnprinted.error as Error).message} Probá de nuevo.
+                </p>
+              )}
+              <AlertDialogFooter>
+                <AlertDialogCancel disabled={clearUnprinted.isPending}>
+                  Cancelar
+                </AlertDialogCancel>
+                <AlertDialogAction
+                  disabled={clearUnprinted.isPending}
+                  onClick={() =>
+                    unprintedRun && void confirmClearUnprinted(unprintedRun)
+                  }
+                >
+                  {clearUnprinted.isPending
+                    ? "Actualizando…"
+                    : "Sacar de pendientes"}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
@@ -667,6 +848,7 @@ function Labels() {
                   preset={preset}
                   borders={borders}
                   pricePt={pricePt}
+                  thousandsDot={thousandsDot}
                   isLast={index === pages.length - 1}
                 />
               ))}
@@ -1068,12 +1250,14 @@ function LabelSheet({
   preset,
   borders,
   pricePt,
+  thousandsDot,
   isLast,
 }: {
   page: Doc<"products">[];
   preset: SheetPreset;
   borders: boolean;
   pricePt: number | undefined;
+  thousandsDot: boolean;
   isLast: boolean;
 }) {
   return (
@@ -1098,6 +1282,7 @@ function LabelSheet({
           insets={labelSafeInsets(preset, index)}
           border={borders}
           pricePt={pricePt}
+          thousandsDot={thousandsDot}
         />
       ))}
     </div>
@@ -1110,7 +1295,8 @@ function LabelSheet({
  * (whole pesos, no ",00") as large as the cell allows, the price without
  * taxes and a thin barcode with its digits. The price is what the customer
  * reads from the aisle, so everything else stays small (see labelLayout);
- * the cashier can set its size lower (`pricePt`).
+ * the cashier can set its size lower (`pricePt`) and drop its thousands
+ * dot (`thousandsDot`).
  * An article without a price (sellsByScaleLabel) gets its name alone, as
  * large as the cell allows: the scale's own label brings the price, the
  * weight and the code the register reads.
@@ -1121,6 +1307,7 @@ function ProductLabel({
   insets,
   border,
   pricePt,
+  thousandsDot,
 }: {
   product: Doc<"products">;
   preset: SheetPreset;
@@ -1130,6 +1317,8 @@ function ProductLabel({
   border: boolean;
   /** The price's size in points; undefined for the largest that fits. */
   pricePt: number | undefined;
+  /** Print the price as "5.900" rather than "5900". */
+  thousandsDot: boolean;
 }) {
   return (
     <div
@@ -1160,7 +1349,12 @@ function ProductLabel({
           {product.name}
         </div>
       ) : (
-        <PricedLabelLines product={product} preset={preset} pricePt={pricePt} />
+        <PricedLabelLines
+          product={product}
+          preset={preset}
+          pricePt={pricePt}
+          thousandsDot={thousandsDot}
+        />
       )}
     </div>
   );
@@ -1171,16 +1365,14 @@ function PricedLabelLines({
   product,
   preset,
   pricePt,
+  thousandsDot,
 }: {
   product: Doc<"products">;
   preset: SheetPreset;
   pricePt: number | undefined;
+  thousandsDot: boolean;
 }) {
-  /* "$ 5.900" → "5.900": the sign is set apart, smaller than the digits. */
-  const priceText = formatCentsShort(product.unitPriceCents).replace(
-    /^\$\s*/,
-    "",
-  );
+  const priceText = labelPriceText(product.unitPriceCents, thousandsDot);
   const layout = labelLayout(preset, priceText, pricePt);
   const net = netFromGrossCents(product.unitPriceCents, product.ivaRateId);
   const content = contentSummary(product);
@@ -1201,7 +1393,7 @@ function PricedLabelLines({
         </div>
       )}
       <div
-        className="flex min-h-0 w-full flex-1 items-center justify-center font-sans font-black leading-none whitespace-nowrap"
+        className="label-price flex min-h-0 w-full flex-1 items-center justify-center font-black leading-none whitespace-nowrap"
         style={{ fontSize: `${layout.pricePt}pt` }}
       >
         {/* The sign and the digits share a baseline, whatever the free

@@ -1,0 +1,47 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // Listing plugins replaces Oxlint's defaults, so the first three are those.
+  // react brings, in its correctness category, the React Compiler rules
+  // (purity, refs, immutability, incompatible-library…): a component they
+  // flag is one the build leaves unmemoized. set-state-in-effect is among
+  // them too, though it flags extra renders rather than a skipped component.
+  "plugins": ["unicorn", "typescript", "oxc", "react"],
+  "jsPlugins": ["@shadcn/lint"],
+  "settings": {
+    "shadcn": {
+      // The shared components are exported file by file, and packages/print
+      // and packages/reports have no components.json of their own: the prefix
+      // makes their imports of @arca-sdk/ui count as design-system components.
+      "ui": "@arca-sdk/ui/components"
+    }
+  },
+  // Warnings for now: they show the design-system violations without failing
+  // the lint run, and each rule can become an error once its findings are fixed.
+  "rules": {
+    "shadcn/no-restyle": ["warn", { "allow": ["layout"] }],
+    "shadcn/no-raw-colors": "warn",
+    "shadcn/no-arbitrary-values": ["warn", { "allow": ["layout"] }],
+    "shadcn/no-inline-styles": "warn",
+    "shadcn/no-unknown-classes": "warn",
+    "shadcn/require-static-classes": "warn",
+    // Oxlint files it under pedantic, so it is off unless named. No code
+    // breaks it today, and code that did would crash at runtime, so it fails
+    // the lint run from the start.
+    "react/rules-of-hooks": "error"
+  },
+  "overrides": [
+    {
+      // The components own their look, so they restyle and use structural
+      // values freely. Their globals.css holds only the tokens (each app
+      // imports Tailwind itself), so here no-unknown-classes would not know
+      // the classes of tw-animate-css and shadcn/tailwind.css.
+      "files": ["packages/ui/src/components/**"],
+      "rules": {
+        "shadcn/no-restyle": "off",
+        "shadcn/no-arbitrary-values": "off",
+        "shadcn/require-static-classes": "off",
+        "shadcn/no-unknown-classes": "off"
+      }
+    }
+  ]
+}

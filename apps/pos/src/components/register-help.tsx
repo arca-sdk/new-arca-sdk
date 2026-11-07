@@ -43,8 +43,10 @@ export function RegisterHelpDialog({
             Atajos de la caja
           </DialogTitle>
           <DialogDescription>
-            El escáner agrega solo (o quita, con un menos escrito antes). Todo lo
-            demás se hace con estas teclas.
+            El escáner agrega solo (o quita, con un menos escrito antes) desde
+            el campo de código: con una ventana como esta abierta, o con el
+            cursor en otro campo, avisa que no se agregó. Todo lo demás se
+            hace con estas teclas.
           </DialogDescription>
         </DialogHeader>
 
@@ -52,6 +54,10 @@ export function RegisterHelpDialog({
           <HelpSection title="Ticket">
             <HelpRow keys={["Enter"]}>
               Agregar el código o PLU tipeado en el campo
+            </HelpRow>
+            <HelpRow keys={["Enter"]}>
+              Otra unidad del último producto: su código queda seleccionado en
+              el campo, y escribir o escanear lo reemplaza
             </HelpRow>
             <HelpRow hotkeys={[CART_HOTKEYS.search]}>
               Buscar un producto por nombre o código

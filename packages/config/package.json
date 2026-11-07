@@ -9,17 +9,22 @@
     "./vitest": "./src/vitest.ts"
   },
   "scripts": {
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@babel/core": "^7.29.7",
+    "@rolldown/plugin-babel": "^0.2.4",
     "@tailwindcss/vite": "catalog:",
     "@tanstack/react-start": "catalog:",
     "@vitejs/plugin-react": "catalog:",
+    "babel-plugin-react-compiler": "^1.0.0",
     "nitro": "3.0.260903-beta",
     "vite": "catalog:",
     "vitest": "catalog:"
   },
   "devDependencies": {
+    "@types/babel__core": "^7.20.5",
     "@types/node": "catalog:",
     "typescript": "catalog:"
   }

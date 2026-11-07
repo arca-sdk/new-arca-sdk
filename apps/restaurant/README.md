@@ -5,17 +5,17 @@ mesa, roles de cajero y mozo, y cobro con factura electrónica opcional vía
 `@arca-sdk/core` (WSAA + WSFEv1). Autenticación con Clerk, datos en su propio
 deployment de Convex (independiente de `apps/pos` y `apps/web`).
 
-A diferencia de `apps/pos`, acá el "dueño" de los datos no es un usuario sino
-una **organización de Clerk** (el restaurante): todo el personal comparte
-mesas, carta y facturación a través de su membresía.
+Como en `apps/pos`, el "dueño" de los datos no es un usuario sino una
+**organización de Clerk** (el restaurante): todo el personal comparte mesas,
+carta y facturación a través de su membresía (ver "Restaurantes").
 
 ## Roles
 
-- **Cajero** = admin de la organización (`org:admin`). Ve y hace todo:
-  administra secciones/mesas (**Salón**), la **Carta** y la **Configuración**
-  de ARCA, y en cada mesa puede anular líneas, aplicar descuentos, cancelar
-  comandas y **cobrar**.
-- **Mozo** = miembro (`org:member`). Solo ve **Mesas**: abre mesas, agrega
+- **Cajero** = admin de la organización (`admin` en Clerk). Ve y hace todo:
+  administra secciones/mesas (**Salón**), la **Carta**, la **Configuración**
+  de ARCA y el **Equipo**, y en cada mesa puede anular líneas, aplicar
+  descuentos, cancelar comandas y **cobrar**.
+- **Mozo** = miembro (`member` en Clerk). Solo ve **Mesas**: abre mesas, agrega
   ítems (de la carta o creados al vuelo) y pide la cuenta. No puede sacar
   ítems: en este restaurante cada ítem se manda a cocina al cargarlo, así que
   cualquier quita posterior es una *anulación* que hace el cajero y queda
@@ -52,15 +52,35 @@ registrados; la mesa solo se libera si el cobro se concreta.
    `.env.local` y regenera `convex/_generated`).
 2. En el deployment de Convex:
    `npx convex env set CLERK_FRONTEND_API_URL https://tu-app.clerk.accounts.dev`
-3. En el dashboard de Clerk: habilitar **Organizations** y agregar a la
-   plantilla JWT `convex` los claims
-   `{"org_id": "{{org.id}}", "org_role": "{{org.role}}"}` (sin esto Convex
-   rechaza todo con "Sin organización activa").
-4. Completar `.env.local` a partir de `.env.example` (claves de Clerk y
-   `CONFIG_ENCRYPTION_KEY`, `openssl rand -base64 32`).
-5. El encargado crea la organización al entrar (pantalla "Elegí tu
-   restaurante") e invita a los mozos como miembros desde el switcher de
-   organización.
+3. Completar `.env.local` a partir de `.env.example`: claves de Clerk
+   (con la integración de Convex activada) y `CONFIG_ENCRYPTION_KEY`
+   (`openssl rand -base64 32`).
+4. En Clerk, activar **Organizations** (ver "Restaurantes").
+
+## Restaurantes
+
+Toda fila de Convex pertenece a un restaurante, que es una organización de
+Clerk: `requireOrg` (`convex/auth.ts`) saca el `orgId` y el rol del token
+verificado, nunca de un argumento. Con la integración de Convex de Clerk el
+token es el de la sesión, que trae la organización activa en el claim `o`
+(`o.id` y `o.rol`); no hace falta ninguna plantilla JWT.
+
+En el dashboard de Clerk:
+
+- **Organizations** activado, con membresía opcional (la aplicación es la que
+  exige un restaurante: `_authed` manda a `/select-org` a la sesión que no
+  tiene uno activo).
+- Límite de organizaciones que puede crear un usuario: **1**. La aplicación
+  no tiene selector de restaurante una vez adentro.
+
+`/select-org` entra solo al restaurante de quien pertenece a uno solo (Clerk
+abre cada sesión sin organización activa). A los demás les muestra la lista
+de Clerk: a quien no tiene restaurante, sus invitaciones y el formulario para
+crear el suyo; a quien aceptó invitaciones de varios (el límite de Clerk es
+solo para los que crea), para que elija.
+
+Quien crea el restaurante es su cajero e invita a los mozos desde **Equipo**
+(`/members`, el `<OrganizationProfile>` de Clerk), que entran como `member`.
 
 ## Comandos
 

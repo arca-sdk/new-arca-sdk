@@ -32,8 +32,18 @@ function globalDiscountText({
   }: −${formatCents(global.discountCents)}`;
 }
 
-/** The ticket lines and the fiscal data behind one stored ticket. */
-export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
+/**
+ * The ticket lines and the fiscal data behind one stored ticket. The lines
+ * at `highlight` (indices into the items) are marked: the product the
+ * Comprobantes list is filtered by.
+ */
+export function ReceiptDetail({
+  receipt,
+  highlight,
+}: {
+  receipt: Receipt;
+  highlight?: readonly number[] | undefined;
+}) {
   const discounts = receipt.discounts;
   const globalDiscount = globalDiscountText(receipt);
   return (
@@ -60,7 +70,10 @@ export function ReceiptDetail({ receipt }: { receipt: Receipt }) {
               // without it, what the line charged, as the printed ticket does.
               const line = discounts?.lines[index];
               return (
-                <TableRow key={index}>
+                <TableRow
+                  key={index}
+                  data-state={highlight?.includes(index) ? "selected" : undefined}
+                >
                   <TableCell className="font-medium whitespace-normal break-words">
                     {item.name}
                     {/* Also on a line its promotion didn't discount (not

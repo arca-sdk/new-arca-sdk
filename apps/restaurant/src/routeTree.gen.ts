@@ -17,6 +17,7 @@ import { Route as AuthedManageRouteImport } from './routes/_authed.manage'
 import { Route as AuthedSettingsRouteImport } from './routes/_authed.settings'
 import { Route as SignInSplatRouteImport } from './routes/sign-in.$'
 import { Route as SignUpSplatRouteImport } from './routes/sign-up.$'
+import { Route as AuthedMembersSplatRouteImport } from './routes/_authed.members.$'
 import { Route as AuthedTableTableIdRouteImport } from './routes/_authed.table.$tableId'
 
 const AuthedRoute = AuthedRouteImport.update({
@@ -58,6 +59,11 @@ const SignUpSplatRoute = SignUpSplatRouteImport.update({
   path: '/sign-up/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthedMembersSplatRoute = AuthedMembersSplatRouteImport.update({
+  id: '/members/$',
+  path: '/members/$',
+  getParentRoute: () => AuthedRoute,
+} as any)
 const AuthedTableTableIdRoute = AuthedTableTableIdRouteImport.update({
   id: '/table/$tableId',
   path: '/table/$tableId',
@@ -72,6 +78,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof AuthedSettingsRoute
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
+  '/members/$': typeof AuthedMembersSplatRoute
   '/table/$tableId': typeof AuthedTableTableIdRoute
 }
 export interface FileRoutesByTo {
@@ -82,6 +89,7 @@ export interface FileRoutesByTo {
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
   '/': typeof AuthedIndexRoute
+  '/members/$': typeof AuthedMembersSplatRoute
   '/table/$tableId': typeof AuthedTableTableIdRoute
 }
 export interface FileRoutesById {
@@ -94,6 +102,7 @@ export interface FileRoutesById {
   '/sign-in/$': typeof SignInSplatRoute
   '/sign-up/$': typeof SignUpSplatRoute
   '/_authed/': typeof AuthedIndexRoute
+  '/_authed/members/$': typeof AuthedMembersSplatRoute
   '/_authed/table/$tableId': typeof AuthedTableTableIdRoute
 }
 export interface FileRouteTypes {
@@ -106,6 +115,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/sign-in/$'
     | '/sign-up/$'
+    | '/members/$'
     | '/table/$tableId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -116,6 +126,7 @@ export interface FileRouteTypes {
     | '/sign-in/$'
     | '/sign-up/$'
     | '/'
+    | '/members/$'
     | '/table/$tableId'
   id:
     | '__root__'
@@ -127,6 +138,7 @@ export interface FileRouteTypes {
     | '/sign-in/$'
     | '/sign-up/$'
     | '/_authed/'
+    | '/_authed/members/$'
     | '/_authed/table/$tableId'
   fileRoutesById: FileRoutesById
 }
@@ -195,6 +207,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SignUpSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authed/members/$': {
+      id: '/_authed/members/$'
+      path: '/members/$'
+      fullPath: '/members/$'
+      preLoaderRoute: typeof AuthedMembersSplatRouteImport
+      parentRoute: typeof AuthedRoute
+    }
     '/_authed/table/$tableId': {
       id: '/_authed/table/$tableId'
       path: '/table/$tableId'
@@ -210,6 +229,7 @@ interface AuthedRouteChildren {
   AuthedManageRoute: typeof AuthedManageRoute
   AuthedSettingsRoute: typeof AuthedSettingsRoute
   AuthedIndexRoute: typeof AuthedIndexRoute
+  AuthedMembersSplatRoute: typeof AuthedMembersSplatRoute
   AuthedTableTableIdRoute: typeof AuthedTableTableIdRoute
 }
 
@@ -218,6 +238,7 @@ const AuthedRouteChildren: AuthedRouteChildren = {
   AuthedManageRoute: AuthedManageRoute,
   AuthedSettingsRoute: AuthedSettingsRoute,
   AuthedIndexRoute: AuthedIndexRoute,
+  AuthedMembersSplatRoute: AuthedMembersSplatRoute,
   AuthedTableTableIdRoute: AuthedTableTableIdRoute,
 }
 

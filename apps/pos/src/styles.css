@@ -22,6 +22,26 @@ body {
   margin: 0;
 }
 
+/* Inter's display cut, spaced for large type: narrower digits, and a
+   thousands dot that sits close to them instead of reading as a gap. The
+   browser only downloads it for the text that uses it, the labels' price. */
+@font-face {
+  font-family: "Inter Display";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2")
+    format("woff2-variations");
+}
+
+/* The shelf label's price (/labels). The optical size is pinned at the
+   display end, whatever the price's size, for labelLayout's widths: they
+   are measured from this font, so changing it means measuring them again. */
+.label-price {
+  font-family: "Inter Display", "Inter Variable", sans-serif;
+  font-variation-settings: "opsz" 32;
+}
+
 /* Barcode label sheets (/labels): the pages are mm-exact A4 divs, so the
    printer must add no margin of its own for the grid to land on the sticker
    positions of adhesive sheets. */

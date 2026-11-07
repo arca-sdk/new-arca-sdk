@@ -38,6 +38,8 @@ export type ScanEntry =
       department: Department;
       unitPriceCents: number;
       quantity: number;
+      /** The key and price as typed, without the quantity (`a1500`). */
+      text: string;
       remove?: true;
     }
   /** A code for the catalog lookup (a barcode, a PLU, an internal code). */
@@ -77,6 +79,8 @@ export function parseScanEntry(
   const quantity = prefixed ? Number(prefixed[1]) : 1;
   const rest = prefixed ? prefixed[2]!.trim() : trimmed;
   const entry = parseDepartmentEntry(rest, departments);
-  if (entry) return { kind: "department", ...entry, quantity, ...remove };
+  if (entry) {
+    return { kind: "department", ...entry, quantity, text: rest, ...remove };
+  }
   return { kind: "code", code: rest, quantity, ...remove };
 }

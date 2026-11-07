@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -110,7 +110,12 @@ import { RegisterHeader } from "#/components/register-header.tsx";
 import { RegisterHelpDialog } from "#/components/register-help.tsx";
 import { RecentReceiptsDialog } from "#/components/recent-receipts.tsx";
 import { ScanErrorDialog } from "#/components/scan-error-dialog.tsx";
-import { useScanner } from "#/lib/use-scanner.ts";
+import { isTextTarget, useScanner } from "#/lib/use-scanner.ts";
+import {
+  routeScan,
+  type RegisterDialog,
+  type ScanRefusalCause,
+} from "#/lib/scan-route.ts";
 import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
 import { printableLines } from "#/lib/receipts.ts";
@@ -151,6 +156,16 @@ interface LastAdded {
   added: number;
   /** Grows per add, so a re-scan of the same product plays the flash again. */
   seq: number;
+}
+
+/** What the scan field holds. */
+interface ScanText {
+  value: string;
+  /**
+   * Set when `value` is the entry the last add left there, selected, for
+   * Enter to add one more; anything the cashier types clears it.
+   */
+  left?: true;
 }
 
 /** The last `-` entry, for the status line under the scan field. */
@@ -279,8 +294,17 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // resets the history so nothing can be walked back past a recorded sale.
   const cart = useHistoryState<CartLine[]>([]);
   const lines = cart.value;
-  /** What the scanner or the cashier typed: a barcode (or a PLU). */
-  const [query, setQuery] = useState("");
+  /**
+   * What the scan field holds: what the scanner or the cashier typed (a
+   * barcode, a PLU), or the entry the last add left there (see
+   * leaveInField).
+   */
+  const [scanText, setScanText] = useState<ScanText>({ value: "" });
+  const query = scanText.value;
+  /** Text typed or cleared by the cashier is no longer the entry left there. */
+  function setQuery(value: string) {
+    setScanText({ value });
+  }
   /** Whether the product search (F3) is open. */
   const [searchOpen, setSearchOpen] = useState(false);
   /** Whether the cheat sheet (F1) is open. */
@@ -368,6 +392,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    */
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
   const inputRef = useRef<HTMLInputElement>(null);
+  // The entry left in the scan field is selected, so the next keystroke or
+  // scan replaces it instead of landing after it. With the focus elsewhere
+  // (the search, a dialog), handleQueryFocus selects it when focus returns.
+  useLayoutEffect(() => {
+    const field = inputRef.current;
+    if (scanText.left && field !== null && field === document.activeElement) {
+      field.select();
+    }
+  }, [scanText]);
   /**
    * The item list scrolls on its own so the total never leaves the screen.
    * Every scan moves its line to the end of the cart, so following the last
@@ -478,6 +511,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         // depend on how this customer pays), so neither carries over.
         setGlobalDiscount("");
         setPaymentMethod("cash");
+        // Nor does the last item: Enter must not add it to the next ticket.
+        leaveInField();
       }
     },
     onSettled: () => inputRef.current?.focus(),
@@ -515,6 +550,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       setLastRemoved(undefined);
       setGlobalDiscount("");
       setPaymentMethod("cash");
+      leaveInField();
       saleOperation.clear();
     },
     onSettled: () => inputRef.current?.focus(),
@@ -528,6 +564,25 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   function clearQuery() {
     setQuery("");
     inputRef.current?.focus();
+  }
+
+  /**
+   * Leaves `entry` in the scan field, selected, the way the catalog's
+   * barcode field keeps the code just scanned: Enter adds one more of it
+   * (the item there were two of and was scanned once), and whatever is
+   * typed or scanned next replaces it. Without an entry, the one left
+   * before goes away, so Enter never adds an item that is no longer the
+   * last one added. Either way only over an empty field or the entry left
+   * before: what the cashier started typing for the next entry stays.
+   */
+  function leaveInField(entry?: string) {
+    setScanText((current) =>
+      current.value !== "" && !current.left
+        ? current
+        : entry === undefined
+          ? { value: "" }
+          : { value: entry, left: true },
+    );
   }
 
   /**
@@ -554,6 +609,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     return next;
   }
 
+  /**
+   * One scan's turn in the queue: prices the code and adds `quantity` of it,
+   * or says why it did not go in. On an add the code stays in the scan
+   * field, selected, for Enter to add another (see leaveInField).
+   */
   async function lookupAndAdd(code: string, quantity: number) {
     const templates = scaleTemplates ?? [];
     let line: ScannedProduct;
@@ -584,22 +644,36 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     setLines((current) => addScan(current, line, quantity));
     noteAdded(quantity);
     startNewTicketView();
+    // Only the code: after `3*1234`, Enter adds one more, not three.
+    leaveInField(code);
   }
 
   /**
    * A scan that did not reach the ticket. Said under the scan field and,
    * unless the business turned it off, in a dialog that holds the register
-   * until the cashier closes it (see ScanErrorDialog).
+   * until the cashier closes it (see ScanErrorDialog). `cause` is the
+   * lookup (a code not found, no connection), or where the scan was read
+   * (see routeScan). One refused under a `dialog` opens it even with the
+   * setting off: that dialog covers the line under the scan field, and the
+   * cashier would keep scanning without learning that nothing went in.
    */
-  function failScan(message: string) {
+  function failScan(
+    message: string,
+    cause: ScanRefusalCause | "lookup" = "lookup",
+  ) {
     setScanError(message);
-    if (!scanErrorDialog) return;
+    if (!scanErrorDialog && cause !== "dialog") return;
     const reopening = !scanFailuresOpen.current;
     scanFailuresOpen.current = true;
+    const lookupFailed = cause === "lookup";
     setScanFailures((current) =>
       reopening
-        ? { open: true, messages: [message], ignoredScans: 0 }
-        : { ...current, messages: [...current.messages, message] },
+        ? { open: true, messages: [message], lookupFailed, ignoredScans: 0 }
+        : {
+            ...current,
+            messages: [...current.messages, message],
+            lookupFailed: current.lookupFailed || lookupFailed,
+          },
     );
   }
 
@@ -703,13 +777,16 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * An item that is not in the catalog, typed by hand (name + price) or as
    * a department key. Like addByCode, it leaves a cart being billed alone:
    * a line added under the request would be missing from the receipt and
-   * wiped with the cart when the request lands.
+   * wiped with the cart when the request lands. `entry` is the department
+   * key and price that added it (`a1500`), left in the scan field to add
+   * another; the manual item form has none, so the field is emptied.
    */
-  function handleCustomItem(item: CustomItem) {
+  function handleCustomItem(item: CustomItem, entry?: string) {
     if (mutation.isPending || saleMutation.isPending) return;
     setLines((current) => addCustomLine(current, item));
     noteAdded(item.quantity);
     startNewTicketView();
+    leaveInField(entry);
     setCustomOpen(false);
     inputRef.current?.focus();
   }
@@ -717,10 +794,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /**
    * Opens the manual item form. A price already typed in the scan field
    * (the cashier started with the number, then reached for F2) is carried
-   * over, so nothing typed is lost.
+   * over, so nothing typed is lost. The code the last add left there is not
+   * one: every barcode reads as a price, and the form would open with it.
    */
   function openCustomItem() {
-    const typed = query.trim();
+    const typed = scanText.left ? "" : query.trim();
     const carried = parsePriceToCents(typed) !== undefined ? typed : "";
     setCustomInitialPrice(carried);
     if (carried) setQuery("");
@@ -773,7 +851,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           removeCustomLine(current, item),
         );
       }
-      handleCustomItem(item);
+      handleCustomItem(item, entry.text);
       return Promise.resolve();
     }
     if (entry.remove) {
@@ -787,7 +865,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   /**
    * Enter in the scan field: the text typed there is one entry (a
-   * scanner's Enter is taken by useScanner before it gets here).
+   * scanner's Enter is taken by useScanner before it gets here), or the
+   * entry the last add left there, which adds one more.
    */
   function handleScan(event: React.FormEvent) {
     event.preventDefault();
@@ -797,8 +876,17 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     void submitEntry(text);
   }
 
+  /** Esc empties the scan field, the code left there after an add too. */
   function handleQueryKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
     if (event.key === "Escape") clearQuery();
+  }
+
+  /**
+   * Focus coming back to the scan field (a dialog or the search closing)
+   * selects the entry left there again, so the next scan replaces it.
+   */
+  function handleQueryFocus(event: React.FocusEvent<HTMLInputElement>) {
+    if (scanText.left) event.currentTarget.select();
   }
 
   /** A row chosen in the search: priced by the same lookup as a scan. */
@@ -913,16 +1001,15 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // Reading a past ticket touches nothing on the cart, so it stays open to
   // the cashier while a scan or a request is in flight.
   useHotkey(CART_HOTKEYS.recentReceipts, () => setRecentOpen(true), !modalOpen);
-  // A scan reaches the cart from anywhere on the ticket: the search, the
-  // manual item form, the discount field. addByCode queues it behind any
-  // lookup in flight and drops it while a ticket is being billed. A scan
-  // that landed in the scan field is read as if the cashier had typed the
-  // code and pressed Enter: the hook has already taken the scanned
-  // characters out of the field, so what is left in it (a `3*`, the
-  // register's × key, or a typo) goes in front of the code and the whole
-  // is submitted through the same parser as a typed entry. Anywhere else,
-  // what is around the scan is a query, not part of the entry.
-  //
+  // A scan goes into the ticket from the scan field, read as if the cashier
+  // had typed the code and pressed Enter: the hook has already taken the
+  // scanned characters out of the field, so what is left in it (a `3*`, the
+  // register's × key, or a typo) goes in front of the code and the whole is
+  // submitted through the same parser as a typed entry. The code the last
+  // add left there is selected (see leaveInField), so the scan replaced it
+  // and nothing of it is left. addByCode queues the code behind any lookup
+  // in flight and drops it while a ticket is being billed. Where else a
+  // scan goes in, and where it is refused, is routeScan's.
   useScanner((code, target) => {
     // Not while a scan that did not go in is on screen: the cashier has to
     // see it first. The hook stays on so the scanner's Enter cannot close
@@ -937,33 +1024,52 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       }));
       return;
     }
-    // Nor while the help (F1) or the latest tickets (F4) are open: those
-    // dialogs are about something other than the ticket being built, and a
-    // line added behind them would go unnoticed until the charge. The scan
-    // fails like a code not found, so the cashier learns it did not go in.
-    // The hook stays on for them too: turned off, it would let the
-    // scanner's Enter press the button that has the focus in them (close
-    // the help, open a ticket's items, add a unit to a return).
-    if (helpOpen) {
-      failScan(
-        `No se agregó ${code}: se escaneó con la ayuda abierta. Cerrala y escanealo de nuevo.`,
-      );
-      return;
-    }
-    if (recentOpen) {
-      failScan(
-        `No se agregó ${code}: se escaneó con Últimos tickets abierto. Cerralo y escanealo de nuevo.`,
-      );
-      return;
-    }
+    const dialog: RegisterDialog | undefined = helpOpen
+      ? "help"
+      : customOpen
+        ? "customItem"
+        : searchOpen
+          ? "search"
+          : recentOpen
+            ? "recentReceipts"
+            : undefined;
     const scanField = inputRef.current;
-    if (scanField === null || target !== scanField) {
-      void submitEntry(code);
+    const route = routeScan(
+      code,
+      dialog,
+      scanField !== null && target === scanField
+        ? "scanField"
+        : target !== null && isTextTarget(target)
+          ? "textField"
+          : "other",
+    );
+    if (route.kind === "refused") {
+      // Under a dialog (F1 to F4) the scan fails like a code not found, so
+      // the cashier learns it did not go in, and the dialog stays as it
+      // is: closing it would lose what was typed in the manual item or the
+      // search. The hook stays on for them: turned off, it would let the
+      // scanner type the code into the dialog and its Enter submit the
+      // manual item with the code as the price, add the search's first
+      // row, or press the button that has the focus (close the help, open
+      // a ticket's items, add a unit to a return). In another text field
+      // (the discount, the receiver's CUIT) the hook took the code back out
+      // of it; the focus goes to the scan field first, so the scan again
+      // goes in, and the notice gives the focus back there when it closes.
+      if (route.cause === "field") scanField?.focus();
+      failScan(route.message, route.cause);
       return;
     }
-    const text = scanField.value + code;
-    clearQuery();
-    void submitEntry(text);
+    if (route.kind === "entry" && scanField !== null) {
+      const text = scanField.value + code;
+      clearQuery();
+      void submitEntry(text);
+      return;
+    }
+    // With the focus on the page or a button, the code goes in alone: what
+    // the scan field holds was not typed for it. The focus goes back to the
+    // scan field, where the next scan and Enter belong.
+    scanField?.focus();
+    void submitEntry(code);
   });
 
   const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
@@ -1069,6 +1175,10 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={handleQueryKeyDown}
+                onFocus={handleQueryFocus}
+                // A code left there after an add is not the cashier's
+                // typing: Ctrl+Z still undoes the ticket, not the field.
+                data-not-typed={scanText.left ? "" : undefined}
                 placeholder="Código de barras"
                 autoComplete="off"
                 aria-label="Código de barras"
@@ -1392,6 +1502,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       <ScanErrorDialog
         open={scanFailures.open}
         failures={scanFailures.messages}
+        lookupFailed={scanFailures.lookupFailed}
         ignoredScans={scanFailures.ignoredScans}
         onClose={closeScanFailures}
       />
@@ -1528,6 +1639,11 @@ interface ScanFailures {
   open: boolean;
   /** Why each scan did not go in, oldest first. */
   messages: string[];
+  /**
+   * Whether the lookup failed for one of them, rather than the scan being
+   * read outside the scan field (see ScanErrorDialog).
+   */
+  lookupFailed: boolean;
   /** Scans read while the dialog was open, which were not taken. */
   ignoredScans: number;
 }
@@ -1535,6 +1651,7 @@ interface ScanFailures {
 const NO_SCAN_FAILURES: ScanFailures = {
   open: false,
   messages: [],
+  lookupFailed: false,
   ignoredScans: 0,
 };
 
