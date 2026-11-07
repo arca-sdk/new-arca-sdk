@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
@@ -6,6 +6,7 @@ import { Authenticated } from "convex/react";
 import { ChevronDown, ChevronUp, FileText, Undo2 } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import { Button } from "@arca-sdk/ui/components/button";
+import { Input } from "@arca-sdk/ui/components/input";
 import {
   Card,
   CardContent,
@@ -28,9 +29,16 @@ import { formatTime, localDayRange } from "@arca-sdk/core/format";
 import { DayPage } from "@arca-sdk/reports/components/day-page";
 import { DayTotals } from "@arca-sdk/reports/components/day-totals";
 import { sumReceipts } from "@arca-sdk/reports/lib/receipts";
-import { validateDaySearch } from "@arca-sdk/reports/lib/search";
+import {
+  validateDaySearch,
+  validateProductSearch,
+} from "@arca-sdk/reports/lib/search";
 import { settingsQueryOptions } from "#/lib/queries";
-import { mergeReceipts, type Receipt } from "#/lib/receipts.ts";
+import {
+  mergeReceipts,
+  receiptsWithProduct,
+  type Receipt,
+} from "#/lib/receipts.ts";
 import {
   ReceiptAmount,
   ReceiptStatusBadge,
@@ -41,10 +49,15 @@ import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
 
 /**
  * The day shown lives in the URL (`/history?date=2026-09-13`), so a reload
- * or a shared link lands on the same day; no date means today.
+ * or a shared link lands on the same day; no date means today. So does the
+ * product the day's tickets are filtered by (`&product=coca`), which the
+ * Informes lookup links to.
  */
 export const Route = createFileRoute("/_authed/_admin/history")({
-  validateSearch: validateDaySearch,
+  validateSearch: (search: Record<string, unknown>) => ({
+    ...validateDaySearch(search),
+    ...validateProductSearch(search),
+  }),
   component: HistoryPage,
 });
 
@@ -54,28 +67,90 @@ export const Route = createFileRoute("/_authed/_admin/history")({
  */
 const DAY_LIMIT = 1000;
 
-/** The day picker and, under it, that day's receipts. */
+/** Pause after the last keystroke in the product filter before the URL takes it. */
+const FILTER_DELAY_MS = 300;
+
+/**
+ * The day picker and, under it, that day's receipts. The product filter
+ * stays on while the day changes, to follow a product from day to day.
+ */
 function HistoryPage() {
-  const { date } = Route.useSearch();
+  const { date, product } = Route.useSearch();
   const navigate = Route.useNavigate();
+  const filter = useProductFilter(product, (next) =>
+    navigate({ search: (prev) => ({ ...prev, product: next }), replace: true }),
+  );
   return (
     <DayPage
       description="Las facturas, las ventas sin factura y las devoluciones de un día, con sus ítems, para consultar, reimprimir o devolver."
       date={date}
-      onChange={(next) => navigate({ search: next === undefined ? {} : { date: next } })}
+      onChange={(next) => navigate({ search: (prev) => ({ ...prev, date: next }) })}
     >
       {(day) => (
         // Both queries need the Clerk identity on the Convex socket.
         <Authenticated>
-          <DayReceipts key={day} day={day} />
+          <DayReceipts key={day} day={day} filter={filter} />
         </Authenticated>
       )}
     </DayPage>
   );
 }
 
+/** The product filter: the field's text, and the filter in force. */
+interface ProductFilter {
+  text: string;
+  onTextChange: (text: string) => void;
+  /** What the list is filtered by, as in the URL; undefined → no filter. */
+  product: string | undefined;
+}
+
+/**
+ * The product filter's field, kept in the URL a pause after the last
+ * keystroke; the list follows the URL. The field holds its own text, so
+ * typing never waits on the router, and takes the URL's when it changes
+ * from outside: the Informes link, the menu's Comprobantes, back.
+ */
+function useProductFilter(
+  product: string | undefined,
+  write: (product: string | undefined) => void,
+): ProductFilter {
+  const [text, setText] = useState(product ?? "");
+  /** The URL's product as last seen, to notice when it changes. */
+  const [seen, setSeen] = useState(product);
+  /** The product this field last put in the URL. */
+  const [written, setWritten] = useState(product);
+  /** Bumped by every change from outside, to drop the write typing left pending. */
+  const [outsideChanges, setOutsideChanges] = useState(0);
+  if (product !== seen) {
+    setSeen(product);
+    // The URL catching up with the field is not a change from outside.
+    if (product !== written) {
+      setText(product ?? "");
+      setWritten(product);
+      setOutsideChanges((count) => count + 1);
+    }
+  }
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // A write still pending from earlier typing would undo a change from
+  // outside, or land on the next page once this one goes away. Cleared as
+  // the change commits, before the timer can fire.
+  useLayoutEffect(() => () => clearTimeout(timer.current), [outsideChanges]);
+
+  function onTextChange(next: string) {
+    setText(next);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const trimmed = next.trim() === "" ? undefined : next.trim();
+      setWritten(trimmed);
+      write(trimmed);
+    }, FILTER_DELAY_MS);
+  }
+
+  return { text, onTextChange, product };
+}
+
 /** One day's tickets: the totals tiles and the list, both netted of returns. */
-function DayReceipts({ day }: { day: string }) {
+function DayReceipts({ day, filter }: { day: string; filter: ProductFilter }) {
   const { from, to } = localDayRange(day);
   const { data: settings } = useQuery(settingsQueryOptions);
   const { data: invoiceRows } = useQuery(
@@ -83,6 +158,11 @@ function DayReceipts({ day }: { day: string }) {
   );
   const { data: saleRows } = useQuery(
     convexQuery(api.sales.listSales, { from, to }),
+  );
+  // For the filter to read any label of a scale-sold article; until they
+  // arrive, a label still finds the lines it was printed on.
+  const { data: scaleTemplates } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
   );
 
   // Settings are waited for too: a ticket printed before they arrive would
@@ -96,6 +176,10 @@ function DayReceipts({ day }: { day: string }) {
   const sales = saleRows.slice(0, DAY_LIMIT);
 
   const receipts = mergeReceipts(invoices, sales, businessInfo(settings));
+  const shown: ReceiptRow[] =
+    filter.product === undefined
+      ? receipts.map((receipt) => ({ receipt }))
+      : receiptsWithProduct(receipts, filter.product, scaleTemplates);
   const issuer: Issuer | undefined = settings.configured
     ? {
         environment: settings.environment,
@@ -130,11 +214,30 @@ function DayReceipts({ day }: { day: string }) {
               No hay comprobantes ese día.
             </p>
           ) : (
-            <ReceiptList
-              receipts={receipts}
-              business={businessInfo(settings)}
-              issuer={issuer}
-            />
+            <div className="flex flex-col gap-4">
+              <Input
+                type="search"
+                placeholder="Buscar un producto por nombre o código…"
+                aria-label="Buscar un producto en los comprobantes del día"
+                className="sm:max-w-xs"
+                value={filter.text}
+                onChange={(event) => filter.onTextChange(event.target.value)}
+              />
+              {filter.product !== undefined && (
+                <p className="text-sm text-muted-foreground">
+                  {shown.length === 0
+                    ? `Ningún comprobante del día tiene «${filter.product}».`
+                    : `${shown.length} de ${receipts.length} comprobantes tienen «${filter.product}».`}
+                </p>
+              )}
+              {shown.length > 0 && (
+                <ReceiptList
+                  rows={shown}
+                  business={businessInfo(settings)}
+                  issuer={issuer}
+                />
+              )}
+            </div>
           )}
         </CardContent>
       </Card>
@@ -142,13 +245,22 @@ function DayReceipts({ day }: { day: string }) {
   );
 }
 
+/**
+ * A receipt on the list; with the product filter on, also the lines of the
+ * product, which the row lists and the detail highlights.
+ */
+interface ReceiptRow {
+  receipt: Receipt;
+  lines?: number[];
+}
+
 /** The day's receipts as cards on narrow screens and as a table on wide ones. */
 function ReceiptList({
-  receipts,
+  rows,
   business,
   issuer,
 }: {
-  receipts: Receipt[];
+  rows: ReceiptRow[];
   business: BusinessInfo;
   issuer: Issuer | undefined;
 }) {
@@ -181,7 +293,7 @@ function ReceiptList({
       {/* Mobile: one card per ticket so the actions never hide behind a
           horizontal scroll. */}
       <div className="flex flex-col gap-3 md:hidden">
-        {receipts.map((receipt) => (
+        {rows.map(({ receipt, lines }) => (
           <div
             key={receipt.key}
             className="flex flex-col gap-2 rounded-lg border p-3"
@@ -197,6 +309,7 @@ function ReceiptList({
                   )}
                   {formatTime(receipt.createdAt)}
                 </p>
+                {lines && <MatchedLines receipt={receipt} lines={lines} />}
               </div>
               <ReceiptStatusBadge status={receipt.status} />
             </div>
@@ -211,7 +324,9 @@ function ReceiptList({
               onReturn={() => setReturning(receipt)}
               onInvoice={() => setInvoicing(receipt)}
             />
-            {openKey === receipt.key && <ReceiptDetail receipt={receipt} />}
+            {openKey === receipt.key && (
+              <ReceiptDetail receipt={receipt} highlight={lines} />
+            )}
           </div>
         ))}
       </div>
@@ -229,12 +344,13 @@ function ReceiptList({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {receipts.map((receipt) => {
+            {rows.map(({ receipt, lines }) => {
               const open = openKey === receipt.key;
               return (
                 <ReceiptRows
                   key={receipt.key}
                   receipt={receipt}
+                  lines={lines}
                   open={open}
                   onToggle={() => toggle(receipt.key)}
                   onReturn={() => setReturning(receipt)}
@@ -252,12 +368,14 @@ function ReceiptList({
 /** One receipt as a table row, plus its detail row while expanded. */
 function ReceiptRows({
   receipt,
+  lines,
   open,
   onToggle,
   onReturn,
   onInvoice,
 }: {
   receipt: Receipt;
+  lines: number[] | undefined;
   open: boolean;
   onToggle: () => void;
   onReturn: () => void;
@@ -277,6 +395,7 @@ function ReceiptRows({
               {receipt.voucher}
             </span>
           )}
+          {lines && <MatchedLines receipt={receipt} lines={lines} />}
         </TableCell>
         <TableCell className="text-right tabular-nums">
           <ReceiptAmount receipt={receipt} />
@@ -301,11 +420,25 @@ function ReceiptRows({
       {open && (
         <TableRow className="hover:bg-transparent">
           <TableCell colSpan={6} className="bg-muted/30 p-4">
-            <ReceiptDetail receipt={receipt} />
+            <ReceiptDetail receipt={receipt} highlight={lines} />
           </TableCell>
         </TableRow>
       )}
     </>
+  );
+}
+
+/** The filtered product's lines on a receipt, as "2 × Yerba 1kg", without opening it. */
+function MatchedLines({ receipt, lines }: { receipt: Receipt; lines: number[] }) {
+  return (
+    <p className="text-xs text-muted-foreground">
+      {lines
+        .map((index) => {
+          const item = receipt.items[index]!;
+          return `${item.quantity} × ${item.name}`;
+        })
+        .join(" · ")}
+    </p>
   );
 }
 

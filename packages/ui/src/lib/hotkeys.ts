@@ -112,8 +112,16 @@ export function useHotkey(
   }, [enabled, handler, key, mod, shift, alt, yieldToTextEditing]);
 }
 
-/** Whether the key event lands in a field with text in it. */
+/**
+ * Whether the key event lands in a field with text in it. Text the page left
+ * in a field itself, marked `data-not-typed` (the code the register keeps
+ * selected after an add), is not the user's editing: there is nothing of
+ * theirs to undo in it, so the chord stays the page's.
+ */
 function isEditingText(target: EventTarget | null): boolean {
+  if (target instanceof HTMLElement && target.dataset.notTyped !== undefined) {
+    return false;
+  }
   if (target instanceof HTMLTextAreaElement) return target.value !== "";
   if (target instanceof HTMLInputElement) return target.value !== "";
   return target instanceof HTMLElement && target.isContentEditable;

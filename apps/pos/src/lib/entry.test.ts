@@ -19,6 +19,7 @@ describe("parseScanEntry", () => {
       department: almacen,
       unitPriceCents: 150_000,
       quantity: 1,
+      text: "a1500",
     });
   });
 
@@ -28,6 +29,7 @@ describe("parseScanEntry", () => {
       department: almacen,
       unitPriceCents: 150_050,
       quantity: 3,
+      text: "a1500,50",
     });
   });
 
@@ -40,7 +42,7 @@ describe("parseScanEntry", () => {
   });
 
   it("accepts x as the multiply sign and spaces around it", () => {
-    expect(parseScanEntry("2x a1500", DEFAULT_DEPARTMENTS)).toMatchObject({ kind: "department", quantity: 2 });
+    expect(parseScanEntry("2x a1500", DEFAULT_DEPARTMENTS)).toMatchObject({ kind: "department", quantity: 2, text: "a1500" });
     expect(parseScanEntry("2 X 1234", DEFAULT_DEPARTMENTS)).toEqual({ kind: "code", code: "1234", quantity: 2 });
   });
 
@@ -97,6 +99,7 @@ describe("parseScanEntry", () => {
       department: almacen,
       unitPriceCents: 150_000,
       quantity: 2,
+      text: "a1500",
       remove: true,
     });
   });

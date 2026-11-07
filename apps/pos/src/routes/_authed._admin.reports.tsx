@@ -1,10 +1,11 @@
-import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { Link, createFileRoute } from "@tanstack/react-router";
+import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated, usePaginatedQuery } from "convex/react";
+import { Authenticated, useConvex, usePaginatedQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
-import { Button } from "@arca-sdk/ui/components/button";
+import { Button, buttonVariants } from "@arca-sdk/ui/components/button";
+import { Input } from "@arca-sdk/ui/components/input";
 import {
   Card,
   CardContent,
@@ -44,17 +45,26 @@ import { ReportPage } from "@arca-sdk/reports/components/report-page";
 import { SalesCharts } from "@arca-sdk/reports/components/sales-charts";
 import { StatTile } from "@arca-sdk/reports/components/stat-tile";
 import { changeLabel } from "@arca-sdk/reports/lib/periods";
-import { validateReportSearch } from "@arca-sdk/reports/lib/search";
+import {
+  validateProductSearch,
+  validateReportSearch,
+} from "@arca-sdk/reports/lib/search";
+import { resolveScan, scanLookup } from "#/lib/barcodes.ts";
 import { requestErrorMessage } from "#/lib/connection.ts";
 import { settingsQueryOptions } from "#/lib/queries";
+import { useDebounced } from "#/lib/use-debounced.ts";
 
 /**
  * The range lives in the URL (`/reports?from=2026-09-01&to=2026-09-30`) so
  * a reload or a shared link lands on the same report; no range means the
- * current month to date.
+ * current month to date. So does the product looked up (`&product=` and
+ * its barcode), so coming back from its tickets lands on it again.
  */
 export const Route = createFileRoute("/_authed/_admin/reports")({
-  validateSearch: validateReportSearch,
+  validateSearch: (search: Record<string, unknown>) => ({
+    ...validateReportSearch(search),
+    ...validateProductSearch(search),
+  }),
   component: ReportsPage,
 });
 
@@ -69,6 +79,8 @@ const RANKING_PAGE = 25;
 const RANKING_MAX = 200;
 /** A product with stock that has not sold in this long is listed as stale. */
 const STALE_DAYS = 30;
+/** Catalog hits the product lookup lists; a longer term narrows them. */
+const LOOKUP_HITS = 8;
 
 function ReportsPage() {
   const search = Route.useSearch();
@@ -77,7 +89,7 @@ function ReportsPage() {
     <ReportPage
       description="Qué se vendió, cuánto y cuándo, para un período. Los totales salen de las facturas aprobadas y de las ventas sin factura."
       search={search}
-      onChange={(range) => navigate({ search: range })}
+      onChange={(range) => navigate({ search: (prev) => ({ ...prev, ...range }) })}
     >
       {({ from, to }) => (
         <Authenticated>
@@ -153,6 +165,7 @@ function Report({ from, to }: { from: string; to: string }) {
 
       <Payments summary={summary} />
       <Ranking from={from} to={to} daysInPeriod={days.length} />
+      <ProductLookup from={from} to={to} />
       <StaleStock />
     </>
   );
@@ -450,6 +463,305 @@ function RankingRow({
         {cover === undefined ? "–" : cover < 1 ? "<1" : Math.floor(cover)}
       </TableCell>
     </TableRow>
+  );
+}
+
+/**
+ * Whether a product sold in the period, and on which days: for the one
+ * missing from the shelf, which either left through the register or did
+ * not. Each day links to its tickets on Comprobantes, filtered by the
+ * product, to see which ticket took it and when.
+ */
+function ProductLookup({ from, to }: { from: string; to: string }) {
+  const { product } = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const pick = (barcode: string | undefined) =>
+    navigate({ search: (prev) => ({ ...prev, product: barcode }), replace: true });
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Buscar un producto vendido</CardTitle>
+        <CardDescription>
+          Si falta un producto en la góndola, fijate si se vendió en el
+          período: las unidades de cada día, netas de devoluciones, y sus
+          comprobantes.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="flex flex-col gap-3">
+          {product === undefined ? (
+            <ProductPicker onPick={pick} />
+          ) : (
+            <ProductDays
+              barcode={product}
+              from={from}
+              to={to}
+              onClear={() => pick(undefined)}
+            />
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * The catalog search of the catalog page, to pick the product to look up.
+ * Enter asks the server on the spot, so a scanner's Enter never waits on
+ * the search (see resolveTyped).
+ */
+function ProductPicker({ onPick }: { onPick: (barcode: string) => void }) {
+  const convex = useConvex();
+  const [filter, setFilter] = useState("");
+  /** Why the last Enter could not look the product up. */
+  const [lookupError, setLookupError] = useState<unknown>();
+  /**
+   * Bumped by every Enter, edit of the field, pick from the list and by
+   * leaving: only the lookup of the latest Enter, with nothing done since,
+   * may pick its product.
+   */
+  const lookup = useRef(0);
+  useEffect(
+    () => () => {
+      lookup.current += 1;
+    },
+    [],
+  );
+  const text = filter.trim();
+  const term = useDebounced(text, 250);
+  const search = useQuery({
+    ...convexQuery(api.products.searchProducts, term === "" ? "skip" : { term }),
+    placeholderData: keepPreviousData,
+  });
+  const { data: scaleTemplates } = useQuery(
+    convexQuery(api.settings.getScaleTemplates, {}),
+  );
+  const hits = search.data;
+  const current = term === text && !search.isPlaceholderData ? hits : undefined;
+
+  /**
+   * The product `typed` names: the one whose code it is, resolved like the
+   * register resolves a scan (another spelling of the code, a scale label
+   * → its article); else the first product whose name matches, as listed;
+   * else the code itself, under which a product since removed from the
+   * catalog still has its sales. Undefined for a name that matches nothing.
+   */
+  async function resolveTyped(typed: string): Promise<string | undefined> {
+    const templates = scaleTemplates ?? [];
+    const { barcodes } = scanLookup(typed, templates);
+    const found = await convex.query(api.products.productsByBarcodes, { barcodes });
+    const scanned = resolveScan(typed, templates, found);
+    if (scanned) return scanned.product.barcode;
+    const [named] = await convex.query(api.products.searchProducts, { term: typed });
+    if (named) return named.barcode;
+    // A code: it has a digit and no spaces.
+    return /^\S*\d\S*$/.test(typed) ? typed : undefined;
+  }
+
+  function pickTyped() {
+    if (text === "") return;
+    const version = ++lookup.current;
+    setLookupError(undefined);
+    resolveTyped(text).then(
+      (barcode) => {
+        // Nothing found: the search under the field says so.
+        if (barcode !== undefined && lookup.current === version) onPick(barcode);
+      },
+      (error: unknown) => {
+        if (lookup.current === version) setLookupError(error);
+      },
+    );
+  }
+
+  return (
+    <>
+      <Input
+        placeholder="Nombre o código del producto…"
+        aria-label="Producto a buscar"
+        className="sm:max-w-xs"
+        value={filter}
+        onChange={(event) => {
+          lookup.current += 1;
+          setFilter(event.target.value);
+          setLookupError(undefined);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          pickTyped();
+        }}
+      />
+      {search.isError && (
+        <QueryError
+          message="No se pudo buscar en el catálogo"
+          error={search.error}
+          describe={requestErrorMessage}
+          onRetry={() => void search.refetch()}
+        />
+      )}
+      {lookupError !== undefined && (
+        <QueryError
+          message="No se pudo buscar el producto"
+          error={lookupError}
+          describe={requestErrorMessage}
+          onRetry={pickTyped}
+        />
+      )}
+      {term !== "" && current?.length === 0 && (
+        <p className="text-sm text-muted-foreground">
+          Ningún producto coincide con «{term}».
+        </p>
+      )}
+      {text !== "" && hits !== undefined && hits.length > 0 && (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Producto</TableHead>
+              <TableHead className="text-right">Stock</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {hits.slice(0, LOOKUP_HITS).map((product) => (
+              <TableRow key={product._id}>
+                <TableCell>
+                  <span className="font-medium">{product.name}</span>
+                  <span className="ml-2 font-mono text-xs text-muted-foreground">
+                    {product.barcode}
+                  </span>
+                </TableCell>
+                <TableCell className="text-right">
+                  <span className="tabular-nums">{product.stockQuantity ?? "–"}</span>
+                </TableCell>
+                <TableCell className="text-right">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      lookup.current += 1;
+                      onPick(product.barcode);
+                    }}
+                  >
+                    Ver ventas
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </>
+  );
+}
+
+/** The days of the period a product sold, newest first, each with a link to its tickets. */
+function ProductDays({
+  barcode,
+  from,
+  to,
+  onClear,
+}: {
+  barcode: string;
+  from: string;
+  to: string;
+  onClear: () => void;
+}) {
+  const daysQuery = useQuery(
+    convexQuery(api.analytics.listProductDays, {
+      key: barcode,
+      fromDay: from,
+      toDay: to,
+    }),
+  );
+  const { data: products } = useQuery(
+    convexQuery(api.products.productsByBarcodes, { barcodes: [barcode] }),
+  );
+  const product = products?.[0];
+  const rows = daysQuery.data ?? [];
+  // The catalog's name, else the one it last sold under (a product since
+  // removed, or a code typed by hand that matches none).
+  const name = product?.name ?? rows.at(-1)?.name;
+  const units = rows.reduce((sum, row) => sum + row.units, 0);
+  const tickets = rows.reduce((sum, row) => sum + row.tickets, 0);
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm">
+          {name !== undefined && <span className="font-medium">{name}</span>}
+          <span className="ml-2 font-mono text-xs text-muted-foreground">
+            {barcode}
+          </span>
+          {product?.stockQuantity !== undefined && (
+            <span className="ml-2 text-muted-foreground">
+              · Stock {product.stockQuantity}
+            </span>
+          )}
+        </p>
+        <Button variant="outline" size="sm" onClick={onClear}>
+          Buscar otro
+        </Button>
+      </div>
+      {daysQuery.isError ? (
+        <QueryError
+          message="No se pudieron cargar las ventas del producto"
+          error={daysQuery.error}
+          describe={requestErrorMessage}
+          onRetry={() => void daysQuery.refetch()}
+        />
+      ) : daysQuery.data === undefined ? (
+        <p className="text-sm text-muted-foreground">Cargando…</p>
+      ) : rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {products !== undefined && product === undefined
+            ? "Ningún producto del catálogo tiene ese código, y nada se vendió con él en el período."
+            : "No se vendió en el período."}
+        </p>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">
+            {units} unidad(es) en {tickets} ticket(s), en {rows.length} día(s).
+          </p>
+          {/* tabular-nums inherits: every column here is numbers. */}
+          <div className="tabular-nums">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Día</TableHead>
+                  <TableHead className="text-right">Unidades</TableHead>
+                  <TableHead className="text-right">Tickets</TableHead>
+                  <TableHead className="text-right">Importe</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {[...rows].reverse().map((row) => (
+                  <TableRow key={row.period}>
+                    <TableCell>{formatIsoDate(row.period)}</TableCell>
+                    <TableCell className="text-right">{row.units}</TableCell>
+                    <TableCell className="text-right">{row.tickets}</TableCell>
+                    <TableCell className="text-right">
+                      {formatCents(row.revenueCents)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {/* A link styled as a button: Base UI's Button would
+                          announce it as a button. */}
+                      <Link
+                        to="/history"
+                        search={{ date: row.period, product: barcode }}
+                        className={buttonVariants({ variant: "outline", size: "sm" })}
+                      >
+                        Ver comprobantes
+                      </Link>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </>
+      )}
+    </>
   );
 }
 

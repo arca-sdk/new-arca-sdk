@@ -2,8 +2,10 @@ import { execSync } from "node:child_process";
 import { defineConfig, loadEnv, type UserConfigExport } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
+import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
 import { nitro } from "nitro/vite";
+import { appReactCompilerPreset } from "./react-compiler.ts";
 
 export interface AppConfigOptions {
   /**
@@ -23,6 +25,8 @@ export interface AppConfigOptions {
  * It also stamps the build with a version (`__APP_VERSION__`, read through
  * `APP_VERSION` in `@arca-sdk/ui/lib/app-update`) so a running page can
  * tell whether the server has moved on to a newer deploy.
+ *
+ * The client bundle is built with React Compiler; see `./react-compiler`.
  *
  * One rule the apps' package.json files follow because of this build: a
  * dependency of a workspace package (`@arca-sdk/ui` and its `@base-ui/react`)
@@ -44,7 +48,13 @@ export function defineAppConfig({ port }: AppConfigOptions): UserConfigExport {
     return {
       resolve: { tsconfigPaths: true },
       define: { __APP_VERSION__: JSON.stringify(resolveAppVersion()) },
-      plugins: [tanstackStart(), nitro(), viteReact(), tailwindcss()],
+      plugins: [
+        tanstackStart(),
+        nitro(),
+        viteReact(),
+        babel({ presets: [appReactCompilerPreset()] }),
+        tailwindcss(),
+      ],
       server: {
         port: resolvedPort,
         // Drifting to a free port would leave Clerk rejecting every request

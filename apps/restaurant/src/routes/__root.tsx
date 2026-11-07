@@ -7,7 +7,6 @@ import {
 } from "@tanstack/react-router";
 import {
   ClerkProvider,
-  OrganizationSwitcher,
   Show,
   UserButton,
   useAuth,
@@ -92,6 +91,8 @@ const cashierNavLinks = [
   { to: "/catalog", label: "Carta" },
   { to: "/manage", label: "Salón" },
   { to: "/settings", label: "Configuración" },
+  // Where the cashier invites the waiters.
+  { to: "/members/$", label: "Equipo" },
 ] as const;
 
 const navLinkClass =
@@ -154,14 +155,7 @@ function AppShell() {
                 </Link>
               ))}
             </nav>
-            <div className="flex items-center gap-2">
-              <OrganizationSwitcher
-                hidePersonal
-                afterSelectOrganizationUrl="/"
-                afterCreateOrganizationUrl="/"
-              />
-              <UserButton />
-            </div>
+            <UserButton />
           </div>
         </Show>
       </header>

@@ -15,9 +15,10 @@ import { CART_HOTKEYS, useHotkeyLabel } from "@arca-sdk/ui/lib/hotkeys";
 
 /**
  * Scans that did not reach the ticket (a code missing from the catalog, a
- * lookup without connection), held on screen until the cashier closes them:
- * the red line under the scan field goes unseen by a cashier who keeps
- * scanning without looking, and the item leaves in the bag uncharged.
+ * lookup without connection, a scan read outside the scan field), held on
+ * screen until the cashier closes them: the red line under the scan field
+ * goes unseen by a cashier who keeps scanning without looking, and the
+ * item leaves in the bag uncharged.
  *
  * A scanner types the code and then Enter, so Enter must not close it, or
  * the next item read would dismiss it unseen. Focus starts on the dialog
@@ -29,12 +30,19 @@ import { CART_HOTKEYS, useHotkeyLabel } from "@arca-sdk/ui/lib/hotkeys";
 export function ScanErrorDialog({
   open,
   failures,
+  lookupFailed,
   ignoredScans,
   onClose,
 }: {
   open: boolean;
   /** Why each scan did not go in, oldest first. */
   failures: readonly string[];
+  /**
+   * Whether the lookup failed for one of them (not in the catalog, no
+   * connection): only that one may need the search or the manual item. A
+   * scan read outside the scan field says itself to scan it again.
+   */
+  lookupFailed: boolean;
   ignoredScans: number;
   onClose: () => void;
 }) {
@@ -74,10 +82,12 @@ export function ScanErrorDialog({
                 </li>
               ))}
             </ul>
-            <p className="mt-2">
-              Cerrá este aviso y, si hay que cobrarlo, buscalo por nombre (
-              {searchLabel}) o cargalo como ítem manual ({customLabel}).
-            </p>
+            {lookupFailed && (
+              <p className="mt-2">
+                Cerrá este aviso y, si hay que cobrarlo, buscalo por nombre (
+                {searchLabel}) o cargalo como ítem manual ({customLabel}).
+              </p>
+            )}
             {ignoredScans > 0 && (
               <p className="mt-2 font-medium text-destructive">
                 {ignoredScans === 1

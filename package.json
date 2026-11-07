@@ -2,17 +2,20 @@
   "name": "arca-sdk",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@11.5.2",
+  "packageManager": "pnpm@11.28.5",
   "scripts": {
     "build": "turbo run build",
     "check": "turbo run check",
+    "lint": "oxlint",
     "test": "turbo run test",
     "dev": "turbo run dev",
     "worktree:setup": "node scripts/worktree-setup.mjs",
     "convex:delete-previews": "node scripts/delete-convex-previews.mjs"
   },
   "devDependencies": {
-    "turbo": "^2.11.6"
+    "@shadcn/lint": "^0.2.0",
+    "oxlint": "^1.87.0",
+    "turbo": "^2.11.7"
   },
   "engines": {
     "node": ">=24"

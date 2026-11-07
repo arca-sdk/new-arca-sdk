@@ -14,11 +14,11 @@ export interface StaffSession {
 }
 
 /**
- * Resolves the current staff member and mints a Convex-audience JWT for them.
+ * Resolves the current staff member and the token Convex will accept for them.
  *
- * Mirrors what `ConvexProviderWithClerk` does in the browser: the `convex`
- * JWT template is requested, which must include the org_id/org_role claims
- * (see .env.example) so Convex functions know the caller's restaurant.
+ * With Clerk's Convex integration the session token itself carries the
+ * `convex` audience and the active organization, so it is used as-is, the
+ * same token `ConvexProviderWithClerk` sends from the browser.
  */
 export async function requireSession(): Promise<StaffSession> {
   const session = await auth();
@@ -28,16 +28,14 @@ export async function requireSession(): Promise<StaffSession> {
   }
 
   if (!session.orgId) {
-    throw new Error(
-      "Sin organización activa. Elegí o creá un restaurante para continuar.",
-    );
+    throw new Error("Elegí o creá tu restaurante para continuar.");
   }
 
   const token = await session.getToken();
 
   if (!token) {
     throw new Error(
-      "Clerk no devolvió un token para Convex. Revisá que exista la plantilla JWT llamada `convex` en el dashboard de Clerk.",
+      "Clerk no devolvió un token para Convex. Revisá que la integración de Convex esté activada en el dashboard de Clerk.",
     );
   }
 
