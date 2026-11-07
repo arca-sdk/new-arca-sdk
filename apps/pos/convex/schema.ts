@@ -259,6 +259,16 @@ export const storePaymentValidator = v.object({
   currency: v.string(),
 });
 
+/**
+ * The Mercado Pago account a store's access token collects into, as Mercado
+ * Pago described it when the token was saved: its nickname, and whether it
+ * is a test account, whose payments are simulated (see isTestAccount).
+ */
+export const storeMercadoPagoAccountValidator = v.object({
+  nickname: v.optional(v.string()),
+  test: v.boolean(),
+});
+
 export default defineSchema({
   /**
    * One row per business (the Clerk organization) with the ARCA credentials +
@@ -812,6 +822,13 @@ export default defineSchema({
      * take orders yet.
      */
     mercadoPagoAccessToken: v.optional(encryptedValidator),
+    /**
+     * Whose account the access token collects into, read from Mercado Pago
+     * when the token was saved, so the settings tell a test token from a
+     * production one (both start with APP_USR-). Absent on a token saved
+     * before it was recorded.
+     */
+    mercadoPagoAccount: v.optional(storeMercadoPagoAccountValidator),
     /**
      * The secret Mercado Pago signs webhook notifications with (Tus
      * integraciones → Webhooks). When set, a notification without a valid

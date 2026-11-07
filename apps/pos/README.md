@@ -620,6 +620,13 @@ Para probar pagos de punta a punta hacen falta credenciales de prueba de
 Mercado Pago. En localhost el webhook no llega (Mercado Pago no puede
 alcanzarlo); la página del pedido consulta el pago sola al volver.
 
+Las credenciales de prueba empiezan con `APP_USR-`, igual que las de
+producción (`TEST-` es el formato viejo), así que el prefijo no las
+distingue. Al guardar el access token, el POS le pide a Mercado Pago la
+cuenta (`/users/me`) y la registra como de prueba si tiene la etiqueta
+`test_user` (`isTestAccount`). La página **Tienda** lo muestra al lado del
+token, y avisa cuando la tienda abierta cobra con una cuenta de prueba.
+
 ## Setup
 
 1. `npx convex dev` (crea el deployment, escribe `VITE_CONVEX_URL` en
