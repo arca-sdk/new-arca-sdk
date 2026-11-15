@@ -371,7 +371,11 @@ export const refundStorePayment = createServerFn({ method: "POST" })
       };
       let payment: RawPayment | null;
       try {
-        payment = await getPayment(accessToken, data.paymentId);
+        // Read twice before giving up: a refund that went through but could
+        // not be read back waits for its notification with the request held.
+        payment = await getPayment(accessToken, data.paymentId).catch(() =>
+          getPayment(accessToken, data.paymentId),
+        );
       } catch (readError) {
         if (refundError === undefined) throw readError;
         await dropRequestIfRefused();
