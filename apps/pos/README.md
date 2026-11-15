@@ -338,7 +338,12 @@ subir; el servidor lo vuelve a comprobar contra el catálogo. Un cajero ve que
 la tiene que hacer un administrador, y tanto el servidor como Convex lo
 rechazan si no lo es (el servidor antes de pedirle nada a ARCA).
 
-Sale como una de estas dos, o como el primer comprobante de un cambio:
+Por ahora sale solo como **devolución sin factura** (o como la devolución de
+un cambio): la nota de crédito está apagada con `UNLINKED_CREDIT_NOTE_ENABLED`
+(`src/lib/unlinked-return.ts`) hasta que el contador del negocio confirme que
+la RG 4540 la admite para devoluciones. Apagada, la pantalla no la ofrece, un
+cambio no la emite y el servidor la rechaza. Lo que sigue describe las dos
+formas, para cuando se prenda:
 
 - una **nota de crédito** de la clase del emisor a consumidor final que, sin
   factura que citar, ajusta las ventas de los últimos 90 días: ARCA acepta

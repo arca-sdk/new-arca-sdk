@@ -48,6 +48,7 @@ import {
   useServerRequest,
 } from "#/lib/connection.ts";
 import type { Exchange, UnlinkedReturnLine } from "#/lib/returns.ts";
+import { UNLINKED_CREDIT_NOTE_ENABLED } from "#/lib/unlinked-return.ts";
 import { useScanner } from "#/lib/use-scanner.ts";
 import {
   createUnlinkedReturn,
@@ -72,9 +73,11 @@ interface Line {
  * today's price or less: the cashier scans each unit or finds the product
  * by name, and its price starts at what it sells for today and can only be
  * lowered (a return nobody can trace refunds at most what the goods are
- * worth now). It goes out as a nota de crédito that adjusts the last days'
- * sales (ARCA takes a period in place of the factura), as a devolución sin
- * factura, or, with `onExchange`, toward new items on the register.
+ * worth now). It goes out as a devolución sin factura or, with
+ * `onExchange`, toward new items on the register; while
+ * UNLINKED_CREDIT_NOTE_ENABLED is on, also as a nota de crédito that
+ * adjusts the last days' sales (ARCA takes a period in place of the
+ * factura).
  */
 export function UnlinkedReturnDialog({
   open,
@@ -155,6 +158,12 @@ function UnlinkedReturnForm({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [result, setResult] = useState<CreateReturnResult | undefined>();
   const [printRequested, setPrintRequested] = useState(false);
+  /**
+   * Scanned codes being looked up (on the server, while the catalog copy
+   * loads). The return is not sent until they land: a line arriving after
+   * it would change the lines, and with them the key a retry replays it by.
+   */
+  const [lookups, setLookups] = useState(0);
   const priceRef = useRef<HTMLInputElement>(null);
 
   /** The issuer's own class (C for a Monotributista, B for a Responsable Inscripto), to a consumidor final. */
@@ -238,6 +247,7 @@ function UnlinkedReturnForm({
       setNote({ message: `No se agregó ${code}: la devolución ya se envió.`, error: true });
       return;
     }
+    setLookups((count) => count + 1);
     try {
       const { barcodes } = scanLookup(code, templates ?? []);
       const products = catalog.products;
@@ -275,6 +285,8 @@ function UnlinkedReturnForm({
         message: `No se agregó ${code}: ${(error as Error).message}`,
         error: true,
       });
+    } finally {
+      setLookups((count) => count - 1);
     }
   }
 
@@ -302,7 +314,7 @@ function UnlinkedReturnForm({
   }
 
   function submit(fiscal: boolean, print: boolean) {
-    if (!ready || mutation.isPending || offline) return;
+    if (!ready || lookups > 0 || mutation.isPending || offline) return;
     setResult(undefined);
     mutation.mutate({
       fiscal,
@@ -312,7 +324,7 @@ function UnlinkedReturnForm({
   }
 
   function exchange() {
-    if (!onExchange || !ready || frozen) return;
+    if (!onExchange || !ready || lookups > 0 || frozen) return;
     onExchange({
       unlinked: items,
       restock,
@@ -322,7 +334,8 @@ function UnlinkedReturnForm({
     });
   }
 
-  const canSubmit = ready && !mutation.isPending && !locked && !offline;
+  const canSubmit =
+    ready && lookups === 0 && !mutation.isPending && !locked && !offline;
   const creditNoteLabel = invoiceClassLabel(CREDIT_NOTE_TYPE_BY_CLASS[invoiceClass]);
 
   return (
@@ -494,35 +507,52 @@ function UnlinkedReturnForm({
               ))}
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          {UNLINKED_CREDIT_NOTE_ENABLED ? (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  size="lg"
+                  className="h-auto min-h-11 whitespace-normal"
+                  disabled={!canSubmit}
+                  onClick={() => submit(true, true)}
+                >
+                  {mutation.isPending
+                    ? "Registrando…"
+                    : `Emitir ${creditNoteLabel} e imprimir`}
+                </Button>
+                <Button
+                  size="lg"
+                  variant="secondary"
+                  className="h-auto min-h-11 whitespace-normal"
+                  disabled={!canSubmit}
+                  onClick={() => submit(false, true)}
+                >
+                  Devolución sin factura e imprimir
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                La nota de crédito va a consumidor final y, sin factura que
+                citar, ajusta las ventas de los últimos 90 días.
+              </p>
+            </>
+          ) : (
             <Button
               size="lg"
-              className="h-auto min-h-11 whitespace-normal"
-              disabled={!canSubmit}
-              onClick={() => submit(true, true)}
-            >
-              {mutation.isPending ? "Registrando…" : `Emitir ${creditNoteLabel} e imprimir`}
-            </Button>
-            <Button
-              size="lg"
-              variant="secondary"
               className="h-auto min-h-11 whitespace-normal"
               disabled={!canSubmit}
               onClick={() => submit(false, true)}
             >
-              Devolución sin factura e imprimir
+              {mutation.isPending
+                ? "Registrando…"
+                : "Devolución sin factura e imprimir"}
             </Button>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            La nota de crédito va a consumidor final y, sin factura que
-            citar, ajusta las ventas de los últimos 90 días.
-          </p>
+          )}
           {onExchange && (
             <Button
               size="lg"
               variant="outline"
               className="h-11"
-              disabled={!ready || frozen}
+              disabled={!ready || lookups > 0 || frozen}
               onClick={exchange}
             >
               <ArrowLeftRight />

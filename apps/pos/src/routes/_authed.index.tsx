@@ -131,6 +131,7 @@ import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
 import { printableLines } from "#/lib/receipts.ts";
 import { ticketLookupCode } from "#/lib/ticket-code.ts";
+import { UNLINKED_CREDIT_NOTE_ENABLED } from "#/lib/unlinked-return.ts";
 import {
   CHARGE_SETTLE_MS,
   earlierCharge,
@@ -1071,8 +1072,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * so a retry after a lost answer sends the same return (see
    * Exchange.attempt). Goods given back without their sale go out as a
    * nota de crédito of the factura's class and receiver when the charge
-   * is a factura (`creditNote`), as a devolución sin factura when it is a
-   * ticket (null).
+   * is a factura and that is allowed (`creditNote`), as a devolución sin
+   * factura otherwise (null).
    */
   function exchangeForCharge(
     creditNote: UnlinkedReturnRequest["creditNote"] | null,
@@ -1315,19 +1316,25 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       items: cartItems(),
       print,
       operationId,
-      exchange: exchangeForCharge({
-        invoiceClass,
-        receptorCuit: isFacturaAFamily(invoiceClass)
-          ? receptorCuit.trim()
-          : undefined,
-        receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
-          ? Number(receptorCondicionIVAId)
-          : undefined,
-        receptorDoc:
-          invoiceClass === "B" && receptorDoc.trim() !== ""
-            ? receptorDoc.trim()
-            : undefined,
-      }),
+      // Goods given back without their sale go out as a nota de crédito
+      // with this factura only while that is allowed.
+      exchange: exchangeForCharge(
+        UNLINKED_CREDIT_NOTE_ENABLED
+          ? {
+              invoiceClass,
+              receptorCuit: isFacturaAFamily(invoiceClass)
+                ? receptorCuit.trim()
+                : undefined,
+              receptorCondicionIVAId: isFacturaAFamily(invoiceClass)
+                ? Number(receptorCondicionIVAId)
+                : undefined,
+              receptorDoc:
+                invoiceClass === "B" && receptorDoc.trim() !== ""
+                  ? receptorDoc.trim()
+                  : undefined,
+            }
+          : null,
+      ),
     });
   }
 
@@ -2354,7 +2361,9 @@ function ExchangePanel({
                   : "No se sabe si la devolución se registró: volvé a cobrar, si ya estaba no se repite."
             : `Al cobrar se registra ${
                 !("ref" in exchange)
-                  ? "la nota de crédito (al facturar) o la devolución sin factura (con ticket)"
+                  ? UNLINKED_CREDIT_NOTE_ENABLED
+                    ? "la nota de crédito (al facturar) o la devolución sin factura (con ticket)"
+                    : "la devolución sin factura"
                   : exchange.ref.kind === "invoice"
                     ? "la nota de crédito"
                     : "la devolución sin factura"

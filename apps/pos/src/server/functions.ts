@@ -60,6 +60,7 @@ import {
   type ScaleTemplate,
 } from "#/lib/barcodes";
 import { withPromotion } from "#/lib/promotions";
+import { UNLINKED_CREDIT_NOTE_ENABLED } from "#/lib/unlinked-return";
 
 /**
  * Server functions only forward `Error.message` to the browser, and native
@@ -1618,6 +1619,8 @@ async function priceUnlinkedReturn(
  * place of the factura, error 10197); without, a devolución sin factura.
  * Either way the stock comes back when the goods are fit for sale and the
  * rollups lose the refund. Idempotent on `operationId`.
+ *
+ * The nota de crédito is refused while UNLINKED_CREDIT_NOTE_ENABLED is off.
  */
 export const createUnlinkedReturn = createServerFn({ method: "POST" })
   .validator(unlinkedReturnSchema)
@@ -1629,8 +1632,13 @@ export const createUnlinkedReturn = createServerFn({ method: "POST" })
       if (orgRole !== "org:admin") {
         throw new Error("Solo un administrador puede devolver sin comprobante.");
       }
-      const session = await requireSession();
       const choice = data.creditNote;
+      if (choice && !UNLINKED_CREDIT_NOTE_ENABLED) {
+        throw new Error(
+          "Una devolución sin comprobante no sale como nota de crédito: registrala como devolución sin factura.",
+        );
+      }
+      const session = await requireSession();
       // One key is one return, whichever kind it is asked as now: whatever
       // already went out under it is replayed (or waited for), never
       // recorded a second time as the other kind.
