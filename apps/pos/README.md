@@ -327,6 +327,43 @@ Al escanear lo que vuelve, la etiqueta de un producto pesado marca el
 paquete de esa etiqueta y no otro del mismo artículo: cada paquete tiene su
 peso y su precio.
 
+### Devoluciones sin comprobante
+
+Cuando la venta no aparece (no hay ticket y la búsqueda por producto no la
+encuentra), un **administrador** puede devolver igual desde **Devolución**
+(`F8`) → **Devolver sin comprobante**: escanea lo que trae el cliente (o lo
+busca por nombre) y cada producto entra al **precio de hoy** (su precio de
+lista, o el importe de la etiqueta de la balanza), que se puede bajar pero no
+subir; el servidor lo vuelve a comprobar contra el catálogo. Un cajero ve que
+la tiene que hacer un administrador, y tanto el servidor como Convex lo
+rechazan si no lo es (el servidor antes de pedirle nada a ARCA).
+
+Por ahora sale solo como **devolución sin factura** (o como la devolución de
+un cambio): la nota de crédito está apagada con `UNLINKED_CREDIT_NOTE_ENABLED`
+(`src/lib/unlinked-return.ts`) hasta que el contador del negocio confirme que
+la RG 4540 la admite para devoluciones. Apagada, la pantalla no la ofrece, un
+cambio no la emite y el servidor la rechaza. Lo que sigue describe las dos
+formas, para cuando se prenda:
+
+- una **nota de crédito** de la clase del emisor a consumidor final que, sin
+  factura que citar, ajusta las ventas de los últimos 90 días: ARCA acepta
+  un período (`PeriodoAsoc`) en lugar del comprobante asociado (error 10197
+  del manual), y el ticket lo imprime como "Periodo asociado". La RG 4540
+  permite citar el período ajustado, pero conviene que el contador del
+  negocio confirme que lo acepta para devoluciones;
+- una **devolución sin factura**, el ticket "DEVOLUCION" sin ticket original.
+
+Las dos salen con la misma clave de idempotencia: si la respuesta de una se
+pierde y se aprieta la otra, el servidor repite (o espera) la que ya salió
+en vez de devolver la mercadería dos veces.
+
+En un cambio, lo devuelto sin comprobante sale como nota de crédito si lo
+nuevo se factura (de la misma clase y al mismo receptor) y como devolución
+sin factura si se cobra con ticket. Las filas llevan `periodoAsoc` (la nota
+de crédito) o `returnWithoutTicket` (la devolución), así se listan como
+devoluciones, nunca se facturan ni se devuelven, y los informes restan el
+reintegro como el de cualquier devolución.
+
 ## Facturar un ticket sin factura
 
 Un **ticket sin factura** todavía puede facturarse: desde **Últimos tickets**

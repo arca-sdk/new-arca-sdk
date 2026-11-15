@@ -179,6 +179,41 @@ describe("saleReceipt", () => {
   });
 });
 
+describe("returns without their sale", () => {
+  it("lists a devolución without its sale as a return, with no original", () => {
+    const receipt = saleReceipt(
+      sale({ returnWithoutTicket: true, restocked: true, paymentMethod: "cash" }),
+      {},
+    );
+    expect(receipt.kind).toBe("return");
+    expect(receipt.status).toBe("return");
+    expect(receipt.title).toBe("Devolución sin factura");
+    expect(receipt.returnOf).toBe("Sin comprobante");
+    expect(receipt.returnable).toBe(false);
+    expect(receipt.invoiceable).toBe(false);
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    expect(text).toContain("DEVOLUCION");
+    expect(text).toContain("Sin ticket original");
+    expect(text).not.toContain("Para cambios");
+  });
+
+  it("lists a nota de crédito without its factura with the period it adjusts", () => {
+    const receipt = invoiceReceipt(
+      invoice({
+        voucherType: 13,
+        periodoAsoc: { from: "2026-07-14", to: "2026-10-12" },
+        restocked: false,
+      }),
+      {},
+    );
+    expect(receipt.kind).toBe("creditNote");
+    expect(receipt.returnOf).toBe("Sin comprobante (período 14/07/2026 al 12/10/2026)");
+    expect(receipt.returnable).toBe(false);
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    expect(text).toContain("Periodo asociado: 14/07/2026 al 12/10/2026");
+  });
+});
+
 describe("printableLines", () => {
   // 2 x $ 4.800 at "2 x $ 8.000", recorded when a promotion that doesn't
   // stack with the global discount kept it off the whole line, and a line

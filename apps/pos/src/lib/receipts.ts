@@ -24,7 +24,11 @@ import {
   type RecordedLine,
 } from "@arca-sdk/core/invoice";
 import { productSalesKey } from "@arca-sdk/core/analytics";
-import { formatTimestamp, formatVoucher } from "@arca-sdk/core/format";
+import {
+  formatIsoDate,
+  formatTimestamp,
+  formatVoucher,
+} from "@arca-sdk/core/format";
 import { createSearchIndex, normalizeSearchText } from "@arca-sdk/core/search";
 import type { ReceiptKind, ReceiptStatus } from "@arca-sdk/reports/lib/receipts";
 import {
@@ -172,6 +176,7 @@ export function invoiceReceipt(
     ...ticket,
     ...withDiscounts(items, discounts),
     asociado: annulled,
+    periodoAsociado: row.periodoAsoc,
     // A factura can be given back; a nota de crédito cannot.
     lookupCode: creditNote ? undefined : ticketLookupCode("invoice", row.createdAt),
   };
@@ -190,7 +195,10 @@ export function invoiceReceipt(
     items,
     discounts,
     errors: row.errors ?? [],
-    returnOf: annulled && `${annulled.label} ${annulled.voucher}`,
+    returnOf: annulled
+      ? `${annulled.label} ${annulled.voucher}`
+      : row.periodoAsoc &&
+        `Sin comprobante (período ${formatIsoDate(row.periodoAsoc.from)} al ${formatIsoDate(row.periodoAsoc.to)})`,
     restocked: creditNote ? (row.restocked ?? false) : undefined,
     // A factura recorded before line detail existed has nothing to give
     // back line by line; the (rare) full annulment of one is done from the
@@ -203,16 +211,17 @@ export function invoiceReceipt(
   };
 }
 
-/** A `sales` row on screen: a ticket without invoice, or a devolución of one. */
+/** A `sales` row on screen: a ticket without invoice, or a devolución of one (or of none). */
 export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
-  const isReturn = row.returnedSaleId !== undefined;
+  const isReturn =
+    row.returnedSaleId !== undefined || row.returnWithoutTicket === true;
   const pending = isReturn ? undefined : row.pendingInvoice;
   const discounts = discountBreakdown(row.items, row.globalDiscountPercent);
   const printable: PrintableSale = {
     createdAt: row.createdAt,
     amount: row.totalCents / 100,
     ...withDiscounts(row.items, discounts),
-    returnOf: isReturn && row.returned ? { createdAt: row.returned.createdAt } : undefined,
+    returnOf: isReturn ? { createdAt: row.returned?.createdAt } : undefined,
     lookupCode: isReturn ? undefined : ticketLookupCode("sale", row.createdAt),
   };
   return {
@@ -226,7 +235,9 @@ export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
     items: row.items,
     discounts,
     errors: [],
-    returnOf: row.returned && `Ticket del ${formatTimestamp(row.returned.createdAt)}`,
+    returnOf: row.returnWithoutTicket
+      ? "Sin comprobante"
+      : row.returned && `Ticket del ${formatTimestamp(row.returned.createdAt)}`,
     restocked: isReturn ? (row.restocked ?? false) : undefined,
     // A ticket waiting on its factura is settled first: a devolución now
     // would close it to the factura ARCA may already hold.

@@ -3,7 +3,11 @@ import type { FunctionReturnType } from "convex/server";
 import { PAYMENT_METHODS, refundCents, type PaymentMethod } from "@arca-sdk/core/invoice";
 import type { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
-import type { CreateReturnResult, ReturnRef } from "#/server/functions";
+import type {
+  CreateReturnResult,
+  ReturnRef,
+  UnlinkedReturnRequest,
+} from "#/server/functions";
 
 /**
  * Returns and exchanges at the register. A return gives back units of one
@@ -73,15 +77,46 @@ export function markScannedUnit(
 /**
  * An exchange from the moment the cashier sends the returned units to the
  * register until the new sale is recorded. The units are picked in the
- * return dialog; the new items are scanned on the register like any ticket.
+ * return dialog of a ticket, or, without one, scanned by an admin at
+ * today's price (see UnlinkedReturnDialog); the new items are scanned on
+ * the register like any ticket.
  */
-export interface Exchange {
+export type Exchange = TicketExchange | UnlinkedExchange;
+
+/** Units of one ticket given back. */
+export interface TicketExchange extends ExchangeProgress {
   /** The ticket given back. */
   ref: ReturnRef;
   /** The ticket as listed ("Factura C" and "0001-00000007"), for the screen and the printed return. */
-  original: { title: string; voucher?: string; createdAt: number };
+  original: ExchangeOriginal;
   /** Units given back per line of the ticket (0-based line index). */
   lines: { line: number; quantity: number }[];
+}
+
+/** Goods whose sale nobody could find, given back at the price agreed (an admin's). */
+export interface UnlinkedExchange extends ExchangeProgress {
+  unlinked: UnlinkedReturnLine[];
+}
+
+/** The ticket an exchange gives units back from, as listed. */
+export interface ExchangeOriginal {
+  title: string;
+  voucher?: string;
+  createdAt: number;
+}
+
+/** A product given back without its sale. */
+export interface UnlinkedReturnLine {
+  /** The code scanned (a scale label carries its own amount). */
+  barcode: string;
+  name: string;
+  quantity: number;
+  /** The price agreed per unit: today's, or less (see createUnlinkedReturn). */
+  unitPriceCents: number;
+}
+
+/** What every exchange carries on its way to the register's charge. */
+interface ExchangeProgress {
   /** Whether the returned units go back to stock. */
   restock: boolean;
   /**
@@ -104,6 +139,12 @@ export interface Exchange {
     credit: ReadyCredit;
     /** When it was first sent (ms). */
     at: number;
+    /**
+     * A return without its sale: the nota de crédito it went out as (the
+     * charge was a factura), or null for a devolución sin factura (a
+     * ticket). A retry sends the same, whichever button it comes from.
+     */
+    creditNote?: UnlinkedReturnRequest["creditNote"] | null;
   };
   /**
    * The return once recorded. From then on only the new sale is missing,
@@ -206,6 +247,7 @@ export function exchangeCredit(
 ): ExchangeCredit {
   if (exchange.returned) return recordedCredit(exchange.returned);
   if (exchange.attempt) return exchange.attempt.credit;
+  if ("unlinked" in exchange) return unlinkedCredit(exchange.unlinked);
   if (ticketError) {
     return {
       status: "unavailable",
@@ -222,7 +264,7 @@ export function exchangeCredit(
  * it no longer admits a return.
  */
 export function priceExchange(
-  lines: Exchange["lines"],
+  lines: TicketExchange["lines"],
   ticket: Pick<ReturnableTicket, "items"> | null | undefined,
 ): ExchangeCredit {
   if (ticket === undefined) return { status: "loading" };
@@ -251,6 +293,25 @@ export function priceExchange(
       refundCents: refundCents(item, item.returnedQuantity, quantity),
     });
   }
+  return {
+    status: "ready",
+    lines: priced,
+    totalCents: priced.reduce((sum, line) => sum + line.refundCents, 0),
+  };
+}
+
+/** The ticket an exchange gives units back from; undefined for goods without their sale. */
+export function exchangeOriginal(exchange: Exchange): ExchangeOriginal | undefined {
+  return "ref" in exchange ? exchange.original : undefined;
+}
+
+/** What goods given back without their sale refund: the price agreed, per unit. */
+export function unlinkedCredit(lines: readonly UnlinkedReturnLine[]): ReadyCredit {
+  const priced = lines.map((line) => ({
+    name: line.name,
+    quantity: line.quantity,
+    refundCents: line.unitPriceCents * line.quantity,
+  }));
   return {
     status: "ready",
     lines: priced,
@@ -365,7 +426,30 @@ export function parseStored(value: unknown): Stored | undefined {
  */
 export function parseExchange(value: unknown): Exchange | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const exchange = value as Partial<Exchange>;
+  const exchange = value as Partial<TicketExchange & UnlinkedExchange>;
+  const progress =
+    typeof exchange.restock === "boolean" &&
+    typeof exchange.returnOperationId === "string" &&
+    (exchange.attempt === undefined || isAttempt(exchange.attempt)) &&
+    (exchange.returned === undefined || isReturned(exchange.returned)) &&
+    (exchange.charge === undefined || isCharge(exchange.charge));
+  if (!progress) return undefined;
+  if ("unlinked" in exchange) {
+    const lines = exchange.unlinked;
+    const valid =
+      Array.isArray(lines) &&
+      lines.length > 0 &&
+      lines.every(
+        (line) =>
+          typeof line?.barcode === "string" &&
+          typeof line.name === "string" &&
+          Number.isInteger(line.quantity) &&
+          line.quantity > 0 &&
+          Number.isInteger(line.unitPriceCents) &&
+          line.unitPriceCents > 0,
+      );
+    return valid ? (exchange as UnlinkedExchange) : undefined;
+  }
   const ref = exchange.ref;
   const original = exchange.original;
   const valid =
@@ -385,13 +469,8 @@ export function parseExchange(value: unknown): Exchange | undefined {
         line.line >= 0 &&
         Number.isInteger(line.quantity) &&
         line.quantity > 0,
-    ) &&
-    typeof exchange.restock === "boolean" &&
-    typeof exchange.returnOperationId === "string" &&
-    (exchange.attempt === undefined || isAttempt(exchange.attempt)) &&
-    (exchange.returned === undefined || isReturned(exchange.returned)) &&
-    (exchange.charge === undefined || isCharge(exchange.charge));
-  return valid ? (exchange as Exchange) : undefined;
+    );
+  return valid ? (exchange as TicketExchange) : undefined;
 }
 
 /** The fields of a recorded return the register shows and prints (see recordedCredit and ReturnResult). */

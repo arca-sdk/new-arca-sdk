@@ -577,6 +577,13 @@ export default defineSchema({
      */
     annulsId: v.optional(v.id("invoices")),
     /**
+     * Notas de crédito for a return without its sale (an admin's, at
+     * today's price): the period of sales it adjusts, sent to ARCA as
+     * PeriodoAsoc instead of a CbtesAsoc reference, as `YYYY-MM-DD` days.
+     * Absent on facturas and on the NC of a known factura (`annulsId`).
+     */
+    periodoAsoc: v.optional(v.object({ from: v.string(), to: v.string() })),
+    /**
      * Facturas issued for a ticket first recorded without one (see
      * sales.invoiceId): the sale it invoices. The sale already consumed the
      * stock, so this row moves none. Absent otherwise.
@@ -684,6 +691,12 @@ export default defineSchema({
      * sold. Absent on sales.
      */
     returnedSaleId: v.optional(v.id("sales")),
+    /**
+     * A devolución without its sale (an admin's, at today's price): no
+     * `returnedSaleId` to point at. Absent on sales and on the devolución
+     * of a known sale.
+     */
+    returnWithoutTicket: v.optional(v.boolean()),
     /** Devoluciones: whether the units went back to stock. Absent on sales. */
     restocked: v.optional(v.boolean()),
     /**

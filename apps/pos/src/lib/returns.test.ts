@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   earlierCharge,
   exchangeCredit,
+  exchangeOriginal,
   markScannedUnit,
   parseExchange,
   parseStored,
@@ -280,5 +281,45 @@ describe("exchangeCredit", () => {
     expect(exchangeCredit({ ...exchange, returned }, ticket, false)).toMatchObject({
       totalCents: 4500,
     });
+  });
+});
+
+describe("an exchange without its sale", () => {
+  const exchange: Exchange = {
+    unlinked: [
+      { barcode: "779", name: "Remera", quantity: 2, unitPriceCents: 4500 },
+      { barcode: "780", name: "Medias", quantity: 1, unitPriceCents: 1200 },
+    ],
+    restock: true,
+    returnOperationId: "op",
+  };
+
+  it("credits the price agreed per unit, with no ticket to load", () => {
+    expect(exchangeCredit(exchange, undefined, false)).toEqual({
+      status: "ready",
+      lines: [
+        { name: "Remera", quantity: 2, refundCents: 9000 },
+        { name: "Medias", quantity: 1, refundCents: 1200 },
+      ],
+      totalCents: 10200,
+    });
+    expect(exchangeOriginal(exchange)).toBeUndefined();
+  });
+
+  it("is stored and taken back, with the kind of return it went out as", () => {
+    const attempted: Exchange = {
+      ...exchange,
+      attempt: {
+        paymentMethod: "cash",
+        at: 1,
+        credit: { status: "ready", lines: [], totalCents: 10200 },
+        creditNote: { invoiceClass: "C" },
+      },
+    };
+    expect(parseExchange(JSON.parse(JSON.stringify(attempted)))).toEqual(attempted);
+    expect(
+      parseExchange({ ...exchange, unlinked: [{ barcode: "779", name: "Remera", quantity: 1, unitPriceCents: 0 }] }),
+    ).toBeUndefined();
+    expect(parseExchange({ ...exchange, unlinked: [] })).toBeUndefined();
   });
 });
