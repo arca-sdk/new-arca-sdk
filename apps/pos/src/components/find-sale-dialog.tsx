@@ -43,6 +43,8 @@ const PRODUCT_SEARCH_DAYS = 90;
 /** What the cashier searched, read every way it can be read. */
 interface SaleSearch {
   text: string;
+  /** The text when it was scanned or typed as a code; not for a product picked by name. */
+  code?: string;
   /** Read by the scanner: when it finds a single ticket, its return opens. */
   scanned: boolean;
   /** The code at the foot of a ticket. */
@@ -64,6 +66,8 @@ interface SaleSearch {
 interface Returning {
   receipt: Receipt;
   markProduct?: string;
+  /** The code that named the product, when a code did (see ReturnDialog). */
+  markCode?: string;
 }
 
 /**
@@ -173,6 +177,7 @@ function FindSaleSearch({
     setOlderPages([]);
     setSearch({
       text: query,
+      code: query,
       scanned,
       ticket,
       voucher: ticket || scanned ? undefined : parseVoucherNumber(query),
@@ -224,7 +229,9 @@ function FindSaleSearch({
     if (!search?.scanned || openedFor.current === search.seq) return;
     openedFor.current = search.seq;
     const only = complete && receipts.length === 1 ? receipts[0] : undefined;
-    if (only?.returnable) setReturning({ receipt: only, markProduct });
+    if (only?.returnable) {
+      setReturning({ receipt: only, markProduct, markCode: search.code });
+    }
   }
 
   const product = search?.product ?? undefined;
@@ -319,7 +326,11 @@ function FindSaleSearch({
               }
               onMore={(next) => setOlderPages((pages) => [...pages, next])}
               onOpen={(receipt) =>
-                setReturning({ receipt, markProduct: product.key })
+                setReturning({
+                  receipt,
+                  markProduct: product.key,
+                  markCode: search.code,
+                })
               }
             />
           ))}
@@ -340,6 +351,7 @@ function FindSaleSearch({
       <ReturnDialog
         receipt={returning?.receipt}
         markProduct={returning?.markProduct}
+        markCode={returning?.markCode}
         business={business}
         issuer={issuer}
         onOpenChange={(open) => {

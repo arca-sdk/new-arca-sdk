@@ -99,6 +99,7 @@ export function ReturnDialog({
   onOpenChange,
   onExchange,
   markProduct,
+  markCode,
 }: {
   /** The ticket being given back; undefined keeps the dialog closed. */
   receipt: Receipt | undefined;
@@ -113,6 +114,12 @@ export function ReturnDialog({
    * one the cashier scanned to find the ticket.
    */
   markProduct?: string;
+  /**
+   * The code that named that product in the search, when one did: the
+   * unit marked is the one that code names here (the package of a scale
+   * label, not another of the article).
+   */
+  markCode?: string;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
   return (
@@ -154,6 +161,7 @@ export function ReturnDialog({
             onClose={() => onOpenChange(false)}
             onExchange={onExchange}
             markProduct={markProduct}
+            markCode={markCode}
           />
         )}
       </DialogContent>
@@ -189,6 +197,7 @@ function ReturnForm({
   onClose,
   onExchange,
   markProduct,
+  markCode,
 }: {
   receipt: Receipt;
   business: BusinessInfo;
@@ -196,6 +205,7 @@ function ReturnForm({
   onClose: () => void;
   onExchange?: (exchange: Exchange) => void;
   markProduct?: string;
+  markCode?: string;
 }) {
   const ref = returnRef(receipt);
   // The authoritative state of the ticket: which units its earlier returns
@@ -311,10 +321,17 @@ function ReturnForm({
   const markedProduct = useRef(false);
   const markFoundProduct = useEffectEvent((product: string) => {
     if (!ticket) return;
+    // By the code first, like a scan here: two packages of one weighed
+    // article are two lines, and the label scanned is one of them.
+    const byCode = markCode
+      ? linesWithCode(ticket.items, markCode, templates ?? [])
+      : [];
     markUnit(
-      ticket.items.flatMap((item, index) =>
-        productSalesKey(item) === product ? [index] : [],
-      ),
+      byCode.length > 0
+        ? byCode
+        : ticket.items.flatMap((item, index) =>
+            productSalesKey(item) === product ? [index] : [],
+          ),
       product,
     );
   });
