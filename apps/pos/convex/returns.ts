@@ -376,6 +376,9 @@ export const findInvoicesByNumber = query({
               .eq("voucherType", voucherType)
               .eq("voucherNumber", args.voucherNumber),
           )
+          // Newest first, so with more points of sale on one number than
+          // the limit, the ones left out are the oldest.
+          .order("desc")
           .filter((q) =>
             pointOfSale === undefined
               ? q.eq(q.field("status"), "approved")
