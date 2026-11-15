@@ -144,6 +144,108 @@ export function availableUnits(stockQuantity: number | undefined): number | null
 export const STORE_ORDER_TTL_MS = 48 * 60 * 60 * 1000;
 
 /**
+ * A payment of an order as stored (storePaymentValidator): what Mercado
+ * Pago's API said about it, with `status` in Mercado Pago's words.
+ */
+export interface StorePayment {
+  id: string;
+  status: string;
+  statusDetail?: string;
+  amountCents: number;
+  currency: string;
+}
+
+/** Whether a payment settles an order: approved, in pesos, for exactly its total. */
+export function paysOrder(payment: StorePayment, totalCents: number): boolean {
+  return (
+    payment.status === "approved" &&
+    payment.currency === "ARS" &&
+    payment.amountCents === totalCents
+  );
+}
+
+/** What an order holds of its payments (see storeOrders in convex/schema.ts). */
+export interface OrderPayments {
+  status: "pending" | "paid" | "expired";
+  totalCents: number;
+  payment?: StorePayment;
+  unmatchedPayments?: StorePayment[];
+}
+
+/** Whether a payment's money went back to the buyer: refunded, or taken back by a chargeback. */
+export function moneyReturned(status: string): boolean {
+  return status === "refunded" || status === "charged_back";
+}
+
+const WAITING_STATUSES = new Set(["pending", "in_process", "authorized"]);
+
+/**
+ * Whether `next` is an older state of the payment `previous` already
+ * recorded: two reads of Mercado Pago's API that committed out of order.
+ * A refund or chargeback is final for the store, and an approved payment
+ * does not go back to waiting, so such a report is dropped.
+ */
+function isStaleState(previous: StorePayment | undefined, next: StorePayment): boolean {
+  if (!previous || previous.id !== next.id) return false;
+  if (moneyReturned(previous.status)) return !moneyReturned(next.status);
+  return previous.status === "approved" && WAITING_STATUSES.has(next.status);
+}
+
+/**
+ * What a payment Mercado Pago reports does to an order: "pay" when it
+ * settles the order, "patch" with the fields to store, "ignore" when there
+ * is nothing worth keeping.
+ *
+ * An approved payment that does not pay the order (a second one once it is
+ * paid, or one for another amount) goes to `unmatchedPayments`, so the
+ * business sees money it has to give back; later states of a payment
+ * already there replace it. One reported already refunded or charged back
+ * goes there too, so that its approval, if read earlier and saved later,
+ * is recognized as older. While the order is unpaid, `payment` follows
+ * the latest attempt, for the order pages; once paid, it stays the payment
+ * that paid, and only its own later states (a refund) replace it. A
+ * state older than the one recorded is ignored (see isStaleState).
+ */
+export function paymentUpdate(
+  order: OrderPayments,
+  payment: StorePayment,
+):
+  | { kind: "pay" }
+  | { kind: "patch"; payment?: StorePayment; unmatchedPayments?: StorePayment[] }
+  | { kind: "ignore" } {
+  const unmatched = order.unmatchedPayments ?? [];
+  const index = unmatched.findIndex((entry) => entry.id === payment.id);
+  const recorded = index !== -1 ? unmatched[index] : order.payment;
+  if (isStaleState(recorded, payment)) return { kind: "ignore" };
+  if (index !== -1) {
+    return {
+      kind: "patch",
+      unmatchedPayments: unmatched.map((entry, at) => (at === index ? payment : entry)),
+      ...(order.payment?.id === payment.id ? { payment } : {}),
+    };
+  }
+  const tookMoney = payment.status === "approved" || moneyReturned(payment.status);
+  if (order.status === "paid") {
+    if (order.payment?.id === payment.id) return { kind: "patch", payment };
+    if (tookMoney) return { kind: "patch", unmatchedPayments: [...unmatched, payment] };
+    // Another attempt that took no money.
+    return { kind: "ignore" };
+  }
+  if (paysOrder(payment, order.totalCents)) return { kind: "pay" };
+  if (tookMoney) {
+    return { kind: "patch", payment, unmatchedPayments: [...unmatched, payment] };
+  }
+  return { kind: "patch", payment };
+}
+
+/** Whether one of an order's unmatched payments still holds the buyer's money. */
+export function hasPaymentToReview(
+  unmatchedPayments: readonly StorePayment[] | undefined,
+): boolean {
+  return unmatchedPayments?.some((payment) => payment.status === "approved") ?? false;
+}
+
+/**
  * The timezone a paid online order counts toward in the sales rollups
  * (see localUtcOffsetMinutes for the sign): Buenos Aires, which has kept
  * UTC−3 without daylight saving since 2009. The store only sells in

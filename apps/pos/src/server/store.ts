@@ -23,11 +23,11 @@ import { createAnonymousConvexClient } from "./convex";
 import { decrypt, encrypt, type EncryptedValue } from "./crypto";
 import {
   createPreference,
-  decisivePayment,
   getAccount,
   isTestAccount,
   type MercadoPagoAccount,
   MercadoPagoError,
+  paymentsToRecord,
   searchOrderPayments,
   storePayment,
 } from "./mercadopago";
@@ -252,8 +252,9 @@ export const createStoreCheckout = createServerFn({ method: "POST" })
 /**
  * Asks Mercado Pago how an order's payment went and records it: what the
  * order page does when the buyer comes back, so a payment is seen even when
- * the webhook is late, lost or (on localhost) never sent. Only with the
- * order's secret.
+ * the webhook is late, lost or (on localhost) never sent. A paid order is
+ * asked too: recordPayment never pays it twice, and a second payment of it
+ * or a refund may only be heard of here. Only with the order's secret.
  */
 export const syncStoreOrder = createServerFn({ method: "POST" })
   .validator(z.object({ orderId: z.string().max(64), token: z.string().max(128) }))
@@ -267,23 +268,25 @@ export const syncStoreOrder = createServerFn({ method: "POST" })
         token: data.token,
       });
       if (!order) throw new BuyerError("No encontramos el pedido.");
-      if (order.status === "paid") return { status: order.status };
       const store = await convex.query(api.storeServer.storeCredentials, {
         secret,
         storeId: order.storeId,
       });
       if (!store?.accessToken) return { status: order.status };
-      const payment = decisivePayment(
+      const payments = paymentsToRecord(
         await searchOrderPayments(decrypt(store.accessToken), order.orderId),
       );
-      if (!payment) return { status: order.status };
-      const recorded = await convex.mutation(api.storeServer.recordPayment, {
-        secret,
-        storeId: order.storeId,
-        orderReference: order.orderId,
-        payment: storePayment(payment),
-      });
-      return { status: recorded.outcome === "paid" ? ("paid" as const) : order.status };
+      let paid = false;
+      for (const payment of payments) {
+        const recorded = await convex.mutation(api.storeServer.recordPayment, {
+          secret,
+          storeId: order.storeId,
+          orderReference: order.orderId,
+          payment: storePayment(payment),
+        });
+        if (recorded.outcome === "paid") paid = true;
+      }
+      return { status: paid ? ("paid" as const) : order.status };
     }),
   );
 

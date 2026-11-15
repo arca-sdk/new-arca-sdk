@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { Authenticated, usePaginatedQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ExternalLink } from "lucide-react";
 import { formatCents, formatTimestamp } from "@arca-sdk/core/format";
@@ -87,6 +87,7 @@ function OnlineStore() {
           </p>
         )
       )}
+      {store && <OrdersToReviewCard />}
       {store && <OrdersCard />}
     </>
   );
@@ -440,6 +441,7 @@ function StoreSettingsForm({ store }: { store: StoreView }) {
 }
 
 type OrderRow = FunctionReturnType<typeof api.store.listOrders>[number];
+type OrderPayment = OrderRow["unmatchedPayments"][number];
 
 function paymentNote(order: OrderRow): string | undefined {
   const payment = order.payment;
@@ -449,6 +451,8 @@ function paymentNote(order: OrderRow): string | undefined {
     if (payment.status === "charged_back") return "Contracargo";
     return undefined;
   }
+  // Set aside since it did not pay the order: its own note says where it stands.
+  if (order.unmatchedPayments.some((entry) => entry.id === payment.id)) return undefined;
   if (payment.status === "approved") {
     return `Pago aprobado por ${formatCents(payment.amountCents)}, distinto del total: revisalo en Mercado Pago`;
   }
@@ -459,10 +463,147 @@ function paymentNote(order: OrderRow): string | undefined {
   return `Pago ${payment.status}`;
 }
 
+/** An amount in pesos, or with its currency when Mercado Pago charged another. */
+function paymentAmount(payment: OrderPayment): string {
+  const amount = formatCents(payment.amountCents);
+  return payment.currency === "ARS" ? amount : `${amount} ${payment.currency}`;
+}
+
+/**
+ * Why Mercado Pago holds money of an order that the order did not take: a
+ * second payment once it was paid, or a payment for another amount than
+ * its total. The operation number is how Mercado Pago's activity finds it.
+ */
+function unmatchedPaymentNote(order: OrderRow, payment: OrderPayment): string {
+  const operation = `operación ${payment.id}`;
+  if (payment.status === "refunded") {
+    return `Cobro de ${paymentAmount(payment)} devuelto (${operation}).`;
+  }
+  if (payment.status === "charged_back") {
+    return `Cobro de ${paymentAmount(payment)} con contracargo (${operation}).`;
+  }
+  if (payment.status !== "approved") {
+    return `Cobro de ${paymentAmount(payment)}: ${payment.status} (${operation}).`;
+  }
+  return order.status === "paid"
+    ? `El comprador pagó dos veces: Mercado Pago cobró otros ${paymentAmount(payment)} (${operation}). Devolvé ese cobro desde tu cuenta de Mercado Pago.`
+    : `Mercado Pago cobró ${paymentAmount(payment)} (${operation}), distinto del total, y el pedido no se dio por pagado. Revisalo en tu cuenta de Mercado Pago.`;
+}
+
 function StatusBadge({ status }: { status: OrderRow["status"] }) {
   if (status === "paid") return <Badge>Pagado</Badge>;
   if (status === "expired") return <Badge variant="outline">Vencido</Badge>;
   return <Badge variant="secondary">Esperando pago</Badge>;
+}
+
+const warningText = "text-sm text-amber-700 dark:text-amber-400";
+
+function OrderItem({ order }: { order: OrderRow }) {
+  const note = paymentNote(order);
+  return (
+    <li className="flex flex-col gap-2 py-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="font-medium">#{order._id.slice(-6).toUpperCase()}</span>
+          <StatusBadge status={order.status} />
+          <span className="text-sm text-muted-foreground">
+            {formatTimestamp(order.createdAt)}
+          </span>
+        </div>
+        <span className="font-semibold tabular-nums">{formatCents(order.totalCents)}</span>
+      </div>
+      <div className="text-sm">
+        {order.buyer.name} ·{" "}
+        <a className="underline-offset-4 hover:underline" href={`mailto:${order.buyer.email}`}>
+          {order.buyer.email}
+        </a>{" "}
+        ·{" "}
+        <a className="underline-offset-4 hover:underline" href={`tel:${order.buyer.phone}`}>
+          {order.buyer.phone}
+        </a>
+      </div>
+      <ul className="text-sm text-muted-foreground">
+        {order.items.map((item, index) => (
+          <li key={index} className="flex justify-between gap-4">
+            <span>
+              {item.quantity} × {item.name}
+            </span>
+            <span className="tabular-nums">{formatCents(item.totalCents)}</span>
+          </li>
+        ))}
+      </ul>
+      {note && (
+        <p
+          className={
+            order.status === "paid" && order.payment?.status === "approved"
+              ? "text-sm text-muted-foreground"
+              : warningText
+          }
+        >
+          {note}
+        </p>
+      )}
+      {order.unmatchedPayments.map((payment) => (
+        <p
+          key={payment.id}
+          className={
+            payment.status === "approved" ? warningText : "text-sm text-muted-foreground"
+          }
+        >
+          {unmatchedPaymentNote(order, payment)}
+        </p>
+      ))}
+    </li>
+  );
+}
+
+/** How many orders to review the card loads at a time. */
+const REVIEW_PAGE_SIZE = 20;
+
+/**
+ * The orders where Mercado Pago took money that did not pay them, above
+ * the latest orders and however old: the buyer is owed it, or the business
+ * has to find out why. An order leaves the list once those payments are
+ * refunded. Oldest first, with the rest a "Cargar más" away.
+ */
+function OrdersToReviewCard() {
+  const toReview = usePaginatedQuery(
+    api.store.listOrdersToReview,
+    {},
+    { initialNumItems: REVIEW_PAGE_SIZE },
+  );
+  const orders = toReview.results;
+  if (orders.length === 0) return null;
+  return (
+    <Card className="ring-amber-500/50">
+      <CardHeader>
+        <CardTitle>Cobros para revisar</CardTitle>
+        <CardDescription>
+          Mercado Pago cobró en estos pedidos más de lo que corresponde. Cuando
+          devuelvas el cobro, el pedido sale de esta lista.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="flex flex-col gap-3">
+          <ul className="flex flex-col divide-y">
+            {orders.map((order) => (
+              <OrderItem key={order._id} order={order} />
+            ))}
+          </ul>
+          {toReview.status === "CanLoadMore" && (
+            <div>
+              <Button variant="outline" onClick={() => toReview.loadMore(REVIEW_PAGE_SIZE)}>
+                Cargar más
+              </Button>
+            </div>
+          )}
+          {toReview.status === "LoadingMore" && (
+            <p className="text-sm text-muted-foreground">Cargando…</p>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
 }
 
 function OrdersCard() {
@@ -483,58 +624,9 @@ function OrdersCard() {
           <p className="text-sm text-muted-foreground">Todavía no hay pedidos.</p>
         ) : (
           <ul className="flex flex-col divide-y">
-            {orders.map((order) => {
-              const note = paymentNote(order);
-              return (
-                <li key={order._id} className="flex flex-col gap-2 py-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium">
-                        #{order._id.slice(-6).toUpperCase()}
-                      </span>
-                      <StatusBadge status={order.status} />
-                      <span className="text-sm text-muted-foreground">
-                        {formatTimestamp(order.createdAt)}
-                      </span>
-                    </div>
-                    <span className="font-semibold tabular-nums">
-                      {formatCents(order.totalCents)}
-                    </span>
-                  </div>
-                  <div className="text-sm">
-                    {order.buyer.name} ·{" "}
-                    <a className="underline-offset-4 hover:underline" href={`mailto:${order.buyer.email}`}>
-                      {order.buyer.email}
-                    </a>{" "}
-                    ·{" "}
-                    <a className="underline-offset-4 hover:underline" href={`tel:${order.buyer.phone}`}>
-                      {order.buyer.phone}
-                    </a>
-                  </div>
-                  <ul className="text-sm text-muted-foreground">
-                    {order.items.map((item, index) => (
-                      <li key={index} className="flex justify-between gap-4">
-                        <span>
-                          {item.quantity} × {item.name}
-                        </span>
-                        <span className="tabular-nums">{formatCents(item.totalCents)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  {note && (
-                    <p
-                      className={
-                        order.status === "paid" && order.payment?.status === "approved"
-                          ? "text-sm text-muted-foreground"
-                          : "text-sm text-amber-700 dark:text-amber-400"
-                      }
-                    >
-                      {note}
-                    </p>
-                  )}
-                </li>
-              );
-            })}
+            {orders.map((order) => (
+              <OrderItem key={order._id} order={order} />
+            ))}
           </ul>
         )}
       </CardContent>
