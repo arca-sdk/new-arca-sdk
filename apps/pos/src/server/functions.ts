@@ -36,8 +36,11 @@ import {
   type Promotion,
 } from "@arca-sdk/core/invoice";
 import {
+  formatCents,
+  isoDateInBuenosAires,
   MAX_AMOUNT_CENTS,
   MAX_UTC_OFFSET_MINUTES,
+  shiftIsoDate,
   todayInBuenosAires,
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
@@ -57,6 +60,7 @@ import {
   type ScaleTemplate,
 } from "#/lib/barcodes";
 import { withPromotion } from "#/lib/promotions";
+import { UNLINKED_CREDIT_NOTE_ENABLED } from "#/lib/unlinked-return";
 
 /**
  * Server functions only forward `Error.message` to the browser, and native
@@ -134,6 +138,11 @@ export interface CreateInvoiceResult {
   caeExpiration?: string;
   errors: InvoiceDetailMessage[];
   observations: InvoiceDetailMessage[];
+  /**
+   * A nota de crédito without its factura: the period of sales it adjusts
+   * (`YYYY-MM-DD` days), printed in place of the factura's reference.
+   */
+  periodo?: { from: string; to: string };
 }
 
 /**
@@ -585,6 +594,7 @@ function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
     caeExpiration: row.caeExpiration,
     errors: row.errors ?? [],
     observations: row.observations ?? [],
+    periodo: row.periodoAsoc,
   };
 }
 
@@ -667,6 +677,12 @@ interface VoucherRequest {
     voucherNumber: number;
     createdAt: number;
   };
+  /**
+   * Notas de crédito without a voucher to credit: the period of sales they
+   * adjust, sent as PeriodoAsoc instead (rules 10197, 10208), as
+   * `YYYY-MM-DD` days.
+   */
+  periodo?: { from: string; to: string };
 }
 
 /**
@@ -700,6 +716,14 @@ function requestCae(
                   CbteFch: yyyymmddInBuenosAires(request.asociado.createdAt),
                 },
               ],
+            },
+          }
+        : {}),
+      ...(request.periodo
+        ? {
+            PeriodoAsoc: {
+              FchDesde: request.periodo.from.replaceAll("-", ""),
+              FchHasta: request.periodo.to.replaceAll("-", ""),
             },
           }
         : {}),
@@ -1265,37 +1289,15 @@ export const createReturn = createServerFn({ method: "POST" })
             utcOffsetMinutes: data.utcOffsetMinutes,
           }),
         )) as Doc<"sales">;
-        return {
-          createdAt: row.createdAt,
-          items: row.items.map((item) => ({
-            name: item.name,
-            quantity: item.quantity,
-            totalCents: item.totalCents ?? listLineTotalCents(item),
-          })),
-          totalCents: row.totalCents,
-          paymentMethod: row.paymentMethod,
-          restocked: row.restocked ?? false,
-        };
+        return devolucionResult(row);
       }
 
       return await underOperationClaim<CreateReturnResult>(
         session,
         data.operationId,
-        (row) => {
-          const creditNote = resultFromRecorded(row);
-          return {
-            createdAt: row.createdAt,
-            items: creditNote.items,
-            totalCents: creditNote.totalCents,
-            paymentMethod: row.paymentMethod,
-            restocked: row.restocked ?? false,
-            creditNote,
-          };
-        },
+        returnOfCreditNote,
         async (emit) => {
           const config = await loadArcaConfig(session);
-          const client = getArcaClient(session, config);
-
           const ticket = (await callConvex(session.convex, (convex) =>
             convex.query(api.returns.getReturnable, { ref }),
           )) as ReturnableTicket | null;
@@ -1327,105 +1329,387 @@ export const createReturn = createServerFn({ method: "POST" })
             ticket.items.map((item) => item.returnedQuantity),
             data.lines,
           );
-          const items = returnedItems(ticket.items, priced.lines);
-          // The NC's amounts are the refund with its IVA: one gross line
-          // per returned line, at that line's rate.
-          const amounts = computeInvoiceAmounts(
-            items.map((item) => ({
-              unitPriceCents: item.totalCents,
-              quantity: 1,
-              ivaRateId: item.ivaRateId,
-            })),
-          );
-          // Same receiver as the invoice: the asoc must share it (rule 811).
-          const receptor = {
-            docTipo: original.receptorDocTipo ?? DOC_TIPO_OTRO,
-            docNro: original.receptorDocNro ?? 0,
-            condicionIVAId: original.receptorCondicionIVAId ?? CONSUMIDOR_FINAL,
-          };
-          // The NC stays in its original's class chain (obs 806) and has its
-          // own numbering per (PtoVta, CbteTipo).
-          const outcome = await requestCae(
-            client,
+          return await emitCreditNote(
+            session,
             config,
             {
-              voucherType: CREDIT_NOTE_TYPE_BY_CLASS[invoiceClass],
               invoiceClass,
-              receptor,
-              amounts,
-              asociado: {
-                voucherType: original.voucherType,
-                pointOfSale: original.pointOfSale,
-                voucherNumber: original.voucherNumber,
-                createdAt: ticket.createdAt,
+              // Same receiver as the invoice: the asoc must share it (rule 811).
+              receptor: {
+                docTipo: original.receptorDocTipo ?? DOC_TIPO_OTRO,
+                docNro: original.receptorDocNro ?? 0,
+                condicionIVAId:
+                  original.receptorCondicionIVAId ?? CONSUMIDOR_FINAL,
               },
+              items: returnedItems(ticket.items, priced.lines),
+              reference: {
+                kind: "factura",
+                annulsId: ref.id,
+                voucher: {
+                  voucherType: original.voucherType,
+                  pointOfSale: original.pointOfSale,
+                  voucherNumber: original.voucherNumber,
+                  createdAt: ticket.createdAt,
+                },
+              },
+              restock: data.restock,
+              paymentMethod: data.paymentMethod,
             },
+            data,
             emit,
           );
-          const { pointOfSale, voucherType, voucherNumber } = outcome.voucher;
+        },
+      );
+    }),
+  );
 
-          const createdAt = Date.now();
-          await callConvex(session.convex, (convex) =>
-            convex.mutation(api.invoices.recordInvoice, {
-              createdAt,
-              environment: config.environment,
-              cuit: config.cuit,
-              pointOfSale,
-              voucherType,
-              voucherNumber,
-              amount: amounts.totalCents / 100,
-              currency: "PES",
-              status: outcome.status,
-              cae: outcome.cae,
-              caeExpiration: outcome.caeExpiration,
-              netAmount: amounts.netCents / 100,
-              ivaAmount: amounts.ivaCents / 100,
-              receptorDocTipo:
-                receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
-              receptorDocNro:
-                receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
-              receptorCondicionIVAId: receptor.condicionIVAId,
-              paymentMethod: data.paymentMethod,
-              items,
-              observations:
-                outcome.observations.length > 0 ? outcome.observations : undefined,
-              errors: outcome.errors.length > 0 ? outcome.errors : undefined,
-              operationId: data.operationId,
-              annulsId: ref.id,
-              // A rejected NC restored nothing, and the row says so.
-              restocked: outcome.status === "approved" && data.restock,
-              utcOffsetMinutes: data.utcOffsetMinutes,
-            }),
+/** A devolución as recorded, as the register shows and prints it. */
+function devolucionResult(row: Doc<"sales">): CreateReturnResult {
+  return {
+    createdAt: row.createdAt,
+    items: row.items.map((item) => ({
+      name: item.name,
+      quantity: item.quantity,
+      totalCents: item.totalCents ?? listLineTotalCents(item),
+    })),
+    totalCents: row.totalCents,
+    paymentMethod: row.paymentMethod,
+    restocked: row.restocked ?? false,
+  };
+}
+
+/** A nota de crédito a previous attempt recorded, replayed as its return. */
+function returnOfCreditNote(row: Doc<"invoices">): CreateReturnResult {
+  const creditNote = resultFromRecorded(row);
+  return {
+    createdAt: row.createdAt,
+    items: creditNote.items,
+    totalCents: creditNote.totalCents,
+    paymentMethod: row.paymentMethod,
+    restocked: row.restocked ?? false,
+    creditNote,
+  };
+}
+
+/** A nota de crédito about to be emitted: what it gives back, to whom, and what it adjusts. */
+interface CreditNoteDraft {
+  invoiceClass: InvoiceClass;
+  receptor: { docTipo: number; docNro: number; condicionIVAId: number };
+  /** The lines given back, with what each refunds (`totalCents`). */
+  items: NonNullable<Doc<"invoices">["items"]>;
+  /**
+   * The factura it credits (CbtesAsoc), or, for a return without its sale,
+   * the period of sales it adjusts (PeriodoAsoc), as `YYYY-MM-DD` days.
+   */
+  reference:
+    | {
+        kind: "factura";
+        annulsId: Id<"invoices">;
+        voucher: NonNullable<VoucherRequest["asociado"]>;
+      }
+    | { kind: "period"; from: string; to: string };
+  restock: boolean;
+  paymentMethod?: PaymentMethod;
+}
+
+/**
+ * Emits a nota de crédito under the claim `emit` belongs to and records
+ * ARCA's answer: the refund with its IVA (one gross line per returned
+ * line, at that line's rate), in its class's own numbering. Stock and
+ * rollups follow in recordInvoice only if ARCA approved it.
+ */
+async function emitCreditNote(
+  session: Awaited<ReturnType<typeof requireSession>>,
+  config: Awaited<ReturnType<typeof loadArcaConfig>>,
+  draft: CreditNoteDraft,
+  operation: { operationId: string; utcOffsetMinutes: number },
+  emit: ClaimedEmit,
+): Promise<CreateReturnResult> {
+  const client = getArcaClient(session, config);
+  const { invoiceClass, receptor, items, reference } = draft;
+  const amounts = computeInvoiceAmounts(
+    items.map((item) => ({
+      unitPriceCents: item.totalCents ?? listLineTotalCents(item),
+      quantity: 1,
+      ivaRateId: item.ivaRateId,
+    })),
+  );
+  // The NC stays in its original's class chain (obs 806) and has its own
+  // numbering per (PtoVta, CbteTipo).
+  const outcome = await requestCae(
+    client,
+    config,
+    {
+      voucherType: CREDIT_NOTE_TYPE_BY_CLASS[invoiceClass],
+      invoiceClass,
+      receptor,
+      amounts,
+      asociado: reference.kind === "factura" ? reference.voucher : undefined,
+      periodo:
+        reference.kind === "period"
+          ? { from: reference.from, to: reference.to }
+          : undefined,
+    },
+    emit,
+  );
+  const { pointOfSale, voucherType, voucherNumber } = outcome.voucher;
+  // A rejected NC restored nothing, and the row says so.
+  const restocked = outcome.status === "approved" && draft.restock;
+
+  const createdAt = Date.now();
+  await callConvex(session.convex, (convex) =>
+    convex.mutation(api.invoices.recordInvoice, {
+      createdAt,
+      environment: config.environment,
+      cuit: config.cuit,
+      pointOfSale,
+      voucherType,
+      voucherNumber,
+      amount: amounts.totalCents / 100,
+      currency: "PES",
+      status: outcome.status,
+      cae: outcome.cae,
+      caeExpiration: outcome.caeExpiration,
+      netAmount: amounts.netCents / 100,
+      ivaAmount: amounts.ivaCents / 100,
+      receptorDocTipo:
+        receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docTipo,
+      receptorDocNro:
+        receptor.docTipo === DOC_TIPO_OTRO ? undefined : receptor.docNro,
+      receptorCondicionIVAId: receptor.condicionIVAId,
+      paymentMethod: draft.paymentMethod,
+      items,
+      observations:
+        outcome.observations.length > 0 ? outcome.observations : undefined,
+      errors: outcome.errors.length > 0 ? outcome.errors : undefined,
+      operationId: operation.operationId,
+      annulsId: reference.kind === "factura" ? reference.annulsId : undefined,
+      periodoAsoc:
+        reference.kind === "period"
+          ? { from: reference.from, to: reference.to }
+          : undefined,
+      restocked,
+      utcOffsetMinutes: operation.utcOffsetMinutes,
+    }),
+  );
+
+  const printableItems = items.map(resultLine);
+  return {
+    createdAt,
+    items: printableItems,
+    totalCents: amounts.totalCents,
+    paymentMethod: draft.paymentMethod,
+    restocked,
+    creditNote: {
+      status: outcome.status,
+      invoiceClass,
+      voucherType,
+      voucherNumber,
+      pointOfSale,
+      createdAt,
+      receptorDocTipo: receptor.docTipo,
+      receptorDocNro: receptor.docNro,
+      receptorCondicionIVAId: receptor.condicionIVAId,
+      items: printableItems,
+      totalCents: amounts.totalCents,
+      netCents: amounts.netCents,
+      ivaCents: amounts.ivaCents,
+      discountCents: 0,
+      cae: outcome.cae,
+      caeExpiration: outcome.caeExpiration,
+      errors: outcome.errors,
+      observations: outcome.observations,
+      periodo:
+        reference.kind === "period"
+          ? { from: reference.from, to: reference.to }
+          : undefined,
+    },
+  };
+}
+
+/* -------------------------------------------------------------------------
+ * Returns without their sale.
+ * ------------------------------------------------------------------------- */
+
+/**
+ * How far back the sales a nota de crédito without its factura adjusts go
+ * (its PeriodoAsoc, up to today): the window the register searches a
+ * product's sales in, beyond which a sale is found by its ticket.
+ */
+export const UNLINKED_RETURN_PERIOD_DAYS = 90;
+
+const unlinkedReturnSchema = z.object({
+  /** The products given back, by the code scanned, at the price agreed per unit. */
+  items: z
+    .array(
+      z.object({
+        barcode: z.string().trim().min(1),
+        quantity: quantitySchema,
+        unitPriceCents: z.number().int().positive().max(MAX_AMOUNT_CENTS),
+      }),
+    )
+    .min(1, "Escaneá al menos un producto para devolver")
+    .max(200),
+  /** Whether the returned units go back to stock. */
+  restock: z.boolean(),
+  /** How the money goes back to the customer. */
+  paymentMethod: paymentMethodSchema,
+  /**
+   * The nota de crédito's class and receiver; undefined records a
+   * devolución sin factura instead.
+   */
+  creditNote: z
+    .object({
+      invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
+      receptorCuit: z.string().trim().optional(),
+      receptorCondicionIVAId: z.number().int().optional(),
+      receptorDoc: z.string().trim().optional(),
+    })
+    .optional(),
+  /** Per-return idempotency key; a retry with the same key replays the result. */
+  operationId: z.string().uuid(),
+  utcOffsetMinutes: utcOffsetMinutesSchema,
+});
+
+export type UnlinkedReturnRequest = z.infer<typeof unlinkedReturnSchema>;
+
+/**
+ * The lines of a return without its sale, at the price agreed per unit,
+ * which is never more than the product sells for today (its list price, or
+ * a scale label's own amount): a return nobody can trace refunds at most
+ * what the goods are worth now.
+ */
+async function priceUnlinkedReturn(
+  session: Awaited<ReturnType<typeof requireSession>>,
+  items: UnlinkedReturnRequest["items"],
+): Promise<NonNullable<Doc<"invoices">["items"]>> {
+  const lines = await resolveLines(
+    session,
+    items.map((item) => ({
+      kind: "product" as const,
+      barcode: item.barcode,
+      quantity: item.quantity,
+    })),
+  );
+  return lines.map((line, index) => {
+    const agreed = items[index]!.unitPriceCents;
+    if (agreed > line.unitPriceCents) {
+      throw new Error(
+        `${line.name} se devuelve a ${formatCents(line.unitPriceCents)} como mucho: es su precio de hoy.`,
+      );
+    }
+    return {
+      barcode: line.barcode,
+      productBarcode: line.productBarcode,
+      name: line.name,
+      unitPriceCents: agreed,
+      quantity: line.quantity,
+      ivaRateId: line.ivaRateId,
+      totalCents: agreed * line.quantity,
+    };
+  });
+}
+
+/**
+ * Gives back goods whose sale nobody could find (no ticket, and the
+ * register's search did not turn it up): only an admin may, at today's
+ * price or less (see priceUnlinkedReturn). With `creditNote`, a nota de
+ * crédito of that class and receiver that adjusts the last
+ * UNLINKED_RETURN_PERIOD_DAYS of sales (PeriodoAsoc, which ARCA accepts in
+ * place of the factura, error 10197); without, a devolución sin factura.
+ * Either way the stock comes back when the goods are fit for sale and the
+ * rollups lose the refund. Idempotent on `operationId`.
+ *
+ * The nota de crédito is refused while UNLINKED_CREDIT_NOTE_ENABLED is off.
+ */
+export const createUnlinkedReturn = createServerFn({ method: "POST" })
+  .validator(unlinkedReturnSchema)
+  .handler(({ data }): Promise<CreateReturnResult> =>
+    withErrorDetail("Devolución sin comprobante", async () => {
+      // Checked here too, before anything is asked of ARCA: recordInvoice
+      // refuses the NC of a non-admin, but by then ARCA has authorized it.
+      const { orgRole } = await auth();
+      if (orgRole !== "org:admin") {
+        throw new Error("Solo un administrador puede devolver sin comprobante.");
+      }
+      const choice = data.creditNote;
+      if (choice && !UNLINKED_CREDIT_NOTE_ENABLED) {
+        throw new Error(
+          "Una devolución sin comprobante no sale como nota de crédito: registrala como devolución sin factura.",
+        );
+      }
+      const session = await requireSession();
+      // One key is one return, whichever kind it is asked as now: whatever
+      // already went out under it is replayed (or waited for), never
+      // recorded a second time as the other kind.
+      const devolucion = (await callConvex(session.convex, (convex) =>
+        convex.query(api.sales.getSaleByOperation, {
+          operationId: data.operationId,
+        }),
+      )) as Doc<"sales"> | null;
+      if (devolucion) return devolucionResult(devolucion);
+
+      if (!choice) {
+        const claimed = await callConvex(session.convex, (convex) =>
+          convex.query(api.returns.creditNoteByOperation, {
+            operationId: data.operationId,
+          }),
+        );
+        if (claimed.state === "recorded") return returnOfCreditNote(claimed.invoice);
+        if (claimed.state === "pending") {
+          throw new Error(
+            "Esta devolución ya se mandó como nota de crédito y ARCA no confirmó la respuesta. Reintentala como nota de crédito: se consulta antes de emitir otra.",
           );
-
-          const printableItems = items.map(resultLine);
-          return {
-            createdAt,
-            items: printableItems,
-            totalCents: amounts.totalCents,
+        }
+        const items = await priceUnlinkedReturn(session, data.items);
+        const row = (await callConvex(session.convex, (convex) =>
+          convex.mutation(api.returns.recordUnlinkedSaleReturn, {
+            createdAt: Date.now(),
+            items,
+            restock: data.restock,
             paymentMethod: data.paymentMethod,
-            restocked: outcome.status === "approved" && data.restock,
-            creditNote: {
-              status: outcome.status,
-              invoiceClass,
-              voucherType,
-              voucherNumber,
-              pointOfSale,
-              createdAt,
-              receptorDocTipo: receptor.docTipo,
-              receptorDocNro: receptor.docNro,
-              receptorCondicionIVAId: receptor.condicionIVAId,
-              items: printableItems,
-              totalCents: amounts.totalCents,
-              netCents: amounts.netCents,
-              ivaCents: amounts.ivaCents,
-              discountCents: 0,
-              cae: outcome.cae,
-              caeExpiration: outcome.caeExpiration,
-              errors: outcome.errors,
-              observations: outcome.observations,
+            operationId: data.operationId,
+            utcOffsetMinutes: data.utcOffsetMinutes,
+          }),
+        )) as Doc<"sales">;
+        return devolucionResult(row);
+      }
+
+      return await underOperationClaim<CreateReturnResult>(
+        session,
+        data.operationId,
+        returnOfCreditNote,
+        async (emit) => {
+          const config = await loadArcaConfig(session);
+          const allowedClasses = availableInvoiceClasses(
+            config.issuerIvaCondition,
+            config.facturaALeyenda,
+          );
+          if (!allowedClasses.includes(choice.invoiceClass)) {
+            throw new Error(
+              `Según la configuración del emisor no se puede emitir una nota de crédito ${choice.invoiceClass}.`,
+            );
+          }
+          const items = await priceUnlinkedReturn(session, data.items);
+          const to = isoDateInBuenosAires(Date.now());
+          return await emitCreditNote(
+            session,
+            config,
+            {
+              invoiceClass: choice.invoiceClass,
+              receptor: resolveReceptor(choice, config.cuit),
+              items,
+              reference: {
+                kind: "period",
+                from: shiftIsoDate(to, -UNLINKED_RETURN_PERIOD_DAYS),
+                to,
+              },
+              restock: data.restock,
+              paymentMethod: data.paymentMethod,
             },
-          };
+            data,
+            emit,
+          );
         },
       );
     }),

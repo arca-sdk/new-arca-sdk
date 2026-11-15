@@ -695,8 +695,11 @@ export function ReturnResult({
   onClose,
 }: {
   result: CreateReturnResult;
-  /** The ticket given back, as listed: the printed return names it. */
-  original: { title: string; voucher?: string; createdAt: number };
+  /**
+   * The ticket given back, as listed: the printed return names it.
+   * Undefined for goods returned without their sale.
+   */
+  original: { title: string; voucher?: string; createdAt: number } | undefined;
   business: BusinessInfo;
   issuer: Issuer | undefined;
   printOnMount: boolean;
@@ -732,9 +735,10 @@ export function ReturnResult({
         netAmount: creditNote.netCents / 100,
         ivaAmount: creditNote.ivaCents / 100,
         items,
-        asociado: original.voucher
+        asociado: original?.voucher
           ? { label: original.title, voucher: original.voucher }
           : undefined,
+        periodoAsociado: creditNote.periodo,
       };
       buildTicket = (width) => buildFacturaTicket(printable, business, width);
     }
@@ -743,7 +747,7 @@ export function ReturnResult({
       createdAt: result.createdAt,
       amount: result.totalCents / 100,
       items,
-      returnOf: { createdAt: original.createdAt },
+      returnOf: { createdAt: original?.createdAt },
     };
     buildTicket = (width) => buildSaleTicket(printable, business, width);
   }

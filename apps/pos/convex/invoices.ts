@@ -143,6 +143,7 @@ export async function invoiceableSale(
     !row ||
     row.orgId !== orgId ||
     row.returnedSaleId !== undefined ||
+    row.returnWithoutTicket === true ||
     row.invoiceId !== undefined ||
     row.items.length === 0
   ) {
@@ -278,6 +279,8 @@ export const recordInvoice = mutation({
     operationId: v.optional(v.string()),
     /** Notas de crédito: the invoice credited (see the schema). */
     annulsId: v.optional(v.id("invoices")),
+    /** Notas de crédito without their factura: the period they adjust (see the schema). */
+    periodoAsoc: v.optional(v.object({ from: v.string(), to: v.string() })),
     /** Notas de crédito: whether the returned units go back to stock. */
     restocked: v.optional(v.boolean()),
     /** Facturas for a ticket first recorded without one: that sale (see the schema). */
@@ -286,8 +289,9 @@ export const recordInvoice = mutation({
     utcOffsetMinutes: v.number(),
   },
   handler: async (ctx, args) => {
-    const { orgId, userId } = await requireOrg(ctx);
+    const { orgId, userId, role } = await requireOrg(ctx);
     assertValidUtcOffset(args.utcOffsetMinutes);
+    const creditNote = args.annulsId !== undefined || isCreditNoteType(args.voucherType);
     // A claim taken over for reconciliation can be resolved twice: the
     // stalled request may still land after the retry recorded the voucher.
     // The approved voucher stands — nothing is written for the latecomer,
@@ -337,6 +341,18 @@ export const recordInvoice = mutation({
         );
       }
     }
+    // A nota de crédito without its factura is the return of a sale nobody
+    // could find, which only an admin may make (at today's price, see
+    // createUnlinkedReturn): it adjusts a period instead (PeriodoAsoc), and
+    // its lines are the caller's.
+    if (creditNote && args.annulsId === undefined && args.status === "approved") {
+      if (role !== "admin") {
+        throw new Error("Solo un administrador puede devolver sin comprobante.");
+      }
+      if (!args.periodoAsoc) {
+        throw new Error("La nota de crédito no dice qué factura ni qué período ajusta.");
+      }
+    }
     // A factura for a ticket first recorded without one: the sale must be
     // the caller's and still open to it, and the approved factura takes the
     // sale's own lines and total, not the caller's. Like the NC check above,
@@ -344,7 +360,7 @@ export const recordInvoice = mutation({
     // retry reconciles the voucher instead of emitting another.
     let sale: Doc<"sales"> | null = null;
     if (args.saleId !== undefined) {
-      if (args.annulsId !== undefined) {
+      if (creditNote) {
         throw new Error("Una nota de crédito no factura una venta.");
       }
       sale = await invoiceableSale(ctx, orgId, args.saleId);
@@ -372,7 +388,6 @@ export const recordInvoice = mutation({
     // taking its amount out of the rollups; rejected attempts leave both
     // untouched.
     if (args.status === "approved") {
-      const creditNote = args.annulsId !== undefined;
       if (sale) {
         // The sale already consumed the stock and sits in the rollups as a
         // ticket without invoice: it is taken out of them, and the factura

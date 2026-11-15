@@ -232,6 +232,17 @@ describe("buildFacturaTicket", () => {
     expect(text.indexOf("Asociado:")).toBeLessThan(text.indexOf("TOTAL:"));
   });
 
+  it("prints the period a nota de crédito without its factura adjusts", () => {
+    const text = ticketText({
+      ...baseInvoice,
+      voucherType: 13,
+      periodoAsociado: { from: "2026-07-14", to: "2026-10-12" },
+    });
+    expect(text).toContain("NOTA DE CREDITO C");
+    expect(text).toContain("Periodo asociado: 14/07/2026 al 12/10/2026");
+    expect(text).not.toContain("Asociado:");
+  });
+
   it("maps the NC letter per class (3 = A, 13 = C)", () => {
     expect(ticketText({ ...baseInvoice, voucherType: 3 })).toContain(
       "NOTA DE CREDITO A",
@@ -355,6 +366,14 @@ describe("buildSaleTicket", () => {
     expect(saleText(baseSale)).not.toContain("\x1dkI");
     // A code the barcode cannot carry is left out rather than failing the ticket.
     expect(saleText({ ...baseSale, lookupCode: "123" })).not.toContain("Para cambios");
+  });
+
+  it("says a devolución without its sale has no original ticket", () => {
+    const text = saleText({ ...baseSale, returnOf: {} });
+    expect(text).toContain("DEVOLUCION");
+    expect(text).toContain("Sin ticket original");
+    expect(text).not.toContain("Ticket original:");
+    expect(text).toContain("REINTEGRO:");
   });
 
   it("titles a devolución, names the original ticket and labels the refund", () => {
