@@ -19,6 +19,7 @@ import { withPromotion } from "../src/lib/promotions";
 import {
   availableUnits,
   buyerProblem,
+  centsLeftToReturn,
   hasPaymentToReview,
   linesLeftToReturn,
   MAX_LINE_QUANTITY,
@@ -284,6 +285,9 @@ export const orderForSync = query({
  * alone: nobody said the goods came back. A sale with a factura, or still
  * waiting on one, is left to the business (a nota de crédito only ARCA can
  * authorize); the store page says what is missing (see store.orderRow).
+ * So is one with only units charged nothing left (the free ones of a
+ * promotion, after the rest was returned at the register): a devolución
+ * needs an amount, and the refund has to be recorded all the same.
  */
 async function giveBackOrder(
   ctx: MutationCtx,
@@ -301,7 +305,7 @@ async function giveBackOrder(
     : null;
   if (ticket) {
     const lines = linesLeftToReturn(ticket.items, ticket.returned);
-    if (lines.length > 0) {
+    if (centsLeftToReturn(ticket.items, ticket.returned) > 0) {
       returnSaleId = await insertSaleReturn(ctx, ticket, {
         lines,
         restock: request?.restock ?? false,

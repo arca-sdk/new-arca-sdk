@@ -681,7 +681,12 @@ comprador de la configuración dice cómo se retira el pedido.
   **devolución** de todo lo que le queda a la venta, con el mismo código que
   las devoluciones de la caja: sale de Informes y, solo si el administrador
   lo pidió al devolver desde la Tienda, los productos vuelven al stock (si
-  Mercado Pago rechaza la devolución, el pedido lo olvida). Si la venta ya
+  Mercado Pago rechaza la devolución, el pedido lo olvida; si falla de otra
+  forma lo recuerda, porque todavía puede concretarse). Mientras ese pedido
+  está en curso, alrededor de un minuto, otro administrador no puede pedir
+  devolver el mismo pago ni la caja registrar una devolución de esa venta.
+  Si a la venta solo le quedan unidades que no se cobraron (las gratis de
+  una promoción), no se registra devolución. Si la venta ya
   tiene factura, o todavía espera la respuesta de ARCA, la Tienda avisa que
   falta la nota de crédito o la devolución en Comprobantes. Si parte de la
   venta ya se devolvió desde Comprobantes, la Tienda no ofrece devolver el

@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import {
   invoiceClassOfVoucherType,
   isCreditNoteType,
@@ -16,6 +16,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import { invoiceItemValidator, paymentMethodValidator } from "./schema";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { Infer } from "convex/values";
+import { refundInFlight } from "../src/lib/store";
 
 /**
  * Returns: a customer brings back some of what a ticket sold. An invoiced
@@ -250,6 +251,16 @@ export const recordSaleReturn = mutation({
 
     const ticket = await returnableSale(ctx, orgId, args.saleId);
     if (!ticket) throw new Error("No se encontró el ticket a devolver.");
+    const order = ticket.row.storeOrderId
+      ? await ctx.db.get(ticket.row.storeOrderId)
+      : null;
+    if (refundInFlight(order?.refundRequest, Date.now())) {
+      // The refund gives the whole payment back: a devolución recorded now
+      // would pay these units back a second time.
+      throw new ConvexError(
+        "Se está devolviendo el pago de este pedido online desde la Tienda. Esperá un momento y fijate cómo quedó.",
+      );
+    }
     const returnId = await insertSaleReturn(ctx, ticket, {
       lines: args.lines,
       restock: args.restock,

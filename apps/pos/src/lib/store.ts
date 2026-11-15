@@ -2,7 +2,9 @@ import {
   cartTotals,
   discountedLineTotalCents,
   finalLineTotalsCents,
+  refundCents,
   type ProductDiscount,
+  type ReturnableLine,
 } from "@arca-sdk/core/invoice";
 import { isPosHost } from "./storefront-host";
 
@@ -252,6 +254,41 @@ export function linesLeftToReturn(
   return items
     .map((item, line) => ({ line, quantity: item.quantity - (returned[line] ?? 0) }))
     .filter((entry) => entry.quantity > 0);
+}
+
+/**
+ * What giving back everything a sale has left would refund. Zero when only
+ * units that were charged nothing remain (the free ones of a promotion):
+ * a devolución needs an amount, so those are not one to record.
+ */
+export function centsLeftToReturn(
+  items: readonly ReturnableLine[],
+  returned: readonly number[],
+): number {
+  return linesLeftToReturn(items, returned).reduce(
+    (sum, entry) =>
+      sum + refundCents(items[entry.line]!, returned[entry.line] ?? 0, entry.quantity),
+    0,
+  );
+}
+
+/**
+ * How long a refund asked for from the store page holds its order: longer
+ * than the server takes to ask Mercado Pago and read the payment back.
+ */
+export const REFUND_REQUEST_HOLD_MS = 60_000;
+
+/**
+ * Whether a refund asked for from the store page may still be on its way
+ * to Mercado Pago. Meanwhile another admin's refund of the same payment
+ * and a return of the order's sale wait: either would act on what the
+ * refund is about to change.
+ */
+export function refundInFlight(
+  request: { requestedAt: number } | undefined,
+  now: number,
+): boolean {
+  return request !== undefined && now - request.requestedAt < REFUND_REQUEST_HOLD_MS;
 }
 
 /** Whether one of an order's unmatched payments still holds the buyer's money. */

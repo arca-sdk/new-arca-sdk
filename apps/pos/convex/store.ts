@@ -19,7 +19,8 @@ import {
   isImageOfProduct,
   isOwnProductImage,
   isValidStoreSlug,
-  linesLeftToReturn,
+  centsLeftToReturn,
+  refundInFlight,
 } from "../src/lib/store";
 import {
   isValidStoreDomain,
@@ -270,7 +271,8 @@ async function saleStanding(
   // A factura without its lines cannot be told apart: it still asks for its nota.
   if (!ticket) return { givenBack: false, missing: refunded && invoiced ? "credit_note" : undefined };
   const givenBack = ticket.returned.some((units) => units > 0);
-  const left = linesLeftToReturn(ticket.items, ticket.returned).length > 0;
+  // Units that were charged nothing are not a return to record.
+  const left = centsLeftToReturn(ticket.items, ticket.returned) > 0;
   return {
     givenBack,
     missing: refunded && left ? (invoiced ? "credit_note" : "return") : undefined,
@@ -358,7 +360,12 @@ export const listOrdersToReview = query({
  * storeServer.recordPayment). Returns the store whose token refunds it.
  */
 export const requestRefund = mutation({
-  args: { orderId: v.string(), paymentId: v.string(), restock: v.boolean() },
+  args: {
+    orderId: v.string(),
+    paymentId: v.string(),
+    restock: v.boolean(),
+    operationId: v.string(),
+  },
   handler: async (ctx, args) => {
     const session = await requireOrg(ctx);
     if (session.role !== "admin") {
@@ -380,6 +387,17 @@ export const requestRefund = mutation({
       throw new ConvexError("Ese pago ya no está aprobado: no queda nada para devolver.");
     }
     if (paying) {
+      const held = order.refundRequest;
+      if (
+        held?.paymentId === payment.id &&
+        held.requestedBy !== session.userId &&
+        refundInFlight(held, Date.now())
+      ) {
+        // Their choice about the stock would be swapped for this one.
+        throw new ConvexError(
+          "Otra persona está devolviendo este pago. Esperá un momento y fijate cómo quedó.",
+        );
+      }
       const sale = order.saleId ? await ctx.db.get(order.saleId) : null;
       if ((await saleStanding(ctx, order, sale)).givenBack) {
         // A full refund would pay back again what the register already did.
@@ -390,6 +408,7 @@ export const requestRefund = mutation({
       await ctx.db.patch(order._id, {
         refundRequest: {
           paymentId: payment.id,
+          operationId: args.operationId,
           restock: args.restock,
           requestedAt: Date.now(),
           requestedBy: session.userId,
@@ -403,15 +422,16 @@ export const requestRefund = mutation({
 /**
  * Forgets the refund an admin asked for when Mercado Pago refused it, so
  * its choice about the stock is not applied to a later refund made from
- * Mercado Pago, or to a chargeback (see refundStorePayment).
+ * Mercado Pago (see refundStorePayment). Only the attempt that asked for
+ * it drops it: a newer attempt's request is not this one's to forget.
  */
 export const dropRefundRequest = mutation({
-  args: { orderId: v.string(), paymentId: v.string() },
+  args: { orderId: v.string(), operationId: v.string() },
   handler: async (ctx, args) => {
     const orgId = await requireAdminOrgId(ctx);
     const id = ctx.db.normalizeId("storeOrders", args.orderId);
     const order = id ? await ctx.db.get(id) : null;
-    if (order?.orgId === orgId && order.refundRequest?.paymentId === args.paymentId) {
+    if (order?.orgId === orgId && order.refundRequest?.operationId === args.operationId) {
       await ctx.db.patch(order._id, { refundRequest: undefined });
     }
   },

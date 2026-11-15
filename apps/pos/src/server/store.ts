@@ -311,7 +311,8 @@ const refundSchema = z.object({
  * back from Mercado Pago and recorded, as its webhook would, so the page
  * shows the refund at once. A refund Mercado Pago refuses only fails here
  * when the payment did not end up refunded anyway (by an earlier attempt),
- * and then the request is dropped (see store.dropRefundRequest).
+ * and then this attempt's request is dropped (see store.dropRefundRequest).
+ * A refund that failed some other way keeps it: it may still go through.
  */
 export const refundStorePayment = createServerFn({ method: "POST" })
   .validator(refundSchema)
@@ -323,6 +324,7 @@ export const refundStorePayment = createServerFn({ method: "POST" })
           orderId: data.orderId,
           paymentId: data.paymentId,
           restock: data.restock,
+          operationId: data.operationId,
         }),
       );
       const secret = storeServerSecret();
@@ -345,21 +347,23 @@ export const refundStorePayment = createServerFn({ method: "POST" })
       } catch (error) {
         refundError = error;
       }
-      const dropRequest = () =>
-        session.convex.mutation(api.store.dropRefundRequest, {
-          orderId: data.orderId,
-          paymentId: data.paymentId,
-        });
+      // Mercado Pago answered no: nothing was refunded, so the request is
+      // forgotten. Any other failure may have refunded it, or still may, so
+      // the request stays for the notification.
+      const dropRequestIfRefused = async () => {
+        if (refundError instanceof MercadoPagoError && refundError.status < 500) {
+          await session.convex.mutation(api.store.dropRefundRequest, {
+            orderId: data.orderId,
+            operationId: data.operationId,
+          });
+        }
+      };
       let payment: RawPayment | null;
       try {
         payment = await getPayment(accessToken, data.paymentId);
       } catch (readError) {
         if (refundError === undefined) throw readError;
-        // Mercado Pago answered no: nothing was refunded. Any other failure
-        // may have refunded it, so the request stays for the webhook.
-        if (refundError instanceof MercadoPagoError && refundError.status < 500) {
-          await dropRequest();
-        }
+        await dropRequestIfRefused();
         throw refundError;
       }
       if (payment?.external_reference) {
@@ -371,7 +375,7 @@ export const refundStorePayment = createServerFn({ method: "POST" })
         });
       }
       if (refundError !== undefined && payment?.status !== "refunded") {
-        await dropRequest();
+        await dropRequestIfRefused();
         throw refundError;
       }
       return { status: payment?.status };

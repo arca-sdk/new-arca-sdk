@@ -908,11 +908,15 @@ export default defineSchema({
      * The refund of the paying payment that an admin last asked for from
      * the store page, kept until Mercado Pago reports the payment given
      * back: whether the units go back to stock is only known here (see
-     * store.requestRefund). One Mercado Pago refused stays until the next.
+     * store.requestRefund). One Mercado Pago refused is dropped; one whose
+     * outcome is unknown stays, for the notification that may still come.
+     * `operationId` tells one attempt from another, so an attempt only
+     * drops its own request.
      */
     refundRequest: v.optional(
       v.object({
         paymentId: v.string(),
+        operationId: v.string(),
         restock: v.boolean(),
         requestedAt: v.number(),
         requestedBy: v.string(),
