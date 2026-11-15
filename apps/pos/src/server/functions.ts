@@ -1237,8 +1237,9 @@ export interface CreateReturnResult {
  * and rollups follow only if ARCA approved it. Idempotent on `operationId`
  * on both paths.
  *
- * An exchange is a return plus a new ticket: after the return the cashier
- * scans what the customer takes instead, as a sale of its own.
+ * An exchange is a return plus a new ticket: the register records this
+ * return first and then the sale, with the refund in the payment method the
+ * difference moves in (see Exchange in src/lib/returns.ts).
  */
 export const createReturn = createServerFn({ method: "POST" })
   .validator(createReturnSchema)

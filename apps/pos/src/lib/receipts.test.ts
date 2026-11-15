@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   invoiceReceipt,
+  linesWithCode,
   mergeReceipts,
   printableLines,
   receiptsWithProduct,
@@ -452,5 +453,56 @@ describe("receiptsWithProduct", () => {
 
   it("keeps nothing when no line matches", () => {
     expect(found("fideos")).toEqual([]);
+  });
+});
+
+describe("linesWithCode", () => {
+  const weighed: ScaleTemplate = {
+    template: "200PPPIIII00",
+    amountDecimals: 0,
+    quantityDecimals: 0,
+  };
+  const ean13 = (body: string) => body + gs1CheckDigit(body);
+  const yerba = { ...item, barcode: "7790001", name: "Yerba Playadito 1kg" };
+  const yerbaMedio = { ...item, barcode: "77900012", name: "Yerba Playadito 500g" };
+  const queso = {
+    ...item,
+    barcode: ean13("200232345000"),
+    productBarcode: "200232",
+    name: "Queso cremoso",
+  };
+  const almacen = { ...item, barcode: "", custom: true, name: "Almacen" };
+  const ticket = [yerbaMedio, queso, almacen, yerba];
+
+  it("points at the lines of the scanned product, in any spelling of its code", () => {
+    expect(linesWithCode(ticket, "7790001")).toEqual([3]);
+    expect(linesWithCode(ticket, "0000007790001")).toEqual([3]);
+    expect(linesWithCode(ticket, "77900012")).toEqual([0]);
+  });
+
+  it("finds a weighed article by its label, or through the layout by another label", () => {
+    expect(linesWithCode(ticket, queso.barcode)).toEqual([1]);
+    const otherLabel = ean13("200232120000");
+    expect(linesWithCode(ticket, otherLabel)).toEqual([]);
+    expect(linesWithCode(ticket, otherLabel, [weighed])).toEqual([1]);
+  });
+
+  it("points at every line of the product when it was sold on several", () => {
+    expect(linesWithCode([yerba, queso, yerba], "7790001")).toEqual([0, 2]);
+  });
+
+  it("points at the package whose label was scanned, not at another of the article", () => {
+    const small = { ...queso, barcode: ean13("200232120000"), totalCents: 1200 };
+    const packages = [queso, small];
+    expect(linesWithCode(packages, small.barcode, [weighed])).toEqual([1]);
+    expect(linesWithCode(packages, queso.barcode, [weighed])).toEqual([0]);
+    // A label of the article that is on neither line: any of its lines.
+    expect(linesWithCode(packages, ean13("200232999000"), [weighed])).toEqual([0, 1]);
+  });
+
+  it("never matches by name or by the start of a code", () => {
+    expect(linesWithCode(ticket, "Almacen")).toEqual([]);
+    expect(linesWithCode(ticket, "playadito")).toEqual([]);
+    expect(linesWithCode(ticket, "779000")).toEqual([]);
   });
 });

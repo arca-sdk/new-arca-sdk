@@ -229,11 +229,12 @@ actual, no de una copia tomada al emitir.
 ## Devoluciones
 
 Cuando un cliente trae algo de vuelta, el ticket que lo vendió se busca en
-**Últimos tickets** (`F4`) o en **Comprobantes**, y **Devolver** abre la
-devolución: cuántas unidades vuelven de cada línea (una parte o todo), si
-los productos **vuelven al stock** (se desmarca cuando volvieron dañados o
-vencidos) y en qué medio se **devuelve el dinero** (por defecto, el mismo con
-el que se pagó). El reintegro de cada línea es una parte proporcional de lo
+**Últimos tickets** (`F4`) o en **Comprobantes**, y **Devolver o cambiar**
+abre la devolución: cuántas unidades vuelven de cada línea (una parte o
+todo; con el escáner, cada producto escaneado marca una unidad de su línea,
+sin buscarla), si los productos **vuelven al stock** (se desmarca cuando
+volvieron dañados o vencidos) y en qué medio se **devuelve el dinero** (por
+defecto, el mismo con el que se pagó). El reintegro de cada línea es una parte proporcional de lo
 que esa línea cobró de verdad, con los descuentos y promociones ya aplicados:
 se calcula de forma acumulada, así que devolver una línea en varias visitas
 reintegra exactamente lo que cobró y nunca más.
@@ -258,12 +259,55 @@ un cliente puede volver dos veces por el mismo ticket. Cada unidad repuesta
 suma al stock con un movimiento "Devolución", los informes restan el
 reintegro (facturado o sin factura, medio de pago, unidades y ventas por
 producto del día en que se devolvió, sin descontar un ticket) y los totales
-de **Comprobantes** ya lo tienen restado. Un **cambio** de producto es una
-devolución y un ticket nuevo: se registra la devolución y se cobran los
-productos nuevos como una venta más, que es como lo resuelven los sistemas de
-caja con comprobantes fiscales (la nota de crédito no puede llevar líneas
-positivas). La devolución lleva su clave de idempotencia como la venta, así
-que reintentar tras un corte no la registra dos veces.
+de **Comprobantes** ya lo tienen restado. La devolución lleva su clave de
+idempotencia como la venta, así que reintentar tras un corte no la registra
+dos veces.
+
+### Cambios
+
+Un **cambio** se cobra de una vez: en la devolución, **Cambiar por otros
+productos** lleva lo devuelto a la caja, arriba del ticket y con signo
+menos, y se escanea lo que el cliente se lleva. El total pasa a decir **A
+cobrar** o **A devolver** con la diferencia, y el medio de pago es el de la
+diferencia. Al cobrar (con cualquiera de los botones) se registra primero la
+devolución (nota de crédito o devolución sin factura, según el ticket
+original) y después la venta (factura o ticket, según el botón), así que
+salen dos comprobantes, como en cualquier sistema de caja con comprobantes
+fiscales: la nota de crédito no puede llevar líneas positivas. Los dos
+quedan en el mismo medio de pago, así ese medio se mueve solo por la
+diferencia, que es lo que de verdad cambió de manos.
+
+El cambio en curso se guarda en la pestaña (sobrevive a una recarga) con la
+clave de idempotencia de su devolución. Antes de mandar la devolución se
+guarda también lo que se manda (el reintegro y el medio de pago): si la
+respuesta se pierde, el servidor pudo registrarla igual y el ticket ya no
+muestra esas unidades, así que la caja vuelve a mandar lo mismo con la misma
+clave y el servidor la repite en vez de rechazarla. Desde ahí el cambio no se
+puede cancelar hasta que el servidor confirma que no quedó nada registrado ni
+pendiente en ARCA con esa clave (y pasaron dos minutos); volver a cobrar
+siempre es seguro. Si ARCA rechaza la nota de crédito no se registra nada y
+se puede volver a cobrar; si la devolución quedó registrada y la venta no
+(factura rechazada, corte), el próximo cobro solo hace la venta, en el mismo
+medio de pago. **Terminar sin cambio** deja solo la devolución, para
+reintegrarla entera (no mientras la venta pudo haberse registrado).
+
+El cambio se guarda junto con el negocio que lo empezó: otro negocio que
+entre en la misma pestaña no lo ve ni cobra con ese reintegro. Antes de
+mandar la venta se guarda también su clave de idempotencia. Un error que el
+servidor respondió (un CUIT que no valida, una factura rechazada) no deja
+nada en camino: se corrige y se vuelve a cobrar. Mientras no hay respuesta, la caja le
+pregunta al servidor qué pasó con esa venta: el mismo ticket se puede volver
+a cobrar (con la misma clave, el servidor lo repite), pero un ticket editado
+después, o vuelto a escanear tras una recarga, tiene otra clave y sería una
+segunda venta, así que no se cobra, ni se puede terminar sin cambio. Si la
+venta quedó registrada, el cambio solo se puede cerrar (la venta está en
+**Últimos tickets** y el ticket en pantalla se vacía); si todavía puede
+llegar (15 segundos para un ticket, dos minutos para una factura), la caja
+espera.
+
+Al escanear lo que vuelve, la etiqueta de un producto pesado marca el
+paquete de esa etiqueta y no otro del mismo artículo: cada paquete tiene su
+peso y su precio.
 
 ## Facturar un ticket sin factura
 
