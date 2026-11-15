@@ -51,10 +51,17 @@ function OrderPage() {
   // The webhook usually records the payment first, and the live query
   // shows it; asking Mercado Pago from here covers a late or lost webhook
   // (and localhost, where it never comes). An expired order is asked too:
-  // a payment approved before it expired may only be heard of now.
+  // a payment approved before it expired may only be heard of now. A paid
+  // one is asked once per visit: a second payment of it, or a refund, may
+  // only be heard of here too.
   const attempts = useRef(0);
+  const askedPaid = useRef(false);
   const status = order?.status;
   useEffect(() => {
+    if (status === "paid" && !askedPaid.current) {
+      askedPaid.current = true;
+      sync.mutate();
+    }
     if (status !== "pending" && status !== "expired") return;
     const run = () => {
       if (attempts.current >= SYNC_ATTEMPTS) return;
@@ -128,7 +135,7 @@ function OrderPage() {
             </Button>
           </div>
         )}
-        {sync.isError && (
+        {sync.isError && order.status !== "paid" && (
           <p className="text-sm text-destructive">{(sync.error as Error).message}</p>
         )}
         {order.store?.checkoutNote && order.status === "paid" && (

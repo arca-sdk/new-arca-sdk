@@ -1,4 +1,5 @@
 import type { Promotion } from "@arca-sdk/core/invoice";
+import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { requireAdminOrgId, requireOrgId } from "./auth";
 import { mutation, query, type QueryCtx } from "./_generated/server";
@@ -274,16 +275,17 @@ export const listOrders = query({
  * The caller's orders with a payment that did not pay them still approved
  * (see storeOrders.unmatchedPayments), however old: Mercado Pago holds
  * money the business has to look at, so the store page puts them first.
+ * Oldest first and in pages, so none is left out however many there are.
  */
 export const listOrdersToReview = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
-    const orders = await ctx.db
+    const page = await ctx.db
       .query("storeOrders")
       .withIndex("by_org_review", (q) => q.eq("orgId", orgId).eq("paymentToReview", true))
-      .take(RECENT_ORDERS_LIMIT);
-    return orders.map(orderRow);
+      .paginate(args.paginationOpts);
+    return { ...page, page: page.page.map(orderRow) };
   },
 });
 

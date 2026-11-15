@@ -252,8 +252,9 @@ export const createStoreCheckout = createServerFn({ method: "POST" })
 /**
  * Asks Mercado Pago how an order's payment went and records it: what the
  * order page does when the buyer comes back, so a payment is seen even when
- * the webhook is late, lost or (on localhost) never sent. Only with the
- * order's secret.
+ * the webhook is late, lost or (on localhost) never sent. A paid order is
+ * asked too: recordPayment never pays it twice, and a second payment of it
+ * or a refund may only be heard of here. Only with the order's secret.
  */
 export const syncStoreOrder = createServerFn({ method: "POST" })
   .validator(z.object({ orderId: z.string().max(64), token: z.string().max(128) }))
@@ -267,7 +268,6 @@ export const syncStoreOrder = createServerFn({ method: "POST" })
         token: data.token,
       });
       if (!order) throw new BuyerError("No encontramos el pedido.");
-      if (order.status === "paid") return { status: order.status };
       const store = await convex.query(api.storeServer.storeCredentials, {
         secret,
         storeId: order.storeId,

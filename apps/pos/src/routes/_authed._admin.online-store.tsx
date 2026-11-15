@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { Authenticated, usePaginatedQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { ExternalLink } from "lucide-react";
 import { formatCents, formatTimestamp } from "@arca-sdk/core/format";
@@ -557,15 +557,23 @@ function OrderItem({ order }: { order: OrderRow }) {
   );
 }
 
+/** How many orders to review the card loads at a time. */
+const REVIEW_PAGE_SIZE = 20;
+
 /**
  * The orders where Mercado Pago took money that did not pay them, above
  * the latest orders and however old: the buyer is owed it, or the business
  * has to find out why. An order leaves the list once those payments are
- * refunded.
+ * refunded. Oldest first, with the rest a "Cargar más" away.
  */
 function OrdersToReviewCard() {
-  const { data: orders } = useQuery(convexQuery(api.store.listOrdersToReview, {}));
-  if (!orders || orders.length === 0) return null;
+  const toReview = usePaginatedQuery(
+    api.store.listOrdersToReview,
+    {},
+    { initialNumItems: REVIEW_PAGE_SIZE },
+  );
+  const orders = toReview.results;
+  if (orders.length === 0) return null;
   return (
     <Card className="ring-amber-500/50">
       <CardHeader>
@@ -576,11 +584,23 @@ function OrdersToReviewCard() {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <ul className="flex flex-col divide-y">
-          {orders.map((order) => (
-            <OrderItem key={order._id} order={order} />
-          ))}
-        </ul>
+        <div className="flex flex-col gap-3">
+          <ul className="flex flex-col divide-y">
+            {orders.map((order) => (
+              <OrderItem key={order._id} order={order} />
+            ))}
+          </ul>
+          {toReview.status === "CanLoadMore" && (
+            <div>
+              <Button variant="outline" onClick={() => toReview.loadMore(REVIEW_PAGE_SIZE)}>
+                Cargar más
+              </Button>
+            </div>
+          )}
+          {toReview.status === "LoadingMore" && (
+            <p className="text-sm text-muted-foreground">Cargando…</p>
+          )}
+        </div>
       </CardContent>
     </Card>
   );

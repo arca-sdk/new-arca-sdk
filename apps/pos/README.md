@@ -663,9 +663,11 @@ comprador de la configuración dice cómo se retira el pedido.
   paga el pedido (un segundo pago de un pedido ya pagado, o uno por otro
   monto) queda aparte en `unmatchedPayments` con su último estado, y la
   página de la Tienda lista esos pedidos en **Cobros para revisar**, por
-  viejos que sean, hasta que el cobro se devuelve. La página del pedido,
-  cuando consulta a Mercado Pago, registra todos los pagos aprobados que
-  encuentra, no solo uno. Los pedidos sin pagar vencen a las 48 h (cron
+  viejos que sean y de a páginas, hasta que el cobro se devuelve. La página
+  del pedido, cuando consulta a Mercado Pago, registra todos los pagos
+  aprobados que encuentra, no solo uno, y consulta también una vez al abrir
+  un pedido ya pagado, por si hubo un segundo pago cuyo aviso se perdió. Los
+  pedidos sin pagar vencen a las 48 h (cron
   horario de `storeServer.expireOrders`); un pago que llega después igual se
   registra.
 - **Seguridad**: los compradores no tienen sesión de Clerk, así que lo que
