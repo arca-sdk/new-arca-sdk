@@ -1,9 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, useConvex, usePaginatedQuery } from "convex/react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { Minus, Plus, Printer } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
@@ -191,6 +191,11 @@ const presetItems = [
 const PAGE_SIZE = 200;
 /** A product row's height before it is measured (one line of name). */
 const ROW_HEIGHT_PX = 53;
+/**
+ * Products per block of stand-ins (see StandIns): a scroll re-renders only
+ * the blocks the mounted rows reach into, not one stand-in per product.
+ */
+const STAND_IN_BLOCK = 100;
 /** Mirrors products.SEARCH_LIMIT: past this many hits the term needs refining. */
 const SEARCH_LIMIT = 50;
 type Selection = LabelPick<Doc<"products">>;
@@ -870,7 +875,8 @@ function keepFocus(event: React.MouseEvent) {
  * below stays in reach. The queue can hold a whole imported catalog (tens
  * of thousands of products), so only the rows in view, plus a margin, are
  * mounted; a spacer row above and one below stand in for the rest and
- * keep the scrollbar true to the whole list.
+ * keep the scrollbar true to the whole list. The spacers hold a stand-in
+ * per product they cover so the browser's find (Ctrl+F) still reaches it.
  */
 function ProductTable({
   products,
@@ -894,9 +900,30 @@ function ProductTable({
     overscan: 10,
   });
   const rows = virtualizer.getVirtualItems();
+  const firstMounted = rows.length > 0 ? rows[0].index : 0;
+  const afterMounted = rows.length > 0 ? rows[rows.length - 1].index + 1 : 0;
   const spaceBefore = rows.length > 0 ? rows[0].start : 0;
   const spaceAfter =
     rows.length > 0 ? virtualizer.getTotalSize() - rows[rows.length - 1].end : 0;
+
+  /**
+   * The product whose stand-in the browser's find just landed on. Its row
+   * takes the stand-in's place and the find's mark goes with the stand-in,
+   * so the row flashes instead, like a line just added to the cart.
+   */
+  const [found, setFound] = useState<string>();
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (container === null) return;
+    function onBeforeMatch(event: Event) {
+      const id = (event.target as HTMLElement).dataset.standIn;
+      if (id !== undefined) setFound(id);
+    }
+    // React has no prop for this event.
+    container.addEventListener("beforematch", onBeforeMatch);
+    return () => container.removeEventListener("beforematch", onBeforeMatch);
+  }, []);
+
   return (
     <Table
       containerRef={scrollRef}
@@ -916,8 +943,23 @@ function ProductTable({
           <TableHead className="w-28 text-right">Modificado</TableHead>
         </TableRow>
       </TableHeader>
-      <TableBody>
-        {spaceBefore > 0 && <tr aria-hidden style={{ height: spaceBefore }} />}
+      {/* Once the flash is over, scrolling back to the row doesn't
+          replay it. */}
+      <TableBody
+        onAnimationEnd={(event) => {
+          if (event.animationName === "line-added") setFound(undefined);
+        }}
+      >
+        {spaceBefore > 0 && (
+          <SpacerRow height={spaceBefore}>
+            <StandIns
+              products={products}
+              from={0}
+              to={firstMounted}
+              virtualizer={virtualizer}
+            />
+          </SpacerRow>
+        )}
         {rows.map((row) => {
           const product = products[row.index];
           return (
@@ -928,14 +970,158 @@ function ProductTable({
               product={product}
               count={copies.get(product._id)?.count ?? 0}
               disabled={pickedAll && !copies.has(product._id)}
+              found={product._id === found}
               onCountChange={onCountChange}
             />
           );
         })}
-        {spaceAfter > 0 && <tr aria-hidden style={{ height: spaceAfter }} />}
+        {spaceAfter > 0 && (
+          <SpacerRow height={spaceAfter}>
+            <StandIns
+              products={products}
+              from={afterMounted}
+              to={products.length}
+              virtualizer={virtualizer}
+            />
+          </SpacerRow>
+        )}
       </TableBody>
     </Table>
   );
+}
+
+/**
+ * Stands in for the rows not mounted. Its height keeps the scrollbar true
+ * even where the stand-ins inside take no room (see hideUntilFound).
+ */
+function SpacerRow({
+  height,
+  children,
+}: {
+  height: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <tr aria-hidden style={{ height }}>
+      <td colSpan={6} className="p-0">
+        {children}
+      </td>
+    </tr>
+  );
+}
+
+/**
+ * The products from `from` to `to` (not included), as hidden text the
+ * browser's find still searches. Each stand-in is as tall as its row, so
+ * together they fill the spacer and each sits where its row would: when
+ * the find lands on one, the browser reveals it and scrolls there, and
+ * the scroll mounts the real row in its place. Split in blocks of fixed
+ * bounds so a scroll leaves untouched every block it doesn't reach into;
+ * a block's sizes can't change meanwhile, since only mounted rows are
+ * measured.
+ */
+function StandIns({
+  products,
+  from,
+  to,
+  virtualizer,
+}: {
+  products: Doc<"products">[];
+  from: number;
+  to: number;
+  virtualizer: Virtualizer<HTMLDivElement, Element>;
+}) {
+  const blocks = [];
+  for (
+    let start = from - (from % STAND_IN_BLOCK);
+    start < to;
+    start += STAND_IN_BLOCK
+  ) {
+    blocks.push(
+      <StandInBlock
+        key={start}
+        products={products}
+        from={Math.max(start, from)}
+        to={Math.min(start + STAND_IN_BLOCK, to)}
+        virtualizer={virtualizer}
+      />,
+    );
+  }
+  return blocks;
+}
+
+type StandInBlockProps = {
+  products: Doc<"products">[];
+  from: number;
+  to: number;
+  virtualizer: Virtualizer<HTMLDivElement, Element>;
+};
+
+const StandInBlock = memo(function StandInBlock({
+  products,
+  from,
+  to,
+  virtualizer,
+}: StandInBlockProps) {
+  const standIns = [];
+  let height = 0;
+  for (let index = from; index < to; index++) {
+    const product = products[index];
+    const size = virtualizer.measurementsCache[index].size;
+    height += size;
+    standIns.push(
+      <div
+        key={product._id}
+        ref={hideUntilFound}
+        data-stand-in={product._id}
+        className="overflow-hidden px-2"
+        style={{ height: size }}
+      >
+        {product.name} {product.barcode}
+      </div>,
+    );
+  }
+  // Sized and skipped while off-screen, so laying out the table, and
+  // finding what's under the mouse, passes over the stand-ins inside: with
+  // tens of thousands of them, each scroll frame and click took tenfold.
+  // The find still searches a skipped block.
+  return (
+    <div className="[content-visibility:auto]" style={{ height }}>
+      {standIns}
+    </div>
+  );
+}, sameStandIns);
+
+/**
+ * Whether a block would render the same stand-ins. Each page of the queue
+ * that lands makes a new list that keeps the products already loaded, so
+ * the block's own products are compared, not the list: otherwise every
+ * block rendered again for each page, and on a slow computer loading a
+ * whole catalog took a third longer, in jerks.
+ */
+function sameStandIns(before: StandInBlockProps, after: StandInBlockProps) {
+  if (
+    before.from !== after.from ||
+    before.to !== after.to ||
+    before.virtualizer !== after.virtualizer
+  ) {
+    return false;
+  }
+  if (before.products === after.products) return true;
+  for (let index = after.from; index < after.to; index++) {
+    if (before.products[index] !== after.products[index]) return false;
+  }
+  return true;
+}
+
+/**
+ * Hides a stand-in until the browser's find lands on it. React 19 only
+ * writes `hidden` as true or false, so the value is set here. A browser
+ * without `until-found` reads it as plain `hidden`: the find skips the
+ * stand-ins, as it skipped the empty spacers before.
+ */
+function hideUntilFound(element: HTMLElement | null) {
+  element?.setAttribute("hidden", "until-found");
 }
 
 /** One product of the list; `index` and `ref` let the virtualizer measure it. */
@@ -945,6 +1131,7 @@ function ProductRow({
   product,
   count,
   disabled,
+  found,
   onCountChange,
 }: {
   ref: (row: HTMLTableRowElement | null) => void;
@@ -952,11 +1139,19 @@ function ProductRow({
   product: Doc<"products">;
   count: number;
   disabled: boolean;
+  /** The browser's find just landed on the product (see ProductTable). */
+  found: boolean;
   onCountChange: (product: Doc<"products">, count: number) => void;
 }) {
   const content = netContentOf(product);
   return (
-    <TableRow ref={ref} data-index={index}>
+    <TableRow
+      ref={ref}
+      data-index={index}
+      className={
+        found ? "animate-line-added motion-reduce:animate-none" : undefined
+      }
+    >
       <TableCell>
         <CopiesStepper
           name={product.name}

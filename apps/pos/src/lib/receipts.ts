@@ -32,6 +32,7 @@ import {
   parseScaleBarcode,
   type ScaleTemplate,
 } from "./barcodes.ts";
+import { ticketLookupCode } from "./ticket-code.ts";
 
 /**
  * A stored ticket as the screens list it, whether it came from `invoices`
@@ -171,6 +172,8 @@ export function invoiceReceipt(
     ...ticket,
     ...withDiscounts(items, discounts),
     asociado: annulled,
+    // A factura can be given back; a nota de crédito cannot.
+    lookupCode: creditNote ? undefined : ticketLookupCode("invoice", row.createdAt),
   };
   return {
     key: row._id,
@@ -210,6 +213,7 @@ export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
     amount: row.totalCents / 100,
     ...withDiscounts(row.items, discounts),
     returnOf: isReturn && row.returned ? { createdAt: row.returned.createdAt } : undefined,
+    lookupCode: isReturn ? undefined : ticketLookupCode("sale", row.createdAt),
   };
   return {
     key: row._id,
@@ -266,44 +270,100 @@ export interface ProductMatch {
  * for the Comprobantes filter. Lines are grouped the way the reports count
  * them (see productSalesKey), by the catalog article.
  *
- * A query that is a product's code means that product only, resolved like
- * the register resolves a scan: the code as stored, else the first other
- * spelling of it that names one (see lookupCandidates), else the code
- * regardless of case and punctuation; a scale label printed on one of the
- * lines, or
- * through `templates` any label of the article. Anything else goes through
- * the register's typo-tolerant search over the names on these receipts,
- * without matching the start of a code: a code missing from the day must
- * not match a longer one that happens to start with it.
+ * A query that is a product's code means that product only (see
+ * productsByCode). Anything else goes through the register's typo-tolerant
+ * search over the names on these receipts, without matching the start of a
+ * code: a code missing from the day must not match a longer one that
+ * happens to start with it.
  */
 export function receiptsWithProduct(
   receipts: readonly Receipt[],
   query: string,
   templates: readonly ScaleTemplate[] = [],
 ): ProductMatch[] {
-  const products = new Map<
-    string,
-    { key: string; code?: string; names: Set<string>; scanned: Set<string> }
-  >();
-  for (const receipt of receipts) {
-    for (const item of receipt.items) {
-      const key = productSalesKey(item);
-      let product = products.get(key);
-      if (!product) {
-        product = {
-          key,
-          code: item.custom ? undefined : key,
-          names: new Set(),
-          scanned: new Set(),
-        };
-        products.set(key, product);
-      }
-      product.names.add(item.name);
-      if (!item.custom) product.scanned.add(item.barcode);
-    }
+  const entries = productEntries(receipts.flatMap((receipt) => receipt.items));
+  let hits = productsByCode(entries, query.trim(), templates);
+  if (hits.length === 0) {
+    hits = createSearchIndex(entries, {
+      text: (entry) => [...entry.names],
+      code: (entry) => entry.code,
+      tuning: { minCodePrefixLength: Infinity },
+    }).search(query);
   }
-  const entries = [...products.values()];
-  const code = query.trim();
+  const keys = new Set(hits.map((entry) => entry.key));
+  return receipts.flatMap((receipt) => {
+    const lines = linesOf(receipt.items, keys);
+    return lines.length > 0 ? [{ receipt, lines }] : [];
+  });
+}
+
+/**
+ * The lines of one ticket that sell the product a scanned `code` names,
+ * by index, matched like the Comprobantes filter matches a code (see
+ * productsByCode) but never by name: a code that names nothing on the
+ * ticket matches no line. When the code is the one some of those lines
+ * were sold under (the label of a weighed package), only those lines. For
+ * the return of a ticket, where the cashier scans what the customer brings
+ * back.
+ */
+export function linesWithCode(
+  items: readonly InvoiceItem[],
+  code: string,
+  templates: readonly ScaleTemplate[] = [],
+): number[] {
+  const hits = productsByCode(productEntries(items), code.trim(), templates);
+  const lines = linesOf(items, new Set(hits.map((entry) => entry.key)));
+  // Two packages of one weighed article are two lines, each with its own
+  // label, weight and price: the label scanned is that package and no other.
+  const spellings = new Set(lookupCandidates(code.trim()));
+  const labelled = lines.filter((index) => {
+    const item = items[index]!;
+    return !item.custom && spellings.has(item.barcode);
+  });
+  return labelled.length > 0 ? labelled : lines;
+}
+
+/** One product on a set of lines: its key, code, the names and codes it was sold under. */
+interface ProductEntry {
+  key: string;
+  code?: string;
+  names: Set<string>;
+  scanned: Set<string>;
+}
+
+/** The products on `items`, grouped by productSalesKey. */
+function productEntries(items: Iterable<InvoiceItem>): ProductEntry[] {
+  const products = new Map<string, ProductEntry>();
+  for (const item of items) {
+    const key = productSalesKey(item);
+    let product = products.get(key);
+    if (!product) {
+      product = {
+        key,
+        code: item.custom ? undefined : key,
+        names: new Set(),
+        scanned: new Set(),
+      };
+      products.set(key, product);
+    }
+    product.names.add(item.name);
+    if (!item.custom) product.scanned.add(item.barcode);
+  }
+  return [...products.values()];
+}
+
+/**
+ * The products `code` names, resolved like the register resolves a scan:
+ * the code as stored, else the first other spelling of it that names one
+ * (see lookupCandidates), else the code regardless of case and
+ * punctuation; a scale label printed on one of the lines, or through
+ * `templates` any label of the article. Empty when it names none.
+ */
+function productsByCode(
+  entries: readonly ProductEntry[],
+  code: string,
+  templates: readonly ScaleTemplate[],
+): ProductEntry[] {
   const wanted = normalizeSearchText(code);
   // The spellings in the register's order, most literal first, and the
   // first that names a product wins: "123" and "0000000000123" may be two
@@ -315,33 +375,23 @@ export function receiptsWithProduct(
     ),
     (candidate) => normalizeSearchText(candidate) === wanted,
   ];
-  let hits: typeof entries = [];
   for (const isCode of spellings) {
-    hits = entries.filter(
+    const hits = entries.filter(
       (entry) =>
         entry.code !== undefined &&
         (isCode(entry.code) || [...entry.scanned].some(isCode)),
     );
-    if (hits.length > 0) break;
+    if (hits.length > 0) return hits;
   }
-  if (hits.length === 0) {
-    const articles = new Set(parseScaleBarcode(code, templates)?.catalogBarcodes);
-    hits = entries.filter(
-      (entry) => entry.code !== undefined && articles.has(entry.code),
-    );
-  }
-  if (hits.length === 0) {
-    hits = createSearchIndex(entries, {
-      text: (entry) => [...entry.names],
-      code: (entry) => entry.code,
-      tuning: { minCodePrefixLength: Infinity },
-    }).search(query);
-  }
-  const keys = new Set(hits.map((entry) => entry.key));
-  return receipts.flatMap((receipt) => {
-    const lines = receipt.items.flatMap((item, index) =>
-      keys.has(productSalesKey(item)) ? [index] : [],
-    );
-    return lines.length > 0 ? [{ receipt, lines }] : [];
-  });
+  const articles = new Set(parseScaleBarcode(code, templates)?.catalogBarcodes);
+  return entries.filter(
+    (entry) => entry.code !== undefined && articles.has(entry.code),
+  );
+}
+
+/** The indices of the lines of `items` whose product is one of `keys`. */
+function linesOf(items: readonly InvoiceItem[], keys: ReadonlySet<string>): number[] {
+  return items.flatMap((item, index) =>
+    keys.has(productSalesKey(item)) ? [index] : [],
+  );
 }

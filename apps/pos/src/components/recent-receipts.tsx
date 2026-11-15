@@ -27,6 +27,7 @@ import {
 import { ReceiptDetail } from "#/components/receipt-detail.tsx";
 import { InvoiceSaleDialog } from "#/components/invoice-sale-dialog.tsx";
 import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
+import type { Exchange } from "#/lib/returns.ts";
 
 /**
  * Mirrors RECENT_LIMIT in convex/invoices.ts (the browser can't import it):
@@ -37,8 +38,9 @@ const RECENT_LIMIT = 10;
 /**
  * The register's "Últimos tickets" (F4): the latest few tickets emitted,
  * newest first, each with its total, its items, a reprint button, for a
- * ticket a customer brings back the return (see ReturnDialog), and for a
- * ticket without invoice its factura (see InvoiceSaleDialog). It is
+ * ticket a customer brings back the return or the exchange (see
+ * ReturnDialog), and for a ticket without invoice its factura (see
+ * InvoiceSaleDialog). It is
  * what the cashier opens when a customer comes back for the ticket, asks
  * what they paid or returns something, and it deliberately has no sums:
  * the screen faces the customer, and the day's takings stay on the history
@@ -53,6 +55,7 @@ export function RecentReceiptsDialog({
   onOpenChange,
   business,
   issuer,
+  onExchange,
   returnFocusTo,
 }: {
   open: boolean;
@@ -61,6 +64,8 @@ export function RecentReceiptsDialog({
   business: BusinessInfo;
   /** The issuer's environment and CUIT, for a nota de crédito's ticket. */
   issuer: Issuer;
+  /** Takes a ticket's returned units to the register as an exchange; undefined offers none. */
+  onExchange?: (exchange: Exchange) => void;
   returnFocusTo: React.RefObject<HTMLElement | null>;
 }) {
   return (
@@ -76,11 +81,15 @@ export function RecentReceiptsDialog({
           </DialogTitle>
           <DialogDescription>
             Los últimos {RECENT_LIMIT} comprobantes emitidos en esta caja,
-            para reimprimir, ver el total o devolver productos.{" "}
+            para reimprimir, ver el total o devolver y cambiar productos.{" "}
             <Kbd>Esc</Kbd> para volver.
           </DialogDescription>
         </DialogHeader>
-        <RecentReceiptsList business={business} issuer={issuer} />
+        <RecentReceiptsList
+          business={business}
+          issuer={issuer}
+          onExchange={onExchange}
+        />
       </DialogContent>
     </Dialog>
   );
@@ -90,9 +99,11 @@ export function RecentReceiptsDialog({
 function RecentReceiptsList({
   business,
   issuer,
+  onExchange,
 }: {
   business: BusinessInfo;
   issuer: Issuer;
+  onExchange?: (exchange: Exchange) => void;
 }) {
   const { data: invoices, isError: invoicesError } = useQuery(
     convexQuery(api.invoices.listRecentInvoices, {}),
@@ -193,10 +204,10 @@ function RecentReceiptsList({
                   variant="outline"
                   size="sm"
                   onClick={() => setReturning(receipt)}
-                  title="Devolver productos de este ticket"
+                  title="Devolver o cambiar productos de este ticket"
                 >
                   <Undo2 />
-                  Devolver
+                  Devolver o cambiar
                 </Button>
               )}
             </div>
@@ -220,6 +231,7 @@ function RecentReceiptsList({
       onOpenChange={(open) => {
         if (!open) setReturning(undefined);
       }}
+      onExchange={onExchange}
     />
     </>
   );

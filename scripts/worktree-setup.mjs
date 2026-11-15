@@ -8,11 +8,12 @@
  *   2. Copies each app's local Convex deployment (SQLite database + file
  *      storage) with a consistent SQLite backup, so the catalog, ARCA config
  *      and history are there from the first run — then gives the copy its own
- *      deployment name, admin key and free ports so it never collides with the
- *      backend running in the main checkout.
- *   3. Picks a free Vite port per app and writes it as `PORT` to `.env.local`;
- *      `@arca-sdk/config/vite` and each app's `src/start.ts` honour it, so
- *      Clerk trusts the new localhost origin.
+ *      deployment name, admin key and ports so it never collides with the
+ *      backend of the main checkout or of another worktree. Ports already
+ *      given to another worktree are skipped even when it is not running.
+ *   3. Picks a Vite port per app the same way and writes it as `PORT` to
+ *      `.env.local`; `@arca-sdk/config/vite` and each app's `src/start.ts`
+ *      honour it, so Clerk trusts the new localhost origin.
  *   4. Boots the copied deployment once to set `CLERK_FRONTEND_API_URL` on it
  *      (derived from the publishable key), then shuts it down.
  *
@@ -44,6 +45,14 @@ const CLERK_ENV_VAR = "CLERK_FRONTEND_API_URL";
 /** Where `convex dev` caches the backend binaries it downloads. */
 const CONVEX_BINARIES_DIR = path.join(os.homedir(), ".cache", "convex", "binaries");
 const MAX_SLOTS = 60;
+/**
+ * Loopback ports the setup lock listens on (see acquireLock): above every
+ * port a slot can hand out and below the ephemeral range that outgoing
+ * connections borrow ports from (32768+ on Linux, 49152+ on macOS/Windows).
+ */
+const LOCK_PORTS = { first: 31000, count: 1000 };
+const LOCK_GREETING = "arca-sdk worktree-setup";
+const LOCK_GREETING_LINE = new RegExp(`^${LOCK_GREETING} (\\d+)\\n`);
 
 main().catch((error) => {
   console.error(`\n✖ ${error.message}`);
@@ -96,10 +105,19 @@ async function main() {
 
   copyRootEnv(mainRoot, worktreeRoot, options.force);
 
-  const slot = await pickSlot(slug, apps, worktreeRoot);
+  // Held from reading the ports other checkouts have until this worktree's
+  // own are written: two setups running at once would otherwise both see the
+  // same free slot and take it.
+  const releaseLock = await acquireLock(path.resolve(git(["rev-parse", "--git-common-dir"])));
   const results = [];
-  for (const app of apps) {
-    results.push(await setupApp({ app, slot, slug, mainRoot, worktreeRoot, options }));
+  try {
+    const claimed = claimedPorts(worktreeRoot);
+    const slot = await pickSlot(slug, apps, worktreeRoot, claimed);
+    for (const app of apps) {
+      results.push(await setupApp({ app, slot, slug, mainRoot, worktreeRoot, options, claimed }));
+    }
+  } finally {
+    await releaseLock();
   }
 
   console.log("\nReady. Each app now has its own ports and Convex deployment:\n");
@@ -117,7 +135,7 @@ async function main() {
 // ---------------------------------------------------------------------------
 // Per-app setup
 
-async function setupApp({ app, slot, slug, mainRoot, worktreeRoot, options }) {
+async function setupApp({ app, slot, slug, mainRoot, worktreeRoot, options, claimed }) {
   const { name } = app;
   const sourceDir = path.join(mainRoot, "apps", name);
   const targetDir = path.join(worktreeRoot, "apps", name);
@@ -148,6 +166,16 @@ async function setupApp({ app, slot, slug, mainRoot, worktreeRoot, options }) {
       : {};
   const fresh = portsFor(slot, app);
   const ports = { app: kept.app || fresh.app, cloud: kept.cloud || fresh.cloud, site: kept.site || fresh.site };
+  // Fresh ports never clash (pickSlot skips claimed ones), but kept ones may
+  // predate that check or come from a .env.local copied by hand.
+  const clashes = [ports.app, ports.cloud, ports.site].filter((port) => claimed.has(port));
+  if (clashes.length > 0) {
+    const owners = [...new Set(clashes.map((port) => claimed.get(port)))].join(", ");
+    console.log(
+      `  ⚠ Port(s) ${clashes.join(", ")} also belong to ${owners}, so the two cannot run at the same time. ` +
+        "Rerun with --force to move this worktree to free ports (it copies .env.local and the Convex data again).",
+    );
+  }
   let deploymentName = kept.deploymentName || sourceConfig?.deploymentName || `anonymous-${name}`;
 
   if (keptConfig) {
@@ -338,27 +366,64 @@ async function withConvexBackend({ appDir, cloudPort, deploymentName, backendVer
 /**
  * Every worktree gets a "slot" derived from its directory name, which maps to
  * a block of ports well away from the defaults the main checkout uses
- * (apps 4000-4002, Convex 3210/3211). If any port of the slot is taken, the
- * next slot is tried.
+ * (apps 4000-4002, Convex 3210/3211). If any port of the slot already belongs
+ * to another worktree, or is in use by some other process, the next slot is
+ * tried.
+ *
+ * Checking only for ports in use is not enough: a worktree that is not
+ * running leaves its ports free, so a second worktree would get the same
+ * slot, and whichever starts `pnpm dev` second fails on the port.
  */
-async function pickSlot(slug, apps, worktreeRoot) {
+async function pickSlot(slug, apps, worktreeRoot, claimed) {
   const hash = createHash("sha256").update(slug).digest();
   const start = (hash.readUInt16BE(0) % MAX_SLOTS) + 1;
+  // Ports this same worktree already uses count as ours (re-runs while it is up).
+  const ours = apps.flatMap((app) => appPorts(path.join(worktreeRoot, "apps", app.name)));
   for (let attempt = 0; attempt < MAX_SLOTS; attempt++) {
     const slot = ((start - 1 + attempt) % MAX_SLOTS) + 1;
     const ports = apps.flatMap((app) => {
       const p = portsFor(slot, app);
       return [p.app, p.cloud, p.site];
     });
+    if (ports.some((port) => claimed.has(port))) continue;
     const busy = [];
     for (const port of ports) {
       if (!(await isPortFree(port))) busy.push(port);
     }
-    // Ports this same worktree already uses count as ours (re-runs while it is up).
-    const ours = apps.flatMap((app) => currentWorktreePorts(worktreeRoot, app));
     if (busy.every((port) => ours.includes(port))) return slot;
   }
-  throw new Error("Could not find a free block of ports for this worktree.");
+  throw new Error(
+    "Could not find a free block of ports for this worktree: every slot is used by another worktree or a running process. " +
+      "Remove the worktrees you no longer need (`git worktree remove <dir>`) and run this again.",
+  );
+}
+
+/**
+ * Ports already given to the apps of every other worktree of this repo (and
+ * the main checkout), whether or not they are running, mapped to who owns
+ * them.
+ */
+function claimedPorts(worktreeRoot) {
+  const claimed = new Map();
+  for (const root of worktreeRoots()) {
+    if (path.resolve(root) === path.resolve(worktreeRoot)) continue;
+    const appsDir = path.join(root, "apps");
+    if (!fs.existsSync(appsDir)) continue;
+    for (const name of fs.readdirSync(appsDir)) {
+      for (const port of appPorts(path.join(appsDir, name))) {
+        if (!claimed.has(port)) claimed.set(port, `${root} (${name})`);
+      }
+    }
+  }
+  return claimed;
+}
+
+/** Every checkout of this repo: the main one first, then each worktree. */
+function worktreeRoots() {
+  return git(["worktree", "list", "--porcelain"])
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length));
 }
 
 function portsFor(slot, app) {
@@ -369,11 +434,21 @@ function portsFor(slot, app) {
   };
 }
 
-function currentWorktreePorts(worktreeRoot, app) {
-  const envPath = path.join(worktreeRoot, "apps", app.name, ".env.local");
-  if (!fs.existsSync(envPath)) return [];
-  const env = parseEnv(fs.readFileSync(envPath, "utf8"));
-  return [Number(env.PORT), urlPort(env.VITE_CONVEX_URL), urlPort(env.VITE_CONVEX_SITE_URL)].filter(Boolean);
+/**
+ * Ports an app of some checkout is set up to use: the dev server and the
+ * Convex URLs from its `.env.local`, plus the backend ports in its local
+ * deployment's config (normally the same, unless one was edited by hand).
+ */
+function appPorts(appDir) {
+  const ports = [];
+  const envPath = path.join(appDir, ".env.local");
+  if (fs.existsSync(envPath)) {
+    const env = parseEnv(fs.readFileSync(envPath, "utf8"));
+    ports.push(Number(env.PORT), urlPort(env.VITE_CONVEX_URL), urlPort(env.VITE_CONVEX_SITE_URL));
+  }
+  const config = readJson(path.join(appDir, CONVEX_STATE_DIR, "config.json"));
+  ports.push(Number(config?.ports?.cloud), Number(config?.ports?.site));
+  return [...new Set(ports.filter((port) => Number.isInteger(port) && port > 0))];
 }
 
 /** Port of a URL such as `http://127.0.0.1:3470`, or null when unusable. */
@@ -538,6 +613,89 @@ function git(args) {
     delete env[key];
   }
   return execFileSync("git", args, { encoding: "utf8", env }).trim();
+}
+
+/**
+ * Takes the repo-wide setup lock, waiting while another run holds it, and
+ * returns the function that releases it.
+ *
+ * The lock is a server listening on a loopback port derived from the git
+ * common dir, which every checkout of the repo shares. Binding a port is
+ * atomic, and the operating system frees it as soon as its process exits,
+ * however it exits (Ctrl-C and kill -9 skip `finally`), so a dead run can
+ * never leave a stale lock behind and there is nothing to clean up.
+ */
+async function acquireLock(commonDir) {
+  const hash = createHash("sha256").update(commonDir).digest();
+  const port = LOCK_PORTS.first + (hash.readUInt16BE(0) % LOCK_PORTS.count);
+  let announced = false;
+  for (;;) {
+    const server = net.createServer((socket) => {
+      // A waiter that gave up while this run was blocked resets the
+      // connection; unhandled, that error would kill the run holding the lock.
+      socket.on("error", () => {});
+      socket.end(`${LOCK_GREETING} ${process.pid}\n`);
+    });
+    const error = await new Promise((resolve) => {
+      server.once("error", resolve);
+      server.listen({ port, host: "127.0.0.1" }, () => resolve(null));
+    });
+    if (error === null) {
+      server.unref();
+      return () => new Promise((resolve) => server.close(() => resolve()));
+    }
+    if (error.code !== "EADDRINUSE") throw error;
+
+    const holder = await lockHolder(port);
+    if (holder === "released") continue;
+    if (holder === "foreign") {
+      throw new Error(
+        `Port ${port}, which worktree:setup listens on as its lock, is taken by another program. Stop it and run this again.`,
+      );
+    }
+    if (!announced) {
+      const who = holder === "busy" ? `whoever holds port ${port} (normally another worktree setup)` : `another worktree setup (pid ${holder.pid})`;
+      console.log(`▸ waiting for ${who} to finish`);
+      announced = true;
+    }
+    await sleep(1_000);
+  }
+}
+
+/**
+ * Who listens on the lock port: `{ pid }` for another run of this script,
+ * "released" when nobody does any more, "foreign" as soon as a program says
+ * anything that is not the lock's greeting, and "busy" when nobody answers,
+ * which is what a run blocked in a synchronous call (execFileSync, cpSync)
+ * looks like.
+ */
+function lockHolder(port) {
+  return new Promise((resolve) => {
+    let data = "";
+    const socket = net.connect({ port, host: "127.0.0.1" });
+    const settle = (result) => {
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setEncoding("utf8");
+    socket.setTimeout(2_000, () => settle("busy"));
+    socket.on("data", (chunk) => {
+      data += chunk;
+      const greeting = data.match(LOCK_GREETING_LINE);
+      if (greeting) settle({ pid: Number(greeting[1]) });
+      else if (!couldBeGreeting(data)) settle("foreign");
+    });
+    // Closed before a full greeting: a holder that died mid-connection when
+    // what arrived (if anything) was the start of one; try again.
+    socket.on("end", () => settle(couldBeGreeting(data) ? "busy" : "foreign"));
+    socket.on("error", (error) => settle(error.code === "ECONNREFUSED" ? "released" : "busy"));
+  });
+}
+
+/** Whether `data` is the lock's greeting so far, cut short anywhere. */
+function couldBeGreeting(data) {
+  const prefix = `${LOCK_GREETING} `;
+  return data.length <= prefix.length ? prefix.startsWith(data) : data.startsWith(prefix) && /^\d*$/.test(data.slice(prefix.length));
 }
 
 async function waitFor(predicate, timeoutMs, intervalMs = 500) {

@@ -39,6 +39,7 @@ import {
   useServerRequest,
 } from "#/lib/connection.ts";
 import { printableLines, type Receipt } from "#/lib/receipts.ts";
+import { ticketLookupCode } from "#/lib/ticket-code.ts";
 import type { Issuer } from "#/components/return-dialog.tsx";
 import { invoiceSale, type CreateInvoiceResult } from "#/server/functions";
 
@@ -298,6 +299,7 @@ function InvoiceSaleResult({
           netAmount: result.netCents / 100,
           ivaAmount: result.ivaCents / 100,
           ...printableLines(result.items, result.globalDiscountPercent),
+          lookupCode: ticketLookupCode("invoice", result.createdAt),
         }
       : undefined;
   const authorizationHint = classAAuthorizationHint(

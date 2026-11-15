@@ -27,6 +27,10 @@ import { createScanDetector, DEFAULT_SCAN_DETECTOR } from "./scan-detector.ts";
  * read there counts is up to `onScan`; the hook takes it either way, since
  * turned off it would let the scanner type into the field and its Enter
  * submit the form or press the button that has the focus.
+ *
+ * Only the hook enabled last takes the scans while it is on: a dialog that
+ * reads codes of its own (the return of a ticket) gets them instead of the
+ * register under it, which has them back once the dialog closes.
  */
 export function useScanner(
   onScan: (code: string, target: EventTarget | null) => void,
@@ -39,6 +43,8 @@ export function useScanner(
 
   useEffect(() => {
     if (!enabled) return;
+    const self = {};
+    listening.push(self);
     const detector = createScanDetector();
     /** Characters withheld from a non-text target while a burst may be on. */
     let held: HeldKey[] = [];
@@ -55,6 +61,8 @@ export function useScanner(
     }
 
     function onKeyDown(event: KeyboardEvent) {
+      // Another hook took over the scanner (see `listening`).
+      if (listening.at(-1) !== self) return;
       // Our own replays come back through here; they are already judged.
       if (!event.isTrusted || event.isComposing) return;
       // Chords are hotkeys and a held key is a person; neither is a scan.
@@ -90,9 +98,13 @@ export function useScanner(
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
       clearTimeout(flushTimer);
+      listening.splice(listening.indexOf(self), 1);
     };
   }, [enabled]);
 }
+
+/** The hooks that are on, in the order they were turned on; the last one takes the scans. */
+const listening: object[] = [];
 
 /**
  * How long a character aimed at a non-text target waits before it is taken

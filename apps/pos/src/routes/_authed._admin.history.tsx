@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
@@ -46,6 +46,7 @@ import {
 import { ReceiptDetail } from "#/components/receipt-detail.tsx";
 import { InvoiceSaleDialog } from "#/components/invoice-sale-dialog.tsx";
 import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
+import { saveExchange, useExchange } from "#/lib/returns.ts";
 
 /**
  * The day shown lives in the URL (`/history?date=2026-09-13`), so a reload
@@ -271,6 +272,12 @@ function ReceiptList({
   const [returning, setReturning] = useState<Receipt | undefined>();
   /** The ticket without invoice whose factura dialog is open. */
   const [invoicing, setInvoicing] = useState<Receipt | undefined>();
+  // An exchange is charged on the register, which takes it from here. One
+  // whose return was sent (and may be recorded) is waiting there for its
+  // new sale, and must not be replaced by another.
+  const navigate = useNavigate();
+  const { orgId } = Route.useRouteContext();
+  const pendingExchange = useExchange(orgId);
 
   return (
     <>
@@ -289,6 +296,14 @@ function ReceiptList({
         onOpenChange={(open) => {
           if (!open) setReturning(undefined);
         }}
+        onExchange={
+          pendingExchange?.returned || pendingExchange?.attempt
+            ? undefined
+            : (exchange) => {
+                saveExchange(orgId, exchange);
+                void navigate({ to: "/" });
+              }
+        }
       />
       {/* Mobile: one card per ticket so the actions never hide behind a
           horizontal scroll. */}
@@ -488,10 +503,10 @@ function ReceiptActions({
           variant="outline"
           size="sm"
           onClick={onReturn}
-          title="Devolver productos de este ticket"
+          title="Devolver o cambiar productos de este ticket"
         >
           <Undo2 />
-          Devolver
+          Devolver o cambiar
         </Button>
       )}
     </div>

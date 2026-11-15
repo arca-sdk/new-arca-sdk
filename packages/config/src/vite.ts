@@ -60,6 +60,7 @@ export function defineAppConfig({ port }: AppConfigOptions): UserConfigExport {
         // Drifting to a free port would leave Clerk rejecting every request
         // from the new origin; fail loudly instead.
         strictPort: true,
+        allowedHosts: process.env.NODE_ENV === "development" ? [".ts.net"] : undefined,
       },
     };
   });
