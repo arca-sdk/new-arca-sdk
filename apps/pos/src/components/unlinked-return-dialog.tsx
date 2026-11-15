@@ -98,8 +98,21 @@ export function UnlinkedReturnDialog({
   onExchange?: (exchange: Exchange) => void;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
+  /**
+   * A return sent whose answer is not in yet, or never came. Closing now
+   * would drop the key a retry replays it by, and the same goods scanned
+   * again would be given back a second time: nothing here says they were,
+   * unlike a ticket, which shows what it already gave back. So the dialog
+   * stays until the answer lands.
+   */
+  const [unsettled, setUnsettled] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next || !unsettled) onOpenChange(next);
+      }}
+    >
       {/* Opens on itself, like the return of a ticket: a scanner's Enter
           on a focused control would press it. */}
       <DialogContent
@@ -124,6 +137,7 @@ export function UnlinkedReturnDialog({
             catalog={catalog}
             initialCode={initialCode}
             onClose={() => onOpenChange(false)}
+            onUnsettled={setUnsettled}
             onExchange={onExchange}
           />
         )}
@@ -138,6 +152,7 @@ function UnlinkedReturnForm({
   catalog,
   initialCode,
   onClose,
+  onUnsettled,
   onExchange,
 }: {
   business: BusinessInfo;
@@ -145,6 +160,8 @@ function UnlinkedReturnForm({
   catalog: CatalogIndexState;
   initialCode?: string;
   onClose: () => void;
+  /** Told while a return was sent and its answer is not known (see UnlinkedReturnDialog). */
+  onUnsettled: (unsettled: boolean) => void;
   onExchange?: (exchange: Exchange) => void;
 }) {
   const convex = useConvex();
@@ -237,6 +254,12 @@ function UnlinkedReturnForm({
     result !== undefined && result.creditNote?.status !== "rejected";
   const unconfirmed = mutation.isError && isConnectionError(mutation.error);
   const frozen = locked || mutation.isPending || unconfirmed;
+  const unsettled = mutation.isPending || unconfirmed;
+  const reportUnsettled = useEffectEvent(onUnsettled);
+  useEffect(() => {
+    reportUnsettled(unsettled);
+    return () => reportUnsettled(false);
+  }, [unsettled]);
 
   /**
    * One unit of the product `code` names, at today's price: on its line if
@@ -568,7 +591,8 @@ function UnlinkedReturnForm({
           {unconfirmed && (
             <p>
               La devolución pudo haberse registrado igual. Reintentala así
-              como está: si ya estaba registrada, no se duplica.
+              como está: si ya estaba registrada, no se duplica. Esta ventana
+              no se cierra hasta saberlo.
             </p>
           )}
         </div>
