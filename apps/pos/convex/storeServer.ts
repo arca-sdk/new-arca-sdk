@@ -3,6 +3,7 @@ import { ConvexError, v } from "convex/values";
 import { applyRollups } from "./analytics";
 import { consumeStock } from "./invoices";
 import { promotionsForOrg } from "./promotions";
+import { insertSaleReturn, returnableSale } from "./returns";
 import { isListed, storeByAddress } from "./store";
 import { sameSecret } from "./storefront";
 import {
@@ -12,13 +13,17 @@ import {
   type MutationCtx,
 } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Doc, Id } from "./_generated/dataModel";
 import { storeBuyerValidator, storePaymentValidator } from "./schema";
 import { withPromotion } from "../src/lib/promotions";
 import {
   availableUnits,
   buyerProblem,
+  centsLeftToReturn,
   hasPaymentToReview,
+  linesLeftToReturn,
   MAX_LINE_QUANTITY,
+  moneyReturned,
   MAX_ORDER_LINES,
   normalizeBuyer,
   paymentUpdate,
@@ -272,6 +277,54 @@ export const orderForSync = query({
 });
 
 /**
+ * Once the payment that paid an order went back to the buyer, records a
+ * devolución of everything its sale has left to give back, dated now: the
+ * money leaves the reports and, when an admin asked for this refund with
+ * the units back to stock (see store.requestRefund), the units return. A
+ * refund made from Mercado Pago itself, or a chargeback, leaves the stock
+ * alone: nobody said the goods came back. A sale with a factura, or still
+ * waiting on one, is left to the business (a nota de crédito only ARCA can
+ * authorize); the store page says what is missing (see store.orderRow).
+ * So is one with only units charged nothing left (the free ones of a
+ * promotion, after the rest was returned at the register): a devolución
+ * needs an amount, and the refund has to be recorded all the same.
+ */
+async function giveBackOrder(
+  ctx: MutationCtx,
+  order: Doc<"storeOrders">,
+  payment: { id: string; status: string },
+) {
+  const now = Date.now();
+  const request =
+    payment.status === "refunded" && order.refundRequest?.paymentId === payment.id
+      ? order.refundRequest
+      : undefined;
+  let returnSaleId: Id<"sales"> | undefined;
+  const ticket = order.saleId
+    ? await returnableSale(ctx, order.orgId, order.saleId)
+    : null;
+  if (ticket) {
+    const lines = linesLeftToReturn(ticket.items, ticket.returned);
+    if (centsLeftToReturn(ticket.items, ticket.returned) > 0) {
+      returnSaleId = await insertSaleReturn(ctx, ticket, {
+        lines,
+        restock: request?.restock ?? false,
+        paymentMethod: "other",
+        createdAt: now,
+        utcOffsetMinutes: STORE_UTC_OFFSET_MINUTES,
+        operationId: `store-refund:${order._id}`,
+        createdBy: request?.requestedBy,
+      });
+    }
+  }
+  await ctx.db.patch(order._id, {
+    refundedAt: now,
+    returnSaleId,
+    refundRequest: undefined,
+  });
+}
+
+/**
  * Records what Mercado Pago says about a payment of an order (the
  * server fetched it from Mercado Pago's API; a notification's word is
  * never taken). An approved payment of the order's exact total in pesos
@@ -280,8 +333,10 @@ export const orderForSync = query({
  * which the business can invoice later from its lists. Any other approved
  * payment (the buyer paid twice, or another amount) is kept apart for the
  * business to review; anything else is only remembered, for the order
- * pages to show (see paymentUpdate). Idempotent: a paid order is never
- * recorded twice, whichever notification comes again.
+ * pages to show (see paymentUpdate). When the payment that paid it is
+ * refunded or charged back, the order's sale is given back (see
+ * giveBackOrder). Idempotent: a paid order is never recorded, nor given
+ * back, twice, whichever notification comes again.
  * `orderReference` is the payment's external_reference, the order id.
  */
 export const recordPayment = mutation({
@@ -307,6 +362,14 @@ export const recordPayment = mutation({
           unmatchedPayments,
           paymentToReview: hasPaymentToReview(unmatchedPayments) ? true : undefined,
         });
+        if (
+          order.status === "paid" &&
+          order.refundedAt === undefined &&
+          update.payment &&
+          moneyReturned(update.payment.status)
+        ) {
+          await giveBackOrder(ctx, order, update.payment);
+        }
       }
       return {
         outcome: order.status === "paid" ? ("already_paid" as const) : ("updated" as const),

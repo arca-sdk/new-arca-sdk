@@ -257,6 +257,8 @@ export const storePaymentValidator = v.object({
   statusDetail: v.optional(v.string()),
   amountCents: v.number(),
   currency: v.string(),
+  /** What was given back of it so far (a partial refund keeps it approved); absent → nothing. */
+  refundedCents: v.optional(v.number()),
 });
 
 /**
@@ -902,6 +904,36 @@ export default defineSchema({
      * like products.labelPending, so by_org_review holds exactly them.
      */
     paymentToReview: v.optional(v.literal(true)),
+    /**
+     * The refund of the paying payment that an admin last asked for from
+     * the store page, kept until Mercado Pago reports the payment given
+     * back: whether the units go back to stock is only known here (see
+     * store.requestRefund). One Mercado Pago refused is dropped; one whose
+     * outcome is unknown stays, for the notification that may still come.
+     * `operationId` tells one attempt from another, so an attempt only
+     * drops its own request.
+     */
+    refundRequest: v.optional(
+      v.object({
+        paymentId: v.string(),
+        operationId: v.string(),
+        restock: v.boolean(),
+        requestedAt: v.number(),
+        requestedBy: v.string(),
+      }),
+    ),
+    /**
+     * When Mercado Pago reported the paying payment refunded or charged
+     * back, and the order's sale was given back (see
+     * storeServer.recordPayment). Absent while the money is the business's.
+     */
+    refundedAt: v.optional(v.number()),
+    /**
+     * The devolución recorded then against the order's sale. Absent when
+     * the sale had nothing left to give back or has a factura, which only
+     * a nota de crédito gives back.
+     */
+    returnSaleId: v.optional(v.id("sales")),
   })
     .index("by_org_createdAt", ["orgId", "createdAt"])
     .index("by_store_operation", ["storeId", "operationId"])

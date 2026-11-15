@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import {
   invoiceClassOfVoucherType,
   isCreditNoteType,
@@ -12,9 +12,11 @@ import { dayRangeAtOffset, isIsoDate } from "@arca-sdk/core/format";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
 import { creditNotesOf, HISTORY_DAY_LIMIT, restoreStock } from "./invoices";
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { invoiceItemValidator, paymentMethodValidator } from "./schema";
 import type { Doc, Id } from "./_generated/dataModel";
+import type { Infer } from "convex/values";
+import { refundInFlight } from "../src/lib/store";
 
 /**
  * Returns: a customer brings back some of what a ticket sold. An invoiced
@@ -48,7 +50,7 @@ async function returnsOf(ctx: QueryCtx, orgId: string, id: Id<"sales">) {
  * invoice is not the caller's, was not approved, is itself an NC, or has no
  * line detail to give back.
  */
-async function returnableInvoice(
+export async function returnableInvoice(
   ctx: QueryCtx,
   orgId: string,
   id: Id<"invoices">,
@@ -84,7 +86,7 @@ async function returnableInvoice(
  * on one: a devolución would close it to the factura (see invoiceableSale)
  * that ARCA may already hold, so the factura is settled first.
  */
-async function returnableSale(ctx: QueryCtx, orgId: string, id: Id<"sales">) {
+export async function returnableSale(ctx: QueryCtx, orgId: string, id: Id<"sales">) {
   const row = await ctx.db.get(id);
   if (
     !row ||
@@ -157,6 +159,63 @@ export const getReturnable = query({
   },
 });
 
+type ReturnableSale = NonNullable<Awaited<ReturnType<typeof returnableSale>>>;
+
+/**
+ * Records a devolución of some lines of a non-invoiced sale (see
+ * returnableSale): the row, priced like the dialog prices it, the units
+ * back to stock when `restock`, and the rollups reduced. The register's
+ * returns and the online store's refunds both go through here.
+ */
+export async function insertSaleReturn(
+  ctx: MutationCtx,
+  ticket: ReturnableSale,
+  args: {
+    lines: { line: number; quantity: number }[];
+    restock: boolean;
+    paymentMethod?: Infer<typeof paymentMethodValidator>;
+    createdAt: number;
+    utcOffsetMinutes: number;
+    operationId: string;
+    createdBy?: string;
+  },
+): Promise<Id<"sales">> {
+  const orgId = ticket.row.orgId;
+  const priced = priceReturn(ticket.items, ticket.returned, args.lines);
+  const items = returnedItems(ticket.items, priced.lines);
+
+  const returnId = await ctx.db.insert("sales", {
+    orgId,
+    createdBy: args.createdBy,
+    createdAt: args.createdAt,
+    totalCents: priced.totalCents,
+    paymentMethod: args.paymentMethod,
+    items,
+    returnedSaleId: ticket.row._id,
+    restocked: args.restock,
+    operationId: args.operationId,
+    rolledUpAt: Date.now(),
+  });
+  if (args.restock) {
+    await restoreStock(ctx, orgId, items, { saleId: returnId });
+  }
+  await applyRollups(
+    ctx,
+    orgId,
+    {
+      createdAt: args.createdAt,
+      utcOffsetMinutes: args.utcOffsetMinutes,
+      items,
+      totalCents: priced.totalCents,
+      invoiced: false,
+      paymentMethod: args.paymentMethod,
+    },
+    -1,
+    { countTicket: false },
+  );
+  return returnId;
+}
+
 /**
  * Records a devolución against a non-invoiced sale: the money given back,
  * the lines returned (each pointing at its line on the sale), the stock
@@ -192,38 +251,25 @@ export const recordSaleReturn = mutation({
 
     const ticket = await returnableSale(ctx, orgId, args.saleId);
     if (!ticket) throw new Error("No se encontró el ticket a devolver.");
-    const priced = priceReturn(ticket.items, ticket.returned, args.lines);
-    const items = returnedItems(ticket.items, priced.lines);
-
-    const returnId = await ctx.db.insert("sales", {
-      orgId,
-      createdBy: userId,
-      createdAt: args.createdAt,
-      totalCents: priced.totalCents,
-      paymentMethod: args.paymentMethod,
-      items,
-      returnedSaleId: ticket.row._id,
-      restocked: args.restock,
-      operationId: args.operationId,
-      rolledUpAt: Date.now(),
-    });
-    if (args.restock) {
-      await restoreStock(ctx, orgId, items, { saleId: returnId });
+    const order = ticket.row.storeOrderId
+      ? await ctx.db.get(ticket.row.storeOrderId)
+      : null;
+    if (refundInFlight(order?.refundRequest, Date.now())) {
+      // The refund gives the whole payment back: a devolución recorded now
+      // would pay these units back a second time.
+      throw new ConvexError(
+        "Se está devolviendo el pago de este pedido online desde la Tienda. Esperá un momento y fijate cómo quedó.",
+      );
     }
-    await applyRollups(
-      ctx,
-      orgId,
-      {
-        createdAt: args.createdAt,
-        utcOffsetMinutes: args.utcOffsetMinutes,
-        items,
-        totalCents: priced.totalCents,
-        invoiced: false,
-        paymentMethod: args.paymentMethod,
-      },
-      -1,
-      { countTicket: false },
-    );
+    const returnId = await insertSaleReturn(ctx, ticket, {
+      lines: args.lines,
+      restock: args.restock,
+      paymentMethod: args.paymentMethod,
+      createdAt: args.createdAt,
+      utcOffsetMinutes: args.utcOffsetMinutes,
+      operationId: args.operationId,
+      createdBy: userId,
+    });
     return (await ctx.db.get(returnId))!;
   },
 });

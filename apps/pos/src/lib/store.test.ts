@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   availableUnits,
   buyerProblem,
+  centsLeftToReturn,
   hasPaymentToReview,
+  linesLeftToReturn,
   isImageOfProduct,
   isOwnProductImage,
   isValidStoreSlug,
@@ -10,6 +12,8 @@ import {
   normalizeStoreSlug,
   orderPageUrl,
   paymentUpdate,
+  REFUND_REQUEST_HOLD_MS,
+  refundInFlight,
   storeCartTotals,
   unitSalePriceCents,
 } from "./store.ts";
@@ -261,6 +265,19 @@ describe("paymentUpdate with reads that arrive out of order", () => {
     ).toEqual({ kind: "patch", payment: { ...approved, status: "charged_back" } });
   });
 
+  it("keeps a partial refund over an older read of the payment without it", () => {
+    const partly = { ...approved, refundedCents: 400 };
+    const paid = { status: "paid" as const, totalCents: 1_000, payment: partly };
+    expect(paymentUpdate(paid, approved)).toEqual({ kind: "ignore" });
+    expect(paymentUpdate(paid, { ...approved, refundedCents: 300 })).toEqual({ kind: "ignore" });
+    expect(paymentUpdate(paid, { ...approved, refundedCents: 700 })).toEqual({
+      kind: "patch",
+      payment: { ...approved, refundedCents: 700 },
+    });
+    // The full refund may come without its amount.
+    expect(paymentUpdate(paid, refunded)).toEqual({ kind: "patch", payment: refunded });
+  });
+
   it("keeps a second payment seen refunded first, so its late approval changes nothing", () => {
     const paid = { status: "paid" as const, totalCents: 1_000, payment: approved };
     const second = { ...refunded, id: "p2" };
@@ -280,5 +297,46 @@ describe("hasPaymentToReview", () => {
     expect(hasPaymentToReview([payment])).toBe(true);
     expect(hasPaymentToReview([{ ...payment, status: "refunded" }])).toBe(false);
     expect(hasPaymentToReview(undefined)).toBe(false);
+  });
+});
+
+describe("linesLeftToReturn", () => {
+  it("asks for the units earlier returns left, skipping lines given back in full", () => {
+    const items = [{ quantity: 3 }, { quantity: 1 }, { quantity: 2 }];
+    expect(linesLeftToReturn(items, [1, 1, 0])).toEqual([
+      { line: 0, quantity: 2 },
+      { line: 2, quantity: 2 },
+    ]);
+    expect(linesLeftToReturn(items, [3, 1, 2])).toEqual([]);
+    expect(linesLeftToReturn([{ quantity: 2 }], [])).toEqual([{ line: 0, quantity: 2 }]);
+  });
+});
+
+describe("centsLeftToReturn", () => {
+  const items = [
+    { quantity: 2, unitPriceCents: 1000, totalCents: 2000 },
+    // The free unit of a 2x1, on its own line.
+    { quantity: 1, unitPriceCents: 1000, totalCents: 0 },
+  ];
+
+  it("adds up what the units left would refund", () => {
+    expect(centsLeftToReturn(items, [])).toBe(2000);
+    expect(centsLeftToReturn(items, [1, 0])).toBe(1000);
+    expect(centsLeftToReturn([{ quantity: 3, unitPriceCents: 500 }], [1])).toBe(1000);
+  });
+
+  it("is zero when only units charged nothing are left", () => {
+    expect(centsLeftToReturn(items, [2, 0])).toBe(0);
+    expect(centsLeftToReturn(items, [2, 1])).toBe(0);
+  });
+});
+
+describe("refundInFlight", () => {
+  it("holds for a while after the refund was asked for", () => {
+    const requestedAt = 1_000_000;
+    expect(refundInFlight({ requestedAt }, requestedAt)).toBe(true);
+    expect(refundInFlight({ requestedAt }, requestedAt + REFUND_REQUEST_HOLD_MS - 1)).toBe(true);
+    expect(refundInFlight({ requestedAt }, requestedAt + REFUND_REQUEST_HOLD_MS)).toBe(false);
+    expect(refundInFlight(undefined, requestedAt)).toBe(false);
   });
 });

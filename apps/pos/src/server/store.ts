@@ -24,10 +24,13 @@ import { decrypt, encrypt, type EncryptedValue } from "./crypto";
 import {
   createPreference,
   getAccount,
+  getPayment,
   isTestAccount,
   type MercadoPagoAccount,
   MercadoPagoError,
   paymentsToRecord,
+  type RawPayment,
+  refundPayment,
   searchOrderPayments,
   storePayment,
 } from "./mercadopago";
@@ -287,6 +290,110 @@ export const syncStoreOrder = createServerFn({ method: "POST" })
         if (recorded.outcome === "paid") paid = true;
       }
       return { status: paid ? ("paid" as const) : order.status };
+    }),
+  );
+
+const refundSchema = z.object({
+  orderId: z.string().min(1).max(64),
+  paymentId: z.string().min(1).max(64),
+  /** Whether the units go back to stock; only for the payment that paid the order. */
+  restock: z.boolean(),
+  /** One per refund attempt; a retry with the same key gets the same refund. */
+  operationId: z.string().uuid(),
+});
+
+/**
+ * Gives a payment of an online order back to the buyer through Mercado
+ * Pago, for an admin on the store page: the payment that paid the order
+ * (its sale is then given back, see storeServer.recordPayment) or an
+ * unmatched one, such as the second payment of a buyer who paid twice.
+ * Convex checks the caller and the payment first. The payment is then read
+ * back from Mercado Pago and recorded, as its webhook would, so the page
+ * shows the refund at once. A refund Mercado Pago refuses only fails here
+ * when the payment did not end up refunded anyway (by an earlier attempt),
+ * and then this attempt's request is dropped (see store.dropRefundRequest).
+ * A refund that failed some other way keeps it: it may still go through.
+ */
+export const refundStorePayment = createServerFn({ method: "POST" })
+  .validator(refundSchema)
+  .handler(({ data }) =>
+    withErrorDetail("No se pudo devolver el pago", async () => {
+      const session = await requireSession();
+      const secret = storeServerSecret();
+      const convex = createAnonymousConvexClient();
+      const { storeId } = await sellerFacing(() =>
+        session.convex.mutation(api.store.requestRefund, {
+          orderId: data.orderId,
+          paymentId: data.paymentId,
+          restock: data.restock,
+          operationId: data.operationId,
+        }),
+      );
+      const dropRequest = () =>
+        session.convex.mutation(api.store.dropRefundRequest, {
+          orderId: data.orderId,
+          operationId: data.operationId,
+        });
+      let accessToken: string;
+      try {
+        const store = await convex.query(api.storeServer.storeCredentials, {
+          secret,
+          storeId,
+        });
+        if (!store?.accessToken) {
+          throw new Error("La tienda no tiene cargado el access token de Mercado Pago.");
+        }
+        accessToken = decrypt(store.accessToken);
+      } catch (error) {
+        // Mercado Pago was never asked, so the request is not one to keep.
+        await dropRequest().catch((dropError: unknown) => {
+          console.error("[Pedido de devolución sin borrar]", data.orderId, dropError);
+        });
+        throw error;
+      }
+      let refundError: unknown;
+      try {
+        await refundPayment(
+          accessToken,
+          data.paymentId,
+          `refund-${data.paymentId}-${data.operationId}`,
+        );
+      } catch (error) {
+        refundError = error;
+      }
+      // Mercado Pago answered no: nothing was refunded, so the request is
+      // forgotten. Any other failure may have refunded it, or still may, so
+      // the request stays for the notification.
+      const dropRequestIfRefused = async () => {
+        if (refundError instanceof MercadoPagoError && refundError.status < 500) {
+          await dropRequest();
+        }
+      };
+      let payment: RawPayment | null;
+      try {
+        // Read twice before giving up: a refund that went through but could
+        // not be read back waits for its notification with the request held.
+        payment = await getPayment(accessToken, data.paymentId).catch(() =>
+          getPayment(accessToken, data.paymentId),
+        );
+      } catch (readError) {
+        if (refundError === undefined) throw readError;
+        await dropRequestIfRefused();
+        throw refundError;
+      }
+      if (payment?.external_reference) {
+        await convex.mutation(api.storeServer.recordPayment, {
+          secret,
+          storeId,
+          orderReference: payment.external_reference,
+          payment: storePayment(payment),
+        });
+      }
+      if (refundError !== undefined && payment?.status !== "refunded") {
+        await dropRequestIfRefused();
+        throw refundError;
+      }
+      return { status: payment?.status };
     }),
   );
 

@@ -2,7 +2,9 @@ import {
   cartTotals,
   discountedLineTotalCents,
   finalLineTotalsCents,
+  refundCents,
   type ProductDiscount,
+  type ReturnableLine,
 } from "@arca-sdk/core/invoice";
 import { isPosHost } from "./storefront-host";
 
@@ -153,6 +155,8 @@ export interface StorePayment {
   statusDetail?: string;
   amountCents: number;
   currency: string;
+  /** What was given back of it so far; absent → nothing. */
+  refundedCents?: number;
 }
 
 /** Whether a payment settles an order: approved, in pesos, for exactly its total. */
@@ -182,12 +186,16 @@ const WAITING_STATUSES = new Set(["pending", "in_process", "authorized"]);
 /**
  * Whether `next` is an older state of the payment `previous` already
  * recorded: two reads of Mercado Pago's API that committed out of order.
- * A refund or chargeback is final for the store, and an approved payment
- * does not go back to waiting, so such a report is dropped.
+ * A refund or chargeback is final for the store, an approved payment does
+ * not go back to waiting, and what was given back of it never shrinks (a
+ * partial refund leaves it approved), so such a report is dropped.
  */
 function isStaleState(previous: StorePayment | undefined, next: StorePayment): boolean {
   if (!previous || previous.id !== next.id) return false;
   if (moneyReturned(previous.status)) return !moneyReturned(next.status);
+  // A refund or chargeback may be reported without its amount.
+  if (moneyReturned(next.status)) return false;
+  if ((next.refundedCents ?? 0) < (previous.refundedCents ?? 0)) return true;
   return previous.status === "approved" && WAITING_STATUSES.has(next.status);
 }
 
@@ -236,6 +244,55 @@ export function paymentUpdate(
     return { kind: "patch", payment, unmatchedPayments: [...unmatched, payment] };
   }
   return { kind: "patch", payment };
+}
+
+/**
+ * The lines of a sale with the units its earlier returns left, as a
+ * return asks for them (`{ line, quantity }`): what a refunded order's sale
+ * still has to give back. Lines already given back in full are left out.
+ */
+export function linesLeftToReturn(
+  items: readonly { quantity: number }[],
+  returned: readonly number[],
+): { line: number; quantity: number }[] {
+  return items
+    .map((item, line) => ({ line, quantity: item.quantity - (returned[line] ?? 0) }))
+    .filter((entry) => entry.quantity > 0);
+}
+
+/**
+ * What giving back everything a sale has left would refund. Zero when only
+ * units that were charged nothing remain (the free ones of a promotion):
+ * a devolución needs an amount, so those are not one to record.
+ */
+export function centsLeftToReturn(
+  items: readonly ReturnableLine[],
+  returned: readonly number[],
+): number {
+  return linesLeftToReturn(items, returned).reduce(
+    (sum, entry) =>
+      sum + refundCents(items[entry.line]!, returned[entry.line] ?? 0, entry.quantity),
+    0,
+  );
+}
+
+/**
+ * How long a refund asked for from the store page holds its order: longer
+ * than the server takes to ask Mercado Pago and read the payment back.
+ */
+export const REFUND_REQUEST_HOLD_MS = 60_000;
+
+/**
+ * Whether a refund asked for from the store page may still be on its way
+ * to Mercado Pago. Meanwhile another admin's refund of the same payment
+ * and a return of the order's sale wait: either would act on what the
+ * refund is about to change.
+ */
+export function refundInFlight(
+  request: { requestedAt: number } | undefined,
+  now: number,
+): boolean {
+  return request !== undefined && now - request.requestedAt < REFUND_REQUEST_HOLD_MS;
 }
 
 /** Whether one of an order's unmatched payments still holds the buyer's money. */

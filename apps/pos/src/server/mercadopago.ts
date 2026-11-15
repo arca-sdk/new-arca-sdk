@@ -196,6 +196,8 @@ export interface RawPayment {
   status: string;
   status_detail?: string;
   transaction_amount: number;
+  /** What was refunded of it so far. */
+  transaction_amount_refunded?: number;
   currency_id: string;
   external_reference?: string | null;
   date_created?: string;
@@ -203,12 +205,14 @@ export interface RawPayment {
 
 /** A payment in the shape storeServer.recordPayment stores. */
 export function storePayment(raw: RawPayment) {
+  const refundedCents = Math.round((raw.transaction_amount_refunded ?? 0) * 100);
   return {
     id: String(raw.id),
     status: raw.status,
     statusDetail: raw.status_detail || undefined,
     amountCents: Math.round(raw.transaction_amount * 100),
     currency: raw.currency_id,
+    ...(refundedCents > 0 ? { refundedCents } : {}),
   };
 }
 
@@ -226,6 +230,24 @@ export async function getPayment(
     if (error instanceof MercadoPagoError && error.status === 404) return null;
     throw error;
   }
+}
+
+/**
+ * Gives a payment back to the buyer in full (what is left of it, after any
+ * partial refund). `idempotencyKey` is one per attempt of the seller's, so
+ * a retry after a lost response finds the refund already made instead of
+ * asking for another.
+ */
+export async function refundPayment(
+  accessToken: string,
+  paymentId: string,
+  idempotencyKey: string,
+) {
+  return await call<{ id: number; status?: string; amount?: number }>(
+    accessToken,
+    `/v1/payments/${encodeURIComponent(paymentId)}/refunds`,
+    { method: "POST", body: {}, idempotencyKey },
+  );
 }
 
 /** The payments of an order (by external_reference), newest first. */

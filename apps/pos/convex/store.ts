@@ -1,7 +1,8 @@
 import type { Promotion } from "@arca-sdk/core/invoice";
 import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
-import { requireAdminOrgId, requireOrgId } from "./auth";
+import { requireAdminOrgId, requireOrg, requireOrgId } from "./auth";
+import { returnableInvoice, returnableSale } from "./returns";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import {
   encryptedValidator,
@@ -18,6 +19,8 @@ import {
   isImageOfProduct,
   isOwnProductImage,
   isValidStoreSlug,
+  centsLeftToReturn,
+  refundInFlight,
 } from "../src/lib/store";
 import {
   isValidStoreDomain,
@@ -238,8 +241,54 @@ export const saveStore = mutation({
 /** Most orders the store page lists, newest first. */
 export const RECENT_ORDERS_LIMIT = 50;
 
-/** An order as the store page lists it: who ordered, what, and where the payment stands. */
-function orderRow(order: Doc<"storeOrders">) {
+/**
+ * What an order's sale was given back so far, outside the refund of its
+ * order: whether any of it was (a devolución at the register, or a nota de
+ * crédito of its factura) and, once the order's payment was refunded or
+ * charged back without a devolución being recorded (see
+ * storeServer.giveBackOrder), what the business still has to do while
+ * units are left: notas de crédito for the factura, wait for the factura
+ * ARCA has not answered, or record the devolución of a sale whose factura
+ * never came.
+ */
+async function saleStanding(
+  ctx: QueryCtx,
+  order: Doc<"storeOrders">,
+  sale: Doc<"sales"> | null,
+): Promise<{
+  givenBack: boolean;
+  missing?: "credit_note" | "pending_invoice" | "return";
+}> {
+  if (!sale) return { givenBack: false };
+  const refunded = order.refundedAt !== undefined && order.returnSaleId === undefined;
+  if (sale.pendingInvoice !== undefined) {
+    return { givenBack: false, missing: refunded ? "pending_invoice" : undefined };
+  }
+  const invoiced = sale.invoiceId !== undefined;
+  const ticket = invoiced
+    ? await returnableInvoice(ctx, order.orgId, sale.invoiceId!)
+    : await returnableSale(ctx, order.orgId, sale._id);
+  // A factura without its lines cannot be told apart: it still asks for its nota.
+  if (!ticket) return { givenBack: false, missing: refunded && invoiced ? "credit_note" : undefined };
+  const givenBack = ticket.returned.some((units) => units > 0);
+  // Units that were charged nothing are not a return to record.
+  const left = centsLeftToReturn(ticket.items, ticket.returned) > 0;
+  return {
+    givenBack,
+    missing: refunded && left ? (invoiced ? "credit_note" : "return") : undefined,
+  };
+}
+
+/**
+ * An order as the store page lists it: who ordered, what, where the payment
+ * stands and, for a paid one, where its sale stands: whether it has a
+ * factura (then only a nota de crédito gives it back), what was given back
+ * of it and, once its payment went back to the buyer, what was recorded.
+ */
+async function orderRow(ctx: QueryCtx, order: Doc<"storeOrders">) {
+  const sale = order.saleId ? await ctx.db.get(order.saleId) : null;
+  const saleReturn = order.returnSaleId ? await ctx.db.get(order.returnSaleId) : null;
+  const standing = await saleStanding(ctx, order, sale);
   return {
     _id: order._id,
     createdAt: order.createdAt,
@@ -254,6 +303,15 @@ function orderRow(order: Doc<"storeOrders">) {
     payment: order.payment,
     paidAt: order.paidAt,
     unmatchedPayments: order.unmatchedPayments ?? [],
+    saleInvoiced:
+      sale !== null && (sale.invoiceId !== undefined || sale.pendingInvoice !== undefined),
+    saleGivenBack: standing.givenBack,
+    refundedAt: order.refundedAt,
+    saleReturn: saleReturn && {
+      totalCents: saleReturn.totalCents,
+      restocked: saleReturn.restocked === true,
+    },
+    refundMissing: standing.missing,
   };
 }
 
@@ -267,7 +325,7 @@ export const listOrders = query({
       .withIndex("by_org_createdAt", (q) => q.eq("orgId", orgId))
       .order("desc")
       .take(RECENT_ORDERS_LIMIT);
-    return orders.map(orderRow);
+    return await Promise.all(orders.map((order) => orderRow(ctx, order)));
   },
 });
 
@@ -285,7 +343,97 @@ export const listOrdersToReview = query({
       .query("storeOrders")
       .withIndex("by_org_review", (q) => q.eq("orgId", orgId).eq("paymentToReview", true))
       .paginate(args.paginationOpts);
-    return { ...page, page: page.page.map(orderRow) };
+    return {
+      ...page,
+      page: await Promise.all(page.page.map((order) => orderRow(ctx, order))),
+    };
+  },
+});
+
+/**
+ * What the TanStack server checks before it asks Mercado Pago to give a
+ * payment of an online order back (see refundStorePayment): that the
+ * caller is an admin, since the money leaves the business's account, and
+ * that the payment is the order's and still approved, either the one that
+ * paid it or an unmatched one. For the paying one it remembers whether the
+ * units go back to stock, for when Mercado Pago reports the refund (see
+ * storeServer.recordPayment). Returns the store whose token refunds it.
+ */
+export const requestRefund = mutation({
+  args: {
+    orderId: v.string(),
+    paymentId: v.string(),
+    restock: v.boolean(),
+    operationId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const session = await requireOrg(ctx);
+    if (session.role !== "admin") {
+      throw new ConvexError("Solo un administrador del negocio puede devolver pagos.");
+    }
+    const id = ctx.db.normalizeId("storeOrders", args.orderId);
+    const order = id ? await ctx.db.get(id) : null;
+    if (!order || order.orgId !== session.orgId) {
+      throw new ConvexError("El pedido ya no existe.");
+    }
+    const paying =
+      order.status === "paid" && order.payment?.id === args.paymentId
+        ? order.payment
+        : undefined;
+    const payment =
+      paying ?? order.unmatchedPayments?.find((entry) => entry.id === args.paymentId);
+    if (!payment) throw new ConvexError("Ese pago no es de este pedido.");
+    if (payment.status !== "approved") {
+      throw new ConvexError("Ese pago ya no está aprobado: no queda nada para devolver.");
+    }
+    if (paying) {
+      const held = order.refundRequest;
+      if (
+        held?.paymentId === payment.id &&
+        held.requestedBy !== session.userId &&
+        refundInFlight(held, Date.now())
+      ) {
+        // Their choice about the stock would be swapped for this one.
+        throw new ConvexError(
+          "Otra persona está devolviendo este pago. Esperá un momento y fijate cómo quedó.",
+        );
+      }
+      const sale = order.saleId ? await ctx.db.get(order.saleId) : null;
+      if ((await saleStanding(ctx, order, sale)).givenBack) {
+        // A full refund would pay back again what the register already did.
+        throw new ConvexError(
+          "Parte de la venta ya se devolvió desde Comprobantes. Devolvé lo que falte desde Mercado Pago.",
+        );
+      }
+      await ctx.db.patch(order._id, {
+        refundRequest: {
+          paymentId: payment.id,
+          operationId: args.operationId,
+          restock: args.restock,
+          requestedAt: Date.now(),
+          requestedBy: session.userId,
+        },
+      });
+    }
+    return { storeId: order.storeId };
+  },
+});
+
+/**
+ * Forgets the refund an admin asked for when Mercado Pago refused it, so
+ * its choice about the stock is not applied to a later refund made from
+ * Mercado Pago (see refundStorePayment). Only the attempt that asked for
+ * it drops it: a newer attempt's request is not this one's to forget.
+ */
+export const dropRefundRequest = mutation({
+  args: { orderId: v.string(), operationId: v.string() },
+  handler: async (ctx, args) => {
+    const orgId = await requireAdminOrgId(ctx);
+    const id = ctx.db.normalizeId("storeOrders", args.orderId);
+    const order = id ? await ctx.db.get(id) : null;
+    if (order?.orgId === orgId && order.refundRequest?.operationId === args.operationId) {
+      await ctx.db.patch(order._id, { refundRequest: undefined });
+    }
   },
 });
 

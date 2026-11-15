@@ -670,6 +670,28 @@ comprador de la configuración dice cómo se retira el pedido.
   pedidos sin pagar vencen a las 48 h (cron
   horario de `storeServer.expireOrders`); un pago que llega después igual se
   registra.
+- **Devoluciones**: un administrador devuelve desde la Tienda el pago de un
+  pedido pagado ("Devolver el pago") o un cobro para revisar ("Devolver").
+  `refundStorePayment` verifica en Convex quién lo pide y que el pago sea
+  del pedido (`store.requestRefund`), le pide a Mercado Pago la devolución
+  total con una clave de idempotencia por intento, vuelve a leer el pago y
+  lo registra como el webhook. Cuando Mercado Pago informa devuelto o con
+  contracargo el pago que pagó el pedido (desde la Tienda, desde su propio
+  panel o por un contracargo), `storeServer.recordPayment` registra una
+  **devolución** de todo lo que le queda a la venta, con el mismo código que
+  las devoluciones de la caja: sale de Informes y, solo si el administrador
+  lo pidió al devolver desde la Tienda, los productos vuelven al stock (si
+  Mercado Pago rechaza la devolución, el pedido lo olvida; si falla de otra
+  forma lo recuerda, porque todavía puede concretarse). Mientras ese pedido
+  está en curso, alrededor de un minuto, otro administrador no puede pedir
+  devolver el mismo pago ni la caja registrar una devolución de esa venta.
+  Si a la venta solo le quedan unidades que no se cobraron (las gratis de
+  una promoción), no se registra devolución. Si la venta ya
+  tiene factura, o todavía espera la respuesta de ARCA, la Tienda avisa que
+  falta la nota de crédito o la devolución en Comprobantes. Si parte de la
+  venta ya se devolvió desde Comprobantes, la Tienda no ofrece devolver el
+  pago entero: lo que falte se devuelve desde Mercado Pago. Una devolución
+  parcial hecha en Mercado Pago solo se muestra.
 - **Seguridad**: los compradores no tienen sesión de Clerk, así que lo que
   el servidor hace por ellos en Convex (crear el pedido, leer el token
   cifrado, registrar el pago) pasa por `convex/storeServer.ts`, cuyas
