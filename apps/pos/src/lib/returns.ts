@@ -390,12 +390,14 @@ export function parseExchange(value: unknown): Exchange | undefined {
   return valid ? (exchange as Exchange) : undefined;
 }
 
-/** The fields of a recorded return the register reads back (see recordedCredit). */
+/** The fields of a recorded return the register shows and prints (see recordedCredit and ReturnResult). */
 function isReturned(value: unknown): boolean {
   if (typeof value !== "object" || value === null) return false;
   const returned = value as Partial<CreateReturnResult>;
   return (
+    typeof returned.createdAt === "number" &&
     typeof returned.totalCents === "number" &&
+    typeof returned.restocked === "boolean" &&
     Array.isArray(returned.items) &&
     returned.items.every(
       (item) =>

@@ -174,6 +174,9 @@ describe("parseExchange", () => {
     // A return another version stored without its lines would break the screen.
     expect(parseExchange({ ...exchange, returned: {} })).toBeUndefined();
     expect(
+      parseExchange({ ...exchange, returned: { ...returned, restocked: undefined } }),
+    ).toBeUndefined();
+    expect(
       parseExchange({ ...exchange, returned: { ...returned, items: [{}] } }),
     ).toBeUndefined();
     expect(
