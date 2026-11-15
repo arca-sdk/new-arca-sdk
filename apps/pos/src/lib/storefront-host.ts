@@ -15,16 +15,23 @@ import type { LocationRewrite } from "@tanstack/react-router";
 export const POS_HOSTNAMES: readonly string[] = ["pos.sur.uno"];
 
 /**
+ * Endings of hostnames that are always the POS and never a store's domain:
+ * Vercel's preview and deployment URLs, and Tailscale's, which reach a
+ * developer's machine (the dev server allows them, see
+ * `@arca-sdk/config/vite`).
+ */
+const POS_HOST_SUFFIXES: readonly string[] = [".vercel.app", ".ts.net"];
+
+/**
  * Whether a hostname serves the POS (the register, the back office and
- * `/store/<address>`): the production hostnames, Vercel's preview and
- * deployment URLs, and local development. Anything else is a store's own
- * domain.
+ * `/store/<address>`): the production hostnames, Vercel's and Tailscale's
+ * URLs, and local development. Anything else is a store's own domain.
  */
 export function isPosHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   return (
     POS_HOSTNAMES.includes(host) ||
-    host.endsWith(".vercel.app") ||
+    POS_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)) ||
     host === "localhost" ||
     host === "127.0.0.1" ||
     host === "[::1]" ||

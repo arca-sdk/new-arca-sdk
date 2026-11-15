@@ -655,7 +655,9 @@ sirve pos.sur.uno la sirve en la raíz de ese dominio, sin `/store/<dirección>`
 
 Cómo funciona (`src/lib/storefront-host.ts`): el host decide qué app es el
 pedido. Los del POS son `POS_HOSTNAMES` (pos.sur.uno), las URLs de Vercel
-(`*.vercel.app`) y localhost; cualquier otro es el dominio de una tienda. Ahí
+(`*.vercel.app`), las de Tailscale (`*.ts.net`, para entrar al servidor de
+desarrollo desde otro dispositivo) y localhost; cualquier otro es el dominio
+de una tienda. Ahí
 el router lee `/product/x` como `/store/<dominio>/product/x` (opción
 `rewrite` de TanStack Router) y escribe los links sin el prefijo; Convex
 busca la tienda por dirección o por dominio (`storeByAddress`: una dirección

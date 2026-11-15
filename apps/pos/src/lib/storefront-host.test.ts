@@ -26,6 +26,11 @@ describe("isPosHost", () => {
     expect(isPosHost("127.0.0.1")).toBe(true);
   });
 
+  it("knows a developer's machine reached through Tailscale", () => {
+    expect(isPosHost("laptop.tail1234.ts.net")).toBe(true);
+    expect(isValidStoreDomain("laptop.tail1234.ts.net")).toBe(false);
+  });
+
   it("treats anything else as a store's domain", () => {
     expect(isPosHost("mitienda.com")).toBe(false);
     expect(isPosHost("tienda.localhost")).toBe(false);
