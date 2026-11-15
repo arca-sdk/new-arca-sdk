@@ -128,10 +128,12 @@ export interface ExchangeCharge {
   operationId: string;
   at: number;
   /**
-   * The server answered it, with an error: nothing of it is still on its
-   * way, so what the server holds under the key is final at once (nothing
-   * for a ticket it refused or a receiver it could not validate; a voucher
-   * ARCA may hold when it could not confirm one).
+   * The server answered it, with an error. When it also holds nothing
+   * under the key, nothing was recorded and nothing is on its way (a
+   * ticket it refused, a receiver it could not validate, a rejected
+   * factura), so there is no wait. When it holds a claim, the error only
+   * said that another request of this charge is still running, or that
+   * ARCA did not confirm: that one still has its time to land.
    */
   answered?: boolean;
 }
@@ -161,17 +163,19 @@ export type EarlierCharge = "recorded" | "unsettled" | "unconfirmed" | "none";
 
 /**
  * `state` is what the server holds under the charge's key (see
- * returnStateByOperation; undefined while it loads), `settled` whether
- * nothing of it can still land: its CHARGE_SETTLE_MS has passed, or the
- * server answered it.
+ * returnStateByOperation; undefined while it loads), `settled` whether its
+ * CHARGE_SETTLE_MS has passed, and `answered` whether the server answered
+ * it with an error (see ExchangeCharge.answered).
  */
 export function earlierCharge(
   state: "recorded" | "pending" | "none" | undefined,
   settled: boolean,
+  answered = false,
 ): EarlierCharge {
   if (state === "recorded") return "recorded";
-  if (state === undefined || !settled) return "unsettled";
-  return state === "pending" ? "unconfirmed" : "none";
+  if (state === undefined) return "unsettled";
+  if (state === "none") return settled || answered ? "none" : "unsettled";
+  return settled ? "unconfirmed" : "unsettled";
 }
 
 /** What the returned units are worth toward the new sale. */

@@ -212,6 +212,16 @@ describe("earlierCharge", () => {
     expect(earlierCharge("none", true)).toBe("none");
     expect(earlierCharge("pending", true)).toBe("unconfirmed");
   });
+
+  it("does not wait for a charge the server refused and holds nothing of", () => {
+    expect(earlierCharge("none", false, true)).toBe("none");
+  });
+
+  it("still waits when the answer was that another request of it is running", () => {
+    expect(earlierCharge("pending", false, true)).toBe("unsettled");
+    expect(earlierCharge(undefined, false, true)).toBe("unsettled");
+    expect(earlierCharge("recorded", false, true)).toBe("recorded");
+  });
 });
 
 describe("exchangeCredit", () => {

@@ -597,8 +597,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   /**
    * The server answered the charge without recording a sale (a rejected
-   * factura, a ticket it refused, a receiver it could not validate):
-   * nothing of it is on its way anymore (see ExchangeCharge.answered).
+   * factura, a ticket it refused, a receiver it could not validate, or
+   * "another request of this charge is still running"); what that means
+   * depends on what it holds under the key (see ExchangeCharge.answered).
    */
   function noteChargeAnswered(operationId: string) {
     updateExchange(orgId, (current) =>
@@ -692,8 +693,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         if (pending && returned) finishExchange(pending.original, returned, true);
       }
     },
-    // An error the server answered with leaves nothing on its way. One of
-    // the link may have been recorded, so it stays to be asked about.
+    // An error the server answered with, unlike one of the link (see
+    // ExchangeCharge.answered).
     onError: (error, { operationId }) => {
       if (!isConnectionError(error)) noteChargeAnswered(operationId);
     },
@@ -774,7 +775,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     sentCharge &&
     earlierCharge(
       sentChargeState,
-      sentChargeSettled || sentCharge.answered === true,
+      sentChargeSettled,
+      sentCharge.answered === true,
     );
   /** The sale is recorded, or may still be: its credit is not to refund, nor to pay another sale. */
   const saleMayBeRecorded =
@@ -1082,6 +1084,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     setLastRemoved(undefined);
     invoiceOperation.clear();
     saleOperation.clear();
+    // Like a charge that got its answer: the receiver, the discount and
+    // the payment method were that ticket's, not the next one's.
+    setReceptorCuit("");
+    setReceptorDoc("");
+    setGlobalDiscount("");
+    setPaymentMethod("cash");
     leaveInField();
     setPrintRequested(false);
     finishExchange(exchange.original, exchange.returned, true);
