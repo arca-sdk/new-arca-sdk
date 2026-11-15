@@ -14,7 +14,7 @@ import {
   isOwnProductImage,
   MAX_LINE_QUANTITY,
   MAX_ORDER_LINES,
-  orderPagePath,
+  orderPageUrl,
   STORE_ORDER_TTL_MS,
   webhookPath,
 } from "#/lib/store";
@@ -98,6 +98,8 @@ const saveStoreSchema = z.object({
   enabled: z.boolean(),
   catalog: z.enum(["published", "all"]),
   checkoutNote: z.string().trim().max(CHECKOUT_NOTE_MAX_LENGTH).optional(),
+  /** The store's own domain; omit to keep it, `null` to remove it. */
+  domain: z.string().trim().max(300).nullable().optional(),
   /** Omit to keep the stored token. */
   mercadoPagoAccessToken: z.string().trim().min(1).optional(),
   /** Omit to keep the stored secret; `null` removes it. */
@@ -145,6 +147,7 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
           enabled: data.enabled,
           catalog: data.catalog,
           checkoutNote: data.checkoutNote || undefined,
+          domain: data.domain,
           mercadoPagoAccessToken: accessToken,
           mercadoPagoAccount,
           mercadoPagoWebhookSecret:
@@ -160,7 +163,8 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
   );
 
 const checkoutSchema = z.object({
-  slug: z.string().trim().min(1).max(60),
+  /** The store's address, or its domain when the buyer is on it. */
+  slug: z.string().trim().min(1).max(253),
   /** One per checkout attempt; a retry with the same key gets the same order. */
   operationId: z.string().uuid(),
   buyer: z.object({
@@ -230,7 +234,7 @@ export const createStoreCheckout = createServerFn({ method: "POST" })
           totalCents: item.totalCents ?? item.unitPriceCents * item.quantity,
         })),
         buyer: order.buyer,
-        returnUrl: `${origin}${orderPagePath(store.slug, order._id, order.accessToken)}`,
+        returnUrl: orderPageUrl(origin, store.slug, order._id, order.accessToken),
         notificationUrl: secure ? `${origin}${webhookPath(store.storeId)}` : undefined,
         expiresAt: new Date(order.createdAt + STORE_ORDER_TTL_MS),
       });

@@ -18,6 +18,10 @@ import {
   isOwnProductImage,
   isValidStoreSlug,
 } from "../src/lib/store";
+import {
+  isValidStoreDomain,
+  normalizeStoreDomain,
+} from "../src/lib/storefront-host";
 
 /*
  * The online store as its business manages it: the store's settings, the
@@ -43,6 +47,27 @@ export async function storeBySlug(ctx: QueryCtx, slug: string) {
     .query("stores")
     .withIndex("by_slug", (q) => q.eq("slug", slug))
     .unique();
+}
+
+/** The store served at a domain (normalized), open or not. */
+async function storeByDomain(ctx: QueryCtx, domain: string) {
+  return await ctx.db
+    .query("stores")
+    .withIndex("by_domain", (q) => q.eq("domain", domain))
+    .unique();
+}
+
+/**
+ * The store a storefront URL names: its address (`/store/<slug>`) or, on
+ * its own domain, the domain itself, which the router puts where the
+ * address goes (see storefrontRewrite). Addresses never contain a dot and
+ * domains always do, so the two cannot be confused.
+ */
+export async function storeByAddress(ctx: QueryCtx, address: string) {
+  const key = address.trim().toLowerCase();
+  return key.includes(".")
+    ? await storeByDomain(ctx, normalizeStoreDomain(key))
+    : await storeBySlug(ctx, key);
 }
 
 /**
@@ -98,6 +123,7 @@ export const getStore = query({
       _id: store._id,
       slug: store.slug,
       name: store.name,
+      domain: store.domain,
       enabled: store.enabled,
       catalog: store.catalog,
       checkoutNote: store.checkoutNote,
@@ -113,9 +139,11 @@ export const getStore = query({
  * token decides whose account the store's sales are paid into. The
  * secrets come encrypted by the TanStack server (see saveStoreSettings);
  * an absent one keeps what is stored, and `null` clears the webhook
- * secret. A store can only be open with a token to collect payments.
- * `mercadoPagoAccount` describes a new token and only counts with one: a
- * kept token keeps the account recorded with it.
+ * secret. `domain` works the same way: absent keeps it (a settings page
+ * loaded before domains existed sends none), `null` removes it. A store
+ * can only be open with a token to collect payments. `mercadoPagoAccount`
+ * describes a new token and only counts with one: a kept token keeps the
+ * account recorded with it.
  */
 export const saveStore = mutation({
   args: {
@@ -124,6 +152,7 @@ export const saveStore = mutation({
     enabled: v.boolean(),
     catalog: storeCatalogValidator,
     checkoutNote: v.optional(v.string()),
+    domain: v.optional(v.union(v.string(), v.null())),
     mercadoPagoAccessToken: v.optional(encryptedValidator),
     mercadoPagoAccount: v.optional(storeMercadoPagoAccountValidator),
     mercadoPagoWebhookSecret: v.optional(v.union(encryptedValidator, v.null())),
@@ -152,6 +181,23 @@ export const saveStore = mutation({
     }
 
     const existing = await storeForOrg(ctx, orgId);
+    const domain =
+      args.domain === undefined
+        ? existing?.domain
+        : args.domain === null
+          ? undefined
+          : normalizeStoreDomain(args.domain) || undefined;
+    if (domain !== undefined && domain !== existing?.domain) {
+      if (!isValidStoreDomain(domain)) {
+        throw new ConvexError(
+          "El dominio no es válido: escribilo como mitienda.com, sin https:// ni barras.",
+        );
+      }
+      const owner = await storeByDomain(ctx, domain);
+      if (owner && owner.orgId !== orgId) {
+        throw new ConvexError("Ese dominio ya lo usa otra tienda.");
+      }
+    }
     const accessToken =
       args.mercadoPagoAccessToken ?? existing?.mercadoPagoAccessToken;
     if (args.enabled && accessToken === undefined) {
@@ -172,6 +218,7 @@ export const saveStore = mutation({
       orgId,
       slug,
       name,
+      domain,
       enabled: args.enabled,
       catalog: args.catalog,
       checkoutNote,
