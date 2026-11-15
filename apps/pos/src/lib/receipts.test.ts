@@ -491,6 +491,15 @@ describe("linesWithCode", () => {
     expect(linesWithCode([yerba, queso, yerba], "7790001")).toEqual([0, 2]);
   });
 
+  it("points at the package whose label was scanned, not at another of the article", () => {
+    const small = { ...queso, barcode: ean13("200232120000"), totalCents: 1200 };
+    const packages = [queso, small];
+    expect(linesWithCode(packages, small.barcode, [weighed])).toEqual([1]);
+    expect(linesWithCode(packages, queso.barcode, [weighed])).toEqual([0]);
+    // A label of the article that is on neither line: any of its lines.
+    expect(linesWithCode(packages, ean13("200232999000"), [weighed])).toEqual([0, 1]);
+  });
+
   it("never matches by name or by the start of a code", () => {
     expect(linesWithCode(ticket, "Almacen")).toEqual([]);
     expect(linesWithCode(ticket, "playadito")).toEqual([]);

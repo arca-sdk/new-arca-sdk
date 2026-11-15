@@ -28,10 +28,18 @@ export function printRaw(
   config: PrinterConfig = loadPrinterConfig(),
 ): Promise<void> {
   const job = printing.then(() => send(bytes, config));
-  printing = Promise.race([
-    job,
-    new Promise((resolve) => setTimeout(resolve, QUEUE_WAIT_MS)),
-  ]).catch(() => {});
+  // The wait counts from when this print starts, not from when it was
+  // asked for: counted from the request, every ticket queued behind a
+  // stuck one would give up on it at the same moment and start together.
+  printing = printing
+    .then(() => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const gaveUp = new Promise((resolve) => {
+        timer = setTimeout(resolve, QUEUE_WAIT_MS);
+      });
+      return Promise.race([job, gaveUp]).finally(() => clearTimeout(timer));
+    })
+    .catch(() => {});
   return job;
 }
 

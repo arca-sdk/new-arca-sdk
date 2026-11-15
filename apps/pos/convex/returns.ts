@@ -225,14 +225,16 @@ export const recordSaleReturn = mutation({
 });
 
 /**
- * What became of the return sent under `operationId`, for an exchange whose
- * answer never reached the register (see Exchange.attempt in
- * src/lib/returns.ts):
+ * What became of the request sent under `operationId`, for an exchange
+ * whose answer never reached the register: its return (see
+ * Exchange.attempt in src/lib/returns.ts) or the sale that follows it (see
+ * Exchange.charge).
  *
- * - "recorded": a devolución, or an approved nota de crédito, is stored
- *   under the key; charging again replays it.
- * - "pending": a nota de crédito was claimed and ARCA may hold it (its
- *   answer was lost, or it is still on its way); charging again settles it.
+ * - "recorded": a devolución or a ticket (one left waiting on its factura
+ *   too), or an approved nota de crédito or factura, is stored under the
+ *   key; sending it again replays it.
+ * - "pending": a voucher was claimed and ARCA may hold it (its answer was
+ *   lost, or it is still on its way); sending it again settles it.
  * - "none": nothing is stored or in flight under the key.
  */
 export const returnStateByOperation = query({

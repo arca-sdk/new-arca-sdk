@@ -129,11 +129,16 @@ import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
 import { printableLines } from "#/lib/receipts.ts";
 import {
+  CHARGE_SETTLE_MS,
+  earlierCharge,
   exchangeCredit,
   returnableArgs,
   saveExchange,
+  updateExchange,
   useExchange,
+  type EarlierCharge,
   type Exchange,
+  type ExchangeCharge,
   type ExchangeCredit,
 } from "#/lib/returns.ts";
 import {
@@ -431,7 +436,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * are credited against this ticket, and the charge records their return
    * first, then this sale.
    */
-  const exchange = useExchange();
+  const exchange = useExchange(orgId);
   const { data: exchangeTicket, isError: exchangeTicketError } = useQuery(
     convexQuery(
       api.returns.getReturnable,
@@ -457,6 +462,27 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // back.
   const lockedPaymentMethod =
     exchange?.returned?.paymentMethod ?? exchange?.attempt?.paymentMethod;
+  /** The key of the exchange's charge this page sent (see Exchange.charge). */
+  const [sentChargeKey, setSentChargeKey] = useState<string | undefined>();
+  // A charge of the exchange's new sale this page did not send: the page
+  // was loaded after it went out, so the cart and the key it would be
+  // retried with are gone. The server says whether it was recorded.
+  const strayCharge =
+    exchange?.charge && exchange.charge.operationId !== sentChargeKey
+      ? exchange.charge
+      : undefined;
+  const { data: strayChargeState } = useQuery(
+    convexQuery(
+      api.returns.returnStateByOperation,
+      strayCharge ? { operationId: strayCharge.operationId } : "skip",
+    ),
+  );
+  const strayChargeSettled = useElapsed(
+    strayCharge?.at,
+    strayCharge ? CHARGE_SETTLE_MS[strayCharge.kind] : 0,
+  );
+  const chargedBefore: EarlierCharge | undefined =
+    strayCharge && earlierCharge(strayChargeState, strayChargeSettled);
   const [exchangeOutcome, setExchangeOutcome] = useState<
     ExchangeOutcome | undefined
   >();
@@ -555,7 +581,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     );
     const creditNote = returned.creditNote;
     if (creditNote?.status === "rejected") {
-      saveExchange({
+      saveExchange(orgId, {
         ...pending,
         returnOperationId: crypto.randomUUID(),
         attempt: undefined,
@@ -568,8 +594,39 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           "No se registró nada: corregí la causa y volvé a cobrar.",
       );
     }
-    saveExchange({ ...pending, returned });
+    saveExchange(orgId, { ...pending, returned });
     return returned;
+  }
+
+  /**
+   * Notes on the exchange the request about to charge its new sale (see
+   * Exchange.charge), so a page loaded before the answer can ask the server
+   * about it. `returned` is the return as just recorded.
+   */
+  function noteExchangeCharge(
+    pending: Exchange,
+    returned: CreateReturnResult,
+    kind: ExchangeCharge["kind"],
+    operationId: string,
+  ) {
+    setSentChargeKey(operationId);
+    saveExchange(orgId, {
+      ...pending,
+      returned,
+      charge: { kind, operationId, at: Date.now() },
+    });
+  }
+
+  /**
+   * The server answered that the charge recorded nothing (a rejected
+   * factura, a ticket it refused): there is nothing left to ask about it.
+   */
+  function forgetExchangeCharge(operationId: string) {
+    updateExchange(orgId, (current) =>
+      current.charge?.operationId === operationId
+        ? { ...current, charge: undefined }
+        : current,
+    );
   }
 
   /** The exchange is over: its return leaves the ticket for the result cards. */
@@ -579,7 +636,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     appliedToSale: boolean,
   ) {
     setExchangeOutcome({ original, returned, appliedToSale });
-    saveExchange(undefined);
+    saveExchange(orgId, undefined);
   }
 
   const mutation = useMutation({
@@ -595,6 +652,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       exchange?: Exchange;
     }) => {
       const returned = pending && (await recordExchangeReturn(pending));
+      if (pending && returned) {
+        noteExchangeCharge(pending, returned, "invoice", operationId);
+      }
       const invoice = await send(
         () =>
           createInvoice({
@@ -622,8 +682,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       );
       return { invoice, returned };
     },
-    onSuccess: ({ invoice, returned }, { print, exchange: pending }) => {
+    onSuccess: (
+      { invoice, returned },
+      { print, operationId, exchange: pending },
+    ) => {
       setPrintRequested(print);
+      if (invoice.status === "rejected") forgetExchangeCharge(operationId);
       if (invoice.status === "pending") {
         // ARCA's answer never came (or ARCA could not be reached): the
         // cart was saved as a ticket waiting on its factura, so it leaves
@@ -667,6 +731,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       exchange?: Exchange;
     }) => {
       const returned = pending && (await recordExchangeReturn(pending));
+      if (pending && returned) {
+        noteExchangeCharge(pending, returned, "sale", operationId);
+      }
       const sale = await send(
         () =>
           createSale({
@@ -693,6 +760,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       leaveInField();
       saleOperation.clear();
       if (pending && returned) finishExchange(pending.original, returned, true);
+    },
+    // A ticket the server refused was not recorded. One whose answer never
+    // came may have been, so its note stays (see Exchange.charge).
+    onError: (error, { operationId }) => {
+      if (!isConnectionError(error)) forgetExchangeCharge(operationId);
     },
     onSettled: () => inputRef.current?.focus(),
   });
@@ -922,7 +994,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    */
   function startExchange(next: Exchange) {
     startNewTicketView();
-    saveExchange(next);
+    saveExchange(orgId, next);
     setRecentOpen(false);
   }
 
@@ -939,7 +1011,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       ...exchange,
       attempt: { paymentMethod, credit, at: Date.now() },
     };
-    saveExchange(attempted);
+    saveExchange(orgId, attempted);
     return attempted;
   }
 
@@ -950,7 +1022,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    */
   function cancelExchange() {
     if (busy || exchange?.returned) return;
-    saveExchange(undefined);
+    saveExchange(orgId, undefined);
     inputRef.current?.focus();
   }
 
@@ -960,10 +1032,24 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * result says what to refund.
    */
   function endExchangeWithoutSale() {
-    if (busy || !exchange?.returned) return;
+    if (busy || !exchange?.returned || saleMayBeRecorded) return;
     startNewTicketView();
     setPrintRequested(false);
     finishExchange(exchange.original, exchange.returned, false);
+    inputRef.current?.focus();
+  }
+
+  /**
+   * Closes an exchange whose sale a page before this one charged and the
+   * server has (see Exchange.charge): nothing is left to charge or refund.
+   * The return's card comes up for its ticket; the sale's is in the latest
+   * tickets (F4).
+   */
+  function closeChargedExchange() {
+    if (busy || !exchange?.returned || chargedBefore !== "recorded") return;
+    startNewTicketView();
+    setPrintRequested(false);
+    finishExchange(exchange.original, exchange.returned, true);
     inputRef.current?.focus();
   }
 
@@ -1091,8 +1177,24 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   const busy =
     mutation.isPending || saleMutation.isPending || pendingScans > 0;
-  // An exchange charges once what comes back is priced, or recorded.
-  const exchangeReady = !exchange || credit?.status === "ready";
+  // The exchange's sale may be recorded although this page has no answer:
+  // its own last charge failed on the link (charging again replays it), or
+  // a page before this one sent it (see Exchange.charge).
+  const saleUnconfirmed =
+    (mutation.isError && isConnectionError(mutation.error)) ||
+    (saleMutation.isError && isConnectionError(saleMutation.error));
+  const saleMayBeRecorded =
+    saleUnconfirmed ||
+    chargedBefore === "recorded" ||
+    chargedBefore === "unsettled";
+  // An exchange charges once what comes back is priced, or recorded, and
+  // not over a charge sent before that may still be, or already is, its
+  // sale: this page would send it under another key, as a second sale.
+  const exchangeReady =
+    !exchange ||
+    (credit?.status === "ready" &&
+      chargedBefore !== "recorded" &&
+      chargedBefore !== "unsettled");
   // Nothing is billed while the server is unreachable: the request could
   // only fail, and the cashier is better told before pressing than after.
   // Scanning is not held back by it, only by `busy`.
@@ -1297,12 +1399,11 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
               disabled={busy}
               // The sale may have been recorded: ending the exchange now
               // would say to refund what the customer just paid with.
-              saleUnconfirmed={
-                (mutation.isError && isConnectionError(mutation.error)) ||
-                (saleMutation.isError && isConnectionError(saleMutation.error))
-              }
+              saleUnconfirmed={saleUnconfirmed}
+              chargedBefore={chargedBefore}
               onCancel={cancelExchange}
               onEndWithoutSale={endExchangeWithoutSale}
+              onCloseCharged={closeChargedExchange}
             />
           )}
           {lines.length === 0 ? (
@@ -1962,6 +2063,24 @@ function DiscountRow({ label, cents }: { label: string; cents: number }) {
 const RETURN_SETTLE_MS = 2 * 60_000;
 
 /**
+ * Whether `ms` have passed since `at` (undefined: nothing to wait for). A
+ * timer says so when the time comes, so the clock is not read while
+ * rendering.
+ */
+function useElapsed(at: number | undefined, ms: number): boolean {
+  const [elapsedFor, setElapsedFor] = useState<number | undefined>();
+  useEffect(() => {
+    if (at === undefined) return;
+    const timer = setTimeout(
+      () => setElapsedFor(at),
+      Math.max(0, at + ms - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [at, ms]);
+  return at !== undefined && elapsedFor === at;
+}
+
+/**
  * The units an exchange gives back, on top of the ticket, so the customer
  * sees them credited line by line against what they take. Until the
  * return is sent the exchange can be dropped and nothing of it happened;
@@ -1975,8 +2094,10 @@ function ExchangePanel({
   returnState,
   disabled,
   saleUnconfirmed,
+  chargedBefore,
   onCancel,
   onEndWithoutSale,
+  onCloseCharged,
 }: {
   exchange: Exchange;
   credit: ExchangeCredit;
@@ -1986,28 +2107,21 @@ function ExchangePanel({
   disabled: boolean;
   /** The last charge failed on the link: the sale may be recorded. */
   saleUnconfirmed: boolean;
+  /** What became of a charge sent by a page before this one (see Exchange.charge). */
+  chargedBefore: EarlierCharge | undefined;
   onCancel: () => void;
   onEndWithoutSale: () => void;
+  onCloseCharged: () => void;
 }) {
   const { original, attempt, returned } = exchange;
   const creditNote = returned?.creditNote;
-  // The attempt (by when it was sent) whose settle time has passed, set by
-  // a timer so the cancel button enables then without reading the clock
-  // while rendering.
-  const [settledFor, setSettledFor] = useState<number | undefined>();
-  useEffect(() => {
-    if (!attempt || returned) return;
-    const timer = setTimeout(
-      () => setSettledFor(attempt.at),
-      Math.max(0, attempt.at + RETURN_SETTLE_MS - Date.now()),
-    );
-    return () => clearTimeout(timer);
-  }, [attempt, returned]);
-  const settled =
-    attempt !== undefined &&
-    returnState === "none" &&
-    settledFor === attempt.at;
+  const returnSettled = useElapsed(
+    returned ? undefined : attempt?.at,
+    RETURN_SETTLE_MS,
+  );
+  const settled = returnState === "none" && returnSettled;
   const cancellable = !attempt || settled;
+  const saleUnsettled = saleUnconfirmed || chargedBefore === "unsettled";
   return (
     <div className="shrink-0 border-b bg-sky-600/5 p-4 dark:bg-sky-400/5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -2022,16 +2136,22 @@ function ExchangePanel({
           )}{" "}
           · {formatTimestamp(original.createdAt)}
         </span>
-        {returned ? (
+        {returned && chargedBefore === "recorded" ? (
+          <Button size="sm" disabled={disabled} onClick={onCloseCharged}>
+            Cerrar el cambio
+          </Button>
+        ) : returned ? (
           <Button
             variant="outline"
             size="sm"
-            disabled={disabled || saleUnconfirmed}
+            disabled={disabled || saleUnsettled}
             onClick={onEndWithoutSale}
             title={
               saleUnconfirmed
                 ? "La venta pudo haberse registrado: volvé a cobrar antes de terminar"
-                : `Deja solo la devolución: hay que reintegrar ${formatCents(returned.totalCents)}`
+                : chargedBefore === "unsettled"
+                  ? "La venta pudo haberse registrado: esperá a que se confirme"
+                  : `Deja solo la devolución: hay que reintegrar ${formatCents(returned.totalCents)}`
             }
           >
             Terminar sin cambio
@@ -2072,6 +2192,27 @@ function ExchangePanel({
             </li>
           ))}
         </ul>
+      )}
+      {returned && chargedBefore === "recorded" && (
+        <p className="mt-2 text-sm font-medium">
+          Este cambio ya se cobró: la venta quedó registrada antes de que se
+          recargara la página y está en Últimos tickets. No lo cobres de
+          nuevo ni reintegres la devolución; cerrá el cambio.
+        </p>
+      )}
+      {returned && chargedBefore === "unsettled" && (
+        <p className="mt-2 text-sm font-medium">
+          Este cambio se mandó a cobrar antes de que se recargara la página y
+          todavía no se sabe si quedó registrado. Esperá un momento antes de
+          volver a cobrarlo.
+        </p>
+      )}
+      {returned && chargedBefore === "unconfirmed" && (
+        <p className="mt-2 text-sm font-medium text-destructive">
+          Este cambio se mandó a cobrar antes de que se recargara la página y
+          ARCA nunca confirmó la factura. No quedó ninguna venta registrada:
+          antes de volver a cobrar, revisá en ARCA si esa factura se emitió.
+        </p>
       )}
       <p className="mt-2 text-xs text-muted-foreground">
         {returned

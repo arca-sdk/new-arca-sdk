@@ -291,6 +291,20 @@ se puede volver a cobrar; si la devolución quedó registrada y la venta no
 medio de pago. **Terminar sin cambio** deja solo la devolución, para
 reintegrarla entera (no mientras la venta pudo haberse registrado).
 
+El cambio se guarda junto con el negocio que lo empezó: otro negocio que
+entre en la misma pestaña no lo ve ni cobra con ese reintegro. Antes de
+mandar la venta se guarda también su clave de idempotencia. La página que la
+mandó conserva el ticket y la reintenta con la misma clave; una página
+recargada antes de la respuesta ya no tiene el ticket ni la clave, así que le
+pregunta al servidor qué pasó con esa venta antes de dejar cobrar otra vez o
+terminar sin cambio. Si quedó registrada, el cambio solo se puede cerrar (la
+venta está en **Últimos tickets**); si todavía puede llegar (15 segundos
+para un ticket, dos minutos para una factura), la caja espera.
+
+Al escanear lo que vuelve, la etiqueta de un producto pesado marca el
+paquete de esa etiqueta y no otro del mismo artículo: cada paquete tiene su
+peso y su precio.
+
 ## Facturar un ticket sin factura
 
 Un **ticket sin factura** todavía puede facturarse: desde **Últimos tickets**

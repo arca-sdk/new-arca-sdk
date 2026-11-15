@@ -276,7 +276,8 @@ function ReceiptList({
   // whose return was sent (and may be recorded) is waiting there for its
   // new sale, and must not be replaced by another.
   const navigate = useNavigate();
-  const pendingExchange = useExchange();
+  const { orgId } = Route.useRouteContext();
+  const pendingExchange = useExchange(orgId);
 
   return (
     <>
@@ -299,7 +300,7 @@ function ReceiptList({
           pendingExchange?.returned || pendingExchange?.attempt
             ? undefined
             : (exchange) => {
-                saveExchange(exchange);
+                saveExchange(orgId, exchange);
                 void navigate({ to: "/" });
               }
         }

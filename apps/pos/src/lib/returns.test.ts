@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  earlierCharge,
   exchangeCredit,
   markScannedUnit,
   parseExchange,
+  parseStored,
   priceExchange,
   recordedCredit,
   type Exchange,
@@ -154,6 +156,58 @@ describe("parseExchange", () => {
     expect(parseExchange({ ...exchange, lines: [] })).toBeUndefined();
     expect(parseExchange({ ...exchange, lines: [{ line: 0, quantity: 0 }] })).toBeUndefined();
     expect(parseExchange({ ...exchange, returnOperationId: undefined })).toBeUndefined();
+  });
+
+  it("takes a recorded return and a charge only in the shape the register reads", () => {
+    const returned = {
+      createdAt: 3_000,
+      items: [{ name: "Remera", quantity: 1, totalCents: 5000 }],
+      totalCents: 5000,
+      restocked: true,
+    };
+    const charged: Exchange = {
+      ...exchange,
+      returned,
+      charge: { kind: "sale", operationId: "sale-op", at: 4_000 },
+    };
+    expect(parseExchange(JSON.parse(JSON.stringify(charged)))).toEqual(charged);
+    // A return another version stored without its lines would break the screen.
+    expect(parseExchange({ ...exchange, returned: {} })).toBeUndefined();
+    expect(
+      parseExchange({ ...exchange, returned: { ...returned, items: [{}] } }),
+    ).toBeUndefined();
+    expect(
+      parseExchange({ ...charged, charge: { kind: "sale", at: 4_000 } }),
+    ).toBeUndefined();
+  });
+
+  it("keeps the business with what is stored", () => {
+    expect(parseStored({ orgId: "org_1", exchange })).toEqual({
+      orgId: "org_1",
+      exchange,
+    });
+    // Stored before the business was kept: nobody's, so it is dropped.
+    expect(parseStored(exchange)).toBeUndefined();
+    expect(parseStored({ orgId: "org_1", exchange: null })).toBeUndefined();
+  });
+});
+
+describe("earlierCharge", () => {
+  it("is over once the server has the sale, however long ago it was sent", () => {
+    expect(earlierCharge("recorded", false)).toBe("recorded");
+    expect(earlierCharge("recorded", true)).toBe("recorded");
+  });
+
+  it("holds the register while the charge may still land", () => {
+    expect(earlierCharge(undefined, false)).toBe("unsettled");
+    expect(earlierCharge(undefined, true)).toBe("unsettled");
+    expect(earlierCharge("none", false)).toBe("unsettled");
+    expect(earlierCharge("pending", false)).toBe("unsettled");
+  });
+
+  it("lets go once it can no longer land, saying when ARCA never confirmed", () => {
+    expect(earlierCharge("none", true)).toBe("none");
+    expect(earlierCharge("pending", true)).toBe("unconfirmed");
   });
 });
 

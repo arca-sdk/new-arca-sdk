@@ -297,8 +297,10 @@ export function receiptsWithProduct(
  * The lines of one ticket that sell the product a scanned `code` names,
  * by index, matched like the Comprobantes filter matches a code (see
  * productsByCode) but never by name: a code that names nothing on the
- * ticket matches no line. For the return of a ticket, where the cashier
- * scans what the customer brings back.
+ * ticket matches no line. When the code is the one some of those lines
+ * were sold under (the label of a weighed package), only those lines. For
+ * the return of a ticket, where the cashier scans what the customer brings
+ * back.
  */
 export function linesWithCode(
   items: readonly InvoiceItem[],
@@ -306,7 +308,15 @@ export function linesWithCode(
   templates: readonly ScaleTemplate[] = [],
 ): number[] {
   const hits = productsByCode(productEntries(items), code.trim(), templates);
-  return linesOf(items, new Set(hits.map((entry) => entry.key)));
+  const lines = linesOf(items, new Set(hits.map((entry) => entry.key)));
+  // Two packages of one weighed article are two lines, each with its own
+  // label, weight and price: the label scanned is that package and no other.
+  const spellings = new Set(lookupCandidates(code.trim()));
+  const labelled = lines.filter((index) => {
+    const item = items[index]!;
+    return !item.custom && spellings.has(item.barcode);
+  });
+  return labelled.length > 0 ? labelled : lines;
 }
 
 /** One product on a set of lines: its key, code, the names and codes it was sold under. */

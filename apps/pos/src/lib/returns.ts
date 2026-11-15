@@ -110,6 +110,59 @@ export interface Exchange {
    * and the refund's payment method is the one the difference moves in.
    */
   returned?: CreateReturnResult;
+  /**
+   * The new sale's last request, noted right before it goes out (the
+   * return is recorded by then). The page that sent it holds the cart and
+   * retries it under the same key. A page loaded since has neither, so it
+   * asks the server what became of that request before it charges again
+   * or refunds the return (see earlierCharge).
+   */
+  charge?: ExchangeCharge;
+}
+
+/** The request that charges an exchange's new sale: its kind, its idempotency key and when it was sent (ms). */
+export interface ExchangeCharge {
+  kind: "invoice" | "sale";
+  operationId: string;
+  at: number;
+}
+
+/**
+ * How long after it was sent a charge may still land on the server: a
+ * ticket is one transaction, a factura waits on ARCA (the server takes a
+ * claim for dead after this long, see IN_FLIGHT_MS in convex/invoices.ts).
+ */
+export const CHARGE_SETTLE_MS: Record<ExchangeCharge["kind"], number> = {
+  sale: 15_000,
+  invoice: 2 * 60_000,
+};
+
+/**
+ * What a register that did not send an exchange's charge (it was loaded
+ * after) knows about it:
+ *
+ * - "recorded": the sale is stored; the exchange is over.
+ * - "unsettled": it may be stored, or still land; charging again would
+ *   record a second sale, and ending the exchange would refund what the
+ *   customer already paid with.
+ * - "unconfirmed": the time to land has passed and ARCA never confirmed
+ *   the factura; nothing is stored, and the cashier is told to check.
+ * - "none": nothing was stored and nothing can land anymore.
+ */
+export type EarlierCharge = "recorded" | "unsettled" | "unconfirmed" | "none";
+
+/**
+ * `state` is what the server holds under the charge's key (see
+ * returnStateByOperation; undefined while it loads), `settled` whether its
+ * CHARGE_SETTLE_MS has passed.
+ */
+export function earlierCharge(
+  state: "recorded" | "pending" | "none" | undefined,
+  settled: boolean,
+): EarlierCharge {
+  if (state === "recorded") return "recorded";
+  if (state === undefined || !settled) return "unsettled";
+  return state === "pending" ? "unconfirmed" : "none";
 }
 
 /** What the returned units are worth toward the new sale. */
@@ -209,21 +262,27 @@ export function recordedCredit(returned: CreateReturnResult): ReadyCredit {
  * The exchange in progress lives in the tab's session storage: it survives
  * a reload, which matters once its return is recorded (the register must
  * not ask for it again), and the history page can start one and hand it to
- * the register. One per tab.
+ * the register. One per tab, kept with the business that started it: the
+ * storage outlives a sign-out, and a register signed in to another business
+ * must not credit this return against its own sales.
  */
 const STORAGE_KEY = "pos:exchange";
 
+interface Stored {
+  orgId: string;
+  exchange: Exchange;
+}
+
 const listeners = new Set<() => void>();
-let current: Exchange | undefined;
+let current: Stored | undefined;
 let loaded = false;
 
-/** The exchange in progress, if any. */
-export function currentExchange(): Exchange | undefined {
+function stored(): Stored | undefined {
   if (!loaded && typeof window !== "undefined") {
     loaded = true;
     try {
       const raw = window.sessionStorage.getItem(STORAGE_KEY);
-      current = raw === null ? undefined : parseExchange(JSON.parse(raw));
+      current = raw === null ? undefined : parseStored(JSON.parse(raw));
     } catch {
       current = undefined;
     }
@@ -231,22 +290,41 @@ export function currentExchange(): Exchange | undefined {
   return current;
 }
 
-/** Starts, advances or (with undefined) ends the exchange in progress. */
-export function saveExchange(next: Exchange | undefined) {
-  current = next;
+/**
+ * Starts, advances or (with undefined) ends the exchange `orgId` has in
+ * progress. One another business left in the tab is replaced.
+ */
+export function saveExchange(orgId: string, next: Exchange | undefined) {
+  current = next && { orgId, exchange: next };
   loaded = true;
   try {
-    if (next) window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    else window.sessionStorage.removeItem(STORAGE_KEY);
+    if (current) {
+      window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(current));
+    } else {
+      window.sessionStorage.removeItem(STORAGE_KEY);
+    }
   } catch {
     // Storage full or blocked: the exchange still lives in the page.
   }
   for (const listener of listeners) listener();
 }
 
-/** The exchange in progress, re-rendering when it changes. */
-export function useExchange(): Exchange | undefined {
-  return useSyncExternalStore(subscribe, currentExchange, noExchange);
+/** Changes the exchange `orgId` has in progress, if it has one. */
+export function updateExchange(
+  orgId: string,
+  update: (exchange: Exchange) => Exchange | undefined,
+) {
+  const held = stored();
+  if (held?.orgId === orgId) saveExchange(orgId, update(held.exchange));
+}
+
+/**
+ * The exchange `orgId` has in progress, re-rendering when it changes. One
+ * another business left in the tab stays out of sight.
+ */
+export function useExchange(orgId: string): Exchange | undefined {
+  const held = useSyncExternalStore(subscribe, stored, noExchange);
+  return held?.orgId === orgId ? held.exchange : undefined;
 }
 
 function subscribe(listener: () => void) {
@@ -258,6 +336,14 @@ function subscribe(listener: () => void) {
 
 function noExchange(): undefined {
   return undefined;
+}
+
+/** What the storage held, if it is still an exchange and says whose. */
+export function parseStored(value: unknown): Stored | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { orgId, exchange } = value as Partial<Stored>;
+  const parsed = parseExchange(exchange);
+  return typeof orgId === "string" && parsed ? { orgId, exchange: parsed } : undefined;
 }
 
 /**
@@ -290,9 +376,37 @@ export function parseExchange(value: unknown): Exchange | undefined {
     typeof exchange.restock === "boolean" &&
     typeof exchange.returnOperationId === "string" &&
     (exchange.attempt === undefined || isAttempt(exchange.attempt)) &&
-    (exchange.returned === undefined ||
-      (typeof exchange.returned === "object" && exchange.returned !== null));
+    (exchange.returned === undefined || isReturned(exchange.returned)) &&
+    (exchange.charge === undefined || isCharge(exchange.charge));
   return valid ? (exchange as Exchange) : undefined;
+}
+
+/** The fields of a recorded return the register reads back (see recordedCredit). */
+function isReturned(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const returned = value as Partial<CreateReturnResult>;
+  return (
+    typeof returned.totalCents === "number" &&
+    Array.isArray(returned.items) &&
+    returned.items.every(
+      (item) =>
+        typeof item === "object" &&
+        item !== null &&
+        typeof item.name === "string" &&
+        typeof item.quantity === "number" &&
+        typeof item.totalCents === "number",
+    )
+  );
+}
+
+function isCharge(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const charge = value as Partial<ExchangeCharge>;
+  return (
+    (charge.kind === "invoice" || charge.kind === "sale") &&
+    typeof charge.operationId === "string" &&
+    typeof charge.at === "number"
+  );
 }
 
 function isAttempt(value: unknown): value is Exchange["attempt"] {
