@@ -45,6 +45,8 @@ const CLERK_ENV_VAR = "CLERK_FRONTEND_API_URL";
 /** Where `convex dev` caches the backend binaries it downloads. */
 const CONVEX_BINARIES_DIR = path.join(os.homedir(), ".cache", "convex", "binaries");
 const MAX_SLOTS = 60;
+/** In the git common dir, which every checkout of the repo shares. */
+const LOCK_FILE = "worktree-setup.lock";
 
 main().catch((error) => {
   console.error(`\n✖ ${error.message}`);
@@ -97,11 +99,19 @@ async function main() {
 
   copyRootEnv(mainRoot, worktreeRoot, options.force);
 
-  const claimed = claimedPorts(worktreeRoot);
-  const slot = await pickSlot(slug, apps, worktreeRoot, claimed);
+  // Held from reading the ports other checkouts have until this worktree's
+  // own are written: two setups running at once would otherwise both see the
+  // same free slot and take it.
+  const releaseLock = await acquireLock(path.join(path.resolve(git(["rev-parse", "--git-common-dir"])), LOCK_FILE));
   const results = [];
-  for (const app of apps) {
-    results.push(await setupApp({ app, slot, slug, mainRoot, worktreeRoot, options, claimed }));
+  try {
+    const claimed = claimedPorts(worktreeRoot);
+    const slot = await pickSlot(slug, apps, worktreeRoot, claimed);
+    for (const app of apps) {
+      results.push(await setupApp({ app, slot, slug, mainRoot, worktreeRoot, options, claimed }));
+    }
+  } finally {
+    releaseLock();
   }
 
   console.log("\nReady. Each app now has its own ports and Convex deployment:\n");
@@ -597,6 +607,58 @@ function git(args) {
     delete env[key];
   }
   return execFileSync("git", args, { encoding: "utf8", env }).trim();
+}
+
+/**
+ * Takes the repo-wide setup lock, waiting while another run holds it, and
+ * returns the function that releases it. The file holds the owner's pid, so a
+ * lock left behind by a run that was killed (Ctrl-C skips `finally`) is taken
+ * over instead of blocking every later run.
+ */
+async function acquireLock(file) {
+  let announced = false;
+  for (;;) {
+    try {
+      fs.writeFileSync(file, String(process.pid), { flag: "wx" });
+      return () => fs.rmSync(file, { force: true });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    let owner;
+    try {
+      owner = Number(fs.readFileSync(file, "utf8"));
+    } catch {
+      continue; // Released between the two calls; try again.
+    }
+    // An unreadable pid is a lock being written right now, unless it is old.
+    const stale = Number.isInteger(owner) && owner > 0 ? !isProcessAlive(owner) : Date.now() - fileMtime(file) > 10_000;
+    if (stale) {
+      fs.rmSync(file, { force: true });
+      continue;
+    }
+    if (!announced) {
+      console.log(`▸ waiting for another worktree setup (pid ${owner}) to finish; lock: ${file}`);
+      announced = true;
+    }
+    await sleep(1_000);
+  }
+}
+
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+function fileMtime(file) {
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return Date.now();
+  }
 }
 
 async function waitFor(predicate, timeoutMs, intervalMs = 500) {

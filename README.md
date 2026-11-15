@@ -75,9 +75,10 @@ server port is written as `PORT` in the app's `.env.local`; `pnpm dev` reads
 it, and the Clerk middleware trusts that `http://localhost:<PORT>` origin, so
 the main checkout and any number of worktrees run side by side without
 touching each other's ports or data. Ports already given to another worktree
-are never reused, even while that worktree is not running; if a worktree set
-up before that rule shares ports with another one, the script warns, and
-`--force` moves it to free ports. Details and flags:
+are never reused, even while that worktree is not running, and two setups
+started at the same time take turns so they cannot pick the same ones. If a
+worktree set up before that rule shares ports with another one, the script
+warns, and `--force` moves it to free ports. Details and flags:
 `scripts/worktree-setup.mjs`.
 
 ## Environments
