@@ -228,6 +228,7 @@ export const createStoreCheckout = createServerFn({ method: "POST" })
       const secure = origin.startsWith("https://");
       const preference = await createPreference(decrypt(store.accessToken), {
         orderId: order._id,
+        storeName: store.name,
         lines: order.items.map((item) => ({
           name: item.name,
           quantity: item.quantity,

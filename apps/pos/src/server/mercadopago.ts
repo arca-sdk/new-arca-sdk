@@ -93,8 +93,10 @@ export interface PreferenceLine {
 export interface PreferenceInput {
   /** The order id: the preference's external_reference. */
   orderId: string;
+  /** The store's name, for the buyer's card statement. */
+  storeName: string;
   lines: PreferenceLine[];
-  buyer: { name: string; email: string };
+  buyer: { name: string; email: string; phone: string };
   /** The order page, where Mercado Pago sends the buyer back. */
   returnUrl: string;
   /** The webhook; omitted where Mercado Pago cannot reach it (localhost). */
@@ -113,15 +115,37 @@ export function buenosAiresIso(date: Date): string {
     .replace("Z", "-03:00");
 }
 
+/** The longest statement_descriptor Checkout Pro takes. */
+const STATEMENT_DESCRIPTOR_MAX_LENGTH = 13;
+
+/**
+ * What the buyer's card statement shows for the charge: the store's name
+ * in plain letters, digits and spaces, cut to the 13 characters Mercado
+ * Pago takes ("Almacén Don Pepe" → "Almacen Don P"). Undefined when
+ * nothing is left; Mercado Pago then shows its default.
+ */
+export function statementDescriptor(storeName: string): string | undefined {
+  const plain = storeName
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .trim()
+    .slice(0, STATEMENT_DESCRIPTOR_MAX_LENGTH)
+    .trim();
+  return plain || undefined;
+}
+
 /**
  * The Checkout Pro preference of an order. Each line goes as one item of
  * its whole charged amount ("Galletitas × 3"), because a promotion's total
  * is rarely a whole number of cents per unit; Mercado Pago charges the sum,
- * which is the order's total. auto_return needs HTTPS back URLs, so a local
- * store returns the buyer by a click instead.
+ * which is the order's total. The buyer's phone goes as its digits, since
+ * an area code cannot be told apart reliably. auto_return needs HTTPS back
+ * URLs, so a local store returns the buyer by a click instead.
  */
 export function preferenceBody(input: PreferenceInput) {
   const secure = input.returnUrl.startsWith("https://");
+  const descriptor = statementDescriptor(input.storeName);
   return {
     items: input.lines.map((line, index) => ({
       id: String(index + 1),
@@ -130,7 +154,12 @@ export function preferenceBody(input: PreferenceInput) {
       unit_price: line.totalCents / 100,
       currency_id: "ARS",
     })),
-    payer: { name: input.buyer.name, email: input.buyer.email },
+    payer: {
+      name: input.buyer.name,
+      email: input.buyer.email,
+      phone: { number: input.buyer.phone.replace(/\D/g, "") },
+    },
+    ...(descriptor ? { statement_descriptor: descriptor } : {}),
     external_reference: input.orderId,
     back_urls: {
       success: input.returnUrl,
