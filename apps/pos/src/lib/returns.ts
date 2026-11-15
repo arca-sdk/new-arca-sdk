@@ -112,10 +112,12 @@ export interface Exchange {
   returned?: CreateReturnResult;
   /**
    * The new sale's last request, noted right before it goes out (the
-   * return is recorded by then). The page that sent it holds the cart and
-   * retries it under the same key. A page loaded since has neither, so it
-   * asks the server what became of that request before it charges again
-   * or refunds the return (see earlierCharge).
+   * return is recorded by then) and kept until an answer says it recorded
+   * nothing. While it has no answer the register asks the server what
+   * became of it (see earlierCharge): the same ticket may be charged again
+   * under the same key, which replays it, but a ticket edited since, or one
+   * scanned again after a reload, has another key and would be a second
+   * sale, and ending the exchange would refund what the customer paid with.
    */
   charge?: ExchangeCharge;
 }
@@ -125,6 +127,13 @@ export interface ExchangeCharge {
   kind: "invoice" | "sale";
   operationId: string;
   at: number;
+  /**
+   * The server answered it, with an error: nothing of it is still on its
+   * way, so what the server holds under the key is final at once (nothing
+   * for a ticket it refused or a receiver it could not validate; a voucher
+   * ARCA may hold when it could not confirm one).
+   */
+  answered?: boolean;
 }
 
 /**
@@ -138,13 +147,12 @@ export const CHARGE_SETTLE_MS: Record<ExchangeCharge["kind"], number> = {
 };
 
 /**
- * What a register that did not send an exchange's charge (it was loaded
- * after) knows about it:
+ * What the register knows about an exchange's charge that got no answer:
  *
  * - "recorded": the sale is stored; the exchange is over.
- * - "unsettled": it may be stored, or still land; charging again would
- *   record a second sale, and ending the exchange would refund what the
- *   customer already paid with.
+ * - "unsettled": it may be stored, or still land; a different charge
+ *   would record a second sale, and ending the exchange would refund what
+ *   the customer already paid with.
  * - "unconfirmed": the time to land has passed and ARCA never confirmed
  *   the factura; nothing is stored, and the cashier is told to check.
  * - "none": nothing was stored and nothing can land anymore.
@@ -153,8 +161,9 @@ export type EarlierCharge = "recorded" | "unsettled" | "unconfirmed" | "none";
 
 /**
  * `state` is what the server holds under the charge's key (see
- * returnStateByOperation; undefined while it loads), `settled` whether its
- * CHARGE_SETTLE_MS has passed.
+ * returnStateByOperation; undefined while it loads), `settled` whether
+ * nothing of it can still land: its CHARGE_SETTLE_MS has passed, or the
+ * server answered it.
  */
 export function earlierCharge(
   state: "recorded" | "pending" | "none" | undefined,
@@ -405,7 +414,8 @@ function isCharge(value: unknown): boolean {
   return (
     (charge.kind === "invoice" || charge.kind === "sale") &&
     typeof charge.operationId === "string" &&
-    typeof charge.at === "number"
+    typeof charge.at === "number" &&
+    (charge.answered === undefined || typeof charge.answered === "boolean")
   );
 }
 

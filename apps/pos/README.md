@@ -293,13 +293,17 @@ reintegrarla entera (no mientras la venta pudo haberse registrado).
 
 El cambio se guarda junto con el negocio que lo empezó: otro negocio que
 entre en la misma pestaña no lo ve ni cobra con ese reintegro. Antes de
-mandar la venta se guarda también su clave de idempotencia. La página que la
-mandó conserva el ticket y la reintenta con la misma clave; una página
-recargada antes de la respuesta ya no tiene el ticket ni la clave, así que le
-pregunta al servidor qué pasó con esa venta antes de dejar cobrar otra vez o
-terminar sin cambio. Si quedó registrada, el cambio solo se puede cerrar (la
-venta está en **Últimos tickets**); si todavía puede llegar (15 segundos
-para un ticket, dos minutos para una factura), la caja espera.
+mandar la venta se guarda también su clave de idempotencia. Un error que el
+servidor respondió (un CUIT que no valida, una factura rechazada) no deja
+nada en camino: se corrige y se vuelve a cobrar. Mientras no hay respuesta, la caja le
+pregunta al servidor qué pasó con esa venta: el mismo ticket se puede volver
+a cobrar (con la misma clave, el servidor lo repite), pero un ticket editado
+después, o vuelto a escanear tras una recarga, tiene otra clave y sería una
+segunda venta, así que no se cobra, ni se puede terminar sin cambio. Si la
+venta quedó registrada, el cambio solo se puede cerrar (la venta está en
+**Últimos tickets** y el ticket en pantalla se vacía); si todavía puede
+llegar (15 segundos para un ticket, dos minutos para una factura), la caja
+espera.
 
 Al escanear lo que vuelve, la etiqueta de un producto pesado marca el
 paquete de esa etiqueta y no otro del mismo artículo: cada paquete tiene su

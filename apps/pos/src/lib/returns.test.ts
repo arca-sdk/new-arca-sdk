@@ -168,7 +168,7 @@ describe("parseExchange", () => {
     const charged: Exchange = {
       ...exchange,
       returned,
-      charge: { kind: "sale", operationId: "sale-op", at: 4_000 },
+      charge: { kind: "sale", operationId: "sale-op", at: 4_000, answered: true },
     };
     expect(parseExchange(JSON.parse(JSON.stringify(charged)))).toEqual(charged);
     // A return another version stored without its lines would break the screen.
