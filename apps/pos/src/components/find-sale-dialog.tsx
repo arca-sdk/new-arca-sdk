@@ -304,6 +304,7 @@ function FindSaleSearch({
             <ProductResultsPage
               // Keyed by search too, so a new search starts from today.
               key={`${search.seq}:${start.day}:${start.before}`}
+              searchSeq={search.seq}
               productKey={product.key}
               fromDay={shiftIsoDate(search.today, -PRODUCT_SEARCH_DAYS)}
               start={start}
@@ -415,9 +416,12 @@ interface SearchCursor {
  *
  * Fetched once rather than kept live: the next page starts where this one
  * stopped, and a page that moved under it (a sale, a return meanwhile)
- * would repeat or skip tickets.
+ * would repeat or skip tickets. Once per search (`searchSeq`), and not kept
+ * after the dialog closes: searching the same product again, after a sale
+ * or a return of it, has to ask again.
  */
 function ProductResultsPage({
+  searchSeq,
   productKey,
   fromDay,
   start,
@@ -428,6 +432,7 @@ function ProductResultsPage({
   onMore,
   onOpen,
 }: {
+  searchSeq: number;
   productKey: string;
   fromDay: string;
   start: SearchCursor;
@@ -449,9 +454,10 @@ function ProductResultsPage({
     utcOffsetMinutes: localUtcOffsetMinutes(),
   };
   const { data, isError } = useQuery({
-    queryKey: ["returns.findTicketsWithProduct", args],
+    queryKey: ["returns.findTicketsWithProduct", searchSeq, args],
     queryFn: () => convex.query(api.returns.findTicketsWithProduct, args),
     staleTime: Infinity,
+    gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
@@ -568,7 +574,9 @@ function FoundGroup({
                 title={
                   receipt.returnable
                     ? "Devolver o cambiar productos de este ticket"
-                    : "Tiene la factura pendiente: reintentala desde Últimos tickets antes de devolver."
+                    : receipt.status === "pendingInvoice"
+                      ? "Tiene la factura pendiente: reintentala desde Últimos tickets antes de devolver."
+                      : "Este comprobante no tiene el detalle de sus productos, así que no se puede devolver por producto."
                 }
                 onClick={() => onOpen(receipt)}
               >

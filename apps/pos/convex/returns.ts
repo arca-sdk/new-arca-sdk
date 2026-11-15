@@ -362,6 +362,10 @@ export const findInvoicesByNumber = query({
   args: { voucherNumber: v.number(), pointOfSale: v.optional(v.number()) },
   handler: async (ctx, args): Promise<FoundTickets> => {
     const orgId = await requireOrgId(ctx);
+    const { pointOfSale } = args;
+    // Approved ones only, before the limit: every rejected attempt at a
+    // number is a row too, and enough of them would leave the factura that
+    // finally got it outside the rows read.
     const rows = await Promise.all(
       FACTURA_TYPES.map((voucherType) =>
         ctx.db
@@ -372,17 +376,21 @@ export const findInvoicesByNumber = query({
               .eq("voucherType", voucherType)
               .eq("voucherNumber", args.voucherNumber),
           )
+          .filter((q) =>
+            pointOfSale === undefined
+              ? q.eq(q.field("status"), "approved")
+              : q.and(
+                  q.eq(q.field("status"), "approved"),
+                  q.eq(q.field("pointOfSale"), pointOfSale),
+                ),
+          )
           .take(FOUND_LIMIT),
       ),
     );
     return {
       invoices: rows
         .flat()
-        .filter(
-          (row) =>
-            isFactura(row) &&
-            (args.pointOfSale === undefined || row.pointOfSale === args.pointOfSale),
-        )
+        .filter(isFactura)
         .sort((a, b) => b.createdAt - a.createdAt)
         .slice(0, FOUND_LIMIT),
       sales: [],
@@ -407,7 +415,8 @@ const searchCursorValidator = v.object({
  *
  * The days come from the product's daily rollup, so only the days it sold
  * are read: a product sold once a month costs a day's tickets, not the
- * month's. It stops at FOUND_LIMIT tickets, at the read budget, or where a
+ * month's. It stops at FOUND_LIMIT tickets (past it only for tickets
+ * emitted in the same millisecond), at the read budget, or where a
  * day's tickets were cut at the history page's daily limit, and
  * `continueFrom` is then where the next page starts. A factura issued for
  * an earlier ticket is found on its own day, where the rollup counts it,
@@ -474,8 +483,9 @@ export const findTicketsWithProduct = query({
           .take(HISTORY_DAY_LIMIT),
       ]);
       read += invoices.length + sales.length;
-      // A table cut at the limit was read down to its oldest row only: the
-      // tickets before it are the next page's.
+      // A table cut at the limit was read down to its oldest row only. The
+      // tickets from that millisecond back are the next page's: others
+      // emitted in it (two registers) may not have been read.
       const cutAt = Math.max(
         invoices.length === HISTORY_DAY_LIMIT ? invoices.at(-1)!.createdAt : -Infinity,
         sales.length === HISTORY_DAY_LIMIT ? sales.at(-1)!.createdAt : -Infinity,
@@ -488,13 +498,17 @@ export const findTicketsWithProduct = query({
           .filter((row) => isOpenSale(row) && sold(row.items))
           .map((row) => ({ at: row.createdAt, invoice: undefined, sale: row })),
       ]
-        .filter((candidate) => candidate.at >= cutAt)
+        .filter((candidate) => candidate.at > cutAt)
         .sort((a, b) => b.at - a.at);
+      let previousAt: number | undefined;
       for (const candidate of candidates) {
-        if (count >= FOUND_LIMIT) {
-          // This one is the next page's first.
+        // This one is the next page's first. Never one emitted in the same
+        // millisecond as the last one listed: the next page starts by time
+        // alone, and would list that one again.
+        if (count >= FOUND_LIMIT && candidate.at !== previousAt) {
           return { ...found, continueFrom: { day, before: candidate.at + 1 } };
         }
+        previousAt = candidate.at;
         if (candidate.invoice) {
           const row = candidate.invoice;
           const items = row.items ?? [];
@@ -520,7 +534,13 @@ export const findTicketsWithProduct = query({
         }
       }
       if (cutAt > -Infinity) {
-        return { ...found, continueFrom: { day, before: cutAt } };
+        // From the cut's millisecond again, whole. Unless the rows read
+        // were all of that one (a page that would never move on): then
+        // from before it.
+        return {
+          ...found,
+          continueFrom: { day, before: cutAt + 1 < upper ? cutAt + 1 : cutAt },
+        };
       }
     }
     return found;
