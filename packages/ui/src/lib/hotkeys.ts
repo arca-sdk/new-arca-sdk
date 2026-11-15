@@ -54,6 +54,13 @@ export const CART_HOTKEYS = {
    * function key over from the search; the browser has no use for F4.
    */
   recentReceipts: { key: "F4" } satisfies Hotkey,
+  /**
+   * Open the return search: find the sale a customer brings something back
+   * from by the code on its ticket, its factura's number or a product it
+   * sold, however long ago. F5 reloads the page and browsers use F6 and F7
+   * (address bar, caret browsing), so it takes the next free key.
+   */
+  returns: { key: "F8" } satisfies Hotkey,
 };
 
 /** The editor chords, for screens whose working state can be walked back. */

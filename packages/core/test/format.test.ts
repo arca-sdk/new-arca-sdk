@@ -15,6 +15,7 @@ import {
   formatMonthShort,
   hourAtOffset,
   isIsoDate,
+  dayRangeAtOffset,
   isoDateAtOffset,
   isoDateInBuenosAires,
   isoDatesBetween,
@@ -275,6 +276,17 @@ describe("calendar days", () => {
     // UTC+14 (Kiribati) is already on the 14th at 15:30.
     expect(isoDateAtOffset(late, 840)).toBe("2026-09-14");
     expect(hourAtOffset(late, 840)).toBe(15);
+  });
+
+  it("turns a register day back into the timestamps it spans", () => {
+    // The 13th in Buenos Aires runs from 03:00Z on the 13th to 03:00Z on the 14th.
+    expect(dayRangeAtOffset("2026-09-13", -180)).toEqual({
+      from: Date.UTC(2026, 8, 13, 3),
+      to: Date.UTC(2026, 8, 14, 3),
+    });
+    const late = Date.UTC(2026, 8, 14, 1, 30);
+    const { from, to } = dayRangeAtOffset(isoDateAtOffset(late, -180), -180);
+    expect(late >= from && late < to).toBe(true);
   });
 
   it("validates offsets and reports the browser's with the ISO sign", () => {

@@ -5,13 +5,16 @@ import {
   priceReturn,
   returnedItems,
   returnedQuantities,
+  VOUCHER_TYPE_BY_CLASS,
 } from "@arca-sdk/core/invoice";
+import { productSalesKey } from "@arca-sdk/core/analytics";
+import { dayRangeAtOffset, isIsoDate } from "@arca-sdk/core/format";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
-import { creditNotesOf, restoreStock } from "./invoices";
+import { creditNotesOf, HISTORY_DAY_LIMIT, restoreStock } from "./invoices";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { paymentMethodValidator } from "./schema";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 
 /**
  * Returns: a customer brings back some of what a ticket sold. An invoiced
@@ -260,3 +263,313 @@ export const returnStateByOperation = query({
     return creditNote && creditNote.status === "approved" ? "recorded" : "none";
   },
 });
+
+/* -------------------------------------------------------------------------
+ * Finding the sale a customer brings something back from, at the register:
+ * by the code printed on its ticket, by its factura's number, or by a
+ * product it sold (see FindSaleDialog).
+ * ------------------------------------------------------------------------- */
+
+/** Tickets a search found, as the lists carry them (see mergeReceipts). */
+interface FoundTickets {
+  invoices: Doc<"invoices">[];
+  sales: Doc<"sales">[];
+}
+
+/** Most tickets a search lists. */
+const FOUND_LIMIT = 10;
+
+/**
+ * Most ticket rows one product search reads across the days it walks. It
+ * always finishes the day it is on, then stops and says which day to go on
+ * from, so a busy shop's search stays within a query's limits.
+ */
+const PRODUCT_SEARCH_READ_BUDGET = 4000;
+
+/** Facturas (A, A con leyenda, B, C): the vouchers a return gives back. */
+const FACTURA_TYPES = Object.values(VOUCHER_TYPE_BY_CLASS);
+
+/** A factura a return can start from: approved, not a nota de crédito. */
+function isFactura(row: Doc<"invoices">) {
+  return (
+    row.status === "approved" &&
+    !isCreditNoteType(row.voucherType) &&
+    invoiceClassOfVoucherType(row.voucherType) !== undefined
+  );
+}
+
+/**
+ * Where a sale is for a return: a ticket that got its factura afterwards is
+ * that factura, and a devolución is nothing to return.
+ */
+async function saleForReturn(
+  ctx: QueryCtx,
+  orgId: string,
+  row: Doc<"sales">,
+): Promise<FoundTickets> {
+  if (row.returnedSaleId !== undefined) return { invoices: [], sales: [] };
+  if (row.invoiceId === undefined) return { invoices: [], sales: [row] };
+  const invoice = await ctx.db.get(row.invoiceId);
+  return invoice && invoice.orgId === orgId && isFactura(invoice)
+    ? { invoices: [invoice], sales: [] }
+    : { invoices: [], sales: [] };
+}
+
+/**
+ * The ticket the code at the foot of a printed ticket names (see
+ * ticketLookupCode in src/lib/ticket-code.ts): the caller's ticket of that
+ * kind emitted at that millisecond. Usually one; two registers emitting in
+ * the same millisecond would both be listed.
+ */
+export const findTicketByCode = query({
+  args: {
+    kind: v.union(v.literal("invoice"), v.literal("sale")),
+    createdAt: v.number(),
+  },
+  handler: async (ctx, args): Promise<FoundTickets> => {
+    const orgId = await requireOrgId(ctx);
+    if (args.kind === "invoice") {
+      const rows = await ctx.db
+        .query("invoices")
+        .withIndex("by_org_createdAt", (q) =>
+          q.eq("orgId", orgId).eq("createdAt", args.createdAt),
+        )
+        .take(FOUND_LIMIT);
+      return { invoices: rows.filter(isFactura), sales: [] };
+    }
+    const rows = await ctx.db
+      .query("sales")
+      .withIndex("by_org_createdAt", (q) =>
+        q.eq("orgId", orgId).eq("createdAt", args.createdAt),
+      )
+      .take(FOUND_LIMIT);
+    const found = await Promise.all(
+      rows.map((row) => saleForReturn(ctx, orgId, row)),
+    );
+    return {
+      invoices: found.flatMap((tickets) => tickets.invoices),
+      sales: found.flatMap((tickets) => tickets.sales),
+    };
+  },
+});
+
+/**
+ * The caller's facturas with this number, of any class, newest first; with
+ * `pointOfSale`, only that point of sale's. The number is what the
+ * customer reads off a factura printed before tickets carried their code.
+ */
+export const findInvoicesByNumber = query({
+  args: { voucherNumber: v.number(), pointOfSale: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<FoundTickets> => {
+    const orgId = await requireOrgId(ctx);
+    const { pointOfSale } = args;
+    // Approved ones only, before the limit: every rejected attempt at a
+    // number is a row too, and enough of them would leave the factura that
+    // finally got it outside the rows read.
+    const rows = await Promise.all(
+      FACTURA_TYPES.map((voucherType) =>
+        ctx.db
+          .query("invoices")
+          .withIndex("by_org_voucher", (q) =>
+            q
+              .eq("orgId", orgId)
+              .eq("voucherType", voucherType)
+              .eq("voucherNumber", args.voucherNumber),
+          )
+          // Newest first, so with more points of sale on one number than
+          // the limit, the ones left out are the oldest.
+          .order("desc")
+          .filter((q) =>
+            pointOfSale === undefined
+              ? q.eq(q.field("status"), "approved")
+              : q.and(
+                  q.eq(q.field("status"), "approved"),
+                  q.eq(q.field("pointOfSale"), pointOfSale),
+                ),
+          )
+          .take(FOUND_LIMIT),
+      ),
+    );
+    return {
+      invoices: rows
+        .flat()
+        .filter(isFactura)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, FOUND_LIMIT),
+      sales: [],
+    };
+  },
+});
+
+/**
+ * Where a product search goes on from: a day, and on it only the tickets
+ * emitted before `before` (ms); without it, the whole day.
+ */
+const searchCursorValidator = v.object({
+  day: v.string(),
+  before: v.optional(v.number()),
+});
+
+/**
+ * The caller's latest tickets that sold the product `key` (see
+ * productSalesKey) and still have some of it to give back, newest first,
+ * from `start` (today for the first page) back to `fromDay` (register days
+ * at `utcOffsetMinutes`).
+ *
+ * The days come from the product's daily rollup, so only the days it sold
+ * are read: a product sold once a month costs a day's tickets, not the
+ * month's. It stops at FOUND_LIMIT tickets (past it only for tickets
+ * emitted in the same millisecond), at the read budget, or where a
+ * day's tickets were cut at the history page's daily limit, and
+ * `continueFrom` is then where the next page starts. A factura issued for
+ * an earlier ticket is found on its own day, where the rollup counts it,
+ * not through that ticket.
+ */
+export const findTicketsWithProduct = query({
+  args: {
+    key: v.string(),
+    fromDay: v.string(),
+    start: searchCursorValidator,
+    utcOffsetMinutes: v.number(),
+  },
+  handler: async (
+    ctx,
+    args,
+  ): Promise<FoundTickets & { continueFrom?: { day: string; before?: number } }> => {
+    const orgId = await requireOrgId(ctx);
+    assertValidUtcOffset(args.utcOffsetMinutes);
+    if (!isIsoDate(args.fromDay) || !isIsoDate(args.start.day)) {
+      throw new Error("El rango de días no es válido.");
+    }
+    const periods = await ctx.db
+      .query("productSales")
+      .withIndex("by_org_key_period", (q) =>
+        q
+          .eq("orgId", orgId)
+          .eq("key", args.key)
+          .gte("period", args.fromDay)
+          .lte("period", args.start.day),
+      )
+      .order("desc")
+      .collect();
+    // Month rows ("2026-10") sort among the days; only the days are wanted.
+    const days = periods.map((row) => row.period).filter(isIsoDate);
+    const sold = (items: Doc<"sales">["items"]) =>
+      items.some((item) => productSalesKey(item) === args.key);
+
+    const found: FoundTickets = { invoices: [], sales: [] };
+    let count = 0;
+    let read = 0;
+    for (const day of days) {
+      if (count >= FOUND_LIMIT || read >= PRODUCT_SEARCH_READ_BUDGET) {
+        return { ...found, continueFrom: { day } };
+      }
+      const range = dayRangeAtOffset(day, args.utcOffsetMinutes);
+      const upper =
+        day === args.start.day && args.start.before !== undefined
+          ? Math.min(args.start.before, range.to)
+          : range.to;
+      const [invoices, sales] = await Promise.all([
+        ctx.db
+          .query("invoices")
+          .withIndex("by_org_createdAt", (q) =>
+            q.eq("orgId", orgId).gte("createdAt", range.from).lt("createdAt", upper),
+          )
+          .order("desc")
+          .take(HISTORY_DAY_LIMIT),
+        ctx.db
+          .query("sales")
+          .withIndex("by_org_createdAt", (q) =>
+            q.eq("orgId", orgId).gte("createdAt", range.from).lt("createdAt", upper),
+          )
+          .order("desc")
+          .take(HISTORY_DAY_LIMIT),
+      ]);
+      read += invoices.length + sales.length;
+      // A table cut at the limit was read down to its oldest row only. The
+      // tickets from that millisecond back are the next page's: others
+      // emitted in it (two registers) may not have been read.
+      const cutAt = Math.max(
+        invoices.length === HISTORY_DAY_LIMIT ? invoices.at(-1)!.createdAt : -Infinity,
+        sales.length === HISTORY_DAY_LIMIT ? sales.at(-1)!.createdAt : -Infinity,
+      );
+      const candidates = [
+        ...invoices
+          .filter((row) => isFactura(row) && sold(row.items ?? []))
+          .map((row) => ({ at: row.createdAt, invoice: row, sale: undefined })),
+        ...sales
+          .filter((row) => isOpenSale(row) && sold(row.items))
+          .map((row) => ({ at: row.createdAt, invoice: undefined, sale: row })),
+      ]
+        .filter((candidate) => candidate.at > cutAt)
+        .sort((a, b) => b.at - a.at);
+      let previousAt: number | undefined;
+      for (const candidate of candidates) {
+        // This one is the next page's first. Never one emitted in the same
+        // millisecond as the last one listed: the next page starts by time
+        // alone, and would list that one again.
+        if (count >= FOUND_LIMIT && candidate.at !== previousAt) {
+          return { ...found, continueFrom: { day, before: candidate.at + 1 } };
+        }
+        previousAt = candidate.at;
+        if (candidate.invoice) {
+          const row = candidate.invoice;
+          const items = row.items ?? [];
+          const returns = await creditNotesOf(ctx, orgId, row._id);
+          const returned = returnedQuantities(
+            items.length,
+            returns.map((nc) => ({ items: nc.items ?? [] })),
+          );
+          if (leftOfProduct(items, returned, args.key) > 0) {
+            found.invoices.push(row);
+            count += 1;
+          }
+        } else if (candidate.sale) {
+          const row = candidate.sale;
+          const returned = returnedQuantities(
+            row.items.length,
+            await returnsOf(ctx, orgId, row._id),
+          );
+          if (leftOfProduct(row.items, returned, args.key) > 0) {
+            found.sales.push(row);
+            count += 1;
+          }
+        }
+      }
+      if (cutAt > -Infinity) {
+        // From the cut's millisecond again, whole. Unless the rows read
+        // were all of that one (a page that would never move on): then
+        // from before it.
+        return {
+          ...found,
+          continueFrom: { day, before: cutAt + 1 < upper ? cutAt + 1 : cutAt },
+        };
+      }
+    }
+    return found;
+  },
+});
+
+/**
+ * A ticket without invoice that is still a sale of its own: not a
+ * devolución, and not one that got its factura afterwards (that factura is
+ * the ticket now).
+ */
+function isOpenSale(row: Doc<"sales">) {
+  return row.returnedSaleId === undefined && row.invoiceId === undefined;
+}
+
+/** The units of the product `key` a ticket's lines still have to give back. */
+function leftOfProduct(
+  items: Doc<"sales">["items"],
+  returned: readonly number[],
+  key: string,
+): number {
+  return items.reduce(
+    (left, item, index) =>
+      productSalesKey(item) === key
+        ? left + item.quantity - (returned[index] ?? 0)
+        : left,
+    0,
+  );
+}

@@ -80,6 +80,8 @@ export interface PrintableInvoice {
    * ("Asociado: Factura B 0002-00000005") under the receiver block.
    */
   asociado?: { label: string; voucher: string };
+  /** The code a register scans to find this ticket again (see lookupCodeLines). */
+  lookupCode?: string;
 }
 
 /**
@@ -210,6 +212,8 @@ export interface PrintableSale {
    * under the date and prints the amount as what was refunded.
    */
   returnOf?: { createdAt: number };
+  /** The code a register scans to find this ticket again (see lookupCodeLines). */
+  lookupCode?: string;
 }
 
 /** JSON payload of the ARCA QR, versión 1 (QRespecificaciones). */
@@ -574,8 +578,20 @@ export function buildFacturaTicket(
   )) {
     p.line(line);
   }
+  lookupCodeLines(p, invoice.lookupCode);
 
   return p.feed(2).cut().build();
+}
+
+/**
+ * The ticket's own barcode at its foot, for the customer who comes back to
+ * return or exchange something: the register scans it to open the sale,
+ * however old. Nothing is printed without a code, or for one that is not
+ * an even run of digits: a code must never keep the ticket from printing.
+ */
+function lookupCodeLines(p: EscPosBuilder, code: string | undefined) {
+  if (!code || !/^(\d\d)+$/.test(code)) return;
+  p.feed(1).align(1).line("Para cambios y devoluciones").code128(code);
 }
 
 /**
@@ -611,6 +627,7 @@ export function buildSaleTicket(
   itemLines(p, sale.items, sale.globalDiscount, cols);
   globalDiscountLines(p, sale.globalDiscount, sale.amount, sale.items, cols);
   totalLine(p, sale.amount, cols, paperWidth, sale.returnOf ? "REINTEGRO:" : "TOTAL:");
+  lookupCodeLines(p, sale.lookupCode);
 
   return p.feed(2).cut().build();
 }

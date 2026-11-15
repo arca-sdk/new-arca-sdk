@@ -8,6 +8,7 @@ import {
   History,
   PencilLine,
   Redo2,
+  RotateCcw,
   Search,
   Undo2,
   X,
@@ -117,6 +118,7 @@ import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { RegisterHeader } from "#/components/register-header.tsx";
 import { RegisterHelpDialog } from "#/components/register-help.tsx";
 import { RecentReceiptsDialog } from "#/components/recent-receipts.tsx";
+import { FindSaleDialog } from "#/components/find-sale-dialog.tsx";
 import { ReturnResult } from "#/components/return-dialog.tsx";
 import { ScanErrorDialog } from "#/components/scan-error-dialog.tsx";
 import { isTextTarget, useScanner } from "#/lib/use-scanner.ts";
@@ -128,6 +130,7 @@ import {
 import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
 import { printableLines } from "#/lib/receipts.ts";
+import { ticketLookupCode } from "#/lib/ticket-code.ts";
 import {
   CHARGE_SETTLE_MS,
   earlierCharge,
@@ -350,6 +353,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const [helpOpen, setHelpOpen] = useState(false);
   /** Whether the list of the latest tickets (F4) is open. */
   const [recentOpen, setRecentOpen] = useState(false);
+  /** Whether the search for the sale a customer returns something from (F8) is open. */
+  const [findOpen, setFindOpen] = useState(false);
   /** Loaded on mount so the search answers at once when F3 is pressed. */
   const { orgId } = Route.useRouteContext();
   const catalog = useCatalogIndex(orgId);
@@ -498,6 +503,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   const searchHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.search);
   const helpHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.help);
   const recentHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.recentReceipts);
+  const returnsHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.returns);
 
   const globalDiscountPercent = (() => {
     if (globalDiscount.trim() === "") return undefined;
@@ -1027,6 +1033,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     startNewTicketView();
     saveExchange(orgId, next);
     setRecentOpen(false);
+    setFindOpen(false);
   }
 
   /**
@@ -1297,7 +1304,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // not act on the ticket behind it, and no second modal opens on top of
   // the first.
   const modalOpen =
-    searchOpen || customOpen || helpOpen || recentOpen || scanFailures.open;
+    searchOpen ||
+    customOpen ||
+    helpOpen ||
+    recentOpen ||
+    findOpen ||
+    scanFailures.open;
   // Enter belongs to the scanner, so every billing action lives on a chord.
   const billingHotkeys = !modalOpen;
   useHotkey(
@@ -1337,6 +1349,8 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // Reading a past ticket touches nothing on the cart, so it stays open to
   // the cashier while a scan or a request is in flight.
   useHotkey(CART_HOTKEYS.recentReceipts, () => setRecentOpen(true), !modalOpen);
+  // Like the latest tickets: finding a sale touches nothing on the cart.
+  useHotkey(CART_HOTKEYS.returns, () => setFindOpen(true), !modalOpen);
   // A scan goes into the ticket from the scan field, read as if the cashier
   // had typed the code and pressed Enter: the hook has already taken the
   // scanned characters out of the field, so what is left in it (a `3*`, the
@@ -1409,6 +1423,16 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   });
 
   const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
+  // A ticket's units may start an exchange, but not while a ticket is being
+  // charged (the exchange would change under it), nor over an exchange
+  // whose return was sent and may be recorded, waiting for its sale.
+  const exchangeStart =
+    mutation.isPending ||
+    saleMutation.isPending ||
+    exchange?.attempt ||
+    exchange?.returned
+      ? undefined
+      : startExchange;
   const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
   const hasDiscounts =
     totals.productDiscountCents > 0 || totals.globalDiscountCents > 0;
@@ -1640,6 +1664,17 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 <History />
                 Últimos tickets
                 <Kbd>{recentHotkeyLabel}</Kbd>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setFindOpen(true)}
+                title={`Devolver o cambiar algo de una venta anterior (${returnsHotkeyLabel})`}
+              >
+                <RotateCcw />
+                Devolución
+                <Kbd>{returnsHotkeyLabel}</Kbd>
               </Button>
               <div className="ml-auto flex items-center gap-1">
                 <Button
@@ -1919,17 +1954,17 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         onOpenChange={setRecentOpen}
         business={businessInfo(settings)}
         issuer={issuer}
-        // Not while a ticket is being charged (the exchange would change
-        // under it), nor over an exchange whose return was sent and may be
-        // recorded, waiting for its sale.
-        onExchange={
-          mutation.isPending ||
-          saleMutation.isPending ||
-          exchange?.attempt ||
-          exchange?.returned
-            ? undefined
-            : startExchange
-        }
+        onExchange={exchangeStart}
+        returnFocusTo={inputRef}
+      />
+
+      <FindSaleDialog
+        open={findOpen}
+        onOpenChange={setFindOpen}
+        business={businessInfo(settings)}
+        issuer={issuer}
+        catalog={catalog}
+        onExchange={exchangeStart}
         returnFocusTo={inputRef}
       />
     </RegisterScreen>
@@ -1969,6 +2004,7 @@ function SaleResult({
     createdAt: sale.createdAt,
     amount: sale.totalCents / 100,
     ...printableLines(sale.items, sale.globalDiscountPercent),
+    lookupCode: ticketLookupCode("sale", sale.createdAt),
   };
   return (
     <Card>
@@ -2445,6 +2481,7 @@ function toPrintable(
     netAmount: result.netCents / 100,
     ivaAmount: result.ivaCents / 100,
     ...printableLines(result.items, result.globalDiscountPercent),
+    lookupCode: ticketLookupCode("invoice", result.createdAt),
   };
 }
 

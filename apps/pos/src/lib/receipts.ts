@@ -32,6 +32,7 @@ import {
   parseScaleBarcode,
   type ScaleTemplate,
 } from "./barcodes.ts";
+import { ticketLookupCode } from "./ticket-code.ts";
 
 /**
  * A stored ticket as the screens list it, whether it came from `invoices`
@@ -171,6 +172,8 @@ export function invoiceReceipt(
     ...ticket,
     ...withDiscounts(items, discounts),
     asociado: annulled,
+    // A factura can be given back; a nota de crédito cannot.
+    lookupCode: creditNote ? undefined : ticketLookupCode("invoice", row.createdAt),
   };
   return {
     key: row._id,
@@ -210,6 +213,7 @@ export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
     amount: row.totalCents / 100,
     ...withDiscounts(row.items, discounts),
     returnOf: isReturn && row.returned ? { createdAt: row.returned.createdAt } : undefined,
+    lookupCode: isReturn ? undefined : ticketLookupCode("sale", row.createdAt),
   };
   return {
     key: row._id,

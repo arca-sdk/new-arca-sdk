@@ -437,6 +437,24 @@ export function isoDateAtOffset(timestamp: number, utcOffsetMinutes: number): st
     .slice(0, 10);
 }
 
+/**
+ * The timestamps `[from, to)` of the `YYYY-MM-DD` day in the timezone
+ * `utcOffsetMinutes` describes: the inverse of isoDateAtOffset, for a
+ * server that looks up a register day's tickets.
+ */
+export function dayRangeAtOffset(
+  isoDate: string,
+  utcOffsetMinutes: number,
+): { from: number; to: number } {
+  const [year, month, day] = isoDate.split("-").map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const from = Date.UTC(year, month - 1, day) - utcOffsetMinutes * 60_000;
+  return { from, to: from + 86_400_000 };
+}
+
 /** The hour of day (0–23) of a timestamp in the timezone `utcOffsetMinutes` describes. */
 export function hourAtOffset(timestamp: number, utcOffsetMinutes: number): number {
   return new Date(timestamp + utcOffsetMinutes * 60_000).getUTCHours();
