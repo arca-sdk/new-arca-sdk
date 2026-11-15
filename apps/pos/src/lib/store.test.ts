@@ -265,6 +265,19 @@ describe("paymentUpdate with reads that arrive out of order", () => {
     ).toEqual({ kind: "patch", payment: { ...approved, status: "charged_back" } });
   });
 
+  it("keeps a partial refund over an older read of the payment without it", () => {
+    const partly = { ...approved, refundedCents: 400 };
+    const paid = { status: "paid" as const, totalCents: 1_000, payment: partly };
+    expect(paymentUpdate(paid, approved)).toEqual({ kind: "ignore" });
+    expect(paymentUpdate(paid, { ...approved, refundedCents: 300 })).toEqual({ kind: "ignore" });
+    expect(paymentUpdate(paid, { ...approved, refundedCents: 700 })).toEqual({
+      kind: "patch",
+      payment: { ...approved, refundedCents: 700 },
+    });
+    // The full refund may come without its amount.
+    expect(paymentUpdate(paid, refunded)).toEqual({ kind: "patch", payment: refunded });
+  });
+
   it("keeps a second payment seen refunded first, so its late approval changes nothing", () => {
     const paid = { status: "paid" as const, totalCents: 1_000, payment: approved };
     const second = { ...refunded, id: "p2" };

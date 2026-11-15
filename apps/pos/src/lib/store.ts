@@ -186,12 +186,16 @@ const WAITING_STATUSES = new Set(["pending", "in_process", "authorized"]);
 /**
  * Whether `next` is an older state of the payment `previous` already
  * recorded: two reads of Mercado Pago's API that committed out of order.
- * A refund or chargeback is final for the store, and an approved payment
- * does not go back to waiting, so such a report is dropped.
+ * A refund or chargeback is final for the store, an approved payment does
+ * not go back to waiting, and what was given back of it never shrinks (a
+ * partial refund leaves it approved), so such a report is dropped.
  */
 function isStaleState(previous: StorePayment | undefined, next: StorePayment): boolean {
   if (!previous || previous.id !== next.id) return false;
   if (moneyReturned(previous.status)) return !moneyReturned(next.status);
+  // A refund or chargeback may be reported without its amount.
+  if (moneyReturned(next.status)) return false;
+  if ((next.refundedCents ?? 0) < (previous.refundedCents ?? 0)) return true;
   return previous.status === "approved" && WAITING_STATUSES.has(next.status);
 }
 

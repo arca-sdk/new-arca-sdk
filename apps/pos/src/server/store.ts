@@ -319,6 +319,8 @@ export const refundStorePayment = createServerFn({ method: "POST" })
   .handler(({ data }) =>
     withErrorDetail("No se pudo devolver el pago", async () => {
       const session = await requireSession();
+      const secret = storeServerSecret();
+      const convex = createAnonymousConvexClient();
       const { storeId } = await sellerFacing(() =>
         session.convex.mutation(api.store.requestRefund, {
           orderId: data.orderId,
@@ -327,16 +329,28 @@ export const refundStorePayment = createServerFn({ method: "POST" })
           operationId: data.operationId,
         }),
       );
-      const secret = storeServerSecret();
-      const convex = createAnonymousConvexClient();
-      const store = await convex.query(api.storeServer.storeCredentials, {
-        secret,
-        storeId,
-      });
-      if (!store?.accessToken) {
-        throw new Error("La tienda no tiene cargado el access token de Mercado Pago.");
+      const dropRequest = () =>
+        session.convex.mutation(api.store.dropRefundRequest, {
+          orderId: data.orderId,
+          operationId: data.operationId,
+        });
+      let accessToken: string;
+      try {
+        const store = await convex.query(api.storeServer.storeCredentials, {
+          secret,
+          storeId,
+        });
+        if (!store?.accessToken) {
+          throw new Error("La tienda no tiene cargado el access token de Mercado Pago.");
+        }
+        accessToken = decrypt(store.accessToken);
+      } catch (error) {
+        // Mercado Pago was never asked, so the request is not one to keep.
+        await dropRequest().catch((dropError: unknown) => {
+          console.error("[Pedido de devolución sin borrar]", data.orderId, dropError);
+        });
+        throw error;
       }
-      const accessToken = decrypt(store.accessToken);
       let refundError: unknown;
       try {
         await refundPayment(
@@ -352,10 +366,7 @@ export const refundStorePayment = createServerFn({ method: "POST" })
       // the request stays for the notification.
       const dropRequestIfRefused = async () => {
         if (refundError instanceof MercadoPagoError && refundError.status < 500) {
-          await session.convex.mutation(api.store.dropRefundRequest, {
-            orderId: data.orderId,
-            operationId: data.operationId,
-          });
+          await dropRequest();
         }
       };
       let payment: RawPayment | null;
