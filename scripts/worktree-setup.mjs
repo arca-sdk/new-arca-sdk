@@ -45,8 +45,13 @@ const CLERK_ENV_VAR = "CLERK_FRONTEND_API_URL";
 /** Where `convex dev` caches the backend binaries it downloads. */
 const CONVEX_BINARIES_DIR = path.join(os.homedir(), ".cache", "convex", "binaries");
 const MAX_SLOTS = 60;
-/** In the git common dir, which every checkout of the repo shares. */
-const LOCK_FILE = "worktree-setup.lock";
+/**
+ * Loopback ports the setup lock listens on (see acquireLock): above every
+ * port a slot can hand out and below the ephemeral range that outgoing
+ * connections borrow ports from (32768+ on Linux, 49152+ on macOS/Windows).
+ */
+const LOCK_PORTS = { first: 31000, count: 1000 };
+const LOCK_GREETING = "arca-sdk worktree-setup";
 
 main().catch((error) => {
   console.error(`\n✖ ${error.message}`);
@@ -102,7 +107,7 @@ async function main() {
   // Held from reading the ports other checkouts have until this worktree's
   // own are written: two setups running at once would otherwise both see the
   // same free slot and take it.
-  const releaseLock = await acquireLock(path.join(path.resolve(git(["rev-parse", "--git-common-dir"])), LOCK_FILE));
+  const releaseLock = await acquireLock(path.resolve(git(["rev-parse", "--git-common-dir"])));
   const results = [];
   try {
     const claimed = claimedPorts(worktreeRoot);
@@ -111,7 +116,7 @@ async function main() {
       results.push(await setupApp({ app, slot, slug, mainRoot, worktreeRoot, options, claimed }));
     }
   } finally {
-    releaseLock();
+    await releaseLock();
   }
 
   console.log("\nReady. Each app now has its own ports and Convex deployment:\n");
@@ -611,54 +616,69 @@ function git(args) {
 
 /**
  * Takes the repo-wide setup lock, waiting while another run holds it, and
- * returns the function that releases it. The file holds the owner's pid, so a
- * lock left behind by a run that was killed (Ctrl-C skips `finally`) is taken
- * over instead of blocking every later run.
+ * returns the function that releases it.
+ *
+ * The lock is a server listening on a loopback port derived from the git
+ * common dir, which every checkout of the repo shares. Binding a port is
+ * atomic, and the operating system frees it as soon as its process exits,
+ * however it exits (Ctrl-C and kill -9 skip `finally`), so a dead run can
+ * never leave a stale lock behind and there is nothing to clean up.
  */
-async function acquireLock(file) {
+async function acquireLock(commonDir) {
+  const hash = createHash("sha256").update(commonDir).digest();
+  const port = LOCK_PORTS.first + (hash.readUInt16BE(0) % LOCK_PORTS.count);
   let announced = false;
   for (;;) {
-    try {
-      fs.writeFileSync(file, String(process.pid), { flag: "wx" });
-      return () => fs.rmSync(file, { force: true });
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
+    const server = net.createServer((socket) => socket.end(`${LOCK_GREETING} ${process.pid}\n`));
+    const error = await new Promise((resolve) => {
+      server.once("error", resolve);
+      server.listen({ port, host: "127.0.0.1" }, () => resolve(null));
+    });
+    if (error === null) {
+      server.unref();
+      return () => new Promise((resolve) => server.close(() => resolve()));
     }
-    let owner;
-    try {
-      owner = Number(fs.readFileSync(file, "utf8"));
-    } catch {
-      continue; // Released between the two calls; try again.
-    }
-    // An unreadable pid is a lock being written right now, unless it is old.
-    const stale = Number.isInteger(owner) && owner > 0 ? !isProcessAlive(owner) : Date.now() - fileMtime(file) > 10_000;
-    if (stale) {
-      fs.rmSync(file, { force: true });
-      continue;
+    if (error.code !== "EADDRINUSE") throw error;
+
+    const holder = await lockHolder(port);
+    if (holder === "released") continue;
+    if (holder === "foreign") {
+      throw new Error(
+        `Port ${port}, which worktree:setup listens on as its lock, is taken by another program. Stop it and run this again.`,
+      );
     }
     if (!announced) {
-      console.log(`▸ waiting for another worktree setup (pid ${owner}) to finish; lock: ${file}`);
+      const who = holder === "busy" ? `whoever holds port ${port} (normally another worktree setup)` : `another worktree setup (pid ${holder.pid})`;
+      console.log(`▸ waiting for ${who} to finish`);
       announced = true;
     }
     await sleep(1_000);
   }
 }
 
-function isProcessAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
-
-function fileMtime(file) {
-  try {
-    return fs.statSync(file).mtimeMs;
-  } catch {
-    return Date.now();
-  }
+/**
+ * Who listens on the lock port: `{ pid }` for another run of this script,
+ * "released" when nobody does any more, "foreign" for a program that answers
+ * something else, and "busy" when nobody answers, which is what a run blocked
+ * in a synchronous call (execFileSync, cpSync) looks like.
+ */
+function lockHolder(port) {
+  return new Promise((resolve) => {
+    let data = "";
+    const socket = net.connect({ port, host: "127.0.0.1" });
+    socket.setEncoding("utf8");
+    socket.setTimeout(2_000, () => {
+      socket.destroy();
+      resolve("busy");
+    });
+    socket.on("data", (chunk) => (data += chunk));
+    socket.on("end", () => {
+      const match = data.startsWith(`${LOCK_GREETING} `) ? data.slice(LOCK_GREETING.length + 1).match(/^\d+/) : null;
+      // Closed without a word: a holder that died mid-connection; try again.
+      resolve(match ? { pid: Number(match[0]) } : data === "" ? "busy" : "foreign");
+    });
+    socket.on("error", (error) => resolve(error.code === "ECONNREFUSED" ? "released" : "busy"));
+  });
 }
 
 async function waitFor(predicate, timeoutMs, intervalMs = 500) {
