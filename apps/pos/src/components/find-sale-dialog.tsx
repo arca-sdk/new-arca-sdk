@@ -389,8 +389,10 @@ function FindSaleSearch({
           business={business}
           issuer={issuer}
           catalog={catalog}
-          // The product searched, if it was one, starts on the return.
-          initialCode={product?.key}
+          // The product searched, if it was one, starts on the return: by
+          // the code that named it when one did, since a scale label
+          // carries its own package's price, not the article's.
+          initialCode={product ? (search?.code ?? product.key) : undefined}
           onExchange={onExchange}
         />
       )}
