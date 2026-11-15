@@ -204,6 +204,71 @@ export const invoiceItemValidator = v.object({
   originalLine: v.optional(v.number()),
 });
 
+/**
+ * A product picture as stored in Vercel Blob: the public URL the store
+ * shows and the pathname it was uploaded under, which is what identifies
+ * it to delete it once replaced. Pathnames are `products/<orgId>/…`, so a
+ * business can only ever point at, or delete, its own pictures (see
+ * store.setProductImage).
+ */
+export const productImageValidator = v.object({
+  url: v.string(),
+  pathname: v.string(),
+});
+
+/**
+ * Which products a store lists: only the ones the catalog marked as
+ * published (`products.storePublished`), or every product on sale that has
+ * a price of its own.
+ */
+export const storeCatalogValidator = v.union(
+  v.literal("published"),
+  v.literal("all"),
+);
+
+/**
+ * An online order's lifecycle: "pending" from checkout until Mercado Pago
+ * reports an approved payment for its total, then "paid"; "expired" when
+ * nothing was paid within the order's lifetime (see storeServer.expireOrders).
+ * A payment approved after that, a cash ticket paid late, still makes it
+ * "paid": the money was taken.
+ */
+export const storeOrderStatusValidator = v.union(
+  v.literal("pending"),
+  v.literal("paid"),
+  v.literal("expired"),
+);
+
+/** What the buyer types at checkout. There are no buyer accounts. */
+export const storeBuyerValidator = v.object({
+  name: v.string(),
+  email: v.string(),
+  phone: v.string(),
+});
+
+/**
+ * The last payment Mercado Pago reported for an order, as fetched from its
+ * API (never as the notification claimed it). `status` is Mercado Pago's
+ * own ("approved", "pending", "in_process", "rejected", "refunded", …).
+ */
+export const storePaymentValidator = v.object({
+  id: v.string(),
+  status: v.string(),
+  statusDetail: v.optional(v.string()),
+  amountCents: v.number(),
+  currency: v.string(),
+});
+
+/**
+ * The Mercado Pago account a store's access token collects into, as Mercado
+ * Pago described it when the token was saved: its nickname, and whether it
+ * is a test account, whose payments are simulated (see isTestAccount).
+ */
+export const storeMercadoPagoAccountValidator = v.object({
+  nickname: v.optional(v.string()),
+  test: v.boolean(),
+});
+
 export default defineSchema({
   /**
    * One row per business (the Clerk organization) with the ARCA credentials +
@@ -346,6 +411,17 @@ export default defineSchema({
      * fine: a register's first load reads every product anyway.
      */
     catalogVersion: v.optional(v.number()),
+    /**
+     * Listed in the online store, when the store lists only published
+     * products (see stores.catalog). Only ever stored as true, like
+     * labelPending, so by_org_store holds exactly the published products.
+     * Absent → not published.
+     */
+    storePublished: v.optional(v.literal(true)),
+    /** What the online store shows under the name; absent → nothing. */
+    description: v.optional(v.string()),
+    /** The online store's picture of the product; absent → a placeholder. */
+    image: v.optional(productImageValidator),
   })
     .index("by_org", ["orgId"])
     .index("by_org_barcode", ["orgId", "barcode"])
@@ -368,6 +444,11 @@ export default defineSchema({
     .index("by_org_label_pending", ["orgId", "labelPending", "labelChangedAt"])
     /** What changed for the register since a version: see catalogVersion. */
     .index("by_org_catalog_version", ["orgId", "catalogVersion"])
+    /**
+     * The products a store that lists only published ones shows; deletedAt
+     * last, as in by_org_promotion, so the ones on sale are an index range.
+     */
+    .index("by_org_store", ["orgId", "storePublished", "deletedAt"])
     /** Catalog search by name; a numeric term goes through by_org_barcode instead. */
     .searchIndex("search_name", {
       searchField: "name",
@@ -634,6 +715,12 @@ export default defineSchema({
     createdBy: v.optional(v.string()),
     /** When the row was folded into the sales rollups (see invoices.rolledUpAt). */
     rolledUpAt: v.optional(v.number()),
+    /**
+     * The online order this sale was recorded for once its payment was
+     * approved (see storeServer.recordPayment). Absent for a sale rung up
+     * at the register.
+     */
+    storeOrderId: v.optional(v.id("storeOrders")),
   })
     .index("by_org_createdAt", ["orgId", "createdAt"])
     .index("by_org_operation", ["orgId", "operationId"])
@@ -701,4 +788,102 @@ export default defineSchema({
     .index("by_org_period", ["orgId", "period"])
     /** One product's periods in order, for the days it sold (see listProductDays). */
     .index("by_org_key_period", ["orgId", "key", "period"]),
+
+  /**
+   * A business's online store, at most one: buyers browse it at
+   * /store/<slug>, put products in a cart and pay through Mercado Pago
+   * Checkout Pro. Only an admin changes it (store.saveStore).
+   */
+  stores: defineTable({
+    orgId: v.string(),
+    /**
+     * The store's address, unique across businesses: lowercase letters,
+     * digits and single dashes (see normalizeStoreSlug).
+     */
+    slug: v.string(),
+    /** The name buyers see. */
+    name: v.string(),
+    /** Whether buyers can see the store and order; false closes it. */
+    enabled: v.boolean(),
+    catalog: storeCatalogValidator,
+    /** Shown at checkout and on the order: how to pick the order up, hours. */
+    checkoutNote: v.optional(v.string()),
+    /**
+     * The access token of the business's Mercado Pago application, which
+     * the payments are collected with. Ciphertext, like the ARCA key: only
+     * the TanStack Start server can read it. Absent → the store cannot
+     * take orders yet.
+     */
+    mercadoPagoAccessToken: v.optional(encryptedValidator),
+    /**
+     * Whose account the access token collects into, read from Mercado Pago
+     * when the token was saved, so the settings tell a test token from a
+     * production one (both start with APP_USR-). Absent on a token saved
+     * before it was recorded.
+     */
+    mercadoPagoAccount: v.optional(storeMercadoPagoAccountValidator),
+    /**
+     * The secret Mercado Pago signs webhook notifications with (Tus
+     * integraciones → Webhooks). When set, a notification without a valid
+     * signature is refused; either way the payment is fetched from Mercado
+     * Pago's API before anything is recorded.
+     */
+    mercadoPagoWebhookSecret: v.optional(encryptedValidator),
+  })
+    .index("by_org", ["orgId"])
+    .index("by_slug", ["slug"]),
+
+  /**
+   * An order placed in a business's online store. The lines are priced on
+   * the server from the catalog at checkout (promotions included), in the
+   * shape a sale stores them, so the paid order becomes a sale as it is
+   * (see storeServer.recordPayment): stock, reports and a factura issued
+   * later all work as for a ticket rung up at the register.
+   */
+  storeOrders: defineTable({
+    orgId: v.string(),
+    storeId: v.id("stores"),
+    createdAt: v.number(),
+    status: storeOrderStatusValidator,
+    /**
+     * Random secret the buyer's order link carries: whoever holds it can
+     * see the order, nobody else (order ids alone are guessable enough).
+     */
+    accessToken: v.string(),
+    buyer: storeBuyerValidator,
+    items: v.array(invoiceItemValidator),
+    /** Final amount in integer ARS cents. */
+    totalCents: v.number(),
+    /**
+     * Client-generated idempotency key, one per checkout attempt: a retry
+     * after a lost response finds this order instead of placing another.
+     */
+    operationId: v.string(),
+    /** The Mercado Pago preference the buyer pays through, once created. */
+    preferenceId: v.optional(v.string()),
+    /** Where the buyer pays (the preference's init_point). */
+    checkoutUrl: v.optional(v.string()),
+    payment: v.optional(storePaymentValidator),
+    paidAt: v.optional(v.number()),
+    /** The sale the order was recorded as when paid. */
+    saleId: v.optional(v.id("sales")),
+  })
+    .index("by_org_createdAt", ["orgId", "createdAt"])
+    .index("by_store_operation", ["storeId", "operationId"])
+    /** The expiry sweep: pending orders, oldest first. */
+    .index("by_status_createdAt", ["status", "createdAt"]),
+
+  /**
+   * Fixed-window counters that cap how often one client may do something
+   * expensive (place an order: each creates a Mercado Pago preference).
+   * One row per key, reset when its window passes; the expiry sweep
+   * deletes the stale ones.
+   */
+  storeRateLimits: defineTable({
+    key: v.string(),
+    windowStart: v.number(),
+    count: v.number(),
+  })
+    .index("by_key", ["key"])
+    .index("by_windowStart", ["windowStart"]),
 });

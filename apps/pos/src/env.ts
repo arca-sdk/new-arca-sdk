@@ -27,6 +27,24 @@ export const env = createEnv({
         /^[A-Za-z0-9+/]{43}=$/,
         "CONFIG_ENCRYPTION_KEY must be a base64-encoded 32-byte key (openssl rand -base64 32)",
       ),
+
+    /**
+     * Shared with the Convex deployment (set the same value there with
+     * `npx convex env set STORE_SERVER_SECRET …`): it authorizes the calls
+     * the online store makes without a signed-in user, placing an order and
+     * recording its payment (see convex/storeServer.ts). Generate one with
+     * `openssl rand -base64 32`. Optional so the register keeps working
+     * where the store is not set up; checkout fails without it.
+     */
+    STORE_SERVER_SECRET: z.string().min(32).optional(),
+
+    /**
+     * Vercel Blob read-write token for the product pictures of the online
+     * store. Vercel sets it when a Blob store is connected to the project;
+     * `@vercel/blob` reads it from the environment itself. Optional: without
+     * it pictures cannot be uploaded and the rest works.
+     */
+    BLOB_READ_WRITE_TOKEN: z.string().min(1).optional(),
   },
 
   /**
@@ -49,6 +67,8 @@ export const env = createEnv({
     CONVEX_URL: serverProcessEnv.CONVEX_URL,
     CLERK_SECRET_KEY: serverProcessEnv.CLERK_SECRET_KEY,
     CONFIG_ENCRYPTION_KEY: serverProcessEnv.CONFIG_ENCRYPTION_KEY,
+    STORE_SERVER_SECRET: serverProcessEnv.STORE_SERVER_SECRET,
+    BLOB_READ_WRITE_TOKEN: serverProcessEnv.BLOB_READ_WRITE_TOKEN,
   },
 
   emptyStringAsUndefined: true,

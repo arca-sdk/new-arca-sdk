@@ -23,6 +23,7 @@ import {
   ScaleTwinError,
 } from "../src/lib/errors";
 import { labelDataChanged, MAX_PICKED_PRODUCTS } from "../src/lib/labels";
+import { PRODUCT_DESCRIPTION_MAX_LENGTH } from "../src/lib/store";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
@@ -650,6 +651,19 @@ export const upsertProduct = mutation({
      * reports the deletion, and a save can reach the server first.
      */
     productId: v.optional(v.id("products")),
+    /**
+     * How the online store shows the product: whether it is published
+     * (when the store lists only published products) and the description
+     * under its name, empty for none. Absent leaves both alone, and so does
+     * an absent description: the scan form only sets `published`, the
+     * editor panel sends both.
+     */
+    storeListing: v.optional(
+      v.object({
+        published: v.boolean(),
+        description: v.optional(v.string()),
+      }),
+    ),
   },
   handler: (ctx, args) =>
     runEffect(
@@ -708,6 +722,23 @@ export const upsertProduct = mutation({
             reason: "stock-not-integer",
           });
         }
+        const storeListing = args.storeListing && {
+          published: args.storeListing.published,
+          description: args.storeListing.description?.trim(),
+        };
+        if (storeListing?.published && unitPriceCents === 0) {
+          return yield* new InvalidProductError({
+            reason: "store-without-price",
+          });
+        }
+        if (
+          storeListing?.description !== undefined &&
+          storeListing.description.length > PRODUCT_DESCRIPTION_MAX_LENGTH
+        ) {
+          return yield* new InvalidProductError({
+            reason: "store-description-too-long",
+          });
+        }
 
         const fields = {
           name,
@@ -729,6 +760,18 @@ export const upsertProduct = mutation({
                 globalDiscountApplies: args.globalDiscountApplies
                   ? undefined
                   : false,
+              }),
+          // Only stored when published, like labelPending; an empty
+          // description is no description.
+          ...(storeListing === undefined
+            ? {}
+            : {
+                storePublished: storeListing.published
+                  ? (true as const)
+                  : undefined,
+                ...(storeListing.description === undefined
+                  ? {}
+                  : { description: storeListing.description || undefined }),
               }),
         };
 

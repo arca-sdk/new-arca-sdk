@@ -12,7 +12,7 @@ import { EnvironmentBadge } from "#/components/environment-badge.tsx";
 
 /**
  * Pathless layout for the back office (comprobantes, catálogo, promociones,
- * etiquetas, configuración): the pages only the cashier or the owner opens. They share
+ * etiquetas, tienda online, configuración): the pages only the cashier or the owner opens. They share
  * the title bar with the full navigation, which the register deliberately
  * lacks because its screen is turned to the customer.
  */
@@ -29,6 +29,7 @@ const navLinks = [
   { to: "/catalog", label: "Catálogo" },
   { to: "/promotions", label: "Promociones" },
   { to: "/labels", label: "Etiquetas" },
+  { to: "/online-store", label: "Tienda" },
   { to: "/settings", label: "Configuración" },
 ] as const;
 

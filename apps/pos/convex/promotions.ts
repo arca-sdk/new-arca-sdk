@@ -98,6 +98,18 @@ async function promotionRows(ctx: QueryCtx, orgId: string) {
 }
 
 /**
+ * A business's promotions in the shape `applyPromotions` takes, for the
+ * functions that price products without a signed-in caller (the online
+ * store's).
+ */
+export async function promotionsForOrg(
+  ctx: QueryCtx,
+  orgId: string,
+): Promise<Promotion[]> {
+  return (await promotionRows(ctx, orgId)).map(toPromotion);
+}
+
+/**
  * The caller's promotions, by name, in the shape `applyPromotions` takes.
  * A catalog has a handful, so the register, the server and the back-office
  * pages subscribe to the whole list.

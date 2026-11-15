@@ -26,7 +26,9 @@ WSFEv1 (electronic invoicing, CAE authorization).
   each app keeps its own Convex queries and what only it records.
 - `packages/config` — `@arca-sdk/config`: the tsconfig presets and the
   Vite/Vitest config the apps extend, so build settings exist once.
-- `apps/pos` — point of sale (barcode catalog, stock, ticket printing) and
+- `apps/pos` — point of sale (barcode catalog, stock, ticket printing, and
+  an online store at `/store/<slug>` that sells the catalog with Mercado
+  Pago Checkout Pro) and
   `apps/restaurant` — tables/comandas with optional ARCA settlement. Both share
   the web app's stack and packages.
 - `apps/pos-desktop` — Electron desktop version of the POS: a hardened window

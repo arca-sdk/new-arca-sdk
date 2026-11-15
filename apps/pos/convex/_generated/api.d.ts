@@ -11,6 +11,7 @@
 import type * as analytics from "../analytics.js";
 import type * as auth from "../auth.js";
 import type * as config from "../config.js";
+import type * as crons from "../crons.js";
 import type * as effect from "../effect.js";
 import type * as invoices from "../invoices.js";
 import type * as products from "../products.js";
@@ -19,6 +20,9 @@ import type * as returns from "../returns.js";
 import type * as sales from "../sales.js";
 import type * as settings from "../settings.js";
 import type * as stock from "../stock.js";
+import type * as store from "../store.js";
+import type * as storeServer from "../storeServer.js";
+import type * as storefront from "../storefront.js";
 import type * as tickets from "../tickets.js";
 
 import type {
@@ -31,6 +35,7 @@ declare const fullApi: ApiFromModules<{
   analytics: typeof analytics;
   auth: typeof auth;
   config: typeof config;
+  crons: typeof crons;
   effect: typeof effect;
   invoices: typeof invoices;
   products: typeof products;
@@ -39,6 +44,9 @@ declare const fullApi: ApiFromModules<{
   sales: typeof sales;
   settings: typeof settings;
   stock: typeof stock;
+  store: typeof store;
+  storeServer: typeof storeServer;
+  storefront: typeof storefront;
   tickets: typeof tickets;
 }>;
 

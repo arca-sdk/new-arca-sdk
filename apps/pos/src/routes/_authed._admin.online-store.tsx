@@ -1,0 +1,503 @@
+import { useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { convexQuery } from "@convex-dev/react-query";
+import { Authenticated } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
+import { ExternalLink } from "lucide-react";
+import { formatCents, formatTimestamp } from "@arca-sdk/core/format";
+import { Badge } from "@arca-sdk/ui/components/badge";
+import { Button, buttonVariants } from "@arca-sdk/ui/components/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@arca-sdk/ui/components/card";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+} from "@arca-sdk/ui/components/field";
+import { Input } from "@arca-sdk/ui/components/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@arca-sdk/ui/components/select";
+import { Textarea } from "@arca-sdk/ui/components/textarea";
+import { api } from "../../convex/_generated/api";
+import {
+  CHECKOUT_NOTE_MAX_LENGTH,
+  isValidStoreSlug,
+  normalizeStoreSlug,
+  webhookPath,
+} from "#/lib/store";
+import { saveStoreSettings } from "#/server/store";
+
+/**
+ * The business's online store: its address and Mercado Pago account (only
+ * an admin changes them, as with the ARCA credentials) and the orders it
+ * took, which every member sees to prepare them.
+ */
+export const Route = createFileRoute("/_authed/_admin/online-store")({
+  component: OnlineStorePage,
+});
+
+function OnlineStorePage() {
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-1">
+        <h1 className="text-xl font-semibold tracking-tight">Tienda online</h1>
+        <p className="text-sm text-muted-foreground">
+          Tus clientes compran el catálogo desde la web y pagan con Mercado
+          Pago. Cada pedido pagado entra como una venta sin factura: descuenta
+          stock, suma en los informes y se puede facturar desde Comprobantes.
+        </p>
+      </div>
+      {/* The queries need the Clerk identity on the Convex socket. */}
+      <Authenticated>
+        <OnlineStore />
+      </Authenticated>
+    </div>
+  );
+}
+
+type StoreView = FunctionReturnType<typeof api.store.getStore>;
+
+function OnlineStore() {
+  const { isAdmin } = Route.useRouteContext();
+  const { data: store, isPending } = useQuery(convexQuery(api.store.getStore, {}));
+  if (isPending) return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  return (
+    <>
+      {store && <StoreLink store={store} />}
+      {isAdmin ? (
+        // Remounted when the store is first created, so the form takes its id.
+        <StoreSettingsForm key={store?._id ?? "new"} store={store ?? null} />
+      ) : (
+        !store && (
+          <p className="text-sm text-muted-foreground">
+            La tienda online la abre un administrador del negocio.
+          </p>
+        )
+      )}
+      {store && <OrdersCard />}
+    </>
+  );
+}
+
+function storeUrl(slug: string): string {
+  return `${window.location.origin}/store/${slug}`;
+}
+
+type MercadoPagoAccountView = NonNullable<StoreView>["mercadoPagoAccount"];
+
+/**
+ * What the token's badge says: whether it is a test or a production one, or
+ * only that it is set when it was saved before the account was recorded.
+ */
+function tokenBadgeLabel(account: MercadoPagoAccountView): string {
+  if (!account) return "Cargado";
+  return account.test ? "Cuenta de prueba" : "Producción";
+}
+
+function accountNote(account: NonNullable<MercadoPagoAccountView>): string {
+  const nickname = account.nickname ? ` (${account.nickname})` : "";
+  return account.test
+    ? `Es de una cuenta de prueba${nickname}: los pagos son simulados y no se cobra dinero.`
+    : `Es de una cuenta de producción${nickname}: los pagos son reales.`;
+}
+
+function StoreLink({ store }: { store: NonNullable<StoreView> }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          {store.name}
+          {store.enabled ? (
+            <Badge>Abierta</Badge>
+          ) : (
+            <Badge variant="secondary">Cerrada</Badge>
+          )}
+          {store.mercadoPagoAccount?.test && (
+            <Badge variant="outline">Pagos de prueba</Badge>
+          )}
+        </CardTitle>
+        <CardDescription>
+          {!store.enabled
+            ? "Los compradores no la ven hasta que la abras."
+            : store.mercadoPagoAccount?.test
+              ? "Cobra con una cuenta de prueba de Mercado Pago, así que los pagos son simulados. Para cobrar de verdad, cargá el access token de producción."
+              : "Compartí este link con tus clientes."}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap items-center gap-3">
+        <code className="rounded bg-muted px-2 py-1 text-sm break-all">
+          {storeUrl(store.slug)}
+        </code>
+        {store.enabled && (
+          <a
+            href={`/store/${store.slug}`}
+            target="_blank"
+            rel="noreferrer"
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            <ExternalLink />
+            Ver la tienda
+          </a>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const enabledItems = [
+  { value: "yes", label: "Abierta: los compradores pueden pedir" },
+  { value: "no", label: "Cerrada" },
+];
+
+const catalogItems = [
+  { value: "published", label: "Solo los productos publicados" },
+  { value: "all", label: "Todo el catálogo con precio" },
+];
+
+function ChoiceSelect({
+  id,
+  items,
+  value,
+  onChange,
+}: {
+  id: string;
+  items: { value: string; label: string }[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Select items={items} value={value} onValueChange={(next) => onChange(next as string)}>
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {items.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function StoreSettingsForm({ store }: { store: StoreView }) {
+  const [name, setName] = useState(store?.name ?? "");
+  const [slug, setSlug] = useState(store?.slug ?? "");
+  const [slugEdited, setSlugEdited] = useState(store !== null);
+  const [enabled, setEnabled] = useState(store?.enabled ? "yes" : "no");
+  const [catalog, setCatalog] = useState<string>(store?.catalog ?? "published");
+  const [checkoutNote, setCheckoutNote] = useState(store?.checkoutNote ?? "");
+  const [accessToken, setAccessToken] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
+  const [removeWebhookSecret, setRemoveWebhookSecret] = useState(false);
+
+  const save = useMutation({
+    mutationFn: () =>
+      saveStoreSettings({
+        data: {
+          slug,
+          name,
+          enabled: enabled === "yes",
+          catalog: catalog as "published" | "all",
+          checkoutNote: checkoutNote.trim() || undefined,
+          mercadoPagoAccessToken: accessToken.trim() || undefined,
+          mercadoPagoWebhookSecret: removeWebhookSecret
+            ? null
+            : webhookSecret.trim() || undefined,
+        },
+      }),
+    onSuccess: () => {
+      setAccessToken("");
+      setWebhookSecret("");
+      setRemoveWebhookSecret(false);
+    },
+  });
+
+  const slugValid = isValidStoreSlug(slug);
+  const canSave =
+    name.trim().length >= 2 &&
+    slugValid &&
+    checkoutNote.length <= CHECKOUT_NOTE_MAX_LENGTH;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{store ? "Configuración de la tienda" : "Abrir la tienda online"}</CardTitle>
+        <CardDescription>
+          Los pagos se cobran en tu cuenta de Mercado Pago. El access token se
+          guarda cifrado y no se vuelve a mostrar.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canSave && !save.isPending) save.mutate();
+          }}
+        >
+          <FieldGroup>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="store-name">Nombre</FieldLabel>
+                <Input
+                  id="store-name"
+                  value={name}
+                  maxLength={60}
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    if (!slugEdited) setSlug(normalizeStoreSlug(event.target.value));
+                  }}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="store-slug">Dirección</FieldLabel>
+                <Input
+                  id="store-slug"
+                  value={slug}
+                  maxLength={40}
+                  aria-invalid={slug !== "" && !slugValid}
+                  onChange={(event) => {
+                    setSlugEdited(true);
+                    setSlug(event.target.value.toLowerCase());
+                  }}
+                  onBlur={() => setSlug(normalizeStoreSlug(slug))}
+                />
+                <FieldDescription>
+                  {slug ? `/store/${slug}` : "Letras minúsculas, números y guiones."}
+                </FieldDescription>
+              </Field>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="store-enabled">Estado</FieldLabel>
+                <ChoiceSelect
+                  id="store-enabled"
+                  items={enabledItems}
+                  value={enabled}
+                  onChange={setEnabled}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="store-catalog">Productos a la venta</FieldLabel>
+                <ChoiceSelect
+                  id="store-catalog"
+                  items={catalogItems}
+                  value={catalog}
+                  onChange={setCatalog}
+                />
+                <FieldDescription>
+                  En Catálogo, cada producto se publica al cargarlo o con el
+                  lápiz de su fila.
+                </FieldDescription>
+              </Field>
+            </div>
+            <Field>
+              <FieldLabel htmlFor="store-note">Texto para el comprador</FieldLabel>
+              <Textarea
+                id="store-note"
+                value={checkoutNote}
+                maxLength={CHECKOUT_NOTE_MAX_LENGTH}
+                placeholder="Retirás tu pedido en Av. Siempreviva 742, de lunes a sábado de 9 a 20."
+                onChange={(event) => setCheckoutNote(event.target.value)}
+              />
+              <FieldDescription>
+                Se muestra al pagar y cuando el pago se aprueba. Contale cómo
+                retira el pedido.
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="store-token">
+                Access token de Mercado Pago
+                {store?.hasMercadoPago && (
+                  <Badge variant={store.mercadoPagoAccount?.test ? "outline" : "secondary"}>
+                    {tokenBadgeLabel(store.mercadoPagoAccount)}
+                  </Badge>
+                )}
+              </FieldLabel>
+              <Input
+                id="store-token"
+                type="password"
+                autoComplete="off"
+                placeholder={store?.hasMercadoPago ? "Dejalo vacío para conservarlo" : "APP_USR-…"}
+                value={accessToken}
+                onChange={(event) => setAccessToken(event.target.value)}
+              />
+              <FieldDescription>
+                {store?.mercadoPagoAccount && (
+                  <>{accountNote(store.mercadoPagoAccount)} </>
+                )}
+                En Mercado Pago: Tus integraciones → tu aplicación →
+                Credenciales de producción. Para probar, usá las credenciales
+                de prueba: empiezan igual, con APP_USR-, y al guardarlas se
+                indica que son de prueba.
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="store-webhook-secret">
+                Clave secreta de webhooks (opcional)
+                {store?.hasWebhookSecret && <Badge variant="secondary">Cargada</Badge>}
+              </FieldLabel>
+              <Input
+                id="store-webhook-secret"
+                type="password"
+                autoComplete="off"
+                disabled={removeWebhookSecret}
+                placeholder={store?.hasWebhookSecret ? "Dejala vacía para conservarla" : ""}
+                value={webhookSecret}
+                onChange={(event) => setWebhookSecret(event.target.value)}
+              />
+              <FieldDescription>
+                Con ella se rechazan los avisos de pago con una firma que no
+                coincide. Cada aviso se verifica igual con Mercado Pago antes
+                de registrar el pago.
+                {store && (
+                  <>
+                    {" "}
+                    URL de webhooks:{" "}
+                    <code className="break-all">
+                      {window.location.origin}
+                      {webhookPath(store._id)}
+                    </code>
+                  </>
+                )}
+              </FieldDescription>
+              {store?.hasWebhookSecret && (
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={removeWebhookSecret}
+                    onChange={(event) => setRemoveWebhookSecret(event.target.checked)}
+                  />
+                  Quitar la clave guardada
+                </label>
+              )}
+            </Field>
+            {save.isError && (
+              <p className="text-sm text-destructive">{(save.error as Error).message}</p>
+            )}
+            {save.isSuccess && <p className="text-sm text-muted-foreground">Guardado.</p>}
+            <Button type="submit" className="self-start" disabled={!canSave || save.isPending}>
+              {save.isPending ? "Guardando…" : store ? "Guardar" : "Crear la tienda"}
+            </Button>
+          </FieldGroup>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+type OrderRow = FunctionReturnType<typeof api.store.listOrders>[number];
+
+function paymentNote(order: OrderRow): string | undefined {
+  const payment = order.payment;
+  if (!payment) return undefined;
+  if (order.status === "paid") {
+    if (payment.status === "refunded") return "Pago devuelto";
+    if (payment.status === "charged_back") return "Contracargo";
+    return undefined;
+  }
+  if (payment.status === "approved") {
+    return `Pago aprobado por ${formatCents(payment.amountCents)}, distinto del total: revisalo en Mercado Pago`;
+  }
+  if (payment.status === "rejected") return "Pago rechazado";
+  if (payment.status === "in_process" || payment.status === "pending") {
+    return "Pago en proceso";
+  }
+  return `Pago ${payment.status}`;
+}
+
+function StatusBadge({ status }: { status: OrderRow["status"] }) {
+  if (status === "paid") return <Badge>Pagado</Badge>;
+  if (status === "expired") return <Badge variant="outline">Vencido</Badge>;
+  return <Badge variant="secondary">Esperando pago</Badge>;
+}
+
+function OrdersCard() {
+  const { data: orders } = useQuery(convexQuery(api.store.listOrders, {}));
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Pedidos</CardTitle>
+        <CardDescription>
+          Los últimos pedidos de la tienda, el más reciente primero. Se
+          actualizan solos cuando llega un pago.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {!orders ? (
+          <p className="text-sm text-muted-foreground">Cargando…</p>
+        ) : orders.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Todavía no hay pedidos.</p>
+        ) : (
+          <ul className="flex flex-col divide-y">
+            {orders.map((order) => {
+              const note = paymentNote(order);
+              return (
+                <li key={order._id} className="flex flex-col gap-2 py-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">
+                        #{order._id.slice(-6).toUpperCase()}
+                      </span>
+                      <StatusBadge status={order.status} />
+                      <span className="text-sm text-muted-foreground">
+                        {formatTimestamp(order.createdAt)}
+                      </span>
+                    </div>
+                    <span className="font-semibold tabular-nums">
+                      {formatCents(order.totalCents)}
+                    </span>
+                  </div>
+                  <div className="text-sm">
+                    {order.buyer.name} ·{" "}
+                    <a className="underline-offset-4 hover:underline" href={`mailto:${order.buyer.email}`}>
+                      {order.buyer.email}
+                    </a>{" "}
+                    ·{" "}
+                    <a className="underline-offset-4 hover:underline" href={`tel:${order.buyer.phone}`}>
+                      {order.buyer.phone}
+                    </a>
+                  </div>
+                  <ul className="text-sm text-muted-foreground">
+                    {order.items.map((item, index) => (
+                      <li key={index} className="flex justify-between gap-4">
+                        <span>
+                          {item.quantity} × {item.name}
+                        </span>
+                        <span className="tabular-nums">{formatCents(item.totalCents)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {note && (
+                    <p
+                      className={
+                        order.status === "paid" && order.payment?.status === "approved"
+                          ? "text-sm text-muted-foreground"
+                          : "text-sm text-amber-700 dark:text-amber-400"
+                      }
+                    >
+                      {note}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

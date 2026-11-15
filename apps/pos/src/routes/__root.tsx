@@ -3,12 +3,15 @@ import {
   Outlet,
   Scripts,
   createRootRouteWithContext,
+  useRouterState,
 } from "@tanstack/react-router";
 import { ClerkProvider, useAuth } from "@clerk/tanstack-react-start";
 import type { QueryClient } from "@tanstack/react-query";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
-import type { ConvexReactClient } from "convex/react";
+import { ConvexProvider, type ConvexReactClient } from "convex/react";
 import { withTokenRetry } from "@arca-sdk/ui/lib/outage-auth";
+
+import { isStorefrontPath } from "#/lib/store";
 
 import appCss from "../styles.css?url";
 
@@ -44,9 +47,24 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
  * There is no shared chrome here on purpose: the register (`/`) faces the
  * customer and draws its own minimal header, while the back-office pages
  * share the navigation shell of the `_admin` layout.
+ *
+ * The online store (`/store/…`) is the exception: its buyers have no Clerk
+ * session, so it gets a plain Convex client and never loads Clerk, which
+ * would not work on the custom domains a store may get later anyway.
  */
 function RootLayout() {
   const { convexClient } = Route.useRouteContext();
+  const storefront = useRouterState({
+    select: (state) => isStorefrontPath(state.location.pathname),
+  });
+
+  if (storefront) {
+    return (
+      <ConvexProvider client={convexClient}>
+        <Outlet />
+      </ConvexProvider>
+    );
+  }
 
   return (
     <ClerkProvider>

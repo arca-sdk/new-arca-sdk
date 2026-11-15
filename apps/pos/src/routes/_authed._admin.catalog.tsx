@@ -19,6 +19,12 @@ import { errorMessage, posErrorOf } from "#/lib/errors";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
+import {
+  ProductImageField,
+  ProductImagePicker,
+  uploadProductImage,
+} from "#/components/product-image-field.tsx";
+import { PRODUCT_DESCRIPTION_MAX_LENGTH } from "#/lib/store.ts";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -36,6 +42,8 @@ import {
   FieldLabel,
 } from "@arca-sdk/ui/components/field";
 import { Input } from "@arca-sdk/ui/components/input";
+import { Separator } from "@arca-sdk/ui/components/separator";
+import { Textarea } from "@arca-sdk/ui/components/textarea";
 import {
   Select,
   SelectContent,
@@ -320,6 +328,50 @@ function globalAppliesValueOf(product: Doc<"products">): string {
   return product.globalDiscountApplies === false ? "no" : "yes";
 }
 
+const publishedItems = [
+  { value: "yes", label: "Sí" },
+  { value: "no", label: "No" },
+];
+
+/** "Publicado en la tienda": whether the online store lists the product. */
+function PublishedSelect({
+  id,
+  value,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Select
+      items={publishedItems}
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => onChange(next as string)}
+    >
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {publishedItems.map((item) => (
+          <SelectItem key={item.value} value={item.value}>
+            {item.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/**
+ * Which products the business's online store lists (see stores.catalog);
+ * undefined when it has no store, which hides every store field.
+ */
+type StoreCatalog = "published" | "all" | undefined;
+
 /** The product editor's fields as they open for a stored product. */
 function editorValuesOf(product: Doc<"products">, promotions: Promotion[]) {
   return {
@@ -330,6 +382,8 @@ function editorValuesOf(product: Doc<"products">, promotions: Promotion[]) {
     ivaRateId: String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
     promotionId: promotionValueOf(product.promotionId, promotions),
     globalApplies: globalAppliesValueOf(product),
+    published: product.storePublished ? "yes" : "no",
+    description: product.description ?? "",
   };
 }
 
@@ -372,13 +426,29 @@ function Catalog() {
   const { data: scaleTemplates } = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
-  if (promotions === undefined || scaleTemplates === undefined) {
+  // The online store's fields show only for a business that has a store,
+  // and the form must not grow them under the operator's hands.
+  const { data: store } = useQuery(convexQuery(api.store.getStore, {}));
+  if (
+    promotions === undefined ||
+    scaleTemplates === undefined ||
+    store === undefined
+  ) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
+  const storeCatalog = store?.catalog;
   return (
     <div className="flex flex-col gap-6">
-      <ProductForm promotions={promotions} scaleTemplates={scaleTemplates} />
-      <ProductList promotions={promotions} scaleTemplates={scaleTemplates} />
+      <ProductForm
+        promotions={promotions}
+        scaleTemplates={scaleTemplates}
+        storeCatalog={storeCatalog}
+      />
+      <ProductList
+        promotions={promotions}
+        scaleTemplates={scaleTemplates}
+        storeCatalog={storeCatalog}
+      />
       <LegacyImportCard />
       <LegacyWeightCard />
     </div>
@@ -393,10 +463,14 @@ function Catalog() {
 function ProductForm({
   promotions,
   scaleTemplates,
+  storeCatalog,
 }: {
   promotions: Promotion[];
   scaleTemplates: ScaleTemplate[];
+  storeCatalog: StoreCatalog;
 }) {
+  const fieldId = useId();
+  const { orgId } = Route.useRouteContext();
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
@@ -411,6 +485,13 @@ function ProductForm({
    * on its default) never clears a stored opt-out.
    */
   const [globalAppliesPicked, setGlobalAppliesPicked] = useState(false);
+  /** "Publicado en la tienda"; sent only once picked, like globalApplies. */
+  const [published, setPublished] = useState("no");
+  const [publishedPicked, setPublishedPicked] = useState(false);
+  /** A picture to upload once the save gives the product its id. */
+  const [imageFile, setImageFile] = useState<File>();
+  /** Why the last save's picture did not upload; the product did save. */
+  const [imageError, setImageError] = useState<string>();
   /** Barcode whose stored values were loaded into the form by a scan. */
   const [loadedBarcode, setLoadedBarcode] = useState<string | undefined>();
   const barcodeRef = useRef<HTMLInputElement>(null);
@@ -424,15 +505,41 @@ function ProductForm({
     setPromotionId(NO_PROMOTION);
     setGlobalApplies("yes");
     setGlobalAppliesPicked(false);
+    setPublished("no");
+    setPublishedPicked(false);
+    setImageFile(undefined);
+    setImageError(undefined);
     setLoadedBarcode(undefined);
   }
 
   const upsertProduct = useConvexMutation(api.products.upsertProduct);
   const upsert = useMutation({
-    // Typed by hand so onSuccess can read the submitted barcode.
-    mutationFn: (args: FunctionArgs<typeof api.products.upsertProduct>) =>
-      upsertProduct(args),
-    onSuccess: (_id, saved) => {
+    // Typed by hand so onSuccess can read the submitted barcode. The
+    // picture goes up once the product exists, since its id names the
+    // file; a failed upload leaves the product saved and says so.
+    mutationFn: async ({
+      args,
+      image,
+    }: {
+      args: FunctionArgs<typeof api.products.upsertProduct>;
+      image?: File;
+    }) => {
+      const productId = await upsertProduct(args);
+      if (!image) return { imageError: undefined };
+      try {
+        await uploadProductImage(orgId, productId, image);
+        return { imageError: undefined };
+      } catch (error) {
+        return {
+          imageError: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+    onSuccess: (result, { args: saved, image }) => {
+      // The picture is done with (uploaded or reported), unless the
+      // operator already picked another one for the next save.
+      if (image) setImageFile((current) => (current === image ? undefined : current));
+      setImageError(result.imageError);
       // The input stays editable while the save is in flight, so the
       // operator may already be on another product: a stale success must
       // not reset that form or steal its focus. The DOM value is read
@@ -487,6 +594,8 @@ function ProductForm({
     setPromotionId(promotionValueOf(existing.promotionId, promotions));
     setGlobalApplies(globalAppliesValueOf(existing));
     setGlobalAppliesPicked(false);
+    setPublished(existing.storePublished ? "yes" : "no");
+    setPublishedPicked(false);
     setLoadedBarcode(existing.barcode);
   }, [existing, barcode, loadedBarcode, promotions]);
 
@@ -518,6 +627,8 @@ function ProductForm({
   const scaleKey = isScaleAmountKey(barcode.trim(), scaleTemplates);
   const saveFailure = posErrorOf(upsert.error);
   const priceCents = priceToSave(price, scaleKey);
+  // An article priced by its scale label has no price the store could charge.
+  const publishable = !scaleKey && priceCents !== 0;
   const netContent = parseContent(content);
   const stockInput = parseStock(stock);
   /** For an existing product the field is a receive delta, so 0 says nothing. */
@@ -539,20 +650,28 @@ function ProductForm({
     event.preventDefault();
     // canSave already rules out an invalid content (TS narrows through it).
     if (!canSave || upsert.isPending) return;
+    setImageError(undefined);
     upsert.mutate({
-      barcode: barcode.trim(),
-      name: name.trim(),
-      unitPriceCents: priceCents!,
-      ivaRateId: Number(ivaRateId),
-      netContent,
-      promotionId: promotionArgOf(promotionId),
-      ...(globalAppliesPicked
-        ? { globalDiscountApplies: globalApplies === "yes" }
-        : {}),
-      // Only a new product takes its opening count from this form; edits
-      // never set totals here (corrections go through the row's pencil).
-      stockQuantity:
-        existing || typeof stockInput !== "number" ? undefined : stockInput,
+      args: {
+        barcode: barcode.trim(),
+        name: name.trim(),
+        unitPriceCents: priceCents!,
+        ivaRateId: Number(ivaRateId),
+        netContent,
+        promotionId: promotionArgOf(promotionId),
+        ...(globalAppliesPicked
+          ? { globalDiscountApplies: globalApplies === "yes" }
+          : {}),
+        // Only the published flag: the description is the editor's.
+        ...(storeCatalog !== undefined && publishedPicked
+          ? { storeListing: { published: publishable && published === "yes" } }
+          : {}),
+        // Only a new product takes its opening count from this form; edits
+        // never set totals here (corrections go through the row's pencil).
+        stockQuantity:
+          existing || typeof stockInput !== "number" ? undefined : stockInput,
+      },
+      image: storeCatalog !== undefined ? imageFile : undefined,
     });
     if (existing && typeof stockInput === "number" && stockInput !== 0) {
       receive.mutate({ productId: existing._id, delta: stockInput });
@@ -602,6 +721,18 @@ function ProductForm({
           unidades al total (negativo para restar por rotura o vencimiento).
           Cada factura aprobada descuenta lo vendido; para corregir el total
           tras un recuento usá el lápiz de la fila.
+          {storeCatalog !== undefined && (
+            <>
+              {" "}
+              Para la tienda online, &ldquo;Publicado en la tienda&rdquo; la
+              muestra a los compradores
+              {storeCatalog === "all"
+                ? " (hoy la tienda muestra todo el catálogo con precio, así que no cambia nada)"
+                : ""}{" "}
+              y la imagen se sube al guardar; la descripción se escribe con
+              el lápiz de la fila.
+            </>
+          )}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -721,7 +852,11 @@ function ProductForm({
                 <StockMovements productId={existing._id} />
               </>
             )}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:items-end">
+            <div
+              className={`grid grid-cols-1 gap-4 sm:items-end ${
+                storeCatalog !== undefined ? "sm:grid-cols-4" : "sm:grid-cols-3"
+              }`}
+            >
               <Field>
                 <FieldLabel>Promoción</FieldLabel>
                 <PromotionSelect
@@ -742,7 +877,40 @@ function ProductForm({
                   ariaLabel="Aplica el descuento global del ticket al producto"
                 />
               </Field>
+              {storeCatalog !== undefined && (
+                <>
+                  <Field>
+                    <FieldLabel htmlFor={`${fieldId}-published`}>
+                      Publicado en la tienda
+                    </FieldLabel>
+                    <PublishedSelect
+                      id={`${fieldId}-published`}
+                      value={publishable ? published : "no"}
+                      disabled={!publishable}
+                      onChange={(value) => {
+                        setPublished(value);
+                        setPublishedPicked(true);
+                      }}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor={`${fieldId}-image`}>Imagen</FieldLabel>
+                    <ProductImagePicker
+                      id={`${fieldId}-image`}
+                      file={imageFile}
+                      currentUrl={existing?.image?.url}
+                      disabled={upsert.isPending}
+                      onChange={setImageFile}
+                    />
+                  </Field>
+                </>
+              )}
             </div>
+            {imageError && (
+              <p className="text-sm text-amber-700 dark:text-amber-400">
+                El producto se guardó, pero la imagen no se subió: {imageError}
+              </p>
+            )}
             {upsert.isError && (
               <div className="flex flex-wrap items-center gap-3 text-sm">
                 <p className="text-destructive">{errorMessage(upsert.error)}</p>
@@ -783,9 +951,11 @@ const SEARCH_LIMIT = 50;
 function ProductList({
   promotions,
   scaleTemplates,
+  storeCatalog,
 }: {
   promotions: Promotion[];
   scaleTemplates: ScaleTemplate[];
+  storeCatalog: StoreCatalog;
 }) {
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
@@ -804,7 +974,7 @@ function ProductList({
   const { data: hits } = useQuery(
     convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
   );
-  const editor = useProductEditor(promotions, scaleTemplates);
+  const editor = useProductEditor(promotions, scaleTemplates, storeCatalog);
 
   // Undefined while the first page or a new search term is in flight. The
   // card (and the search input, with its focus) stays mounted meanwhile.
@@ -883,6 +1053,7 @@ function ProductList({
                   key={product._id}
                   product={product}
                   promotions={promotions}
+                  storeCatalog={storeCatalog}
                   editing={editor.editingId === product._id}
                   onEdit={() => editor.edit(product)}
                   onDelete={() => remove.mutate({ id: product._id })}
@@ -917,6 +1088,7 @@ function ProductList({
 function ProductRow({
   product,
   promotions,
+  storeCatalog,
   editing,
   onEdit,
   onDelete,
@@ -924,6 +1096,7 @@ function ProductRow({
 }: {
   product: Doc<"products">;
   promotions: Promotion[];
+  storeCatalog: StoreCatalog;
   /** Whether the editor panel has this product open, to mark its row. */
   editing: boolean;
   onEdit: () => void;
@@ -956,7 +1129,26 @@ function ProductRow({
           break too. Below 8rem the name would break mid-word, so a
           narrower screen scrolls the table instead. */}
       <TableCell className="min-w-32 font-medium whitespace-normal wrap-anywhere">
-        {product.name}
+        {storeCatalog !== undefined && product.image ? (
+          <div className="flex items-center gap-2">
+            <img
+              src={product.image.url}
+              alt=""
+              loading="lazy"
+              className="size-8 shrink-0 rounded object-cover"
+            />
+            <span>{product.name}</span>
+          </div>
+        ) : (
+          product.name
+        )}
+        {/* When the store lists the whole catalog, every priced product is
+            in it, so the marker would only be noise. */}
+        {storeCatalog === "published" && product.storePublished && (
+          <Badge variant="outline" className="mt-1">
+            En la tienda
+          </Badge>
+        )}
       </TableCell>
       <TableCell className="text-right tabular-nums">
         {catalogPriceText(product)}
@@ -1052,6 +1244,7 @@ function ProductRow({
 function useProductEditor(
   promotions: Promotion[],
   scaleTemplates: ScaleTemplate[],
+  storeCatalog: StoreCatalog,
 ) {
   const [open, setOpen] = useState(false);
   /** Kept once closed, so the panel slides out with its product still in it. */
@@ -1133,6 +1326,7 @@ function useProductEditor(
               product={stored ?? draft.product}
               promotions={promotions}
               scaleTemplates={scaleTemplates}
+              storeCatalog={storeCatalog}
               saving={upsert.isPending}
               error={
                 upsert.isError ? errorMessage(upsert.error) : undefined
@@ -1173,6 +1367,7 @@ function ProductEditor({
   product,
   promotions,
   scaleTemplates,
+  storeCatalog,
   saving,
   error,
   onSave,
@@ -1185,6 +1380,7 @@ function ProductEditor({
   product: Doc<"products">;
   promotions: Promotion[];
   scaleTemplates: ScaleTemplate[];
+  storeCatalog: StoreCatalog;
   saving: boolean;
   error: string | undefined;
   onSave: (args: FunctionArgs<typeof api.products.upsertProduct>) => void;
@@ -1204,11 +1400,14 @@ function ProductEditor({
   const priceCents = priceToSave(values.price, scaleKey);
   const netContent = parseContent(values.content);
   const stockInput = parseStock(values.stock);
+  // An article priced by its scale label has no price the store could charge.
+  const publishable = !scaleKey && priceCents !== 0;
   const canSave =
     values.name.trim() !== "" &&
     priceCents !== undefined &&
     netContent !== "invalid" &&
-    stockInput !== "invalid";
+    stockInput !== "invalid" &&
+    values.description.length <= PRODUCT_DESCRIPTION_MAX_LENGTH;
 
   return (
     <>
@@ -1320,6 +1519,39 @@ function ProductEditor({
               }
             />
           </Field>
+          {storeCatalog !== undefined && (
+            <>
+              <Separator />
+              <p className="text-sm font-medium">Tienda online</p>
+              <Field>
+                <FieldLabel htmlFor={`${fieldId}-published`}>
+                  Publicado en la tienda
+                </FieldLabel>
+                <PublishedSelect
+                  id={`${fieldId}-published`}
+                  value={publishable ? values.published : "no"}
+                  disabled={!publishable}
+                  onChange={(published) => setValue("published", published)}
+                />
+                <FieldDescription>
+                  {publishable
+                    ? "Cuenta cuando la tienda muestra solo los productos publicados."
+                    : "Se cobra con la etiqueta de la balanza: no se vende online."}
+                </FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor={`${fieldId}-description`}>Descripción</FieldLabel>
+                <Textarea
+                  id={`${fieldId}-description`}
+                  value={values.description}
+                  maxLength={PRODUCT_DESCRIPTION_MAX_LENGTH}
+                  placeholder="Lo que el comprador ve debajo del nombre."
+                  onChange={(event) => setValue("description", event.target.value)}
+                />
+              </Field>
+              <ProductImageField product={product} />
+            </>
+          )}
           {error && <p className="text-sm text-destructive">{error}</p>}
         </FieldGroup>
       </div>
@@ -1338,6 +1570,14 @@ function ProductEditor({
               netContent,
               promotionId: promotionArgOf(values.promotionId),
               globalDiscountApplies: values.globalApplies === "yes",
+              ...(storeCatalog !== undefined
+                ? {
+                    storeListing: {
+                      published: publishable && values.published === "yes",
+                      description: values.description,
+                    },
+                  }
+                : {}),
               // Edited → correct to the counted total (empty stops
               // tracking); untouched → leave the stock alone.
               stockQuantity: !draft.stockEdited

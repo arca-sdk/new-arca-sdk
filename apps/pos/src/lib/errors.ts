@@ -2,6 +2,7 @@ import { formatCents } from "@arca-sdk/core/format";
 import { ConvexError } from "convex/values";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { PRODUCT_DESCRIPTION_MAX_LENGTH } from "./store";
 
 /**
  * The errors the Convex functions send the page on purpose: what the
@@ -24,6 +25,9 @@ const INVALID_PRODUCT_MESSAGES = {
   "net-content-invalid":
     "El contenido debe ser una cantidad entera mayor a cero.",
   "stock-not-integer": "El stock debe ser un número entero.",
+  "store-without-price":
+    "Un artículo sin precio se cobra con la etiqueta de la balanza: no se puede publicar en la tienda.",
+  "store-description-too-long": `La descripción admite hasta ${PRODUCT_DESCRIPTION_MAX_LENGTH} caracteres.`,
 } as const;
 
 /** A product field the catalog does not accept. */
@@ -37,6 +41,8 @@ export class InvalidProductError extends Schema.TaggedError<InvalidProductError>
       "iva-rate-unknown",
       "net-content-invalid",
       "stock-not-integer",
+      "store-without-price",
+      "store-description-too-long",
     ]),
     /** The product it refers to, when the save carried several (an import). */
     barcode: Schema.optional(Schema.String),
