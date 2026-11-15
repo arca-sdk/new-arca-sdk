@@ -52,6 +52,7 @@ const MAX_SLOTS = 60;
  */
 const LOCK_PORTS = { first: 31000, count: 1000 };
 const LOCK_GREETING = "arca-sdk worktree-setup";
+const LOCK_GREETING_LINE = new RegExp(`^${LOCK_GREETING} (\\d+)\\n`);
 
 main().catch((error) => {
   console.error(`\n✖ ${error.message}`);
@@ -629,7 +630,12 @@ async function acquireLock(commonDir) {
   const port = LOCK_PORTS.first + (hash.readUInt16BE(0) % LOCK_PORTS.count);
   let announced = false;
   for (;;) {
-    const server = net.createServer((socket) => socket.end(`${LOCK_GREETING} ${process.pid}\n`));
+    const server = net.createServer((socket) => {
+      // A waiter that gave up while this run was blocked resets the
+      // connection; unhandled, that error would kill the run holding the lock.
+      socket.on("error", () => {});
+      socket.end(`${LOCK_GREETING} ${process.pid}\n`);
+    });
     const error = await new Promise((resolve) => {
       server.once("error", resolve);
       server.listen({ port, host: "127.0.0.1" }, () => resolve(null));
@@ -658,27 +664,38 @@ async function acquireLock(commonDir) {
 
 /**
  * Who listens on the lock port: `{ pid }` for another run of this script,
- * "released" when nobody does any more, "foreign" for a program that answers
- * something else, and "busy" when nobody answers, which is what a run blocked
- * in a synchronous call (execFileSync, cpSync) looks like.
+ * "released" when nobody does any more, "foreign" as soon as a program says
+ * anything that is not the lock's greeting, and "busy" when nobody answers,
+ * which is what a run blocked in a synchronous call (execFileSync, cpSync)
+ * looks like.
  */
 function lockHolder(port) {
   return new Promise((resolve) => {
     let data = "";
     const socket = net.connect({ port, host: "127.0.0.1" });
-    socket.setEncoding("utf8");
-    socket.setTimeout(2_000, () => {
+    const settle = (result) => {
       socket.destroy();
-      resolve("busy");
+      resolve(result);
+    };
+    socket.setEncoding("utf8");
+    socket.setTimeout(2_000, () => settle("busy"));
+    socket.on("data", (chunk) => {
+      data += chunk;
+      const greeting = data.match(LOCK_GREETING_LINE);
+      if (greeting) settle({ pid: Number(greeting[1]) });
+      else if (!couldBeGreeting(data)) settle("foreign");
     });
-    socket.on("data", (chunk) => (data += chunk));
-    socket.on("end", () => {
-      const match = data.startsWith(`${LOCK_GREETING} `) ? data.slice(LOCK_GREETING.length + 1).match(/^\d+/) : null;
-      // Closed without a word: a holder that died mid-connection; try again.
-      resolve(match ? { pid: Number(match[0]) } : data === "" ? "busy" : "foreign");
-    });
-    socket.on("error", (error) => resolve(error.code === "ECONNREFUSED" ? "released" : "busy"));
+    // Closed before a full greeting: a holder that died mid-connection when
+    // what arrived (if anything) was the start of one; try again.
+    socket.on("end", () => settle(couldBeGreeting(data) ? "busy" : "foreign"));
+    socket.on("error", (error) => settle(error.code === "ECONNREFUSED" ? "released" : "busy"));
   });
+}
+
+/** Whether `data` is the lock's greeting so far, cut short anywhere. */
+function couldBeGreeting(data) {
+  const prefix = `${LOCK_GREETING} `;
+  return data.length <= prefix.length ? prefix.startsWith(data) : data.startsWith(prefix) && /^\d*$/.test(data.slice(prefix.length));
 }
 
 async function waitFor(predicate, timeoutMs, intervalMs = 500) {
