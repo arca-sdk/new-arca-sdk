@@ -106,20 +106,29 @@ export async function rollUpInvoice(
   );
 }
 
-/** Folds a sales row (a ticket without invoice) into the rollups. */
+/**
+ * Folds a sales row (a ticket without invoice) into the rollups; `sign` =
+ * -1 takes it back out, as when the sale gets its factura afterwards.
+ */
 export async function rollUpSale(
   ctx: MutationCtx,
   userId: string,
   row: Pick<Doc<"sales">, "createdAt" | "totalCents">,
   utcOffsetMinutes: number,
+  sign: 1 | -1 = 1,
 ): Promise<void> {
-  await applyRollups(ctx, userId, {
-    createdAt: row.createdAt,
-    utcOffsetMinutes,
-    items: [],
-    totalCents: row.totalCents,
-    invoiced: false,
-  });
+  await applyRollups(
+    ctx,
+    userId,
+    {
+      createdAt: row.createdAt,
+      utcOffsetMinutes,
+      items: [],
+      totalCents: row.totalCents,
+      invoiced: false,
+    },
+    sign,
+  );
 }
 
 /**

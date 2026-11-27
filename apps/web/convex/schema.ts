@@ -27,6 +27,26 @@ export const encryptedValidator = v.object({
   authTag: v.string(),
 });
 
+/**
+ * A factura a ticket was recorded waiting on (see sales.pendingInvoice):
+ * the class and receiver as the user entered them, and the claim the
+ * emission ran under.
+ */
+export const pendingInvoiceValidator = v.object({
+  /** The key of the invoiceOperations claim the emission ran under. */
+  operationId: v.string(),
+  invoiceClass: v.union(
+    v.literal("A"),
+    v.literal("ALEY"),
+    v.literal("B"),
+    v.literal("C"),
+  ),
+  /** The receiver as the user entered it (see resolveReceptor). */
+  receptorCuit: v.optional(v.string()),
+  receptorCondicionIVAId: v.optional(v.number()),
+  receptorDoc: v.optional(v.string()),
+});
+
 /** Tickets and money in one slot of a rollup (an hour of the day). */
 const slotValidator = v.object({ tickets: v.number(), cents: v.number() });
 
@@ -108,6 +128,11 @@ export default defineSchema({
     /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
     annulsId: v.optional(v.id("invoices")),
     /**
+     * Facturas issued for a ticket first recorded without one (see
+     * sales.invoiceId): that sale. Absent on every other row.
+     */
+    saleId: v.optional(v.id("sales")),
+    /**
      * Client-generated idempotency key of the createInvoice call (one per
      * form submission). A retry after a lost response finds the approved
      * factura it already got instead of asking ARCA for another; absent on
@@ -167,14 +192,33 @@ export default defineSchema({
   }).index("by_user_operation", ["userId", "operationId"]),
 
   /**
-   * Sales recorded without an ARCA invoice (e.g. while WSFE is down). They
-   * only get a non-fiscal ticket; nothing here is ever sent to ARCA.
+   * Sales recorded without an ARCA invoice: the user chose the ticket, or
+   * the factura's emission ended without ARCA's answer (see
+   * pendingInvoice). They get a non-fiscal ticket, and may get their
+   * factura afterwards (see invoiceId).
    */
   sales: defineTable({
     userId: v.string(),
     createdAt: v.number(),
     /** Final amount in integer ARS cents. */
     totalCents: v.number(),
+    /**
+     * The approved factura later issued for this sale (the user pressed the
+     * ticket by mistake, the customer asked for it afterwards, ARCA was
+     * down). From then on the factura is the ticket: the sale leaves the
+     * lists and the rollups, and the factura takes its place.
+     */
+    invoiceId: v.optional(v.id("invoices")),
+    /**
+     * Set when the sale was recorded because a factura's emission ended
+     * without ARCA's answer (lost, or ARCA unreachable), or while a factura
+     * is being asked for it: what is being emitted, so the retry repeats
+     * exactly that request under the same operation claim, which knows the
+     * voucher to look up at ARCA first if one was requested (see
+     * invoiceOperations.attempt). Cleared once ARCA's answer is recorded,
+     * whichever it is.
+     */
+    pendingInvoice: v.optional(pendingInvoiceValidator),
     /**
      * Client-generated idempotency key of the createSale call; a retry after
      * a lost response gets this row back instead of recording a second sale.

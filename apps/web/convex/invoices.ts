@@ -1,9 +1,10 @@
 import { v } from "convex/values";
 import {
   INVOICE_CLASS_BY_VOUCHER_TYPE,
+  isCreditNoteType,
   recordsVoucherOfAnotherOperation,
 } from "@arca-sdk/core/invoice";
-import { resolveUtcOffset, rollUpInvoice } from "./analytics";
+import { resolveUtcOffset, rollUpInvoice, rollUpSale } from "./analytics";
 import { requireUserId } from "./auth";
 import { configForUser } from "./config";
 import {
@@ -25,6 +26,23 @@ function operationByKey(ctx: MutationCtx, userId: string, operationId: string) {
       q.eq("userId", userId).eq("operationId", operationId),
     )
     .unique();
+}
+
+/**
+ * A sale a factura may still be issued for: the caller's, and not invoiced
+ * yet. The web app records no devoluciones, so nothing else closes a ticket
+ * to its factura.
+ */
+export async function invoiceableSale(
+  ctx: QueryCtx,
+  userId: string,
+  id: Id<"sales">,
+): Promise<Doc<"sales"> | null> {
+  const row = await ctx.db.get(id);
+  if (!row || row.userId !== userId || row.invoiceId !== undefined) {
+    return null;
+  }
+  return row;
 }
 
 /** Persists the outcome of a FECAESolicitar call for the calling user. */
@@ -55,6 +73,8 @@ export const recordInvoice = mutation({
     errors: v.optional(detailValidator),
     /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
     annulsId: v.optional(v.id("invoices")),
+    /** Facturas for a ticket first recorded without one: that sale (see the schema). */
+    saleId: v.optional(v.id("sales")),
     operationId: v.optional(v.string()),
     /**
      * The browser's timezone offset, which decides the rollup day (see
@@ -78,6 +98,24 @@ export const recordInvoice = mutation({
           : null;
       if (recorded?.status === "approved") return recorded._id;
     }
+    // A factura for a ticket first recorded without one: the sale must be
+    // the caller's and still without its factura, and the factura must be
+    // for exactly what the ticket charged. Failing the check after ARCA
+    // answered leaves the claim pending: loud, and the retry reconciles the
+    // voucher instead of emitting another.
+    let sale: Doc<"sales"> | null = null;
+    if (args.saleId !== undefined) {
+      if (args.annulsId !== undefined || isCreditNoteType(args.voucherType)) {
+        throw new Error("Una nota de crédito no factura una venta.");
+      }
+      sale = await invoiceableSale(ctx, userId, args.saleId);
+      if (
+        args.status === "approved" &&
+        (!sale || Math.round(args.amount * 100) !== sale.totalCents)
+      ) {
+        throw new Error("Esa venta no admite esta factura.");
+      }
+    }
     // rolledUpAt marks the row as counted whether or not it adds anything
     // (a rejected attempt adds nothing), so the backfill skips it.
     const invoiceId = await ctx.db.insert("invoices", {
@@ -86,6 +124,20 @@ export const recordInvoice = mutation({
       rolledUpAt: Date.now(),
     });
     await rollUpInvoice(ctx, userId, args, offset);
+    if (sale) {
+      if (args.status === "approved") {
+        // The sale sits in the rollups as a ticket without invoice: it is
+        // taken out of them, and the factura counted above takes its place
+        // (on the factura's day, the one the IVA books go by). Sales do not
+        // keep the timezone they were counted in, so this one's is used.
+        await rollUpSale(ctx, userId, sale, offset, -1);
+        await ctx.db.patch(sale._id, { invoiceId, pendingInvoice: undefined });
+      } else if (sale.pendingInvoice?.operationId === args.operationId) {
+        // ARCA's answer is in: a rejection settles a pending factura too,
+        // and the sale goes back to being a plain ticket to invoice.
+        await ctx.db.patch(sale._id, { pendingInvoice: undefined });
+      }
+    }
 
     // Same transaction as the insert, so the claim can never say "recorded"
     // without the invoice row existing (or stay pending after it exists).

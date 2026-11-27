@@ -47,9 +47,10 @@ import {
   MAX_AMOUNT_CENTS,
   parsePriceToCents,
 } from "@arca-sdk/core/format";
+import { ReceiptStatusBadge } from "@arca-sdk/reports/components/receipt-status";
 import { InvoiceResult } from "#/components/invoice-result";
 import { ReceiptList } from "#/components/receipt-list";
-import { mergeReceipts } from "#/lib/receipts";
+import { mergeReceipts, resultPrintable } from "#/lib/receipts";
 import type { InvoiceRow, SaleRow } from "#/lib/types";
 import {
   createInvoice,
@@ -123,6 +124,8 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   /** Whether the approved invoice should go straight to the printer. */
   const [printRequested, setPrintRequested] = useState(false);
   const [saleResult, setSaleResult] = useState<CreateSaleResult | undefined>();
+  /** Whether `saleResult` is a sale saved because its factura was left pending. */
+  const [invoicePending, setInvoicePending] = useState(false);
   // Idempotency key of the pending factura. It covers the fiscal fields —
   // class and receiver — as well as the amount, so a retry can never replay
   // a factura recorded for other fiscal data.
@@ -143,30 +146,21 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   const mutation = useMutation({
     mutationFn: ({ data }: { data: CreateInvoiceInput; print: boolean }) =>
       createInvoice({ data }),
-    onSuccess: (data, { data: { amountCents }, print }) => {
+    onSuccess: (data, { print }) => {
+      setPrintRequested(print);
+      if (data.status === "pending") {
+        // ARCA's answer never came (or ARCA could not be reached): the sale
+        // was saved as a ticket waiting on its factura, so the customer
+        // leaves with that ticket and the next sale is not held up. The
+        // factura is retried from Últimos comprobantes.
+        invoiceOperation.clear();
+        setSaleResult(data.sale);
+        setInvoicePending(true);
+        return;
+      }
       setResult(data);
       if (data.status === "approved") invoiceOperation.clear();
-      if (data.status === "approved" && data.cae) {
-        setPrintRequested(print);
-        setPrintable({
-          createdAt: Date.now(),
-          environment: settings.environment,
-          cuit: settings.cuit,
-          pointOfSale: settings.pointOfSale,
-          voucherType: data.voucherType,
-          voucherNumber: data.voucherNumber,
-          amount: amountCents / 100,
-          currency: "PES",
-          cae: data.cae,
-          caeExpiration: data.caeExpiration,
-          // Receiver identification exactly as it was sent to WSFE.
-          docTipo: data.docTipo,
-          docNro: data.docNro,
-          receptorCondicionIVAId: data.condicionIVAId,
-          netAmount: data.netAmount,
-          ivaAmount: data.ivaAmount,
-        });
-      }
+      setPrintable(resultPrintable(data, settings));
     },
   });
 
@@ -181,6 +175,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     }) => createSale({ data }),
     onSuccess: (sale) => {
       setSaleResult(sale);
+      setInvoicePending(false);
       saleOperation.clear();
     },
   });
@@ -224,6 +219,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
             ? receptorDoc.trim()
             : undefined,
         utcOffsetMinutes: localUtcOffsetMinutes(),
+        acceptsPending: true,
       },
     });
     // Clear the field as the request leaves, not when the CAE arrives: the
@@ -382,8 +378,11 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
         {saleResult ? (
           <SaleResult
             sale={saleResult}
+            invoicePending={invoicePending}
             business={businessInfo(settings)}
-            printOnMount
+            // A ticket without invoice is printed as it is recorded; one
+            // left waiting on its factura, when the factura was to be.
+            printOnMount={!invoicePending || printRequested}
           />
         ) : null}
       </CardContent>
@@ -420,12 +419,20 @@ function RetryError({
   );
 }
 
+/**
+ * The sale just recorded without invoice: by the user's choice, or because
+ * ARCA never answered its factura (`invoicePending`). Either way it has a
+ * non-fiscal ticket to print.
+ */
 function SaleResult({
   sale,
+  invoicePending = false,
   business,
   printOnMount = false,
 }: {
   sale: CreateSaleResult;
+  /** The sale is a factura whose emission ended without ARCA's answer. */
+  invoicePending?: boolean;
   business: BusinessInfo;
   printOnMount?: boolean;
 }) {
@@ -435,9 +442,25 @@ function SaleResult({
   };
   return (
     <div className="rounded-lg border border-amber-600/30 bg-amber-600/5 p-4">
-      <p className="text-sm font-medium text-amber-700 dark:text-amber-400">
-        Venta registrada sin factura
-      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm font-medium text-amber-700 dark:text-amber-400">
+          {invoicePending
+            ? "Venta registrada como ticket"
+            : "Venta registrada sin factura"}
+        </p>
+        {invoicePending ? (
+          <ReceiptStatusBadge status="pendingInvoice" />
+        ) : null}
+      </div>
+      {invoicePending ? (
+        <p className="mt-2 text-sm">
+          ARCA no respondió, así que la venta quedó guardada como ticket y
+          podés seguir vendiendo. Cuando ARCA vuelva, buscala en{" "}
+          <span className="font-medium">Últimos comprobantes</span> y tocá{" "}
+          <span className="font-medium">Reintentar factura</span>: si ARCA
+          llegó a autorizarla se recupera esa, no se emite otra.
+        </p>
+      ) : null}
       <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div>
           <p className="text-xs text-muted-foreground">Importe</p>
@@ -487,13 +510,16 @@ function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        {receipts.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            Todavía no hay comprobantes emitidos.
-          </p>
-        ) : (
-          <ReceiptList receipts={receipts} settings={settings} when="timestamp" />
-        )}
+        <ReceiptList
+          receipts={receipts}
+          settings={settings}
+          when="timestamp"
+          empty={
+            <p className="text-sm text-muted-foreground">
+              Todavía no hay comprobantes emitidos.
+            </p>
+          }
+        />
       </CardContent>
     </Card>
   );
