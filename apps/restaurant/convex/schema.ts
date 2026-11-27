@@ -88,6 +88,26 @@ export const orderItemValidator = v.object({
   ),
 });
 
+/**
+ * A factura a settled comanda is waiting on (see orders.pendingInvoice):
+ * the class and receiver as the cashier entered them, and the claim the
+ * emission ran under.
+ */
+export const pendingInvoiceValidator = v.object({
+  /** The key of the invoiceOperations claim the emission ran under. */
+  operationId: v.string(),
+  invoiceClass: v.union(
+    v.literal("A"),
+    v.literal("ALEY"),
+    v.literal("B"),
+    v.literal("C"),
+  ),
+  /** The receiver as the cashier entered it (see resolveReceptor). */
+  receptorCuit: v.optional(v.string()),
+  receptorCondicionIVAId: v.optional(v.number()),
+  receptorDoc: v.optional(v.string()),
+});
+
 /** A line as invoiced through ARCA, denormalized from the order. */
 export const invoiceItemValidator = v.object({
   name: v.string(),
@@ -169,8 +189,21 @@ export default defineSchema({
         totalCents: v.number(),
       }),
     ),
-    /** The ARCA invoice emitted on settle, when the cashier asked for one. */
+    /**
+     * The ARCA invoice emitted on settle, when the cashier asked for one, or
+     * issued later from the history for a comanda settled without it.
+     */
     invoiceId: v.optional(v.id("invoices")),
+    /**
+     * Set when the table was settled while its factura's emission ended
+     * without ARCA's answer (lost, or ARCA unreachable), or while a factura
+     * is being asked for a settled comanda: what is being emitted, so the
+     * retry repeats exactly that request under the same operation claim,
+     * which knows the voucher to look up at ARCA first if one was requested
+     * (see invoiceOperations.attempt). Cleared once ARCA's answer is
+     * recorded, whichever it is.
+     */
+    pendingInvoice: v.optional(pendingInvoiceValidator),
   })
     .index("by_org_status", ["orgId", "status"])
     .index("by_table", ["tableId"]),
@@ -245,5 +278,50 @@ export default defineSchema({
     errors: v.optional(
       v.array(v.object({ code: v.number(), msg: v.string() })),
     ),
-  }).index("by_org_createdAt", ["orgId", "createdAt"]),
+    /**
+     * The idempotency key the factura was emitted under (see
+     * invoiceOperations). Absent on rows recorded before it existed.
+     */
+    operationId: v.optional(v.string()),
+  })
+    .index("by_org_createdAt", ["orgId", "createdAt"])
+    /** One voucher by its number (see isVoucherRecordedElsewhere). */
+    .index("by_org_voucher", ["orgId", "voucherType", "voucherNumber"]),
+
+  /**
+   * One row per factura operation id, claimed atomically BEFORE the WSFE
+   * call. FECAESolicitar happens outside any Convex transaction, so this row
+   * is what makes the emission idempotent: a second request for a "pending"
+   * claim is refused instead of asking ARCA again, and if the invoice row
+   * can't be persisted after approval the claim stays pending, blocking
+   * retries rather than authorizing twice. It also remembers the voucher
+   * that was requested, so an attempt whose answer got lost is reconciled
+   * with ARCA (FECompConsultar) instead of emitted twice. Same shape as
+   * apps/pos and apps/web.
+   */
+  invoiceOperations: defineTable({
+    orgId: v.string(),
+    operationId: v.string(),
+    /**
+     * "pending" from the claim until recordInvoice persists the outcome;
+     * "ambiguous" when the request ended without learning whether ARCA
+     * authorized `attempt` (the retry looks it up before emitting again).
+     */
+    status: v.union(
+      v.literal("pending"),
+      v.literal("ambiguous"),
+      v.literal("recorded"),
+    ),
+    claimedAt: v.number(),
+    /** The voucher FECAESolicitar was last asked for under this claim. */
+    attempt: v.optional(
+      v.object({
+        pointOfSale: v.number(),
+        voucherType: v.number(),
+        voucherNumber: v.number(),
+      }),
+    ),
+    /** The invoices row of the recorded outcome (approved or rejected). */
+    invoiceId: v.optional(v.id("invoices")),
+  }).index("by_org_operation", ["orgId", "operationId"]),
 });

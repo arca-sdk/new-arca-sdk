@@ -1,9 +1,10 @@
 import {
   ArcaAuthError,
-  describeErrorChain,
   normalizeCuit,
+  unreachableArcaError,
   type PadronPersonaResult,
 } from "@arca-sdk/core";
+import { describeErrorForUser } from "@arca-sdk/core/invoice";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
@@ -15,7 +16,9 @@ import { encrypt } from "./crypto";
 /**
  * Server functions only forward `Error.message` to the browser, and native
  * fetch reports every network problem as a bare "fetch failed" — so log the
- * full error here and rethrow with the flattened cause chain in the message.
+ * full error here and rethrow with the flattened cause chain in the message,
+ * except for ARCA out of reach, which reads in Spanish (see
+ * describeErrorForUser).
  */
 export function withErrorDetail<T>(
   stage: string,
@@ -23,7 +26,9 @@ export function withErrorDetail<T>(
 ): Promise<T> {
   return run().catch((error: unknown) => {
     console.error(`[${stage}]`, error);
-    throw new Error(`${stage}: ${describeErrorChain(error)}`, { cause: error });
+    throw new Error(`${stage}: ${describeErrorForUser(error)}`, {
+      cause: error,
+    });
   });
 }
 
@@ -131,9 +136,10 @@ export const lookupCuit = createServerFn({ method: "POST" })
       try {
         return await client.getPersona(cuit);
       } catch (error) {
-        // A WSAA login failure here almost always means the certificate is
-        // not linked to the padrón service in ARCA's portal.
-        if (error instanceof ArcaAuthError) {
+        // A WSAA login ARCA turned down here almost always means the
+        // certificate is not linked to the padrón service in ARCA's portal
+        // (one that never reached ARCA says so on its own).
+        if (error instanceof ArcaAuthError && !unreachableArcaError(error)) {
           throw new Error(
             "ARCA rechazó la autenticación para el padrón. Vinculá el " +
               'servicio "Consulta a Padrón — Constancia de Inscripción" ' +

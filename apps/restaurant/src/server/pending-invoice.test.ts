@@ -1,0 +1,401 @@
+/**
+ * Cobro de mesa when ARCA does not answer, end to end on the server: the
+ * real server functions, the real Convex handlers (on an in-memory
+ * deployment, see @arca-sdk/config/convex-fake) and the real emission and
+ * reconciliation of @arca-sdk/core, against a scripted WSFE.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getFunctionName } from "convex/server";
+import {
+  ARCA_ENDPOINTS,
+  ArcaAuthError,
+  ArcaNetworkError,
+  type WsfeClient,
+} from "@arca-sdk/core";
+import { createFakeConvex, type FakeConvex } from "@arca-sdk/config/convex-fake";
+import { FakeWsfe } from "@arca-sdk/config/wsfe-fake";
+import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
+import schema from "../../convex/schema";
+import * as config from "../../convex/config";
+import * as invoices from "../../convex/invoices";
+import * as menu from "../../convex/menu";
+import * as orders from "../../convex/orders";
+import * as sections from "../../convex/sections";
+import * as tables from "../../convex/tables";
+import * as tickets from "../../convex/tickets";
+
+const harness = vi.hoisted(() => ({
+  convex: undefined as unknown as { client: unknown },
+  wsfe: undefined as unknown,
+  padron: undefined as unknown,
+}));
+
+// Server functions are called as plain functions: the validator still parses
+// the input, as it does for a request.
+vi.mock("@tanstack/react-start", () => ({
+  createServerFn: () => {
+    let validator: { parse(input: unknown): unknown } | undefined;
+    const builder = {
+      validator(schema: { parse(input: unknown): unknown }) {
+        validator = schema;
+        return builder;
+      },
+      handler(fn: (input: { data: unknown }) => unknown) {
+        return (input?: { data?: unknown }) =>
+          fn({ data: validator ? validator.parse(input?.data) : input?.data });
+      },
+    };
+    return builder;
+  },
+}));
+vi.mock("./auth", () => ({
+  requireCashierSession: async () => ({
+    userId: "user_1",
+    orgId: "org_1",
+    role: "cashier",
+    convex: harness.convex.client,
+  }),
+}));
+vi.mock("./convex", () => ({
+  callConvex: (client: unknown, run: (client: unknown) => unknown) => run(client),
+}));
+vi.mock("./crypto", () => ({ encrypt: (plain: string) => plain }));
+vi.mock("./arca", () => ({
+  loadArcaConfig: async () => ({
+    cuit: 20123456786,
+    environment: "homologacion",
+    pointOfSale: 3,
+    issuerIvaCondition: "responsable_inscripto",
+    facturaALeyenda: false,
+    certificatePem: "",
+    privateKeyPem: "",
+  }),
+  getArcaClient: () => ({ wsfe: harness.wsfe }),
+  getPadronClient: () => harness.padron,
+}));
+
+const { invoiceOrder, settleTable } = await import("./settle");
+const { checkService, lookupCuit } = await import("./settings");
+
+const WSFE = ARCA_ENDPOINTS.homologacion.wsfe;
+
+/** What every WSFE call threw on 2026-11-26. */
+function connectionReset(operation: string): ArcaNetworkError {
+  const reset = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+  return new ArcaNetworkError(
+    `SOAP operation ${operation} could not reach ${WSFE}: read ECONNRESET`,
+    { cause: new TypeError("fetch failed", { cause: reset }), endpoint: WSFE, operation },
+  );
+}
+
+let convex: FakeConvex;
+let arca: FakeWsfe;
+let tableId: Id<"tables">;
+
+beforeEach(async () => {
+  convex = createFakeConvex({
+    schema,
+    modules: { config, invoices, menu, orders, sections, tables, tickets },
+    functionName: getFunctionName,
+    identity: { subject: "user_1", o: { id: "org_1", rol: "admin" } },
+  });
+  harness.convex = convex;
+  arca = new FakeWsfe(connectionReset);
+  harness.wsfe = arca.client as unknown as WsfeClient;
+  const encrypted = { ciphertext: "AA==", iv: "AAAAAAAAAAAAAAAA", authTag: "AAAAAAAAAAAAAAAAAAAAAA==" };
+  await convex.client.mutation(api.config.saveConfig, {
+    cuit: 20123456786,
+    environment: "homologacion",
+    pointOfSale: 3,
+    issuerIvaCondition: "responsable_inscripto",
+    certificatePem: encrypted,
+    privateKeyPem: encrypted,
+  });
+  const sectionId = await convex.client.mutation(api.sections.createSection, { name: "Salón" });
+  tableId = await convex.client.mutation(api.tables.createTable, { sectionId, number: 4 });
+  await seat();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Opens the table and orders two milanesas at $9.000. */
+async function seat() {
+  await convex.client.mutation(api.orders.openTable, { tableId });
+  await convex.client.mutation(api.orders.addItem, {
+    tableId,
+    quantity: 2,
+    newItem: { name: "Milanesa", category: "food", unitPriceCents: 900_000, saveToMenu: false },
+  });
+}
+
+const OPERATION = "6f1d2a4e-6b0e-4d8e-9b9a-3d1c2b4a5e6f";
+
+/** Settles the table with a Factura B to a DNI, as the table page sends it. */
+function settleWithFacturaB(extra: { operationId?: string; acceptsPending?: boolean } = {}) {
+  return settleTable({
+    data: {
+      tableId,
+      paymentMethod: "card",
+      expectedTotalCents: 1_800_000,
+      emitInvoice: true,
+      invoiceClass: "B",
+      receptorDoc: "30111222",
+      ...extra,
+    },
+  });
+}
+
+function onlyOrder() {
+  const [order] = convex.rows("orders");
+  return order!;
+}
+
+describe("settleTable while ARCA does not answer", () => {
+  it("settles the table with its factura pending", async () => {
+    arca.down = true;
+    const result = await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+
+    expect(result).toEqual({
+      totalCents: 1_800_000,
+      invoice: null,
+      invoicePending: { invoiceClass: "B" },
+    });
+    expect(onlyOrder()).toMatchObject({
+      status: "closed",
+      payment: { method: "card", totalCents: 1_800_000 },
+      pendingInvoice: { operationId: OPERATION, invoiceClass: "B", receptorDoc: "30111222" },
+    });
+    expect(convex.row(tableId)).toMatchObject({ state: "available" });
+    expect(convex.rows("invoices")).toEqual([]);
+    // Nothing was asked of ARCA, so the claim is free for the retry.
+    expect(convex.rows("invoiceOperations")).toEqual([]);
+    expect(await convex.client.query(api.orders.listRecentOrders, {})).toMatchObject([
+      { pendingInvoice: { invoiceClass: "B", receptor: "30111222" }, invoiceId: null },
+    ]);
+  });
+
+  it("keeps the table open, saying so in Spanish, for a page loaded before the pending outcome", async () => {
+    arca.down = true;
+    await expect(settleWithFacturaB()).rejects.toThrow(
+      "Cobro de mesa: ARCA no responde (facturación electrónica, wswhomo.afip.gov.ar). " +
+        "Suele ser una caída momentánea de ARCA: probá de nuevo en unos minutos.",
+    );
+    expect(onlyOrder().status).toBe("open");
+    expect(convex.row(tableId)).toMatchObject({ state: "occupied" });
+  });
+
+  it("settles it pending too when the WSAA login in front of WSFE cannot reach ARCA", async () => {
+    const wsaa = ARCA_ENDPOINTS.homologacion.wsaa;
+    harness.wsfe = {
+      ...arca.client,
+      FECompUltimoAutorizado: async () => {
+        throw new ArcaAuthError("WSAA loginCms failed: fetch failed", {
+          cause: new ArcaNetworkError("SOAP operation loginCms could not reach WSAA", { endpoint: wsaa }),
+        });
+      },
+    } as unknown as WsfeClient;
+    const result = await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+    expect(result.invoicePending).toEqual({ invoiceClass: "B" });
+  });
+});
+
+describe("Reintentar factura", () => {
+  it("recovers the factura ARCA authorized when its answer got lost, without emitting another", async () => {
+    arca.loseNextAnswer = true;
+    const settled = await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+    expect(settled.invoicePending).toEqual({ invoiceClass: "B" });
+    expect(arca.solicitudes).toBe(1);
+    expect(convex.rows("invoiceOperations")).toMatchObject([
+      { operationId: OPERATION, status: "ambiguous", attempt: { voucherNumber: 1 } },
+    ]);
+    const orderId = onlyOrder()._id;
+
+    // While ARCA is still down the retry fails in Spanish and the comanda stays pending.
+    await expect(invoiceOrder({ data: { orderId, invoiceClass: "B" } })).rejects.toThrow(
+      /^Facturación de comanda: ARCA no responde \(facturación electrónica/,
+    );
+    expect(onlyOrder().pendingInvoice).toBeDefined();
+
+    arca.down = false;
+    // The class sent is ignored: the retry repeats the pending factura.
+    const invoice = await invoiceOrder({
+      data: { orderId, invoiceClass: "A", receptorCuit: "30-71933944-8" },
+    });
+
+    expect(invoice).toMatchObject({
+      status: "approved",
+      invoiceClass: "B",
+      voucherNumber: 1,
+      cae: "75318079800001",
+    });
+    expect(arca.solicitudes).toBe(1);
+    const [row] = convex.rows("invoices");
+    expect(row).toMatchObject({
+      status: "approved",
+      orderId,
+      operationId: OPERATION,
+      amount: 18_000,
+      receptorDocTipo: 96,
+      receptorDocNro: 30111222,
+    });
+    expect(onlyOrder()).toMatchObject({ invoiceId: row!._id });
+    expect(onlyOrder().pendingInvoice).toBeUndefined();
+  });
+
+  it("emits the factura when ARCA never got the first request", async () => {
+    arca.down = true;
+    await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+    arca.down = false;
+
+    const invoice = await invoiceOrder({ data: { orderId: onlyOrder()._id, invoiceClass: "B" } });
+
+    expect(invoice).toMatchObject({ status: "approved", voucherNumber: 1 });
+    expect(arca.solicitudes).toBe(1);
+  });
+
+  it("sends the comanda back to settled without factura after a rejection", async () => {
+    arca.down = true;
+    await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+    arca.down = false;
+    arca.rejectNext = { Code: 10015, Msg: "El documento del receptor no es válido." };
+    const orderId = onlyOrder()._id;
+
+    const rejected = await invoiceOrder({ data: { orderId, invoiceClass: "B" } });
+
+    expect(rejected.status).toBe("rejected");
+    expect(onlyOrder().pendingInvoice).toBeUndefined();
+    expect(onlyOrder().invoiceId).toBeUndefined();
+    const invoice = await invoiceOrder({ data: { orderId, invoiceClass: "B" } });
+    expect(invoice.status).toBe("approved");
+  });
+
+  it("refuses a comanda that already has its factura", async () => {
+    arca.down = true;
+    await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+    arca.down = false;
+    const orderId = onlyOrder()._id;
+    await invoiceOrder({ data: { orderId, invoiceClass: "B" } });
+
+    await expect(invoiceOrder({ data: { orderId, invoiceClass: "B" } })).rejects.toThrow(
+      "Esa comanda ya tiene su factura.",
+    );
+    expect(convex.rows("invoices")).toHaveLength(1);
+  });
+});
+
+describe("settleTable with ARCA answering", () => {
+  it("emits under the claim and links the factura to the comanda", async () => {
+    const result = await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+
+    expect(result.invoice).toMatchObject({ status: "approved", voucherNumber: 1, pointOfSale: 3 });
+    expect(onlyOrder()).toMatchObject({ status: "closed", invoiceId: convex.rows("invoices")[0]!._id });
+    expect(convex.rows("invoiceOperations")).toMatchObject([{ status: "recorded" }]);
+  });
+
+  it("settles with the factura already authorized when the same request comes back", async () => {
+    // The factura gets recorded, but closing the table fails.
+    const close = orders.closeOrder as unknown as { _handler: (...args: unknown[]) => unknown };
+    vi.spyOn(close, "_handler").mockRejectedValueOnce(new Error("Convex no respondió"));
+    await expect(
+      settleWithFacturaB({ operationId: OPERATION, acceptsPending: true }),
+    ).rejects.toThrow("Cobro de mesa: Convex no respondió");
+    expect(onlyOrder().status).toBe("open");
+    expect(arca.solicitudes).toBe(1);
+
+    const replay = await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+
+    expect(replay.invoice).toMatchObject({ status: "approved", voucherNumber: 1 });
+    expect(arca.solicitudes).toBe(1);
+    expect(convex.rows("invoices")).toHaveLength(1);
+    expect(onlyOrder()).toMatchObject({ status: "closed", invoiceId: convex.rows("invoices")[0]!._id });
+  });
+
+  it("still emits for a page loaded before claims existed", async () => {
+    const result = await settleWithFacturaB();
+
+    expect(result.invoice).toMatchObject({ status: "approved", voucherNumber: 1 });
+    expect(convex.rows("invoices")[0]!.operationId).toBeUndefined();
+    expect(convex.rows("invoiceOperations")).toEqual([]);
+  });
+});
+
+describe("Facturar a comanda settled without factura", () => {
+  it("issues the factura the cashier asks for", async () => {
+    await settleTable({
+      data: { tableId, paymentMethod: "cash", expectedTotalCents: 1_800_000, emitInvoice: false },
+    });
+    const orderId = onlyOrder()._id;
+
+    const invoice = await invoiceOrder({
+      data: { orderId, invoiceClass: "A", receptorCuit: "30-71933944-8" },
+    });
+
+    expect(invoice).toMatchObject({ status: "approved", invoiceClass: "A", voucherType: 1 });
+    expect(convex.rows("invoices")[0]).toMatchObject({
+      orderId,
+      operationId: `invoice-order:${orderId}`,
+      amount: 18_000,
+    });
+    expect(onlyOrder().invoiceId).toBe(convex.rows("invoices")[0]!._id);
+  });
+
+  it("leaves the comanda waiting on that factura when ARCA does not answer", async () => {
+    await settleTable({
+      data: { tableId, paymentMethod: "cash", expectedTotalCents: 1_800_000, emitInvoice: false },
+    });
+    const orderId = onlyOrder()._id;
+    arca.down = true;
+
+    await expect(
+      invoiceOrder({ data: { orderId, invoiceClass: "B", receptorDoc: "30111222" } }),
+    ).rejects.toThrow(/^Facturación de comanda: ARCA no responde/);
+    expect(onlyOrder().pendingInvoice).toEqual({
+      operationId: `invoice-order:${orderId}`,
+      invoiceClass: "B",
+      receptorDoc: "30111222",
+    });
+  });
+
+  it("leaves no flag behind when the request is refused before ARCA is asked", async () => {
+    await settleTable({
+      data: { tableId, paymentMethod: "cash", expectedTotalCents: 1_800_000, emitInvoice: false },
+    });
+    const orderId = onlyOrder()._id;
+
+    await expect(invoiceOrder({ data: { orderId, invoiceClass: "A" } })).rejects.toThrow(
+      "La Factura A requiere el CUIT del receptor.",
+    );
+    expect(onlyOrder().pendingInvoice).toBeUndefined();
+  });
+
+  it("refuses a canceled comanda", async () => {
+    await convex.client.mutation(api.orders.cancelOrder, { tableId });
+    await expect(
+      invoiceOrder({ data: { orderId: onlyOrder()._id, invoiceClass: "B" } }),
+    ).rejects.toThrow("Esa comanda ya tiene su factura.");
+  });
+});
+
+describe("other ARCA failures", () => {
+  it("read in Spanish on the connection test and the padrón lookup", async () => {
+    arca.down = true;
+    await expect(checkService()).rejects.toThrow(
+      "Prueba de conexión: ARCA no responde (facturación electrónica, wswhomo.afip.gov.ar).",
+    );
+    const wsaa = ARCA_ENDPOINTS.homologacion.wsaa;
+    harness.padron = {
+      getPersona: async () =>
+        Promise.reject(
+          new ArcaAuthError("WSAA loginCms failed: fetch failed", {
+            cause: new ArcaNetworkError("SOAP operation loginCms could not reach WSAA", { endpoint: wsaa }),
+          }),
+        ),
+    };
+    await expect(lookupCuit({ data: { cuit: "30-71933944-8" } })).rejects.toThrow(
+      "Consulta al padrón: ARCA no responde (autenticación, wsaahomo.afip.gov.ar).",
+    );
+  });
+});

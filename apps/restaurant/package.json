@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
+    "@arca-sdk/reports": "workspace:*",
     "@arca-sdk/ui": "workspace:*",
     "@base-ui/react": "^1.8.0",
     "@clerk/tanstack-react-start": "catalog:",

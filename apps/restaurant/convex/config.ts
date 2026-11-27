@@ -8,7 +8,8 @@ import {
 } from "./schema";
 import type { QueryCtx } from "./_generated/server";
 
-async function configForOrg(ctx: QueryCtx, orgId: string) {
+/** The restaurant's ARCA configuration row, if any. */
+export async function configForOrg(ctx: QueryCtx, orgId: string) {
   return await ctx.db
     .query("arcaConfig")
     .withIndex("by_org", (q) => q.eq("orgId", orgId))
