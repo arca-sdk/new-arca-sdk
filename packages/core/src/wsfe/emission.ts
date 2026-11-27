@@ -1,4 +1,10 @@
-import { ArcaAuthError, ArcaConfigurationError, ArcaSdkError, ArcaSoapFaultError } from "../errors";
+import {
+  ArcaAuthError,
+  ArcaConfigurationError,
+  ArcaSdkError,
+  ArcaSoapFaultError,
+  unreachableArcaError,
+} from "../errors";
 import type { WsfeClient } from "./client";
 import type * as WsfeTypes from "./types.generated";
 
@@ -83,6 +89,18 @@ export class ArcaAmbiguousEmissionError extends ArcaSdkError {
     );
     this.voucher = voucher;
   }
+}
+
+/**
+ * Whether an emission failed for want of ARCA's answer, as opposed to ARCA
+ * (or a validation) saying no: the request went out and its outcome stayed
+ * unknown (`ArcaAmbiguousEmissionError`), or ARCA could not be reached at
+ * all — WSFE, or the WSAA login in front of it (see `unreachableArcaError`).
+ * Either way the sale happened and its voucher is still owed: the apps keep
+ * it waiting on that voucher, to be asked again once ARCA answers.
+ */
+export function isUnansweredEmission(error: unknown): boolean {
+  return error instanceof ArcaAmbiguousEmissionError || unreachableArcaError(error) !== undefined;
 }
 
 /** The number of the last voucher ARCA authorized in a series. */

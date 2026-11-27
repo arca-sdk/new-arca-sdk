@@ -1,10 +1,9 @@
 import {
-  ArcaAmbiguousEmissionError,
   ArcaAuthError,
-  ArcaNetworkError,
-  describeErrorChain,
+  isUnansweredEmission,
   normalizeCuit,
   underEmissionClaim,
+  unreachableArcaError,
   type ArcaClient,
   type ClaimedEmit,
   type EmissionClaimStore,
@@ -18,6 +17,7 @@ import {
   CREDIT_NOTE_TYPE_BY_CLASS,
   fecaeAmountFields,
   CONSUMIDOR_FINAL,
+  describeErrorForUser,
   DOC_TIPO_OTRO,
   finalLineTotalsCents,
   invoiceClassLabel,
@@ -65,12 +65,14 @@ import { UNLINKED_CREDIT_NOTE_ENABLED } from "#/lib/unlinked-return";
 /**
  * Server functions only forward `Error.message` to the browser, and native
  * fetch reports every network problem as a bare "fetch failed" — so log the
- * full error here and rethrow with the flattened cause chain in the message.
+ * full error here and rethrow with the flattened cause chain in the message,
+ * except for ARCA out of reach, which reads in Spanish (see
+ * describeErrorForUser).
  */
 function withErrorDetail<T>(stage: string, run: () => Promise<T>): Promise<T> {
   return run().catch((error: unknown) => {
     console.error(`[${stage}]`, error);
-    throw new Error(`${stage}: ${describeErrorChain(error)}`, { cause: error });
+    throw new Error(`${stage}: ${describeErrorForUser(error)}`, { cause: error });
   });
 }
 
@@ -294,9 +296,10 @@ export const lookupCuit = createServerFn({ method: "POST" })
       try {
         return await client.getPersona(cuit);
       } catch (error) {
-        // A WSAA login failure here almost always means the certificate is
-        // not linked to the padrón service in ARCA's portal.
-        if (error instanceof ArcaAuthError) {
+        // A WSAA login ARCA turned down here almost always means the
+        // certificate is not linked to the padrón service in ARCA's portal
+        // (one that never reached ARCA says so on its own).
+        if (error instanceof ArcaAuthError && !unreachableArcaError(error)) {
           throw new Error(
             "ARCA rechazó la autenticación para el padrón. Vinculá el " +
               'servicio "Consulta a Padrón — Constancia de Inscripción" ' +
@@ -742,12 +745,12 @@ type InvoiceChoice = Omit<
 
 /**
  * createInvoice's outcome when the emission ended without ARCA's answer
- * (see leftUnanswered): the cart was recorded as a ticket without invoice,
- * waiting on the factura (see sales.pendingInvoice). The customer has paid
- * and leaves with that ticket, and the register goes on to the next one —
- * tickets waiting on a factura never hold each other up. The factura is
- * retried from the latest tickets, where the retry asks ARCA about the
- * voucher already requested, if one was, before emitting another.
+ * (see isUnansweredEmission): the cart was recorded as a ticket without
+ * invoice, waiting on the factura (see sales.pendingInvoice). The customer
+ * has paid and leaves with that ticket, and the register goes on to the
+ * next one — tickets waiting on a factura never hold each other up. The
+ * factura is retried from the latest tickets, where the retry asks ARCA
+ * about the voucher already requested, if one was, before emitting another.
  */
 export interface PendingInvoiceResult {
   status: "pending";
@@ -762,21 +765,6 @@ class InvoiceLeftPending extends Error {
   ) {
     super("La factura quedó pendiente de confirmar.", { cause });
   }
-}
-
-/**
- * Whether an emission failed for want of ARCA's answer, as opposed to ARCA
- * (or a validation) saying no: the request went out and its outcome stayed
- * unknown, or ARCA could not be reached at all — WSFE, or the WSAA login in
- * front of it. Either way the sale happened and its factura is owed, so the
- * ticket is kept waiting on it instead of holding up the register.
- */
-function leftUnanswered(error: unknown): boolean {
-  return (
-    error instanceof ArcaAmbiguousEmissionError ||
-    error instanceof ArcaNetworkError ||
-    (error instanceof ArcaAuthError && error.cause instanceof ArcaNetworkError)
-  );
 }
 
 /** A factura about to be emitted: the ticket's lines as charged, and who it is for. */
@@ -809,7 +797,7 @@ interface FacturaDraft {
  * anything is asked of ARCA; if it throws, nothing is sent. When the
  * emission then fails, `hooks.onFailed` runs before the error goes on to
  * the claim (which keeps the voucher if one was requested), and is told
- * whether ARCA's answer is what is missing (see leftUnanswered).
+ * whether ARCA's answer is what is missing (see isUnansweredEmission).
  */
 async function emitFactura(
   session: Awaited<ReturnType<typeof requireSession>>,
@@ -876,7 +864,7 @@ async function emitFactura(
     },
     emit,
   ).catch(async (error: unknown) => {
-    await hooks.onFailed?.(error, leftUnanswered(error));
+    await hooks.onFailed?.(error, isUnansweredEmission(error));
     throw error;
   });
   // The voucher ARCA answered about: a reconciled retry gets back the one

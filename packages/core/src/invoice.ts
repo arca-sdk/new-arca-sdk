@@ -1,6 +1,7 @@
 /**
  * Invoice-class rules, discount arithmetic and IVA math shared by the
- * point-of-sale apps (browser UI and server functions).
+ * point-of-sale apps (browser UI and server functions), and the Spanish
+ * explanations they give of ARCA's failures.
  *
  * Browser-safe by design: this module backs the `@arca-sdk/core/invoice`
  * subpath export and must never import Node-only modules (node-forge,
@@ -9,6 +10,9 @@
  */
 
 import { normalizeCuit } from "./cuit";
+import { describeErrorChain, unreachableArcaError } from "./errors";
+import { ArcaEmissionPendingError } from "./wsfe/claim";
+import { ArcaAmbiguousEmissionError } from "./wsfe/emission";
 import {
   formatCents,
   formatCuit,
@@ -1077,6 +1081,77 @@ export function classAAuthorizationHint(
   );
   if (!isClassAAuthorization) return undefined;
   return "Tu CUIT todavía no está autorizado a emitir comprobantes clase A. La autorización se tramita en el servicio 'Regímenes de Facturación y Registración (REAR/RECE/RFI)' del portal de ARCA (formulario F.856 para personas jurídicas). Mientras tanto podés emitir Factura B.";
+}
+
+/* -------------------------------------------------------------------------
+ * ARCA out of reach. The SDK reports a failed connection in English, with
+ * the endpoint and the socket error ("SOAP operation FECompUltimoAutorizado
+ * could not reach https://…: read ECONNRESET"); the apps show it in Spanish
+ * and log the original.
+ * ------------------------------------------------------------------------- */
+
+/** Which of ARCA's web services an endpoint belongs to, as the message names it. */
+function arcaServiceName(endpoint: string | undefined): string | undefined {
+  if (!endpoint) return undefined;
+  if (/\/wsfev1\//i.test(endpoint)) return "facturación electrónica";
+  if (/logincms/i.test(endpoint)) return "autenticación";
+  if (/padron/i.test(endpoint)) return "padrón";
+  return undefined;
+}
+
+function hostOf(endpoint: string | undefined): string | undefined {
+  if (!endpoint) return undefined;
+  try {
+    return new URL(endpoint).host;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What to tell the user when ARCA could not be reached: which service and
+ * host failed (ARCA's services go down one at a time, as on 2026-11-26 when
+ * only servicios1.afip.gov.ar reset every connection) and that it is worth
+ * trying again in a while.
+ */
+export function arcaUnreachableMessage(endpoint: string | undefined): string {
+  const where = [arcaServiceName(endpoint), hostOf(endpoint)].filter(
+    (part) => part !== undefined,
+  );
+  return (
+    `ARCA no responde${where.length > 0 ? ` (${where.join(", ")})` : ""}. ` +
+    "Suele ser una caída momentánea de ARCA: probá de nuevo en unos minutos."
+  );
+}
+
+/**
+ * Whether an SDK error is one an app's own message is written over, which
+ * then says all the user needs: ARCA's answer never arriving, or the
+ * emission's claim held by another request (see underEmissionClaim).
+ */
+function explainedAbove(error: unknown): boolean {
+  return (
+    unreachableArcaError(error) !== undefined ||
+    error instanceof ArcaAmbiguousEmissionError ||
+    error instanceof ArcaEmissionPendingError
+  );
+}
+
+/**
+ * An error as a server function hands it to the page: ARCA out of reach
+ * reads as `arcaUnreachableMessage`, and a message the app wrote over a
+ * network failure or a busy claim (such as the "no se pudo confirmar si
+ * ARCA autorizó…" of an emission left unanswered) stands alone, without the
+ * SDK's English underneath. Anything else keeps its whole cause chain (see
+ * describeErrorChain), as before.
+ */
+export function describeErrorForUser(error: unknown): string {
+  const unreachable = unreachableArcaError(error);
+  if (unreachable) return arcaUnreachableMessage(unreachable.endpoint);
+  if (error instanceof ArcaAmbiguousEmissionError) {
+    return "No se pudo confirmar si ARCA autorizó el comprobante: su respuesta no llegó.";
+  }
+  return describeErrorChain(error, { stopAt: explainedAbove });
 }
 
 /* -------------------------------------------------------------------------

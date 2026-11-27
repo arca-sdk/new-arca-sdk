@@ -34,14 +34,37 @@ export class ArcaAuthError extends ArcaSdkError {}
 export class ArcaNetworkError extends ArcaSdkError {}
 
 /**
+ * The network failure behind an error that means ARCA could not be reached
+ * at all: an `ArcaNetworkError` thrown by a web service call, or the WSAA
+ * login in front of it failing on one (an `ArcaAuthError` whose cause is
+ * the `ArcaNetworkError`). `undefined` for anything else, including an
+ * `ArcaAuthError` that ARCA did answer (a rejected certificate).
+ */
+export function unreachableArcaError(error: unknown): ArcaNetworkError | undefined {
+  if (error instanceof ArcaNetworkError) return error;
+  if (error instanceof ArcaAuthError && error.cause instanceof ArcaNetworkError) return error.cause;
+  return undefined;
+}
+
+export interface DescribeErrorChainOptions {
+  /**
+   * Ends the summary before the first error of the chain that matches, as
+   * when that error and its causes are already explained by the messages
+   * above it. Never applied to `error` itself.
+   */
+  stopAt?: (error: unknown) => boolean;
+}
+
+/**
  * Flattens an error's `cause` chain into a readable one-line summary,
  * e.g. "fetch failed: getaddrinfo ENOTFOUND wswhomo.afip.gov.ar".
  */
-export function describeErrorChain(error: unknown): string {
+export function describeErrorChain(error: unknown, options: DescribeErrorChainOptions = {}): string {
   const parts: string[] = [];
   let current: unknown = error;
 
   for (let depth = 0; depth < 8 && current !== undefined && current !== null; depth += 1) {
+    if (depth > 0 && options.stopAt?.(current)) break;
     if (current instanceof Error) {
       const code = (current as NodeJS.ErrnoException).code;
       const message = current.message || current.name;
