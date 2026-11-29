@@ -398,6 +398,7 @@ export const settleTable = createServerFn({ method: "POST" })
         callConvex(session.convex, (convex) =>
           convex.mutation(api.orders.closeOrder, {
             tableId,
+            orderId: info.orderId,
             method: data.paymentMethod,
             expectedTotalCents: data.expectedTotalCents,
             ...settled,

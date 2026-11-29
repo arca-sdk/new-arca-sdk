@@ -206,7 +206,12 @@ export default defineSchema({
     pendingInvoice: v.optional(pendingInvoiceValidator),
   })
     .index("by_org_status", ["orgId", "status"])
-    .index("by_table", ["tableId"]),
+    .index("by_table", ["tableId"])
+    /**
+     * The comandas waiting on a factura, however old: the history lists
+     * them all, beyond its window of recent visits (see listRecentOrders).
+     */
+    .index("by_org_pendingInvoice", ["orgId", "pendingInvoice.operationId"]),
 
   /**
    * One row per restaurant (org) with the ARCA credentials + emission
@@ -286,7 +291,9 @@ export default defineSchema({
   })
     .index("by_org_createdAt", ["orgId", "createdAt"])
     /** One voucher by its number (see isVoucherRecordedElsewhere). */
-    .index("by_org_voucher", ["orgId", "voucherType", "voucherNumber"]),
+    .index("by_org_voucher", ["orgId", "voucherType", "voucherNumber"])
+    /** The facturas emitted for one comanda (see closeOrder). */
+    .index("by_order", ["orderId"]),
 
   /**
    * One row per factura operation id, claimed atomically BEFORE the WSFE
@@ -313,12 +320,19 @@ export default defineSchema({
       v.literal("recorded"),
     ),
     claimedAt: v.number(),
-    /** The voucher FECAESolicitar was last asked for under this claim. */
+    /**
+     * The voucher FECAESolicitar was last asked for under this claim, and
+     * the issuer it was asked as: numbers restart per CUIT and environment,
+     * so the voucher can only be looked up under the same ones (see
+     * claimOperation).
+     */
     attempt: v.optional(
       v.object({
         pointOfSale: v.number(),
         voucherType: v.number(),
         voucherNumber: v.number(),
+        environment: v.optional(environmentValidator),
+        cuit: v.optional(v.number()),
       }),
     ),
     /** The invoices row of the recorded outcome (approved or rejected). */

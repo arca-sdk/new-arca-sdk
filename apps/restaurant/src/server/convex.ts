@@ -1,5 +1,6 @@
 import { describeErrorChain } from "@arca-sdk/core";
 import { ConvexHttpClient } from "convex/browser";
+import { ConvexError } from "convex/values";
 import { env } from "#/env";
 import type { EncryptedValue } from "./crypto";
 
@@ -67,6 +68,8 @@ export async function callConvex<T>(
   try {
     return await run(client);
   } catch (error) {
+    // A function telling the cashier something they can act on: as it is.
+    if (error instanceof ConvexError) throw new Error(String(error.data));
     throw new Error(
       `Convex (${deploymentUrl()}): ${describeErrorChain(error)}. Verificá que VITE_CONVEX_URL apunte a tu deployment y que \`npx convex dev\` esté corriendo.`,
       { cause: error },

@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import {
   isCreditNoteType,
   recordsVoucherOfAnotherOperation,
@@ -184,6 +184,12 @@ const attemptValidator = v.object({
  *   flight — the caller must NOT ask ARCA.
  * - "recorded" + the approved invoice: a previous attempt already got this
  *   factura authorized; the caller returns it instead of emitting a second.
+ *
+ * A prior attempt is only handed back to the issuer that made it. Voucher
+ * numbers restart per CUIT and environment, so after a change of either the
+ * lookup would ask about another series: it could miss the voucher ARCA
+ * authorized and emit a second one. The claim is refused instead (a
+ * ConvexError, so the text reaches the cashier) and stays as it was.
  */
 export const claimOperation = mutation({
   args: { operationId: v.string() },
@@ -207,11 +213,28 @@ export const claimOperation = mutation({
       if (!abandoned) return { state: "pending" as const };
       // Taken over. The attempt is noted before FECAESolicitar is sent, so
       // a claim without one never reached ARCA and the retry runs fresh.
+      if (!existing.attempt) {
+        const token = nextClaimToken(existing.claimedAt);
+        await ctx.db.patch(existing._id, { status: "pending", claimedAt: token });
+        return { state: "claimed" as const, token };
+      }
+      const { environment, cuit, ...priorAttempt } = existing.attempt;
+      const config = await configForOrg(ctx, orgId);
+      if (
+        config &&
+        environment !== undefined &&
+        cuit !== undefined &&
+        (config.environment !== environment || config.cuit !== cuit)
+      ) {
+        throw new ConvexError(
+          `Esta factura se le pidió a ARCA con el CUIT ${cuit} en ` +
+            `${environment === "production" ? "producción" : "homologación"} y no se supo ` +
+            "si quedó autorizada. Volvé a esa configuración para reintentarla.",
+        );
+      }
       const token = nextClaimToken(existing.claimedAt);
       await ctx.db.patch(existing._id, { status: "pending", claimedAt: token });
-      return existing.attempt
-        ? { state: "claimed" as const, token, priorAttempt: existing.attempt }
-        : { state: "claimed" as const, token };
+      return { state: "claimed" as const, token, priorAttempt };
     }
     const invoice = existing.invoiceId
       ? await ctx.db.get(existing.invoiceId)
@@ -295,7 +318,14 @@ export const noteOperationAttempt = mutation({
     ) {
       throw new Error("La operación ya no está en curso.");
     }
-    await ctx.db.patch(existing._id, { attempt: args.attempt });
+    // The issuer goes with it (see claimOperation): the configured one, who
+    // is the one emitting.
+    const config = await configForOrg(ctx, orgId);
+    await ctx.db.patch(existing._id, {
+      attempt: config
+        ? { ...args.attempt, environment: config.environment, cuit: config.cuit }
+        : args.attempt,
+    });
   },
 });
 

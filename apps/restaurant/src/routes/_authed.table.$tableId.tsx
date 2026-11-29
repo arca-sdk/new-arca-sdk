@@ -117,6 +117,11 @@ function TableDetail() {
   // card goes away with the comanda as soon as Convex says so — often
   // before the answer arrives.
   const [settled, setSettled] = useState<Settled | undefined>();
+  // A new visit at the table ends the showing: were it canceled, the free
+  // table must not bring back the previous visit's "Mesa cobrada".
+  if (settled && detail?.order && detail.order._id !== settled.orderId) {
+    setSettled(undefined);
+  }
 
   if (!detail) {
     return <p className="text-sm text-muted-foreground">Cargando mesa…</p>;

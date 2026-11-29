@@ -286,6 +286,126 @@ describe("Reintentar factura", () => {
   });
 });
 
+describe("review findings", () => {
+  const encrypted = { ciphertext: "AA==", iv: "AAAAAAAAAAAAAAAA", authTag: "AAAAAAAAAAAAAAAAAAAAAA==" };
+  const issuer = {
+    cuit: 20123456786,
+    pointOfSale: 3,
+    issuerIvaCondition: "responsable_inscripto" as const,
+    certificatePem: encrypted,
+    privateKeyPem: encrypted,
+  };
+
+  it("does not look the voucher up under another CUIT or environment than the one that asked for it", async () => {
+    arca.loseNextAnswer = true;
+    await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+    arca.down = false;
+    const orderId = onlyOrder()._id;
+    await convex.client.mutation(api.config.saveConfig, { ...issuer, environment: "production" });
+
+    await expect(invoiceOrder({ data: { orderId, invoiceClass: "B" } })).rejects.toThrow(
+      /con el CUIT 20123456786 en homologación .* Volvé a esa configuración/,
+    );
+    // Nothing was asked of ARCA, and the claim still knows the voucher.
+    expect(arca.solicitudes).toBe(1);
+    expect(convex.rows("invoiceOperations")).toMatchObject([
+      { status: "ambiguous", attempt: { voucherNumber: 1 } },
+    ]);
+    expect(onlyOrder().pendingInvoice).toBeDefined();
+
+    await convex.client.mutation(api.config.saveConfig, { ...issuer, environment: "homologacion" });
+    const invoice = await invoiceOrder({ data: { orderId, invoiceClass: "B" } });
+    expect(invoice).toMatchObject({ status: "approved", voucherNumber: 1 });
+    expect(arca.solicitudes).toBe(1);
+  });
+
+  it("refuses to send a class or receiver other than the ones the comanda is flagged with", async () => {
+    arca.down = true;
+    await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+
+    await expect(
+      convex.client.mutation(api.orders.markPendingInvoice, {
+        orderId: onlyOrder()._id,
+        pendingInvoice: { operationId: OPERATION, invoiceClass: "B", receptorDoc: "20999888" },
+      }),
+    ).rejects.toThrow("Ya hay una factura en curso para esta comanda.");
+    expect(onlyOrder().pendingInvoice).toMatchObject({ receptorDoc: "30111222" });
+  });
+
+  it("gives the comanda the factura already authorized for it when it is then closed without one", async () => {
+    // ARCA approves and the factura is recorded, but closing the table fails.
+    const close = orders.closeOrder as unknown as { _handler: (...args: unknown[]) => unknown };
+    vi.spyOn(close, "_handler").mockRejectedValueOnce(new Error("Convex no respondió"));
+    await expect(
+      settleWithFacturaB({ operationId: OPERATION, acceptsPending: true }),
+    ).rejects.toThrow("Convex no respondió");
+
+    await settleTable({
+      data: { tableId, paymentMethod: "cash", expectedTotalCents: 1_800_000, emitInvoice: false },
+    });
+
+    const [invoice] = convex.rows("invoices");
+    expect(onlyOrder()).toMatchObject({ status: "closed", invoiceId: invoice!._id });
+    // The history has no second factura to offer.
+    await expect(
+      invoiceOrder({ data: { orderId: onlyOrder()._id, invoiceClass: "B" } }),
+    ).rejects.toThrow("Esa comanda ya tiene su factura.");
+    expect(arca.solicitudes).toBe(1);
+  });
+
+  it("links the factura a retry recorded when the stalled request then settles the table pending", async () => {
+    // The retry's factura is recorded with the comanda still open.
+    const close = orders.closeOrder as unknown as { _handler: (...args: unknown[]) => unknown };
+    vi.spyOn(close, "_handler").mockRejectedValueOnce(new Error("Convex no respondió"));
+    await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true }).catch(() => undefined);
+
+    // The stalled request learns it got no answer and settles the table pending.
+    await convex.client.mutation(api.orders.closeOrder, {
+      tableId,
+      orderId: onlyOrder()._id,
+      method: "card",
+      expectedTotalCents: 1_800_000,
+      pendingInvoice: { operationId: OPERATION, invoiceClass: "B", receptorDoc: "30111222" },
+    });
+
+    expect(onlyOrder()).toMatchObject({ status: "closed", invoiceId: convex.rows("invoices")[0]!._id });
+    expect(onlyOrder().pendingInvoice).toBeUndefined();
+  });
+
+  it("does not close another comanda than the one being charged", async () => {
+    const charged = onlyOrder()._id;
+    await convex.client.mutation(api.orders.cancelOrder, { tableId });
+    await seat();
+
+    await expect(
+      convex.client.mutation(api.orders.closeOrder, {
+        tableId,
+        orderId: charged,
+        method: "card",
+        expectedTotalCents: 1_800_000,
+        pendingInvoice: { operationId: OPERATION, invoiceClass: "B" },
+      }),
+    ).rejects.toThrow("La mesa 4 ya tiene otra comanda");
+    expect(convex.rows("orders").map((order) => order.status)).toEqual(["canceled", "open"]);
+  });
+
+  it("keeps a comanda waiting on its factura in the history after 50 newer visits", async () => {
+    arca.down = true;
+    await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
+    const waiting = onlyOrder()._id;
+    for (let visit = 0; visit < 51; visit += 1) {
+      await seat();
+      await settleTable({
+        data: { tableId, paymentMethod: "cash", expectedTotalCents: 1_800_000, emitInvoice: false },
+      });
+    }
+
+    const history = await convex.client.query(api.orders.listRecentOrders, {});
+    expect(history).toHaveLength(51);
+    expect(history.at(-1)).toMatchObject({ _id: waiting, pendingInvoice: { invoiceClass: "B" } });
+  });
+});
+
 describe("settleTable with ARCA answering", () => {
   it("emits under the claim and links the factura to the comanda", async () => {
     const result = await settleWithFacturaB({ operationId: OPERATION, acceptsPending: true });
