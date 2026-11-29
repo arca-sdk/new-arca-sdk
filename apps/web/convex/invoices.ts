@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import {
   INVOICE_CLASS_BY_VOUCHER_TYPE,
   isCreditNoteType,
@@ -104,11 +104,36 @@ export const recordInvoice = mutation({
     // answered leaves the claim pending: loud, and the retry reconciles the
     // voucher instead of emitting another.
     let sale: Doc<"sales"> | null = null;
-    if (args.saleId !== undefined) {
+    let saleId = args.saleId;
+    if (
+      saleId === undefined &&
+      args.operationId &&
+      args.annulsId === undefined &&
+      !isCreditNoteType(args.voucherType)
+    ) {
+      // A request that stalled past its claim's takeover may have saved the
+      // sale as a ticket waiting on this very factura after the request
+      // recording it looked for one. The factura is that ticket's.
+      const operationId = args.operationId;
+      const waiting = await ctx.db
+        .query("sales")
+        .withIndex("by_user_operation", (q) =>
+          q.eq("userId", userId).eq("operationId", operationId),
+        )
+        .first();
+      if (
+        waiting?.pendingInvoice?.operationId === operationId &&
+        waiting.invoiceId === undefined &&
+        waiting.totalCents === Math.round(args.amount * 100)
+      ) {
+        saleId = waiting._id;
+      }
+    }
+    if (saleId !== undefined) {
       if (args.annulsId !== undefined || isCreditNoteType(args.voucherType)) {
         throw new Error("Una nota de crédito no factura una venta.");
       }
-      sale = await invoiceableSale(ctx, userId, args.saleId);
+      sale = await invoiceableSale(ctx, userId, saleId);
       if (
         args.status === "approved" &&
         (!sale || Math.round(args.amount * 100) !== sale.totalCents)
@@ -121,6 +146,7 @@ export const recordInvoice = mutation({
     const invoiceId = await ctx.db.insert("invoices", {
       userId,
       ...args,
+      saleId,
       rolledUpAt: Date.now(),
     });
     await rollUpInvoice(ctx, userId, args, offset);
@@ -128,10 +154,25 @@ export const recordInvoice = mutation({
       if (args.status === "approved") {
         // The sale sits in the rollups as a ticket without invoice: it is
         // taken out of them, and the factura counted above takes its place
-        // (on the factura's day, the one the IVA books go by). Sales do not
-        // keep the timezone they were counted in, so this one's is used.
-        await rollUpSale(ctx, userId, sale, offset, -1);
-        await ctx.db.patch(sale._id, { invoiceId, pendingInvoice: undefined });
+        // (on the factura's day, the one the IVA books go by). It comes
+        // out of the day and hour it was counted in; a sale recorded before
+        // its timezone was kept is taken to be in this request's. One the
+        // backfill has not reached was never counted: it is stamped here so
+        // the backfill does not add it once its factura stands for it.
+        if (sale.rolledUpAt !== undefined) {
+          await rollUpSale(
+            ctx,
+            userId,
+            sale,
+            sale.rolledUpUtcOffsetMinutes ?? offset,
+            -1,
+          );
+        }
+        await ctx.db.patch(sale._id, {
+          invoiceId,
+          pendingInvoice: undefined,
+          rolledUpAt: sale.rolledUpAt ?? Date.now(),
+        });
       } else if (sale.pendingInvoice?.operationId === args.operationId) {
         // ARCA's answer is in: a rejection settles a pending factura too,
         // and the sale goes back to being a plain ticket to invoice.
@@ -196,6 +237,12 @@ const attemptValidator = v.object({
  *   flight — the caller must NOT ask ARCA.
  * - "recorded" + the approved invoice: a previous attempt already got this
  *   factura authorized; the caller returns it instead of emitting a second.
+ *
+ * A prior attempt is only handed back to the issuer that made it. Voucher
+ * numbers restart per CUIT and environment, so after a change of either the
+ * lookup would ask about another series: it could miss the voucher ARCA
+ * authorized and emit a second one. The claim is refused instead (a
+ * ConvexError, so the text reaches the user) and stays as it was.
  */
 export const claimOperation = mutation({
   args: { operationId: v.string() },
@@ -219,11 +266,28 @@ export const claimOperation = mutation({
       if (!abandoned) return { state: "pending" as const };
       // Taken over. The attempt is noted before FECAESolicitar is sent, so
       // a claim without one never reached ARCA and the retry runs fresh.
+      if (!existing.attempt) {
+        const token = nextClaimToken(existing.claimedAt);
+        await ctx.db.patch(existing._id, { status: "pending", claimedAt: token });
+        return { state: "claimed" as const, token };
+      }
+      const { environment, cuit, ...priorAttempt } = existing.attempt;
+      const config = await configForUser(ctx, userId);
+      if (
+        config &&
+        environment !== undefined &&
+        cuit !== undefined &&
+        (config.environment !== environment || config.cuit !== cuit)
+      ) {
+        throw new ConvexError(
+          `Este comprobante se le pidió a ARCA con el CUIT ${cuit} en ` +
+            `${environment === "production" ? "producción" : "homologación"} y no se supo ` +
+            "si quedó autorizado. Volvé a esa configuración para reintentarlo.",
+        );
+      }
       const token = nextClaimToken(existing.claimedAt);
       await ctx.db.patch(existing._id, { status: "pending", claimedAt: token });
-      return existing.attempt
-        ? { state: "claimed" as const, token, priorAttempt: existing.attempt }
-        : { state: "claimed" as const, token };
+      return { state: "claimed" as const, token, priorAttempt };
     }
     const invoice = existing.invoiceId
       ? await ctx.db.get(existing.invoiceId)
@@ -305,7 +369,14 @@ export const noteOperationAttempt = mutation({
     ) {
       throw new Error("La operación ya no está en curso.");
     }
-    await ctx.db.patch(existing._id, { attempt: args.attempt });
+    // The issuer goes with it (see claimOperation): the configured one, who
+    // is the one emitting.
+    const config = await configForUser(ctx, userId);
+    await ctx.db.patch(existing._id, {
+      attempt: config
+        ? { ...args.attempt, environment: config.environment, cuit: config.cuit }
+        : args.attempt,
+    });
   },
 });
 

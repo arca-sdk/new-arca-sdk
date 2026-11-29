@@ -189,10 +189,20 @@ export function createFakeConvex(options: FakeConvexOptions): FakeConvex {
     }
   }
 
+  // One call at a time, in the order they were made, as Convex runs
+  // transactions: a handler awaiting the database never sees another call's
+  // half-done writes, and a rollback never undoes another call's commit.
+  let queue: Promise<unknown> = Promise.resolve();
+  const enqueue = (call: () => Promise<unknown>): Promise<unknown> => {
+    const result = queue.then(call);
+    queue = result.catch(() => undefined);
+    return result;
+  };
+
   return {
     client: {
-      query: (reference, args) => run("query", reference, args),
-      mutation: (reference, args) => run("mutation", reference, args),
+      query: (reference, args) => enqueue(() => run("query", reference, args)),
+      mutation: (reference, args) => enqueue(() => run("mutation", reference, args)),
     },
     rows: (name) => [...table(name).values()].map((row) => clone(row)),
     row: (id) => clone(tables.get(tableOf(id))?.get(id)),

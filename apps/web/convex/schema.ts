@@ -179,12 +179,19 @@ export default defineSchema({
       v.literal("recorded"),
     ),
     claimedAt: v.number(),
-    /** The voucher FECAESolicitar was last asked for under this claim. */
+    /**
+     * The voucher FECAESolicitar was last asked for under this claim, and
+     * the issuer it was asked as: numbers restart per CUIT and environment,
+     * so the voucher can only be looked up under the same ones (see
+     * claimOperation). Absent on attempts noted before they were kept.
+     */
     attempt: v.optional(
       v.object({
         pointOfSale: v.number(),
         voucherType: v.number(),
         voucherNumber: v.number(),
+        environment: v.optional(environmentValidator),
+        cuit: v.optional(v.number()),
       }),
     ),
     /** The invoices row of the recorded outcome (approved or rejected). */
@@ -227,6 +234,12 @@ export default defineSchema({
     operationId: v.optional(v.string()),
     /** When the row was folded into the sales rollups (see invoices.rolledUpAt). */
     rolledUpAt: v.optional(v.number()),
+    /**
+     * The timezone offset the sale was counted in, so the factura issued
+     * for it later takes it out of the same day and hour. Absent on rows
+     * counted before it was kept.
+     */
+    rolledUpUtcOffsetMinutes: v.optional(v.number()),
   })
     .index("by_user_createdAt", ["userId", "createdAt"])
     .index("by_user_operation", ["userId", "operationId"])

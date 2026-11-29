@@ -1,9 +1,23 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { resolveUtcOffset, rollUpSale } from "./analytics";
 import { requireUserId } from "./auth";
 import { HISTORY_DAY_LIMIT, invoiceableSale } from "./invoices";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { pendingInvoiceValidator } from "./schema";
+import type { Doc } from "./_generated/dataModel";
+
+type PendingInvoice = NonNullable<Doc<"sales">["pendingInvoice"]>;
+
+/** Whether two pending facturas are the same request: claim, class and receiver. */
+function samePendingInvoice(a: PendingInvoice, b: PendingInvoice): boolean {
+  return (
+    a.operationId === b.operationId &&
+    a.invoiceClass === b.invoiceClass &&
+    a.receptorCuit === b.receptorCuit &&
+    a.receptorCondicionIVAId === b.receptorCondicionIVAId &&
+    a.receptorDoc === b.receptorDoc
+  );
+}
 
 /** The sale recorded under one idempotency key, if any. */
 function saleByOperationId(ctx: QueryCtx, userId: string, operationId: string) {
@@ -69,6 +83,7 @@ export const recordSale = mutation({
       userId,
       ...args,
       rolledUpAt: Date.now(),
+      rolledUpUtcOffsetMinutes: offset,
     });
     await rollUpSale(ctx, userId, args, offset);
     return (await ctx.db.get(saleId))!;
@@ -105,7 +120,9 @@ export const getInvoiceable = query({
  * so, and the retry knows which request to repeat. The flag also says which
  * operation claim is invoicing the ticket: a pending one is never replaced
  * (that would forget the claim that knows which voucher to look up), and a
- * caller holding a different claim is refused.
+ * caller holding a different claim, or about to send a different class or
+ * receiver than the flag names, is refused. The refusals are ConvexErrors
+ * so their text reaches the user in production.
  */
 export const markPendingInvoice = mutation({
   args: { saleId: v.id("sales"), pendingInvoice: pendingInvoiceValidator },
@@ -116,12 +133,13 @@ export const markPendingInvoice = mutation({
     const pending = sale.pendingInvoice;
     if (!pending) {
       await ctx.db.patch(sale._id, { pendingInvoice: args.pendingInvoice });
-    } else if (pending.operationId !== args.pendingInvoice.operationId) {
-      // Another request is invoicing this ticket under its own claim (it
-      // flagged the ticket after this one read it). The two claims do not
-      // see each other, so this one must stop here, before ARCA is asked,
-      // or the ticket could end up with two facturas.
-      throw new Error(
+    } else if (!samePendingInvoice(pending, args.pendingInvoice)) {
+      // Another request flagged this ticket after this one read it. Under
+      // another claim, the two do not see each other; under the same one,
+      // the retry would repeat the flag's class and receiver, not the ones
+      // this request is about to send. Either way this one must stop here,
+      // before ARCA is asked, or the ticket could end up with two facturas.
+      throw new ConvexError(
         "Ya hay una factura en curso para este ticket. Esperá a que termine y volvé a intentar.",
       );
     }

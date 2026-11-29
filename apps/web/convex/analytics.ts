@@ -194,14 +194,19 @@ export const backfill = internalMutation({
 
     const now = Date.now();
     for (const row of rows) {
-      if (table === "invoices") {
-        await rollUpInvoice(ctx, row.userId, row as Doc<"invoices">, utcOffsetMinutes);
-      } else {
-        await rollUpSale(ctx, row.userId, row as Doc<"sales">, utcOffsetMinutes);
-      }
       // Stamped in the same transaction as the rollup write, so a ticket
       // is either counted and marked or neither.
-      await ctx.db.patch(row._id, { rolledUpAt: now });
+      if (table === "invoices") {
+        await rollUpInvoice(ctx, row.userId, row as Doc<"invoices">, utcOffsetMinutes);
+        await ctx.db.patch(row._id, { rolledUpAt: now });
+      } else {
+        const sale = row as Doc<"sales">;
+        await rollUpSale(ctx, sale.userId, sale, utcOffsetMinutes);
+        await ctx.db.patch(sale._id, {
+          rolledUpAt: now,
+          rolledUpUtcOffsetMinutes: utcOffsetMinutes,
+        });
+      }
     }
 
     const done = rows.length === 0;

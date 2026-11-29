@@ -72,6 +72,15 @@ describe("createFakeConvex", () => {
     expect(convex.rows("notes")).toEqual([]);
   });
 
+  it("runs calls one at a time, so a rollback never undoes a call made meanwhile", async () => {
+    const convex = fake();
+    const failing = convex.client.mutation("notes:addThenFail", { text: "uno" });
+    const kept = convex.client.mutation("notes:add", { text: "dos" });
+    await expect(failing).rejects.toThrow("después de escribir");
+    await kept;
+    expect(convex.rows("notes")).toMatchObject([{ text: "dos" }]);
+  });
+
   it("does not let a query write", async () => {
     await expect(fake().client.query("notes:addFromQuery", { text: "hola" })).rejects.toThrow(
       "A query cannot write",

@@ -305,6 +305,102 @@ describe("Reintentar factura", () => {
     expect(invoice).toMatchObject({ status: "approved", docTipo: 99, docNro: 0 });
   });
 
+  it("does not look the voucher up under another CUIT or environment than the one that asked for it", async () => {
+    arca.loseNextAnswer = true;
+    await facturaB({ acceptsPending: true });
+    arca.down = false;
+    const [sale] = convex.rows("sales");
+    const encrypted = { ciphertext: "AA==", iv: "AAAAAAAAAAAAAAAA", authTag: "AAAAAAAAAAAAAAAAAAAAAA==" };
+    const issuer = {
+      cuit: 20123456786,
+      pointOfSale: 3,
+      issuerIvaCondition: "responsable_inscripto" as const,
+      certificatePem: encrypted,
+      privateKeyPem: encrypted,
+    };
+    await convex.client.mutation(api.config.saveConfig, { ...issuer, environment: "production" });
+
+    await expect(
+      invoiceSale({ data: { saleId: sale!._id, invoiceClass: "B", utcOffsetMinutes: -180 } }),
+    ).rejects.toThrow(/con el CUIT 20123456786 en homologación .* Volvé a esa configuración/);
+    // Nothing was asked of ARCA, and the claim still knows the voucher.
+    expect(arca.solicitudes).toBe(1);
+    expect(convex.rows("invoiceOperations")).toMatchObject([
+      { status: "ambiguous", attempt: { voucherNumber: 1 } },
+    ]);
+    expect(convex.row(sale!._id)!.pendingInvoice).toBeDefined();
+
+    await convex.client.mutation(api.config.saveConfig, { ...issuer, environment: "homologacion" });
+    const invoice = await invoiceSale({
+      data: { saleId: sale!._id, invoiceClass: "B", utcOffsetMinutes: -180 },
+    });
+    expect(invoice).toMatchObject({ status: "approved", voucherNumber: 1 });
+    expect(arca.solicitudes).toBe(1);
+  });
+
+  it("gives the factura to the ticket a stalled request saved while the retry was recovering it", async () => {
+    // The retry took the claim over and found no saved sale; the stalled
+    // request then saved the ticket, before the retry recorded the factura.
+    await convex.client.mutation(api.invoices.claimOperation, { operationId: OPERATION });
+    await convex.client.mutation(api.sales.recordSale, {
+      createdAt: Date.now(),
+      totalCents: 1_250_000,
+      operationId: OPERATION,
+      pendingInvoice: { operationId: OPERATION, invoiceClass: "B" },
+      utcOffsetMinutes: -180,
+    });
+    const invoiceId = await convex.client.mutation(api.invoices.recordInvoice, {
+      createdAt: Date.now(),
+      environment: "homologacion",
+      cuit: 20123456786,
+      pointOfSale: 3,
+      voucherType: 6,
+      voucherNumber: 1,
+      amount: 12_500,
+      currency: "PES",
+      status: "approved",
+      cae: "75318079800001",
+      operationId: OPERATION,
+      utcOffsetMinutes: -180,
+    });
+
+    const [sale] = convex.rows("sales");
+    expect(sale).toMatchObject({ invoiceId });
+    expect(sale!.pendingInvoice).toBeUndefined();
+    expect(convex.row(invoiceId as string)).toMatchObject({ saleId: sale!._id });
+    expect(totals()).toEqual({ tickets: 1, invoicedCents: 1_250_000, salesCents: 0 });
+  });
+
+  it("takes the ticket out of the day it was counted in, whatever timezone the retry comes from", async () => {
+    arca.down = true;
+    await facturaB({ acceptsPending: true });
+    arca.down = false;
+    const [sale] = convex.rows("sales");
+
+    // 14 hours east of the first request: another calendar day at any time.
+    await invoiceSale({ data: { saleId: sale!._id, invoiceClass: "B", utcOffsetMinutes: 660 } });
+
+    const days = convex.rows("dailyTotals");
+    expect(days.reduce((sum, day) => sum + (day.salesCents as number), 0)).toBe(0);
+    expect(days.every((day) => (day.salesCents as number) === 0)).toBe(true);
+    expect(days.reduce((sum, day) => sum + (day.tickets as number), 0)).toBe(1);
+    expect(days.every((day) => (day.tickets as number) >= 0)).toBe(true);
+  });
+
+  it("refuses to send a class or receiver other than the ones the ticket is flagged with", async () => {
+    arca.down = true;
+    await facturaB({ acceptsPending: true });
+    const [sale] = convex.rows("sales");
+
+    await expect(
+      convex.client.mutation(api.sales.markPendingInvoice, {
+        saleId: sale!._id,
+        pendingInvoice: { operationId: OPERATION, invoiceClass: "B", receptorDoc: "20999888" },
+      }),
+    ).rejects.toThrow("Ya hay una factura en curso para este ticket.");
+    expect(convex.row(sale!._id)!.pendingInvoice).toMatchObject({ receptorDoc: "30111222" });
+  });
+
   it("refuses a ticket that already has its factura", async () => {
     arca.down = true;
     await facturaB({ acceptsPending: true });
