@@ -55,11 +55,12 @@ const settleSchema = z.object({
   invoiceClass: invoiceClassSchema.optional(),
   ...receptorFields,
   /**
-   * Idempotency key of the factura (one per settle the cashier sends): a
-   * retry with the same key never gets a second voucher authorized, and a
-   * voucher whose answer got lost is looked up before emitting another (see
-   * underOperationClaim). Absent from pages loaded before it existed, which
-   * emit without a claim, as they did.
+   * Sent by pages that know the factura is emitted under an idempotency
+   * claim (see underOperationClaim). The claim itself is the comanda's
+   * (see orderOperationId), so whichever page or session retries, a second
+   * voucher is never authorized and one whose answer got lost is looked up
+   * before emitting another. Absent from pages loaded before claims
+   * existed, which emit without one, as they did.
    */
   operationId: z.string().uuid().optional(),
   /**
@@ -356,6 +357,16 @@ const emitWithoutClaim: ClaimedEmit = (wsfe, request) =>
     throw error;
   });
 
+/**
+ * The idempotency key of a comanda's factura: one per comanda, whether it
+ * is emitted on settle or from the history, and whichever page asks. A key
+ * made up by the page would be lost with it: after an answer ARCA never
+ * delivered, a reloaded page would emit a second voucher under a new key.
+ */
+function orderOperationId(orderId: Id<"orders">): string {
+  return `invoice-order:${orderId}`;
+}
+
 /** Carries the pending outcome out of the claim, which must see a failure to keep the attempt. */
 class InvoiceLeftPending extends Error {
   constructor(cause: unknown) {
@@ -448,18 +459,18 @@ export const settleTable = createServerFn({ method: "POST" })
       };
 
       let invoice: InvoiceOutcome & { invoiceId: Id<"invoices"> };
-      const operationId = data.operationId;
-      if (operationId === undefined) {
+      if (data.operationId === undefined) {
         invoice = await emitOrderFactura(session, draft, undefined, emitWithoutClaim);
       } else {
+        const operationId = orderOperationId(info.orderId);
         const outcome = await underOperationClaim<
-          InvoiceOutcome & { invoiceId: Id<"invoices">; orderId?: Id<"orders"> }
+          InvoiceOutcome & { invoiceId: Id<"invoices"> }
         >(
           session,
           operationId,
           // A replay whose factura was already authorized and recorded:
           // the table is settled with it.
-          (row) => ({ ...outcomeFromRecorded(row), invoiceId: row._id, orderId: row.orderId }),
+          (row) => ({ ...outcomeFromRecorded(row), invoiceId: row._id }),
           (emit) =>
             emitOrderFactura(session, draft, operationId, emit, {
               onFailed: async (error, unanswered) => {
@@ -491,9 +502,6 @@ export const settleTable = createServerFn({ method: "POST" })
             invoice: null,
             invoicePending: { invoiceClass: choice.invoiceClass },
           };
-        }
-        if (outcome.orderId !== undefined && outcome.orderId !== info.orderId) {
-          throw new Error("Esa operación ya facturó otra comanda.");
         }
         invoice = outcome;
       }
@@ -557,7 +565,7 @@ export const invoiceOrder = createServerFn({ method: "POST" })
         throw new Error("Esa comanda ya tiene su factura.");
       }
       const operationId =
-        found.pendingInvoice?.operationId ?? `invoice-order:${found.orderId}`;
+        found.pendingInvoice?.operationId ?? orderOperationId(found.orderId);
       // A comanda waiting on a factura repeats exactly that one: only the
       // same request can be matched to the voucher the claim remembers.
       const { operationId: _, ...choice } = found.pendingInvoice ?? {

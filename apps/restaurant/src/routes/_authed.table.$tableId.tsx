@@ -802,11 +802,10 @@ function SettleCard({
     invoiceClass && classes.includes(invoiceClass)
       ? invoiceClass
       : (classes[0] ?? null);
-  // Idempotency key of the factura: it covers what ARCA is asked (the
-  // comanda's total, the class and the receiver), so a retry can never
-  // replay a factura recorded for other fiscal data. The payment method is
-  // not part of the factura and keeps the key: after a failure that left
-  // ARCA's answer unknown, a retry must look that voucher up, not emit anew.
+  // The key of the request for the factura. The server emits under a claim
+  // of the comanda itself (see settleTable), so this one only tells it the
+  // page knows about claims; it still names one request per set of fiscal
+  // data, as the POS and the web app send it.
   const invoiceOperation = useOperationId([
     tableId,
     order._id,

@@ -153,6 +153,11 @@ function onlyOrder() {
   return order!;
 }
 
+/** The claim a comanda's factura is emitted under, whatever key the page sent. */
+function orderKey() {
+  return `invoice-order:${onlyOrder()._id}`;
+}
+
 describe("settleTable while ARCA does not answer", () => {
   it("settles the table with its factura pending", async () => {
     arca.down = true;
@@ -166,7 +171,7 @@ describe("settleTable while ARCA does not answer", () => {
     expect(onlyOrder()).toMatchObject({
       status: "closed",
       payment: { method: "card", totalCents: 1_800_000 },
-      pendingInvoice: { operationId: OPERATION, invoiceClass: "B", receptorDoc: "30111222" },
+      pendingInvoice: { operationId: orderKey(), invoiceClass: "B", receptorDoc: "30111222" },
     });
     expect(convex.row(tableId)).toMatchObject({ state: "available" });
     expect(convex.rows("invoices")).toEqual([]);
@@ -209,7 +214,7 @@ describe("Reintentar factura", () => {
     expect(settled.invoicePending).toEqual({ invoiceClass: "B" });
     expect(arca.solicitudes).toBe(1);
     expect(convex.rows("invoiceOperations")).toMatchObject([
-      { operationId: OPERATION, status: "ambiguous", attempt: { voucherNumber: 1 } },
+      { operationId: orderKey(), status: "ambiguous", attempt: { voucherNumber: 1 } },
     ]);
     const orderId = onlyOrder()._id;
 
@@ -236,7 +241,7 @@ describe("Reintentar factura", () => {
     expect(row).toMatchObject({
       status: "approved",
       orderId,
-      operationId: OPERATION,
+      operationId: orderKey(),
       amount: 18_000,
       receptorDocTipo: 96,
       receptorDocNro: 30111222,
@@ -326,7 +331,7 @@ describe("review findings", () => {
     await expect(
       convex.client.mutation(api.orders.markPendingInvoice, {
         orderId: onlyOrder()._id,
-        pendingInvoice: { operationId: OPERATION, invoiceClass: "B", receptorDoc: "20999888" },
+        pendingInvoice: { operationId: orderKey(), invoiceClass: "B", receptorDoc: "20999888" },
       }),
     ).rejects.toThrow("Ya hay una factura en curso para esta comanda.");
     expect(onlyOrder().pendingInvoice).toMatchObject({ receptorDoc: "30111222" });
@@ -381,6 +386,30 @@ describe("review findings", () => {
     expect(onlyOrder()).toMatchObject({ status: "closed", invoiceId: convex.rows("invoices")[0]!._id });
   });
 
+  it("recovers the factura from a reloaded page when the answer was lost and the table could not be closed", async () => {
+    // ARCA authorizes, its answer is lost, and settling the table pending fails too.
+    arca.loseNextAnswer = true;
+    const close = orders.closeOrder as unknown as { _handler: (...args: unknown[]) => unknown };
+    vi.spyOn(close, "_handler").mockRejectedValueOnce(new Error("Convex no respondió"));
+    await expect(
+      settleWithFacturaB({ operationId: OPERATION, acceptsPending: true }),
+    ).rejects.toThrow(/^Cobro de mesa: /);
+    expect(onlyOrder().status).toBe("open");
+    expect(arca.solicitudes).toBe(1);
+
+    // The page was reloaded, so it sends another key: the claim is the comanda's.
+    arca.down = false;
+    const again = await settleWithFacturaB({
+      operationId: "0b6f4c8e-1d2a-4f3b-8c9d-7e6a5b4c3d2e",
+      acceptsPending: true,
+    });
+
+    expect(again.invoice).toMatchObject({ status: "approved", voucherNumber: 1 });
+    expect(arca.solicitudes).toBe(1);
+    expect(convex.rows("invoices")).toHaveLength(1);
+    expect(onlyOrder()).toMatchObject({ status: "closed", invoiceId: convex.rows("invoices")[0]!._id });
+  });
+
   it("does not charge another comanda than the one on the cashier's screen", async () => {
     const onScreen = onlyOrder()._id;
     await convex.client.mutation(api.orders.cancelOrder, { tableId });
@@ -416,7 +445,7 @@ describe("review findings", () => {
       orderId: onlyOrder()._id,
       method: "card",
       expectedTotalCents: 1_800_000,
-      pendingInvoice: { operationId: OPERATION, invoiceClass: "B", receptorDoc: "30111222" },
+      pendingInvoice: { operationId: orderKey(), invoiceClass: "B", receptorDoc: "30111222" },
     });
 
     expect(onlyOrder()).toMatchObject({ status: "closed", invoiceId: convex.rows("invoices")[0]!._id });
