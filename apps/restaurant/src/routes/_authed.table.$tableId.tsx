@@ -774,9 +774,15 @@ function SettleCard({
   const settle = useMutation({
     mutationFn: (data: Parameters<typeof settleTable>[0]["data"]) =>
       settleTable({ data }),
-    onSuccess: (result, { paymentMethod }) => {
+    // The comanda that was sent, not the one on screen by now: the table
+    // may already show the next visit when the answer arrives.
+    onSuccess: (result, { paymentMethod, orderId }) => {
       invoiceOperation.clear();
-      onSettled({ orderId: order._id, method: paymentMethod, result });
+      onSettled({
+        orderId: (orderId ?? order._id) as Id<"orders">,
+        method: paymentMethod,
+        result,
+      });
     },
   });
 
