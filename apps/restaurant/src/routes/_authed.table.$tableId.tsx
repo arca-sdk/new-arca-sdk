@@ -803,6 +803,7 @@ function SettleCard({
   // ARCA's answer unknown, a retry must look that voucher up, not emit anew.
   const invoiceOperation = useOperationId([
     tableId,
+    order._id,
     order.totals.totalCents,
     emitInvoice,
     selectedClass,
@@ -954,6 +955,7 @@ function SettleCard({
           onClick={() =>
             settle.mutate({
               tableId,
+              orderId: order._id,
               paymentMethod: method,
               expectedTotalCents: order.totals.totalCents,
               emitInvoice: emitInvoice && configured,

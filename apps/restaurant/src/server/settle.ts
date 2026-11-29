@@ -41,6 +41,12 @@ const receptorFields = {
 
 const settleSchema = z.object({
   tableId: z.string().min(1),
+  /**
+   * The comanda the cashier has on screen: the table may have got another
+   * one since, for the same total. Absent from pages loaded before it was
+   * sent.
+   */
+  orderId: z.string().min(1).optional(),
   paymentMethod: z.enum(["cash", "card", "transfer", "other"]),
   /** What the cashier saw on screen; the close is refused if it went stale. */
   expectedTotalCents: z.number().int().positive(),
@@ -383,6 +389,11 @@ export const settleTable = createServerFn({ method: "POST" })
       const info = await callConvex(session.convex, (convex) =>
         convex.query(api.orders.getSettleInfo, { tableId }),
       );
+      if (data.orderId !== undefined && data.orderId !== info.orderId) {
+        throw new Error(
+          `La mesa ${info.tableNumber} ya tiene otra comanda: la que estabas cobrando se cerró o se canceló. Revisá y volvé a intentar.`,
+        );
+      }
       if (info.totals.totalCents !== data.expectedTotalCents) {
         throw new Error(
           `La comanda de la mesa ${info.tableNumber} cambió mientras cobrabas: el total ahora es distinto. Revisá y volvé a intentar.`,
@@ -408,6 +419,15 @@ export const settleTable = createServerFn({ method: "POST" })
       if (!data.emitInvoice) {
         await close();
         return { totalCents, invoice: null };
+      }
+
+      // The comanda already has its factura (ARCA approved it and closing
+      // the table failed, whatever request that was): it is settled with
+      // that one, never invoiced a second time.
+      if (info.invoice) {
+        const { invoiceId, ...recorded } = info.invoice;
+        await close({ invoiceId });
+        return { totalCents, invoice: { status: "approved", ...recorded } };
       }
 
       if (!data.invoiceClass) {

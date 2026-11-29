@@ -353,6 +353,57 @@ describe("review findings", () => {
     expect(arca.solicitudes).toBe(1);
   });
 
+  it("settles with the factura the comanda already has when another request asks for one", async () => {
+    const close = orders.closeOrder as unknown as { _handler: (...args: unknown[]) => unknown };
+    vi.spyOn(close, "_handler").mockRejectedValueOnce(new Error("Convex no respondió"));
+    await expect(
+      settleWithFacturaB({ operationId: OPERATION, acceptsPending: true }),
+    ).rejects.toThrow("Convex no respondió");
+
+    // The page was reloaded: a new key, and here another class too.
+    const again = await settleTable({
+      data: {
+        tableId,
+        orderId: onlyOrder()._id,
+        paymentMethod: "card",
+        expectedTotalCents: 1_800_000,
+        emitInvoice: true,
+        invoiceClass: "A",
+        receptorCuit: "30-71933944-8",
+        operationId: "0b6f4c8e-1d2a-4f3b-8c9d-7e6a5b4c3d2e",
+        acceptsPending: true,
+      },
+    });
+
+    expect(again.invoice).toMatchObject({ status: "approved", voucherType: 6, voucherNumber: 1 });
+    expect(arca.solicitudes).toBe(1);
+    expect(convex.rows("invoices")).toHaveLength(1);
+    expect(onlyOrder()).toMatchObject({ status: "closed", invoiceId: convex.rows("invoices")[0]!._id });
+  });
+
+  it("does not charge another comanda than the one on the cashier's screen", async () => {
+    const onScreen = onlyOrder()._id;
+    await convex.client.mutation(api.orders.cancelOrder, { tableId });
+    await seat();
+    arca.down = true;
+
+    await expect(
+      settleTable({
+        data: {
+          tableId,
+          orderId: onScreen,
+          paymentMethod: "card",
+          expectedTotalCents: 1_800_000,
+          emitInvoice: true,
+          invoiceClass: "B",
+          operationId: OPERATION,
+          acceptsPending: true,
+        },
+      }),
+    ).rejects.toThrow("La mesa 4 ya tiene otra comanda");
+    expect(convex.rows("orders").map((order) => order.status)).toEqual(["canceled", "open"]);
+  });
+
   it("links the factura a retry recorded when the stalled request then settles the table pending", async () => {
     // The retry's factura is recorded with the comanda still open.
     const close = orders.closeOrder as unknown as { _handler: (...args: unknown[]) => unknown };

@@ -358,6 +358,31 @@ export const cancelOrder = mutation({
 });
 
 /**
+ * The approved factura already recorded for a comanda and for exactly this
+ * total, if any: a settle whose close failed after ARCA approved, or a retry
+ * that recorded it while another request was stalled. A comanda that has
+ * one is not invoiced again.
+ */
+async function approvedFacturaOf(
+  ctx: QueryCtx,
+  orgId: string,
+  orderId: Id<"orders">,
+  totalCents: number,
+): Promise<Doc<"invoices"> | undefined> {
+  const emitted = await ctx.db
+    .query("invoices")
+    .withIndex("by_order", (q) => q.eq("orderId", orderId))
+    .collect();
+  return emitted.find(
+    (row) =>
+      row.orgId === orgId &&
+      row.status === "approved" &&
+      !isCreditNoteType(row.voucherType) &&
+      Math.round(row.amount * 100) === totalCents,
+  );
+}
+
+/**
  * What the settle server function needs before charging: the billable lines
  * (denormalized for ARCA) and the authoritative total. Cashier-only.
  */
@@ -371,11 +396,29 @@ export const getSettleInfo = query({
     if (items.length === 0) {
       throw new Error("La comanda está vacía: no hay nada que cobrar.");
     }
+    const totals = orderTotals(order.items, order.globalDiscountPercent);
+    const invoice = await approvedFacturaOf(
+      ctx,
+      session.orgId,
+      order._id,
+      totals.totalCents,
+    );
     return {
       orderId: order._id,
       tableNumber: table.number,
       globalDiscountPercent: order.globalDiscountPercent ?? null,
-      totals: orderTotals(order.items, order.globalDiscountPercent),
+      totals,
+      /** The factura this comanda already has, to settle with instead of emitting another. */
+      invoice: invoice
+        ? {
+            invoiceId: invoice._id,
+            voucherType: invoice.voucherType,
+            voucherNumber: invoice.voucherNumber,
+            pointOfSale: invoice.pointOfSale,
+            cae: invoice.cae,
+            caeExpiration: invoice.caeExpiration,
+          }
+        : null,
       // The same lines a factura issued later bills (see invoiceableOrder).
       items: billableLines(order),
     };
@@ -440,20 +483,10 @@ export const closeOrder = mutation({
       );
     }
 
-    let invoiceId = args.invoiceId;
-    if (invoiceId === undefined) {
-      const emitted = await ctx.db
-        .query("invoices")
-        .withIndex("by_order", (q) => q.eq("orderId", order._id))
-        .collect();
-      invoiceId = emitted.find(
-        (row) =>
-          row.orgId === session.orgId &&
-          row.status === "approved" &&
-          !isCreditNoteType(row.voucherType) &&
-          Math.round(row.amount * 100) === totals.totalCents,
-      )?._id;
-    }
+    const invoiceId =
+      args.invoiceId ??
+      (await approvedFacturaOf(ctx, session.orgId, order._id, totals.totalCents))
+        ?._id;
 
     await ctx.db.patch(order._id, {
       status: "closed",
