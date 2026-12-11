@@ -17,6 +17,7 @@ import {
 import { GlobalDiscountSelect } from "#/components/global-discount-select.tsx";
 import { errorMessage, posErrorOf } from "#/lib/errors";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
+import { formatMarginPercent, profitMarginOf } from "#/lib/margin.ts";
 import { netContentOf } from "#/lib/net-content.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 import {
@@ -163,6 +164,65 @@ function priceValueOf(product: Doc<"products">): string {
 function priceToSave(raw: string, scaleKey: boolean): number | undefined {
   if (scaleKey) return 0;
   return parsePriceToCents(raw);
+}
+
+/** Empty → no cost loaded; otherwise an amount above zero, typed like a price. */
+function parseCost(raw: string): number | undefined | "invalid" {
+  if (raw.trim() === "") return undefined;
+  return parsePriceToCents(raw) ?? "invalid";
+}
+
+/** The cost field text for a stored cost; empty when none is loaded. */
+function costValueOf(costPriceCents: number | undefined): string {
+  return costPriceCents === undefined ? "" : centsToPriceInput(costPriceCents);
+}
+
+/** Red for a product that sells below its cost. */
+function marginClassOf(profitCents: number): string {
+  return profitCents < 0 ? "text-destructive" : "text-muted-foreground";
+}
+
+/**
+ * What the price and the cost typed in a form leave per unit, while both
+ * read as amounts: "Ganancia por unidad: $ 40,00 · margen 40% · recargo
+ * 66,7%". The markup shows here only, where a price is set from its cost.
+ */
+function MarginNote({
+  unitPriceCents,
+  costPriceCents,
+}: {
+  unitPriceCents: number | undefined;
+  costPriceCents: number | undefined | "invalid";
+}) {
+  if (unitPriceCents === undefined || costPriceCents === "invalid") return null;
+  const margin = profitMarginOf({ unitPriceCents, costPriceCents });
+  if (!margin) return null;
+  return (
+    <p className={`text-sm tabular-nums ${marginClassOf(margin.profitCents)}`}>
+      Ganancia por unidad: {formatCents(margin.profitCents)} · margen{" "}
+      {formatMarginPercent(margin.marginPercent)}
+      {margin.markupPercent !== undefined &&
+        ` · recargo ${formatMarginPercent(margin.markupPercent)}`}
+    </p>
+  );
+}
+
+/**
+ * "margen 40%" under a price of the catalog list, for a product with a
+ * cost and a price of its own. A tenth column for the cost would push the
+ * row's buttons out of the card, so the cost and the profit are its tooltip.
+ */
+function MarginLine({ product }: { product: Doc<"products"> }) {
+  const margin = profitMarginOf(product);
+  if (!margin || product.costPriceCents === undefined) return null;
+  return (
+    <span
+      className={`block text-xs ${marginClassOf(margin.profitCents)}`}
+      title={`Costo ${formatCents(product.costPriceCents)} · ganancia ${formatCents(margin.profitCents)}`}
+    >
+      margen {formatMarginPercent(margin.marginPercent)}
+    </span>
+  );
 }
 
 /** The locked price field's text on a code whose scale labels bring the amount. */
@@ -377,6 +437,7 @@ function editorValuesOf(product: Doc<"products">, promotions: Promotion[]) {
   return {
     name: product.name,
     price: priceValueOf(product),
+    cost: costValueOf(product.costPriceCents),
     content: contentValueOf(netContentOf(product)),
     stock: stockValueOf(product.stockQuantity),
     ivaRateId: String(product.ivaRateId ?? DEFAULT_IVA_RATE_ID),
@@ -474,6 +535,7 @@ function ProductForm({
   const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [price, setPrice] = useState("");
+  const [cost, setCost] = useState("");
   const [content, setContent] = useState("");
   const [stock, setStock] = useState("");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
@@ -499,6 +561,7 @@ function ProductForm({
   function clearFields() {
     setName("");
     setPrice("");
+    setCost("");
     setContent("");
     setStock("");
     setIvaRateId(String(DEFAULT_IVA_RATE_ID));
@@ -586,6 +649,7 @@ function ProductForm({
     if (loadedBarcode === existing.barcode) return;
     setName(existing.name);
     setPrice(priceValueOf(existing));
+    setCost(costValueOf(existing.costPriceCents));
     setContent(contentValueOf(netContentOf(existing)));
     // For an existing product the stock field is a receive delta, not the
     // total, so it starts empty; the current count shows below the form.
@@ -629,6 +693,7 @@ function ProductForm({
   const priceCents = priceToSave(price, scaleKey);
   // An article priced by its scale label has no price the store could charge.
   const publishable = !scaleKey && priceCents !== 0;
+  const costInput = parseCost(cost);
   const netContent = parseContent(content);
   const stockInput = parseStock(stock);
   /** For an existing product the field is a receive delta, so 0 says nothing. */
@@ -637,18 +702,20 @@ function ProductForm({
   const canSave =
     barcode.trim() !== "" &&
     // The lookup has answered, and an existing product's values are in the
-    // form: before that a save could clear what wasn't loaded yet (content,
-    // promotion) or take a scale code's price away without saying so.
+    // form: before that a save could clear what wasn't loaded yet (cost,
+    // content, promotion) or take a scale code's price away without saying so.
     (existing === null ||
       (existing !== undefined && loadedBarcode === barcode.trim())) &&
     name.trim() !== "" &&
     priceCents !== undefined &&
+    costInput !== "invalid" &&
     netContent !== "invalid" &&
     !stockInvalid;
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
-    // canSave already rules out an invalid content (TS narrows through it).
+    // canSave already rules out an invalid cost or content (TS narrows
+    // through it).
     if (!canSave || upsert.isPending) return;
     setImageError(undefined);
     upsert.mutate({
@@ -657,6 +724,8 @@ function ProductForm({
         name: name.trim(),
         unitPriceCents: priceCents!,
         ivaRateId: Number(ivaRateId),
+        // An emptied field clears the stored cost.
+        costPriceCents: costInput ?? null,
         netContent,
         promotionId: promotionArgOf(promotionId),
         ...(globalAppliesPicked
@@ -693,7 +762,12 @@ function ProductForm({
           con los datos guardados y el código queda seleccionado para el
           siguiente escaneo. El precio es final
           (IVA incluido); la alícuota solo se usa para discriminar el IVA en
-          Facturas A y B. Un artículo de la balanza (cabecera + PLU, como{" "}
+          Facturas A y B. El costo es opcional: es lo que le pagás al
+          proveedor por unidad, también con IVA incluido. Si lo cargás, se
+          muestra la ganancia por unidad, con el margen (la ganancia sobre el
+          precio de venta) y el recargo (la ganancia sobre el costo), sin
+          contar promociones ni descuentos; el catálogo muestra el margen
+          debajo del precio. Un artículo de la balanza (cabecera + PLU, como{" "}
           <span className="font-mono">200209</span>) no lleva precio cuando
           la etiqueta de la balanza trae el importe: el campo queda bloqueado
           y se cobra solo escaneando esa etiqueta. Si alguna plantilla de la
@@ -852,11 +926,20 @@ function ProductForm({
                 <StockMovements productId={existing._id} />
               </>
             )}
-            <div
-              className={`grid grid-cols-1 gap-4 sm:items-end ${
-                storeCatalog !== undefined ? "sm:grid-cols-4" : "sm:grid-cols-3"
-              }`}
-            >
+            {/* With a store its two fields wrap to a second line. */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:items-end">
+              <Field>
+                <FieldLabel htmlFor="cost">Costo (ARS)</FieldLabel>
+                <Input
+                  id="cost"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="6000,00"
+                  value={cost}
+                  onChange={(event) => setCost(event.target.value)}
+                  aria-invalid={costInput === "invalid"}
+                />
+              </Field>
               <Field>
                 <FieldLabel>Promoción</FieldLabel>
                 <PromotionSelect
@@ -906,6 +989,7 @@ function ProductForm({
                 </>
               )}
             </div>
+            <MarginNote unitPriceCents={priceCents} costPriceCents={costInput} />
             {imageError && (
               <p className="text-sm text-amber-700 dark:text-amber-400">
                 El producto se guardó, pero la imagen no se subió: {imageError}
@@ -1152,6 +1236,7 @@ function ProductRow({
       </TableCell>
       <TableCell className="text-right tabular-nums">
         {catalogPriceText(product)}
+        <MarginLine product={product} />
       </TableCell>
       <TableCell className="text-right tabular-nums">
         <ContentCell product={product} />
@@ -1398,6 +1483,7 @@ function ProductEditor({
   // The scale labels bring the amount, so the price stays locked empty.
   const scaleKey = isScaleAmountKey(product.barcode, scaleTemplates);
   const priceCents = priceToSave(values.price, scaleKey);
+  const costInput = parseCost(values.cost);
   const netContent = parseContent(values.content);
   const stockInput = parseStock(values.stock);
   // An article priced by its scale label has no price the store could charge.
@@ -1405,6 +1491,7 @@ function ProductEditor({
   const canSave =
     values.name.trim() !== "" &&
     priceCents !== undefined &&
+    costInput !== "invalid" &&
     netContent !== "invalid" &&
     stockInput !== "invalid" &&
     values.description.length <= PRODUCT_DESCRIPTION_MAX_LENGTH;
@@ -1448,6 +1535,28 @@ function ProductEditor({
               />
             </Field>
             <Field className="min-w-0">
+              <FieldLabel htmlFor={`${fieldId}-cost`}>Costo (ARS)</FieldLabel>
+              <Input
+                id={`${fieldId}-cost`}
+                className="text-right"
+                inputMode="decimal"
+                placeholder="—"
+                value={values.cost}
+                onChange={(event) => setValue("cost", event.target.value)}
+                aria-invalid={costInput === "invalid"}
+              />
+            </Field>
+          </div>
+          <MarginNote unitPriceCents={priceCents} costPriceCents={costInput} />
+          {scaleKey && !sellsByScaleLabel(product) && (
+            <p className="text-sm text-amber-700 dark:text-amber-400">
+              Tiene precio {formatCents(product.unitPriceCents)}, pero la
+              etiqueta de la balanza trae el importe: al guardar queda sin
+              precio y se cobra solo escaneando esa etiqueta.
+            </p>
+          )}
+          <div className="grid grid-cols-2 items-start gap-4">
+            <Field className="min-w-0">
               <FieldLabel htmlFor={`${fieldId}-content`}>Contenido</FieldLabel>
               <Input
                 id={`${fieldId}-content`}
@@ -1458,15 +1567,6 @@ function ProductEditor({
                 aria-invalid={netContent === "invalid"}
               />
             </Field>
-          </div>
-          {scaleKey && !sellsByScaleLabel(product) && (
-            <p className="text-sm text-amber-700 dark:text-amber-400">
-              Tiene precio {formatCents(product.unitPriceCents)}, pero la
-              etiqueta de la balanza trae el importe: al guardar queda sin
-              precio y se cobra solo escaneando esa etiqueta.
-            </p>
-          )}
-          <div className="grid grid-cols-2 items-start gap-4">
             <Field className="min-w-0">
               <FieldLabel htmlFor={`${fieldId}-stock`}>Stock</FieldLabel>
               <Input
@@ -1489,15 +1589,15 @@ function ProductEditor({
                 El total tras un recuento; vacío, no se controla.
               </FieldDescription>
             </Field>
-            <Field className="min-w-0">
-              <FieldLabel htmlFor={`${fieldId}-iva`}>IVA</FieldLabel>
-              <IvaSelect
-                id={`${fieldId}-iva`}
-                value={values.ivaRateId}
-                onChange={(ivaRateId) => setValue("ivaRateId", ivaRateId)}
-              />
-            </Field>
           </div>
+          <Field>
+            <FieldLabel htmlFor={`${fieldId}-iva`}>IVA</FieldLabel>
+            <IvaSelect
+              id={`${fieldId}-iva`}
+              value={values.ivaRateId}
+              onChange={(ivaRateId) => setValue("ivaRateId", ivaRateId)}
+            />
+          </Field>
           <Field>
             <FieldLabel htmlFor={`${fieldId}-promotion`}>Promoción</FieldLabel>
             <PromotionSelect
@@ -1559,7 +1659,13 @@ function ProductEditor({
         <Button
           disabled={!canSave || saving}
           onClick={() => {
-            if (stockInput === "invalid" || netContent === "invalid") return;
+            if (
+              stockInput === "invalid" ||
+              netContent === "invalid" ||
+              costInput === "invalid"
+            ) {
+              return;
+            }
             onSave({
               barcode: product.barcode,
               // Refused once the product is deleted, instead of recreating it.
@@ -1567,6 +1673,8 @@ function ProductEditor({
               name: values.name.trim(),
               unitPriceCents: priceCents!,
               ivaRateId: Number(values.ivaRateId),
+              // An emptied field clears the stored cost.
+              costPriceCents: costInput ?? null,
               netContent,
               promotionId: promotionArgOf(values.promotionId),
               globalDiscountApplies: values.globalApplies === "yes",

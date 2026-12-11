@@ -21,6 +21,7 @@ const INVALID_PRODUCT_MESSAGES = {
   "barcode-missing": "El código de barras es obligatorio.",
   "name-missing": "El nombre es obligatorio.",
   "price-not-positive": "El precio debe ser mayor a cero.",
+  "cost-not-positive": "El costo debe ser mayor a cero.",
   "iva-rate-unknown": "Alícuota de IVA inválida.",
   "net-content-invalid":
     "El contenido debe ser una cantidad entera mayor a cero.",
@@ -38,6 +39,7 @@ export class InvalidProductError extends Schema.TaggedError<InvalidProductError>
       "barcode-missing",
       "name-missing",
       "price-not-positive",
+      "cost-not-positive",
       "iva-rate-unknown",
       "net-content-invalid",
       "stock-not-integer",
