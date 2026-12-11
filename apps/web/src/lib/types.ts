@@ -1,3 +1,5 @@
+import type { InvoiceClass } from "@arca-sdk/core/invoice";
+
 /** Client-safe view of an invoice row stored in Convex. */
 export interface InvoiceRow {
   _id: string;
@@ -27,6 +29,8 @@ export interface InvoiceRow {
   errors?: { code: number; msg: string }[];
   /** Notas de crédito: the invoice this row annuls (CbtesAsoc reference). */
   annulsId?: string;
+  /** Facturas issued for a ticket first recorded without one: that sale. */
+  saleId?: string;
   /** Notas de crédito: the voucher of the invoice annulled, attached by the list queries. */
   annulled?: VoucherRef;
   /** Approved facturas: the approved nota de crédito annulling it, attached by the list queries. */
@@ -49,4 +53,17 @@ export interface SaleRow {
   totalCents: number;
   /** Idempotency key of the createSale call; absent on older rows. */
   operationId?: string;
+  /** The factura issued for it afterwards; the lists leave such sales out. */
+  invoiceId?: string;
+  /**
+   * The factura this ticket is waiting on: its emission ended without
+   * ARCA's answer (or is under way), and the retry repeats exactly it.
+   */
+  pendingInvoice?: {
+    operationId: string;
+    invoiceClass: InvoiceClass;
+    receptorCuit?: string;
+    receptorCondicionIVAId?: number;
+    receptorDoc?: string;
+  };
 }

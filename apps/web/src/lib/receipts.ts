@@ -13,10 +13,12 @@ import {
   invoiceClassLabel,
   isCreditNoteType,
   receptorDocLabel,
+  type InvoiceClass,
 } from "@arca-sdk/core/invoice";
 import { formatVoucher } from "@arca-sdk/core/format";
-import type { ReceiptKind } from "@arca-sdk/reports/lib/receipts";
+import type { ReceiptKind, ReceiptStatus } from "@arca-sdk/reports/lib/receipts";
 import type { InvoiceRow, SaleRow, VoucherRef } from "#/lib/types";
+import type { CreateInvoiceResult, SettingsView } from "#/server/functions";
 
 /**
  * A stored receipt as the screens list it, whether it came from `invoices`
@@ -36,7 +38,8 @@ export interface Receipt {
   voucher?: string;
   /** The money that changed hands: what was charged, or on a nota de crédito what it gave back. */
   totalCents: number;
-  status: InvoiceRow["status"] | "sale";
+  /** Never a devolución, as for `kind`. */
+  status: Exclude<ReceiptStatus, "return">;
   cae?: string;
   caeExpiration?: string;
   receptor?: string;
@@ -52,6 +55,16 @@ export interface Receipt {
    * when the nota is asked for.
    */
   annullable?: InvoiceRow;
+  /**
+   * Whether a factura may still be issued for this receipt: a ticket
+   * without invoice (the lists leave out the ones that got it).
+   */
+  invoiceable: boolean;
+  /**
+   * The factura this ticket is waiting on: its emission ended without
+   * ARCA's answer, and the retry repeats exactly this class and receiver.
+   */
+  pendingInvoice?: { invoiceClass: InvoiceClass; receptor?: string };
   /** Undefined when there is nothing to print (a rejected attempt). */
   buildTicket?: (width: PaperWidth) => Uint8Array;
 }
@@ -92,28 +105,68 @@ export function invoiceReceipt(
     annuls: row.annulled && voucherName(row.annulled),
     annulledBy: row.annulledBy && voucherName(row.annulledBy),
     annullable: annullable ? row : undefined,
+    invoiceable: false,
     buildTicket: printable
       ? (width) => buildFacturaTicket(printable, business, width)
       : undefined,
   };
 }
 
-/** A `sales` row on screen: a ticket without invoice. */
+/** A `sales` row on screen: a ticket without invoice, maybe waiting on its factura. */
 export function saleReceipt(row: SaleRow, business: BusinessInfo): Receipt {
   const printable: PrintableSale = {
     createdAt: row.createdAt,
     amount: row.totalCents / 100,
   };
+  const pending = row.pendingInvoice;
   return {
     key: row._id,
     kind: "sale",
     createdAt: row.createdAt,
     title: "Ticket sin factura",
     totalCents: row.totalCents,
-    status: "sale",
+    status: pending ? "pendingInvoice" : "sale",
     errors: [],
     observations: [],
+    invoiceable: row.invoiceId === undefined,
+    pendingInvoice: pending && {
+      invoiceClass: pending.invoiceClass,
+      receptor: pending.receptorCuit ?? pending.receptorDoc,
+    },
     buildTicket: (width) => buildSaleTicket(printable, business, width),
+  };
+}
+
+/**
+ * The ticket of a factura or nota de crédito ARCA just authorized, from
+ * its answer: the receiver exactly as it was sent to WSFE. Undefined while
+ * there is nothing to print (no CAE, ARCA not configured).
+ */
+export function resultPrintable(
+  result: CreateInvoiceResult,
+  settings: SettingsView,
+  extra: Pick<PrintableInvoice, "asociado"> = {},
+): PrintableInvoice | undefined {
+  if (!settings.configured || result.status !== "approved" || !result.cae) {
+    return undefined;
+  }
+  return {
+    createdAt: Date.now(),
+    environment: settings.environment,
+    cuit: settings.cuit,
+    pointOfSale: settings.pointOfSale,
+    voucherType: result.voucherType,
+    voucherNumber: result.voucherNumber,
+    amount: result.totalCents / 100,
+    currency: "PES",
+    cae: result.cae,
+    caeExpiration: result.caeExpiration,
+    docTipo: result.docTipo,
+    docNro: result.docNro,
+    receptorCondicionIVAId: result.condicionIVAId,
+    netAmount: result.netAmount,
+    ivaAmount: result.ivaAmount,
+    ...extra,
   };
 }
 

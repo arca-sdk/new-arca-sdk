@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp, FileText } from "lucide-react";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Table,
@@ -30,7 +30,8 @@ import {
   ReceiptStatusBadge,
 } from "@arca-sdk/reports/components/receipt-status";
 import { InvoiceResult } from "#/components/invoice-result";
-import type { Receipt } from "#/lib/receipts";
+import { InvoiceSaleDialog } from "#/components/invoice-sale-dialog";
+import { resultPrintable, type Receipt } from "#/lib/receipts";
 import type { InvoiceRow } from "#/lib/types";
 import {
   createCreditNote,
@@ -106,24 +107,38 @@ function ReceiptDetail({ receipt }: { receipt: Receipt }) {
 
 /**
  * Receipts as cards on narrow screens and as a table on wide ones, with
- * their actions: the detail, the reprint and the nota de crédito that
- * annuls a factura. `when` picks how the date shows: the whole timestamp
- * on a list that spans days, the time alone on a list of one day.
+ * their actions: the detail, the reprint, the nota de crédito that annuls
+ * a factura and the factura of a ticket without one (or its retry, when
+ * ARCA never answered). `when` picks how the date shows: the whole
+ * timestamp on a list that spans days, the time alone on a list of one day.
+ *
+ * An empty list shows `empty` in place of the rows, and stays mounted:
+ * invoicing a day's only ticket takes it off that day's list, and the
+ * dialog with ARCA's answer must not go with it.
  */
 export function ReceiptList({
   receipts,
   settings,
   when,
+  empty,
 }: {
   receipts: Receipt[];
   settings: SettingsView;
   when: "timestamp" | "time";
+  empty: React.ReactNode;
 }) {
   const formatWhen = when === "time" ? formatTime : formatTimestamp;
   const business = businessInfo(settings);
   const [openKey, setOpenKey] = useState<string | undefined>();
   const toggle = (key: string) =>
     setOpenKey((current) => (current === key ? undefined : key));
+  const [invoicing, setInvoicing] = useState<Receipt | undefined>();
+  // The ticket as the list has it now: a failed attempt can leave it
+  // waiting on the factura that was asked for, which the dialog must then
+  // repeat. Once invoiced it leaves the list, and the dialog keeps the
+  // ticket it opened with.
+  const invoicingNow =
+    invoicing && (receipts.find((receipt) => receipt.key === invoicing.key) ?? invoicing);
 
   const [ncResult, setNcResult] = useState<CreateInvoiceResult | undefined>();
   const [ncPrintable, setNcPrintable] = useState<
@@ -139,26 +154,9 @@ export function ReceiptList({
       }),
     onSuccess: (result, original) => {
       setNcResult(result);
-      if (settings.configured && result.status === "approved" && result.cae) {
-        setNcPrintable({
-          createdAt: Date.now(),
-          environment: settings.environment,
-          cuit: settings.cuit,
-          pointOfSale: settings.pointOfSale,
-          voucherType: result.voucherType,
-          voucherNumber: result.voucherNumber,
-          amount: original.amount,
-          currency: "PES",
-          cae: result.cae,
-          caeExpiration: result.caeExpiration,
-          docTipo: result.docTipo,
-          docNro: result.docNro,
-          receptorCondicionIVAId: result.condicionIVAId,
-          netAmount: result.netAmount,
-          ivaAmount: result.ivaAmount,
-          asociado: asociadoOf(original),
-        });
-      }
+      setNcPrintable(
+        resultPrintable(result, settings, { asociado: asociadoOf(original) }),
+      );
     },
   });
 
@@ -202,15 +200,27 @@ export function ReceiptList({
             Crear nota de crédito
           </Button>
         ) : null}
+        {settings.configured && receipt.invoiceable ? (
+          <Button
+            variant={receipt.pendingInvoice ? "default" : "outline"}
+            size="sm"
+            onClick={() => setInvoicing(receipt)}
+            title="Emitir la factura de este ticket"
+          >
+            <FileText />
+            {receipt.pendingInvoice ? "Reintentar factura" : "Facturar"}
+          </Button>
+        ) : null}
       </>
     );
   }
 
   return (
     <div className="flex flex-col gap-4">
+      {receipts.length === 0 ? empty : null}
       {/* Mobile: one card per receipt so the actions never hide behind a
           horizontal scroll. */}
-      <div className="flex flex-col gap-3 md:hidden">
+      <div className="flex flex-col gap-3 empty:hidden md:hidden">
         {receipts.map((receipt) => (
           <div
             key={receipt.key}
@@ -238,7 +248,7 @@ export function ReceiptList({
         ))}
       </div>
 
-      <div className="hidden md:block">
+      <div className={receipts.length === 0 ? "hidden" : "hidden md:block"}>
         <Table>
           <TableHeader>
             <TableRow>
@@ -278,6 +288,15 @@ export function ReceiptList({
           business={business}
         />
       ) : null}
+
+      <InvoiceSaleDialog
+        receipt={invoicingNow}
+        settings={settings}
+        business={business}
+        onOpenChange={(open) => {
+          if (!open) setInvoicing(undefined);
+        }}
+      />
     </div>
   );
 }

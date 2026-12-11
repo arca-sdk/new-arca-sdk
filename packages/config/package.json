@@ -2,9 +2,11 @@
   "name": "@arca-sdk/config",
   "private": true,
   "type": "module",
-  "description": "Shared tsconfig presets and Vite/Vitest config for the apps in this monorepo.",
+  "description": "Shared tsconfig presets, Vite/Vitest config and test helpers for the apps in this monorepo.",
   "exports": {
     "./tsconfig/*": "./tsconfig/*",
+    "./convex-fake": "./src/convex-fake.ts",
+    "./wsfe-fake": "./src/wsfe-fake.ts",
     "./vite": "./src/vite.ts",
     "./vitest": "./src/vitest.ts"
   },

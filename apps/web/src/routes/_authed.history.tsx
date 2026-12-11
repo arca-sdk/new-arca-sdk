@@ -43,7 +43,7 @@ function HistoryPage() {
   const navigate = Route.useNavigate();
   return (
     <DayPage
-      description="Las facturas, las notas de crédito y las ventas sin factura de un día, para consultar, reimprimir o anular."
+      description="Las facturas, las notas de crédito y las ventas sin factura de un día, para consultar, reimprimir, anular o facturar."
       date={date}
       onChange={(next) => navigate({ search: next === undefined ? {} : { date: next } })}
     >
@@ -114,13 +114,16 @@ function DayReceipts({ day }: { day: string }) {
           )}
         </CardHeader>
         <CardContent>
-          {receipts.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No hay comprobantes ese día.
-            </p>
-          ) : (
-            <ReceiptList receipts={receipts} settings={settings} when="time" />
-          )}
+          <ReceiptList
+            receipts={receipts}
+            settings={settings}
+            when="time"
+            empty={
+              <p className="text-sm text-muted-foreground">
+                No hay comprobantes ese día.
+              </p>
+            }
+          />
         </CardContent>
       </Card>
     </>

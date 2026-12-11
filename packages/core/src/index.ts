@@ -19,11 +19,13 @@ export {
   ArcaSoapFaultError,
   ArcaUnexpectedResponseError,
   describeErrorChain,
+  unreachableArcaError,
 } from "./errors";
 export type {
   ArcaErrorOptions,
   ArcaSoapFaultErrorOptions,
   ArcaUnexpectedResponseErrorOptions,
+  DescribeErrorChainOptions,
 } from "./errors";
 
 // HTTP / TLS
@@ -64,6 +66,7 @@ export {
   ArcaAmbiguousEmissionError,
   emitVoucher,
   findAuthorizedVoucher,
+  isUnansweredEmission,
   lastAuthorizedVoucherNumber,
   toWsfeMessages,
 } from "./wsfe/emission";

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { sumReceipts } from "@arca-sdk/reports/lib/receipts";
-import { invoiceReceipt, mergeReceipts, saleReceipt } from "./receipts.ts";
+import {
+  invoiceReceipt,
+  mergeReceipts,
+  resultPrintable,
+  saleReceipt,
+} from "./receipts.ts";
 import type { InvoiceRow, SaleRow } from "./types.ts";
 
 function invoice(overrides: Partial<InvoiceRow> = {}): InvoiceRow {
@@ -56,6 +61,8 @@ describe("invoiceReceipt", () => {
     expect(receipt.annullable?._id).toBe("inv1");
     expect(receipt.buildTicket).toBeDefined();
     expect(receipt.buildTicket!(80).length).toBeGreaterThan(0);
+    // It is already a factura.
+    expect(receipt.invoiceable).toBe(false);
   });
 
   it("stops offering a nota de crédito once one annulled the factura", () => {
@@ -112,6 +119,77 @@ describe("saleReceipt", () => {
     expect(receipt.status).toBe("sale");
     expect(receipt.totalCents).toBe(4550);
     expect(decode(receipt.buildTicket!(80))).toContain("$ 45.50");
+    expect(receipt.invoiceable).toBe(true);
+    expect(receipt.pendingInvoice).toBeUndefined();
+  });
+
+  it("shows a ticket waiting on its factura as pending, with what the retry repeats", () => {
+    const receipt = saleReceipt(
+      sale({
+        pendingInvoice: {
+          operationId: "op1",
+          invoiceClass: "B",
+          receptorDoc: "30111222",
+        },
+      }),
+      {},
+    );
+    expect(receipt.status).toBe("pendingInvoice");
+    expect(receipt.invoiceable).toBe(true);
+    expect(receipt.pendingInvoice).toEqual({ invoiceClass: "B", receptor: "30111222" });
+    // Its non-fiscal ticket still prints.
+    expect(decode(receipt.buildTicket!(80))).toContain("$ 45.50");
+  });
+});
+
+describe("resultPrintable", () => {
+  const settings = {
+    configured: true as const,
+    cuit: 20111111112,
+    environment: "homologacion" as const,
+    pointOfSale: 3,
+    issuerIvaCondition: "responsable_inscripto" as const,
+    facturaALeyenda: false,
+    hasCertificate: true,
+    hasPrivateKey: true,
+  };
+  const approved = {
+    status: "approved" as const,
+    invoiceClass: "B" as const,
+    voucherType: 6,
+    voucherNumber: 12,
+    totalCents: 1_250_000,
+    docTipo: 96,
+    docNro: 30111222,
+    condicionIVAId: 5,
+    netAmount: 10_330.58,
+    ivaAmount: 2_169.42,
+    cae: "75318079800001",
+    caeExpiration: "20261207",
+    errors: [],
+    observations: [],
+  };
+
+  it("prints an approved factura with the receiver as it was sent to ARCA", () => {
+    expect(resultPrintable(approved, settings)).toMatchObject({
+      environment: "homologacion",
+      cuit: 20111111112,
+      pointOfSale: 3,
+      voucherType: 6,
+      voucherNumber: 12,
+      amount: 12_500,
+      cae: "75318079800001",
+      docTipo: 96,
+      docNro: 30111222,
+      receptorCondicionIVAId: 5,
+    });
+  });
+
+  it("has nothing to print for a rejection or without ARCA configured", () => {
+    expect(
+      resultPrintable({ ...approved, status: "rejected", cae: undefined }, settings),
+    ).toBeUndefined();
+    expect(resultPrintable(approved, { configured: false })).toBeUndefined();
   });
 });
 
@@ -123,14 +201,19 @@ describe("sumReceipts", () => {
       invoiceReceipt(creditNote(), {}),
       invoiceReceipt(invoice({ _id: "inv3", status: "rejected", cae: undefined }), {}),
       saleReceipt(sale(), {}),
+      // Still a ticket without invoice until ARCA answers.
+      saleReceipt(
+        sale({ _id: "sale2", pendingInvoice: { operationId: "op1", invoiceClass: "C" } }),
+        {},
+      ),
     ];
     expect(sumReceipts(receipts)).toEqual({
       invoicedCents: 3000 + 1250 - 3000,
-      salesCents: 4550,
+      salesCents: 4550 * 2,
       invoices: 2,
       rejected: 1,
       creditNotes: 1,
-      sales: 1,
+      sales: 2,
       returns: 0,
     });
   });
