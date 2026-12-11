@@ -505,7 +505,11 @@ export function rankProducts(
     // A product whose units all came back still shows when it left a cost
     // behind: goods returned damaged are a loss the ranking must not hide.
     .filter(
-      (row) => row.units !== 0 || row.revenueCents !== 0 || row.costCents !== 0,
+      (row) =>
+        row.units !== 0 ||
+        row.revenueCents !== 0 ||
+        row.costCents !== 0 ||
+        row.costedRevenueCents !== 0,
     )
     .map((row) => ({
       ...row,

@@ -387,7 +387,8 @@ export const backfill = internalMutation({
       if (ticket && isReturn) {
         await applyRollups(ctx, row.orgId, ticket, -1, {
           countTicket: false,
-          goodsLost: row.restocked === false,
+          // As when it was recorded: lost unless it says it was restocked.
+          goodsLost: row.restocked !== true,
         });
       } else if (ticket) {
         await applyRollups(ctx, row.orgId, ticket);
