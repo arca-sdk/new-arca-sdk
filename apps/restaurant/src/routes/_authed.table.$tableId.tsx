@@ -33,6 +33,8 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
+import { ReceiptStatusBadge } from "@arca-sdk/reports/components/receipt-status";
+import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import { settleTable, type SettleResult } from "#/server/settle";
 import { settingsQueryOptions } from "#/lib/queries";
 import {
@@ -111,6 +113,15 @@ function TableDetail() {
       tableId: tableId as Id<"tables">,
     }),
   );
+  // Kept here, not in the settle card: settling frees the table, and the
+  // card goes away with the comanda as soon as Convex says so — often
+  // before the answer arrives.
+  const [settled, setSettled] = useState<Settled | undefined>();
+  // A new visit at the table ends the showing: were it canceled, the free
+  // table must not bring back the previous visit's "Mesa cobrada".
+  if (settled && detail?.order && detail.order._id !== settled.orderId) {
+    setSettled(undefined);
+  }
 
   if (!detail) {
     return <p className="text-sm text-muted-foreground">Cargando mesa…</p>;
@@ -141,6 +152,11 @@ function TableDetail() {
         ) : null}
       </div>
 
+      {settled &&
+      (detail.order === null || detail.order._id === settled.orderId) ? (
+        <SettledCard settled={settled} />
+      ) : null}
+
       {detail.order === null ? (
         <FreeTable tableId={detail.table._id} number={detail.table.number} />
       ) : (
@@ -149,6 +165,7 @@ function TableDetail() {
           state={detail.table.state}
           order={detail.order}
           isCashier={isCashier}
+          onSettled={setSettled}
         />
       )}
     </div>
@@ -197,11 +214,13 @@ function OpenOrder({
   state,
   order,
   isCashier,
+  onSettled,
 }: {
   tableId: Id<"tables">;
   state: "available" | "occupied" | "bill_requested";
   order: OrderView;
   isCashier: boolean;
+  onSettled: (settled: Settled) => void;
 }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
@@ -217,7 +236,7 @@ function OpenOrder({
           isCashier={isCashier}
         />
         {isCashier ? (
-          <SettleCard tableId={tableId} order={order} />
+          <SettleCard tableId={tableId} order={order} onSettled={onSettled} />
         ) : null}
         {isCashier ? <CancelCard tableId={tableId} /> : null}
       </div>
@@ -736,9 +755,11 @@ function wsfeErrors(message: string): { code: number; msg: string }[] {
 function SettleCard({
   tableId,
   order,
+  onSettled,
 }: {
   tableId: Id<"tables">;
   order: OrderView;
+  onSettled: (settled: Settled) => void;
 }) {
   const { data: settings } = useQuery(settingsQueryOptions);
   const [method, setMethod] = useState<PaymentMethod>("cash");
@@ -749,12 +770,20 @@ function SettleCard({
     String(RECEPTOR_CONDITIONS_A[0]?.id ?? 1),
   );
   const [receptorDoc, setReceptorDoc] = useState("");
-  const [result, setResult] = useState<SettleResult | null>(null);
 
   const settle = useMutation({
     mutationFn: (data: Parameters<typeof settleTable>[0]["data"]) =>
       settleTable({ data }),
-    onSuccess: setResult,
+    // The comanda that was sent, not the one on screen by now: the table
+    // may already show the next visit when the answer arrives.
+    onSuccess: (result, { paymentMethod, orderId }) => {
+      invoiceOperation.clear();
+      onSettled({
+        orderId: (orderId ?? order._id) as Id<"orders">,
+        method: paymentMethod,
+        result,
+      });
+    },
   });
 
   const configured = settings?.configured === true;
@@ -773,6 +802,20 @@ function SettleCard({
     invoiceClass && classes.includes(invoiceClass)
       ? invoiceClass
       : (classes[0] ?? null);
+  // The key of the request for the factura. The server emits under a claim
+  // of the comanda itself (see settleTable), so this one only tells it the
+  // page knows about claims; it still names one request per set of fiscal
+  // data, as the POS and the web app send it.
+  const invoiceOperation = useOperationId([
+    tableId,
+    order._id,
+    order.totals.totalCents,
+    emitInvoice,
+    selectedClass,
+    receptorCuit,
+    receptorCondicion,
+    receptorDoc,
+  ]);
 
   const hasItems = order.items.some((line) => line.voided === undefined);
   const authorizationHint = settle.error
@@ -781,31 +824,6 @@ function SettleCard({
         wsfeErrors(settle.error.message),
       )
     : undefined;
-
-  if (result) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Mesa cobrada</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2 text-sm">
-          <p>
-            Se cobró <strong>{formatCents(result.totalCents)}</strong> (
-            {PAYMENT_LABELS[method]}).
-          </p>
-          {result.invoice ? (
-            <p className="text-muted-foreground">
-              Factura {formatVoucher(result.invoice.pointOfSale, result.invoice.voucherNumber)}
-              {result.invoice.cae ? ` · CAE ${result.invoice.cae}` : ""}
-            </p>
-          ) : null}
-          <Button className="mt-2 self-start" render={<Link to="/" />}>
-            Volver a mesas
-          </Button>
-        </CardContent>
-      </Card>
-    );
-  }
 
   return (
     <Card>
@@ -942,6 +960,7 @@ function SettleCard({
           onClick={() =>
             settle.mutate({
               tableId,
+              orderId: order._id,
               paymentMethod: method,
               expectedTotalCents: order.totals.totalCents,
               emitInvoice: emitInvoice && configured,
@@ -950,6 +969,11 @@ function SettleCard({
               receptorCuit: receptorCuit || undefined,
               receptorCondicionIVAId: Number(receptorCondicion) || undefined,
               receptorDoc: receptorDoc || undefined,
+              operationId:
+                emitInvoice && configured
+                  ? invoiceOperation.acquire()
+                  : undefined,
+              acceptsPending: true,
             })
           }
         >
@@ -967,6 +991,60 @@ function SettleCard({
             ) : null}
           </>
         ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** A table just settled, as the page keeps showing it once the table is free. */
+interface Settled {
+  orderId: Id<"orders">;
+  method: PaymentMethod;
+  result: SettleResult;
+}
+
+/**
+ * What the cashier just charged: the factura ARCA authorized, or that it
+ * is pending because ARCA did not answer — the guests paid and the table
+ * is free either way.
+ */
+function SettledCard({ settled }: { settled: Settled }) {
+  const { result, method } = settled;
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <CardTitle>Mesa cobrada</CardTitle>
+          {result.invoicePending ? (
+            <ReceiptStatusBadge status="pendingInvoice" />
+          ) : null}
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2 text-sm">
+        <p>
+          Se cobró <strong>{formatCents(result.totalCents)}</strong> (
+          {PAYMENT_LABELS[method]}).
+        </p>
+        {result.invoice ? (
+          <p className="text-muted-foreground">
+            Factura {formatVoucher(result.invoice.pointOfSale, result.invoice.voucherNumber)}
+            {result.invoice.cae ? ` · CAE ${result.invoice.cae}` : ""}
+          </p>
+        ) : null}
+        {result.invoicePending ? (
+          <p>
+            ARCA no respondió, así que la mesa quedó cobrada y la factura
+            pendiente. Cuando ARCA vuelva, buscala en{" "}
+            <Link to="/manage" className="font-medium underline">
+              Salón › Historial
+            </Link>{" "}
+            y tocá <span className="font-medium">Reintentar factura</span>: si
+            ARCA llegó a autorizarla se recupera esa, no se emite otra.
+          </p>
+        ) : null}
+        <Button className="mt-2 self-start" render={<Link to="/" />}>
+          Volver a mesas
+        </Button>
       </CardContent>
     </Card>
   );

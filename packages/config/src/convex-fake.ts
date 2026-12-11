@@ -313,6 +313,16 @@ function compare(a: unknown, b: unknown): number {
   return 0;
 }
 
+/** A field of a row by its path, as an index names it: `payment.method`. */
+function at(row: Row, path: string): unknown {
+  let current: unknown = row;
+  for (const key of path.split(".")) {
+    if (typeof current !== "object" || current === null) return undefined;
+    current = (current as Record<string, unknown>)[key];
+  }
+  return current;
+}
+
 type Expression = (row: Row) => unknown;
 
 /** What `filter` hands its callback: Convex's expression builder, as far as the apps use it. */
@@ -344,23 +354,23 @@ class FakeQuery {
     const bounds: ((row: Row) => boolean)[] = [];
     const builder = {
       eq: (field: string, bound: unknown) => {
-        bounds.push((row) => compare(row[field], bound) === 0);
+        bounds.push((row) => compare(at(row, field), bound) === 0);
         return builder;
       },
       gt: (field: string, bound: unknown) => {
-        bounds.push((row) => compare(row[field], bound) > 0);
+        bounds.push((row) => compare(at(row, field), bound) > 0);
         return builder;
       },
       gte: (field: string, bound: unknown) => {
-        bounds.push((row) => compare(row[field], bound) >= 0);
+        bounds.push((row) => compare(at(row, field), bound) >= 0);
         return builder;
       },
       lt: (field: string, bound: unknown) => {
-        bounds.push((row) => compare(row[field], bound) < 0);
+        bounds.push((row) => compare(at(row, field), bound) < 0);
         return builder;
       },
       lte: (field: string, bound: unknown) => {
-        bounds.push((row) => compare(row[field], bound) <= 0);
+        bounds.push((row) => compare(at(row, field), bound) <= 0);
         return builder;
       },
     };
@@ -386,7 +396,7 @@ class FakeQuery {
       .filter((row) => this.predicates.every((predicate) => predicate(row)))
       .sort((a, b) => {
         for (const key of keys) {
-          const byKey = compare(a[key], b[key]);
+          const byKey = compare(at(a, key), at(b, key));
           if (byKey !== 0) return byKey;
         }
         return 0;

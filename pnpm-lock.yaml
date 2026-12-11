@@ -401,6 +401,9 @@ importers:
       '@arca-sdk/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@arca-sdk/reports':
+        specifier: workspace:*
+        version: link:../../packages/reports
       '@arca-sdk/ui':
         specifier: workspace:*
         version: link:../../packages/ui

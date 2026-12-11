@@ -1,10 +1,28 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
+import { isCreditNoteType } from "@arca-sdk/core/invoice";
 import { mutation, query } from "./_generated/server";
 import type { QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireCashier, requireOrg, type OrgSession } from "./auth";
-import { menuCategoryValidator, paymentMethodValidator } from "./schema";
+import {
+  menuCategoryValidator,
+  paymentMethodValidator,
+  pendingInvoiceValidator,
+} from "./schema";
 import { activeItems, orderTotals } from "./totals";
+
+type PendingInvoice = NonNullable<Doc<"orders">["pendingInvoice"]>;
+
+/** Whether two pending facturas are the same request: claim, class and receiver. */
+function samePendingInvoice(a: PendingInvoice, b: PendingInvoice): boolean {
+  return (
+    a.operationId === b.operationId &&
+    a.invoiceClass === b.invoiceClass &&
+    a.receptorCuit === b.receptorCuit &&
+    a.receptorCondicionIVAId === b.receptorCondicionIVAId &&
+    a.receptorDoc === b.receptorDoc
+  );
+}
 
 const MAX_QUANTITY = 999;
 const MAX_PRICE_CENTS = 1_000_000_000;
@@ -340,6 +358,31 @@ export const cancelOrder = mutation({
 });
 
 /**
+ * The approved factura already recorded for a comanda and for exactly this
+ * total, if any: a settle whose close failed after ARCA approved, or a retry
+ * that recorded it while another request was stalled. A comanda that has
+ * one is not invoiced again.
+ */
+async function approvedFacturaOf(
+  ctx: QueryCtx,
+  orgId: string,
+  orderId: Id<"orders">,
+  totalCents: number,
+): Promise<Doc<"invoices"> | undefined> {
+  const emitted = await ctx.db
+    .query("invoices")
+    .withIndex("by_order", (q) => q.eq("orderId", orderId))
+    .collect();
+  return emitted.find(
+    (row) =>
+      row.orgId === orgId &&
+      row.status === "approved" &&
+      !isCreditNoteType(row.voucherType) &&
+      Math.round(row.amount * 100) === totalCents,
+  );
+}
+
+/**
  * What the settle server function needs before charging: the billable lines
  * (denormalized for ARCA) and the authoritative total. Cashier-only.
  */
@@ -353,38 +396,85 @@ export const getSettleInfo = query({
     if (items.length === 0) {
       throw new Error("La comanda está vacía: no hay nada que cobrar.");
     }
+    const totals = orderTotals(order.items, order.globalDiscountPercent);
+    const invoice = await approvedFacturaOf(
+      ctx,
+      session.orgId,
+      order._id,
+      totals.totalCents,
+    );
     return {
       orderId: order._id,
       tableNumber: table.number,
       globalDiscountPercent: order.globalDiscountPercent ?? null,
-      totals: orderTotals(order.items, order.globalDiscountPercent),
-      items: items.map((item) => ({
-        name: item.name,
-        unitPriceCents: item.unitPriceCents,
-        quantity: item.quantity,
-        ivaRateId: item.ivaRateId,
-      })),
+      totals,
+      /** The factura this comanda already has, to settle with instead of emitting another. */
+      invoice: invoice
+        ? {
+            invoiceId: invoice._id,
+            voucherType: invoice.voucherType,
+            voucherNumber: invoice.voucherNumber,
+            pointOfSale: invoice.pointOfSale,
+            cae: invoice.cae,
+            caeExpiration: invoice.caeExpiration,
+          }
+        : null,
+      // The same lines a factura issued later bills (see invoiceableOrder).
+      items: billableLines(order),
     };
   },
 });
+
+/** The lines of a comanda as its factura bills them: the ones that count. */
+function billableLines(order: Doc<"orders">) {
+  return activeItems(order.items).map((item) => ({
+    name: item.name,
+    unitPriceCents: item.unitPriceCents,
+    quantity: item.quantity,
+    ivaRateId: item.ivaRateId,
+  }));
+}
 
 /**
  * Settles the table: records the payment, closes the order and frees the
  * table. `expectedTotalCents` is what the cashier saw (and what any ARCA
  * invoice was emitted for); if the order changed in between, the close is
  * refused so nobody pays a total that no longer matches the comanda.
+ *
+ * A comanda closed without naming its factura still gets the one already
+ * authorized for it, if there is one: a settle whose close failed after
+ * ARCA approved, or a retry that recorded the factura while this request
+ * was stalled. It is then neither left waiting on a factura nor offered
+ * another one from the history.
  */
 export const closeOrder = mutation({
   args: {
     tableId: v.id("tables"),
+    /**
+     * The comanda the cashier is charging. The table may have got another
+     * one since (this one canceled, a new visit opened) for the same total.
+     * Absent from server code deployed before it was sent.
+     */
+    orderId: v.optional(v.id("orders")),
     method: paymentMethodValidator,
     expectedTotalCents: v.number(),
     invoiceId: v.optional(v.id("invoices")),
+    /**
+     * The factura whose emission ended without ARCA's answer: the table is
+     * settled anyway and the factura retried from the history (see the
+     * schema).
+     */
+    pendingInvoice: v.optional(pendingInvoiceValidator),
   },
   handler: async (ctx, args) => {
     const session = await requireCashier(ctx);
     const table = await getOwnTable(ctx, session, args.tableId);
     const order = await getOpenOrder(ctx, table);
+    if (args.orderId !== undefined && args.orderId !== order._id) {
+      throw new ConvexError(
+        `La mesa ${table.number} ya tiene otra comanda: la que estabas cobrando se cerró o se canceló. Revisá y volvé a intentar.`,
+      );
+    }
 
     const totals = orderTotals(order.items, order.globalDiscountPercent);
     if (totals.totalCents !== args.expectedTotalCents) {
@@ -393,12 +483,19 @@ export const closeOrder = mutation({
       );
     }
 
+    const invoiceId =
+      args.invoiceId ??
+      (await approvedFacturaOf(ctx, session.orgId, order._id, totals.totalCents))
+        ?._id;
+
     await ctx.db.patch(order._id, {
       status: "closed",
       closedAt: Date.now(),
       closedBy: session.userId,
       payment: { method: args.method, totalCents: totals.totalCents },
-      invoiceId: args.invoiceId,
+      invoiceId,
+      // A comanda settled with its factura is not waiting on one.
+      pendingInvoice: invoiceId === undefined ? args.pendingInvoice : undefined,
     });
     await ctx.db.patch(table._id, {
       state: "available",
@@ -408,12 +505,124 @@ export const closeOrder = mutation({
   },
 });
 
-/** Recent settled/canceled visits, newest first, for the cashier's history. */
+/**
+ * A settled comanda a factura may still be issued for: the caller's, paid,
+ * with lines, and not invoiced yet. With the lines the factura bills and
+ * the total the table paid, which the factura must match.
+ */
+export async function invoiceableOrder(
+  ctx: QueryCtx,
+  orgId: string,
+  id: Id<"orders">,
+) {
+  const order = await ctx.db.get(id);
+  if (
+    !order ||
+    order.orgId !== orgId ||
+    order.status !== "closed" ||
+    order.invoiceId !== undefined ||
+    order.payment === undefined
+  ) {
+    return null;
+  }
+  const items = billableLines(order);
+  if (items.length === 0) return null;
+  return {
+    orderId: order._id,
+    tableNumber: order.tableNumber,
+    closedAt: order.closedAt ?? order.openedAt,
+    globalDiscountPercent: order.globalDiscountPercent,
+    items,
+    totalCents: order.payment.totalCents,
+    pendingInvoice: order.pendingInvoice,
+  };
+}
+
+/** A settled comanda as its factura needs it; null when it admits none (see invoiceableOrder). */
+export const getInvoiceableOrder = query({
+  args: { orderId: v.id("orders") },
+  handler: async (ctx, args) => {
+    const { orgId } = await requireCashier(ctx);
+    return await invoiceableOrder(ctx, orgId, args.orderId);
+  },
+});
+
+/**
+ * Marks a settled comanda as waiting on the factura about to be asked of
+ * ARCA, when the cashier invoices it from the history. It runs before the
+ * request, so a comanda whose factura ARCA may hold always says so, and the
+ * retry knows which request to repeat. The flag also says which operation
+ * claim is invoicing the comanda: a pending one is never replaced (that
+ * would forget the claim that knows which voucher to look up), and a caller
+ * holding a different claim, or about to send a different class or receiver
+ * than the flag names, is refused. The refusal is a ConvexError so its text
+ * reaches the cashier in production.
+ */
+export const markPendingInvoice = mutation({
+  args: { orderId: v.id("orders"), pendingInvoice: pendingInvoiceValidator },
+  handler: async (ctx, args) => {
+    const { orgId } = await requireCashier(ctx);
+    const found = await invoiceableOrder(ctx, orgId, args.orderId);
+    if (!found) throw new Error("Esa comanda ya tiene su factura.");
+    const pending = found.pendingInvoice;
+    if (!pending) {
+      await ctx.db.patch(found.orderId, { pendingInvoice: args.pendingInvoice });
+    } else if (!samePendingInvoice(pending, args.pendingInvoice)) {
+      // Another request flagged this comanda after this one read it. Under
+      // another claim, the two do not see each other; under the same one,
+      // the retry would repeat the flag's class and receiver, not the ones
+      // this request is about to send. Either way this one must stop here,
+      // before ARCA is asked, or the comanda could end up with two facturas.
+      throw new ConvexError(
+        "Ya hay una factura en curso para esta comanda. Esperá a que termine y volvé a intentar.",
+      );
+    }
+  },
+});
+
+/**
+ * Takes back a flag markPendingInvoice put on moments ago, when the emission
+ * it announced failed without anything the comanda could be waiting on (a
+ * validation, ARCA saying no before a voucher was requested). Only the flag
+ * of that same operation, and never while its claim remembers a requested
+ * voucher: then ARCA may hold the factura and the flag stays.
+ */
+export const clearPendingInvoice = mutation({
+  args: { orderId: v.id("orders"), operationId: v.string() },
+  handler: async (ctx, args) => {
+    const { orgId } = await requireCashier(ctx);
+    const order = await ctx.db.get(args.orderId);
+    if (
+      !order ||
+      order.orgId !== orgId ||
+      order.pendingInvoice?.operationId !== args.operationId
+    ) {
+      return;
+    }
+    const claim = await ctx.db
+      .query("invoiceOperations")
+      .withIndex("by_org_operation", (q) =>
+        q.eq("orgId", orgId).eq("operationId", args.operationId),
+      )
+      .unique();
+    if (claim?.attempt) return;
+    await ctx.db.patch(order._id, { pendingInvoice: undefined });
+  },
+});
+
+/** How many visits the history shows, and how many comandas waiting on a factura besides. */
+const HISTORY_LIMIT = 50;
+
+/**
+ * Recent settled/canceled visits, newest first, for the cashier's history.
+ * A comanda waiting on its factura stays listed however many visits came
+ * after it: the history is the only place its factura is retried from.
+ */
 export const listRecentOrders = query({
   args: {},
   handler: async (ctx) => {
     const { orgId } = await requireCashier(ctx);
-    const [closed, canceled] = await Promise.all([
+    const [closed, canceled, waiting] = await Promise.all([
       ctx.db
         .query("orders")
         .withIndex("by_org_status", (q) =>
@@ -428,10 +637,22 @@ export const listRecentOrders = query({
         )
         .order("desc")
         .take(50),
+      // Rows without the flag sort before every operation id.
+      ctx.db
+        .query("orders")
+        .withIndex("by_org_pendingInvoice", (q) =>
+          q.eq("orgId", orgId).gt("pendingInvoice.operationId", ""),
+        )
+        .take(HISTORY_LIMIT),
     ]);
-    return [...closed, ...canceled]
+    const recent = [...closed, ...canceled]
       .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
-      .slice(0, 50)
+      .slice(0, HISTORY_LIMIT);
+    const listed = new Set(recent.map((order) => order._id));
+    const older = waiting
+      .filter((order) => !listed.has(order._id))
+      .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0));
+    return [...recent, ...older]
       .map((order) => ({
         _id: order._id,
         tableNumber: order.tableNumber,
@@ -441,6 +662,16 @@ export const listRecentOrders = query({
         closedAt: order.closedAt ?? null,
         payment: order.payment ?? null,
         invoiceId: order.invoiceId ?? null,
+        /** The factura the comanda is waiting on: what the retry repeats. */
+        pendingInvoice: order.pendingInvoice
+          ? {
+              invoiceClass: order.pendingInvoice.invoiceClass,
+              receptor:
+                order.pendingInvoice.receptorCuit ??
+                order.pendingInvoice.receptorDoc ??
+                null,
+            }
+          : null,
         totals: orderTotals(order.items, order.globalDiscountPercent),
         itemsCount: activeItems(order.items).reduce(
           (sum, item) => sum + item.quantity,
