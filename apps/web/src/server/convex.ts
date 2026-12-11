@@ -1,5 +1,6 @@
 import { describeErrorChain } from "@arca-sdk/core";
 import { ConvexHttpClient } from "convex/browser";
+import { ConvexError } from "convex/values";
 import { env } from "#/env";
 import type { EncryptedValue } from "./crypto";
 
@@ -58,7 +59,9 @@ export function createConvexClient(token: string): ConvexHttpClient {
 /**
  * Runs a Convex query/mutation and, on failure, rethrows with the deployment
  * URL and the root cause — a plain "fetch failed" here almost always means
- * the deployment is unreachable or `npx convex dev` isn't running.
+ * the deployment is unreachable or `npx convex dev` isn't running. A
+ * ConvexError is a function telling the user something they can act on: its
+ * text goes on as it is.
  */
 export async function callConvex<T>(
   client: ConvexHttpClient,
@@ -67,6 +70,7 @@ export async function callConvex<T>(
   try {
     return await run(client);
   } catch (error) {
+    if (error instanceof ConvexError) throw new Error(String(error.data));
     throw new Error(
       `Convex (${deploymentUrl()}): ${describeErrorChain(error)}. Verificá que VITE_CONVEX_URL apunte a tu deployment y que \`npx convex dev\` esté corriendo.`,
       { cause: error },
