@@ -7,6 +7,7 @@ import {
   HISTORY_DAY_LIMIT,
   invoiceableSale,
   RECENT_LIMIT,
+  withUnitCosts,
 } from "./invoices";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import {
@@ -91,18 +92,19 @@ export const recordSale = mutation({
       throw new Error("La venta no tiene productos.");
     }
 
-    const { utcOffsetMinutes, ...row } = args;
+    const items = await withUnitCosts(ctx, orgId, args.items);
+    const { utcOffsetMinutes, ...row } = { ...args, items };
     const saleId = await ctx.db.insert("sales", {
       orgId,
       createdBy: userId,
       ...row,
       rolledUpAt: Date.now(),
     });
-    await consumeStock(ctx, orgId, args.items, { saleId }, args.createdAt);
+    await consumeStock(ctx, orgId, items, { saleId }, args.createdAt);
     await applyRollups(ctx, orgId, {
       createdAt: args.createdAt,
       utcOffsetMinutes,
-      items: args.items,
+      items,
       totalCents: args.totalCents,
       invoiced: false,
       paymentMethod: args.paymentMethod,

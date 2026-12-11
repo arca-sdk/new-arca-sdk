@@ -38,6 +38,29 @@ export function profitMarginOf(product: {
   };
 }
 
+/**
+ * What one unit of a ticket line cost the business, given the product it
+ * sells: the cost the line is recorded with (`unitCostCents` on the line).
+ * An ordinary line costs what its product does. A scale label (the line has
+ * a `productBarcode`) is priced by what it weighs, so it costs the same
+ * share of its own amount that the product's cost is of the product's
+ * price: 400 g of an article bought at $ 6.000 and sold at $ 10.000 the
+ * kilo is a $ 4.000 line that cost $ 2.400. Undefined when the product has
+ * no cost, or for a label of an article without a price of its own (its
+ * amount comes from the scale, so nothing says how much it weighs).
+ */
+export function unitCostOfLine(
+  line: { unitPriceCents: number; productBarcode?: string | undefined },
+  product: { unitPriceCents: number; costPriceCents?: number | undefined },
+): number | undefined {
+  if (product.costPriceCents === undefined) return undefined;
+  if (line.productBarcode === undefined) return product.costPriceCents;
+  if (product.unitPriceCents <= 0) return undefined;
+  return Math.round(
+    (line.unitPriceCents * product.costPriceCents) / product.unitPriceCents,
+  );
+}
+
 const percent = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 1 });
 
 /**

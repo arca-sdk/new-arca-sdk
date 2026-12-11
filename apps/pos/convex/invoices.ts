@@ -11,6 +11,7 @@ import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
 import { configForOrg } from "./config";
 import { productForBarcode } from "./products";
+import { unitCostOfLine } from "../src/lib/margin";
 import {
   mutation,
   query,
@@ -35,6 +36,33 @@ function operationByKey(ctx: MutationCtx, orgId: string, operationId: string) {
 }
 
 const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }));
+
+/**
+ * The lines of a ticket as they are recorded, each with what its units cost
+ * the business right now (`unitCostCents`, see unitCostOfLine), read from
+ * the catalog: the reports take the profit of the sale from it, whatever
+ * the product costs later. A cost the caller sent is dropped, since the
+ * mutations that record tickets are public. Run it on the lines of a sale
+ * (or of a return without its ticket) before inserting the row; a return
+ * of a known ticket takes its lines, costs included, from that ticket.
+ */
+export async function withUnitCosts(
+  ctx: QueryCtx,
+  orgId: string,
+  items: Infer<typeof invoiceItemValidator>[],
+): Promise<Infer<typeof invoiceItemValidator>[]> {
+  return await Promise.all(
+    items.map(async (item) => {
+      // A hand-typed line has no catalog product, so nothing says its cost.
+      const product = item.custom
+        ? null
+        : await productForBarcode(ctx, orgId, item.productBarcode ?? item.barcode);
+      // Undefined stores no cost, and replaces one the caller sent.
+      const unitCostCents = product ? unitCostOfLine(item, product) : undefined;
+      return { ...item, unitCostCents };
+    }),
+  );
+}
 
 /**
  * Subtracts every sold line from its tracked product, appends the matching
@@ -311,6 +339,8 @@ export const recordInvoice = mutation({
     // the NC authorized but unrecorded and the operation claim pending (see
     // claimOperation): loud, and never a double refund.
     let items = args.items;
+    /** Whether `items` were taken from the row the voucher comes from. */
+    let itemsFromRow = false;
     if (args.annulsId !== undefined) {
       const original = await ctx.db.get(args.annulsId);
       if (!original || original.orgId !== orgId) {
@@ -339,6 +369,7 @@ export const recordInvoice = mutation({
           args.items ?? [],
           Math.round(args.amount * 100),
         );
+        itemsFromRow = true;
       }
     }
     // A nota de crédito without its factura is the return of a sale nobody
@@ -369,7 +400,14 @@ export const recordInvoice = mutation({
           throw new Error("Esa venta no admite esta factura.");
         }
         items = sale.items;
+        itemsFromRow = true;
       }
+    }
+    // The caller's lines (a factura's own, or those of a nota de crédito
+    // without its factura) are stamped with today's costs; the lines taken
+    // from a row above already carry the costs they were sold with.
+    if (items && !itemsFromRow) {
+      items = await withUnitCosts(ctx, orgId, items);
     }
     const { utcOffsetMinutes, ...row } = { ...args, items };
     // rolledUpAt marks the row as counted whether or not it adds anything
@@ -426,7 +464,9 @@ export const recordInvoice = mutation({
           paymentMethod: args.paymentMethod,
         },
         creditNote ? -1 : 1,
-        { countTicket: !creditNote },
+        // A nota de crédito whose goods did not go back on the shelf gives
+        // the money back and keeps their cost spent.
+        { countTicket: !creditNote, goodsLost: creditNote && !args.restocked },
       );
     }
 

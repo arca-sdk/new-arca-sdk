@@ -196,6 +196,17 @@ export const invoiceItemValidator = v.object({
    */
   totalCents: v.optional(v.number()),
   /**
+   * What one unit of the line cost the business when it was sold, the
+   * counterpart of `unitPriceCents`: the product's cost at that moment
+   * (`products.costPriceCents`), or for a scale label the cost of what the
+   * label weighs (see unitCostOfLine in src/lib/margin.ts). Always set by
+   * the server when the ticket is recorded, never taken from the caller;
+   * a return carries the cost its units were sold with. Absent → not
+   * known: the product had no cost loaded, the line was typed by hand, or
+   * the row predates the field. The reports read the profit from it.
+   */
+  unitCostCents: v.optional(v.number()),
+  /**
    * On a return, the 0-based index of the line of the returned ticket these
    * units come from, so a ticket returned in several visits never gives
    * back more than it sold (see returnedQuantities in @arca-sdk/core/invoice).
@@ -330,8 +341,10 @@ export default defineSchema({
     /**
      * What the business pays its supplier for one unit, in integer cents
      * and with IVA included, like the price, so the two compare (see
-     * src/lib/margin.ts). Absent → not loaded. No printed receipt or
-     * storefront carries it.
+     * src/lib/margin.ts). Absent → not loaded. Every ticket line copies
+     * it when it is recorded (`unitCostCents` on the line), so the reports
+     * know what each sale cost even after this changes. No printed receipt
+     * or storefront carries it.
      */
     costPriceCents: v.optional(v.number()),
     /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
@@ -772,6 +785,14 @@ export default defineSchema({
     /** List price minus what was charged, across every discount. */
     discountCents: v.number(),
     units: v.number(),
+    /**
+     * What the lines sold with a known cost (`unitCostCents`) cost the
+     * business, and what those same lines charged: the profit is their
+     * difference (see CostTotals in @arca-sdk/core/analytics). Absent on
+     * rows last written before costs were recorded → zero.
+     */
+    costCents: v.optional(v.number()),
+    costedRevenueCents: v.optional(v.number()),
     /** 24 slots, one per hour of the register's day. */
     hours: v.array(slotValidator),
     /** One slot per payment method seen that day. */
@@ -805,6 +826,9 @@ export default defineSchema({
     units: v.number(),
     revenueCents: v.number(),
     tickets: v.number(),
+    /** As in dailyTotals, for this product; absent → zero. */
+    costCents: v.optional(v.number()),
+    costedRevenueCents: v.optional(v.number()),
   })
     .index("by_org_period_key", ["orgId", "period", "key"])
     .index("by_org_period", ["orgId", "period"])

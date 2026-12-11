@@ -1341,6 +1341,8 @@ export interface ReturnableItem extends ReturnableLine {
   productBarcode?: string | undefined;
   name: string;
   ivaRateId?: number | undefined;
+  /** What one unit cost the business when it was sold, where the app records it. */
+  unitCostCents?: number | undefined;
 }
 
 /** A line of a recorded return, in the shape the apps store ticket lines. */
@@ -1353,7 +1355,8 @@ export interface ReturnedItem extends ReturnableItem {
 
 /**
  * The lines of a return as they are stored: the identity of each returned
- * line (code, name, unit price, IVA rate), the units given back, the
+ * line (code, name, unit price, IVA rate, and what a unit cost when it was
+ * sold), the units given back, the
  * refund as the line's total and the line on the ticket it came from. The
  * pricing rules of the sale (discount, promotion, global-discount opt-out)
  * are left out on purpose: the refund is a share of what was charged, not
@@ -1376,6 +1379,7 @@ export function returnedItems(
       unitPriceCents: item.unitPriceCents,
       quantity: entry.quantity,
       ivaRateId: item.ivaRateId,
+      unitCostCents: item.unitCostCents,
       totalCents: entry.refundCents,
       originalLine: entry.line,
     };

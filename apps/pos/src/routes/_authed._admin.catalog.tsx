@@ -767,7 +767,11 @@ function ProductForm({
           muestra la ganancia por unidad, con el margen (la ganancia sobre el
           precio de venta) y el recargo (la ganancia sobre el costo), sin
           contar promociones ni descuentos; el catálogo muestra el margen
-          debajo del precio. Un artículo de la balanza (cabecera + PLU, como{" "}
+          debajo del precio. Cada venta guarda el costo de ese momento, y{" "}
+          <Link to="/reports" className="underline underline-offset-2">
+            Informes
+          </Link>{" "}
+          saca de ahí la ganancia del período. Un artículo de la balanza (cabecera + PLU, como{" "}
           <span className="font-mono">200209</span>) no lleva precio cuando
           la etiqueta de la balanza trae el importe: el campo queda bloqueado
           y se cobra solo escaneando esa etiqueta. Si alguna plantilla de la

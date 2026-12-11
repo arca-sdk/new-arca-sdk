@@ -11,7 +11,12 @@ import { productSalesKey } from "@arca-sdk/core/analytics";
 import { dayRangeAtOffset, isIsoDate } from "@arca-sdk/core/format";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
-import { creditNotesOf, HISTORY_DAY_LIMIT, restoreStock } from "./invoices";
+import {
+  creditNotesOf,
+  HISTORY_DAY_LIMIT,
+  restoreStock,
+  withUnitCosts,
+} from "./invoices";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { invoiceItemValidator, paymentMethodValidator } from "./schema";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -211,7 +216,8 @@ export async function insertSaleReturn(
       paymentMethod: args.paymentMethod,
     },
     -1,
-    { countTicket: false },
+    // Goods that did not go back on the shelf keep their cost spent.
+    { countTicket: false, goodsLost: !args.restock },
   );
   return returnId;
 }
@@ -402,20 +408,22 @@ export const recordUnlinkedSaleReturn = mutation({
       (sum, item) => sum + item.unitPriceCents * item.quantity,
       0,
     );
+    // No sale to take the cost from: the units are worth today's.
+    const items = await withUnitCosts(ctx, orgId, args.items);
     const returnId = await ctx.db.insert("sales", {
       orgId,
       createdBy: userId,
       createdAt: args.createdAt,
       totalCents,
       paymentMethod: args.paymentMethod,
-      items: args.items,
+      items,
       returnWithoutTicket: true,
       restocked: args.restock,
       operationId: args.operationId,
       rolledUpAt: Date.now(),
     });
     if (args.restock) {
-      await restoreStock(ctx, orgId, args.items, { saleId: returnId });
+      await restoreStock(ctx, orgId, items, { saleId: returnId });
     }
     await applyRollups(
       ctx,
@@ -423,13 +431,13 @@ export const recordUnlinkedSaleReturn = mutation({
       {
         createdAt: args.createdAt,
         utcOffsetMinutes: args.utcOffsetMinutes,
-        items: args.items,
+        items,
         totalCents,
         invoiced: false,
         paymentMethod: args.paymentMethod,
       },
       -1,
-      { countTicket: false },
+      { countTicket: false, goodsLost: !args.restock },
     );
     return (await ctx.db.get(returnId))!;
   },

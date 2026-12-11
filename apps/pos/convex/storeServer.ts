@@ -1,7 +1,7 @@
 import { MAX_AMOUNT_CENTS } from "@arca-sdk/core/format";
 import { ConvexError, v } from "convex/values";
 import { applyRollups } from "./analytics";
-import { consumeStock } from "./invoices";
+import { consumeStock, withUnitCosts } from "./invoices";
 import { promotionsForOrg } from "./promotions";
 import { insertSaleReturn, returnableSale } from "./returns";
 import { isListed, storeByAddress } from "./store";
@@ -377,21 +377,24 @@ export const recordPayment = mutation({
     }
 
     const paidAt = Date.now();
+    // The order becomes a sale now, so its lines cost what the products do
+    // now; the order itself, which the buyer reads, never holds a cost.
+    const items = await withUnitCosts(ctx, order.orgId, order.items);
     const saleId = await ctx.db.insert("sales", {
       orgId: order.orgId,
       createdAt: paidAt,
       totalCents: order.totalCents,
       paymentMethod: "other",
-      items: order.items,
+      items,
       operationId: `store-order:${order._id}`,
       storeOrderId: order._id,
       rolledUpAt: paidAt,
     });
-    await consumeStock(ctx, order.orgId, order.items, { saleId }, paidAt);
+    await consumeStock(ctx, order.orgId, items, { saleId }, paidAt);
     await applyRollups(ctx, order.orgId, {
       createdAt: paidAt,
       utcOffsetMinutes: STORE_UTC_OFFSET_MINUTES,
-      items: order.items,
+      items,
       totalCents: order.totalCents,
       invoiced: false,
       paymentMethod: "other",
