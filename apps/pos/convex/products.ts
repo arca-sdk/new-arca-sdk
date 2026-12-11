@@ -622,6 +622,12 @@ export const upsertProduct = mutation({
     name: v.string(),
     unitPriceCents: v.number(),
     ivaRateId: v.optional(v.number()),
+    /**
+     * What the business pays for one unit: a number of cents sets it,
+     * `null` clears it, absent leaves it alone (a page loaded before the
+     * field existed sends none, and must not wipe a cost loaded since).
+     */
+    costPriceCents: v.optional(v.union(v.number(), v.null())),
     /** Net content in base units; absent (or omitted on update) clears it. */
     netContent: v.optional(netContentValidator),
     /**
@@ -707,6 +713,14 @@ export const upsertProduct = mutation({
           });
         }
         if (
+          typeof args.costPriceCents === "number" &&
+          !(Number.isInteger(args.costPriceCents) && args.costPriceCents > 0)
+        ) {
+          return yield* new InvalidProductError({
+            reason: "cost-not-positive",
+          });
+        }
+        if (
           args.netContent !== undefined &&
           !isValidNetContent(args.netContent)
         ) {
@@ -750,6 +764,9 @@ export const upsertProduct = mutation({
           // touched here: promotions.migrateLegacyPromotions converts it.
           netContent: args.netContent,
           weightGrams: undefined,
+          ...(args.costPriceCents === undefined
+            ? {}
+            : { costPriceCents: args.costPriceCents ?? undefined }),
           ...(args.promotionId === undefined
             ? {}
             : { promotionId: args.promotionId ?? undefined }),

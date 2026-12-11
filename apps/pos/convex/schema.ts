@@ -327,6 +327,13 @@ export default defineSchema({
     barcode: v.string(),
     name: v.string(),
     unitPriceCents: v.number(),
+    /**
+     * What the business pays its supplier for one unit, in integer cents
+     * and with IVA included, like the price, so the two compare (see
+     * src/lib/margin.ts). Absent → not loaded. No printed receipt or
+     * storefront carries it.
+     */
+    costPriceCents: v.optional(v.number()),
     /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
     ivaRateId: v.optional(v.number()),
     /** Net content; absent → the pack size is not known. */
