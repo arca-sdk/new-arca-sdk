@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { formatMarginPercent, profitMarginOf } from "./margin.ts";
+import {
+  formatMarginPercent,
+  profitMarginOf,
+  unitCostOfLine,
+} from "./margin.ts";
 
 describe("profitMarginOf", () => {
   it("is the share of the price that is profit", () => {
@@ -23,6 +27,40 @@ describe("profitMarginOf", () => {
   it("is undefined for an article priced by its scale label", () => {
     expect(
       profitMarginOf({ unitPriceCents: 0, costPriceCents: 6_000 }),
+    ).toBeUndefined();
+  });
+});
+
+describe("unitCostOfLine", () => {
+  const product = { unitPriceCents: 1_000_000, costPriceCents: 600_000 };
+
+  it("is the product's cost for an ordinary line", () => {
+    expect(unitCostOfLine({ unitPriceCents: 1_000_000 }, product)).toBe(600_000);
+  });
+
+  it("keeps the product's cost when the line was priced before a price change", () => {
+    expect(unitCostOfLine({ unitPriceCents: 900_000 }, product)).toBe(600_000);
+  });
+
+  it("is the same share of a scale label's amount as the cost is of the price", () => {
+    // 400 g of an article sold at $ 10.000 the kilo.
+    expect(
+      unitCostOfLine({ unitPriceCents: 400_000, productBarcode: "200209" }, product),
+    ).toBe(240_000);
+  });
+
+  it("is undefined without a cost on the product", () => {
+    expect(
+      unitCostOfLine({ unitPriceCents: 1_000_000 }, { unitPriceCents: 1_000_000 }),
+    ).toBeUndefined();
+  });
+
+  it("is undefined for a label of an article priced by the scale", () => {
+    expect(
+      unitCostOfLine(
+        { unitPriceCents: 400_000, productBarcode: "200209" },
+        { unitPriceCents: 0, costPriceCents: 600_000 },
+      ),
     ).toBeUndefined();
   });
 });

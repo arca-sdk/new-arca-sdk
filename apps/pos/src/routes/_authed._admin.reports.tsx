@@ -26,11 +26,13 @@ import {
   daysOfCover,
   periodKeysForRange,
   previousRange,
+  profitOf,
   rankProducts,
   summarizeDays,
   type DailyTotals,
   type PeriodSummary,
   type RankedProduct,
+  type RankingOrder,
 } from "@arca-sdk/core/analytics";
 import { paymentMethodLabel } from "@arca-sdk/core/invoice";
 import {
@@ -51,6 +53,7 @@ import {
 } from "@arca-sdk/reports/lib/search";
 import { resolveScan, scanLookup } from "#/lib/barcodes.ts";
 import { requestErrorMessage } from "#/lib/connection.ts";
+import { formatMarginPercent } from "#/lib/margin.ts";
 import { settingsQueryOptions } from "#/lib/queries";
 import { useDebounced } from "#/lib/use-debounced.ts";
 
@@ -181,7 +184,7 @@ function Summary({
   previousLabel: string;
 }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-3">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatTile
           label="Ventas"
@@ -215,9 +218,79 @@ function Summary({
           change={changeLabel(summary.discountCents, previous.discountCents)}
         />
       </div>
+      <ProfitTiles summary={summary} previous={previous} />
       <p className="text-xs text-muted-foreground">
         Variación contra el período anterior de igual duración ({previousLabel}).
       </p>
+    </div>
+  );
+}
+
+/**
+ * What the period left: the profit of the sales whose products had a cost
+ * loaded when they were sold (each line keeps the cost of that moment, see
+ * `unitCostCents` in the schema). Costs are loaded little by little, so the
+ * tiles say how much of the sales they speak for; with none, a line says
+ * where the cost is loaded instead.
+ */
+function ProfitTiles({
+  summary,
+  previous,
+}: {
+  summary: PeriodSummary;
+  previous: PeriodSummary;
+}) {
+  const profit = profitOf(summary);
+  if (!profit) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Ganancia: ninguna venta del período tiene costo. Cargá el costo de los
+        productos en el{" "}
+        <Link to="/catalog" className="underline underline-offset-2">
+          Catálogo
+        </Link>{" "}
+        y las ventas que se hagan desde entonces lo guardan.
+      </p>
+    );
+  }
+  const previousProfit = profitOf(previous);
+  const covered = `${Math.round(profit.coverage * 100)}%`;
+  return (
+    <div className="grid gap-3 sm:grid-cols-3">
+      <StatTile
+        label="Ganancia"
+        value={formatCents(profit.profitCents)}
+        detail="lo cobrado menos el costo de lo vendido"
+        change={
+          previousProfit
+            ? changeLabel(profit.profitCents, previousProfit.profitCents)
+            : "sin costos en el período anterior"
+        }
+      />
+      <StatTile
+        label="Margen"
+        value={
+          profit.marginPercent === undefined
+            ? "–"
+            : formatMarginPercent(profit.marginPercent)
+        }
+        detail="la ganancia sobre lo cobrado"
+        change={
+          previousProfit?.marginPercent === undefined
+            ? "sin costos en el período anterior"
+            : `${formatMarginPercent(previousProfit.marginPercent)} en el anterior`
+        }
+      />
+      <StatTile
+        label="Costo de lo vendido"
+        value={formatCents(summary.costCents)}
+        detail={`de ${formatCents(summary.costedRevenueCents)} cobrados`}
+        change={
+          profit.coverage < 1
+            ? `el ${covered} de las ventas: el resto no tenía costo`
+            : "todas las ventas tenían costo"
+        }
+      />
     </div>
   );
 }
@@ -310,7 +383,7 @@ function Ranking({
   to: string;
   daysInPeriod: number;
 }) {
-  const [by, setBy] = useState<"revenue" | "units">("revenue");
+  const [by, setBy] = useState<RankingOrder>("revenue");
   const [shown, setShown] = useState(RANKING_PAGE);
   const periods = periodKeysForRange(from, to);
   const periodQueries = useQueries({
@@ -342,9 +415,11 @@ function Ranking({
       <CardHeader>
         <CardTitle>Productos más vendidos</CardTitle>
         <CardDescription>
-          Ranking del período por importe cobrado o por unidades. Con stock
-          cargado, los días de stock son las unidades en góndola divididas por
-          el ritmo de venta del período.
+          Ranking del período por importe cobrado, por unidades o por
+          ganancia. La ganancia es lo cobrado menos el costo, de las ventas
+          hechas con el costo del producto cargado, y debajo va su margen. Con
+          stock cargado, los días de stock son las unidades en góndola
+          divididas por el ritmo de venta del período.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
@@ -366,6 +441,15 @@ function Ranking({
             onClick={() => setBy("units")}
           >
             Por unidades
+          </Button>
+          <Button
+            size="sm"
+            role="radio"
+            aria-checked={by === "profit"}
+            variant={by === "profit" ? "default" : "outline"}
+            onClick={() => setBy("profit")}
+          >
+            Por ganancia
           </Button>
         </div>
         {truncated && (
@@ -396,6 +480,7 @@ function Ranking({
                   <TableHead className="text-right">Tickets</TableHead>
                   <TableHead className="text-right">Importe</TableHead>
                   <TableHead className="text-right">%</TableHead>
+                  <TableHead className="text-right">Ganancia</TableHead>
                   <TableHead className="text-right">Stock</TableHead>
                   <TableHead className="text-right">Días de stock</TableHead>
                 </TableRow>
@@ -441,15 +526,18 @@ function RankingRow({
   daysInPeriod: number;
 }) {
   const cover = stock === undefined ? undefined : daysOfCover(stock, row.units, daysInPeriod);
+  const profit = profitOf(row);
   return (
     <TableRow>
       <TableCell className="text-right tabular-nums text-muted-foreground">{position}</TableCell>
       <TableCell>
         <span className="font-medium">{row.name}</span>
+        {/* Under the name, not beside it: the row needs the width for its
+            profit column. */}
         {row.barcode ? (
-          <span className="ml-2 font-mono text-xs text-muted-foreground">{row.barcode}</span>
+          <span className="block font-mono text-xs text-muted-foreground">{row.barcode}</span>
         ) : (
-          <span className="ml-2 text-xs text-muted-foreground">manual</span>
+          <span className="block text-xs text-muted-foreground">manual</span>
         )}
       </TableCell>
       <TableCell className="text-right tabular-nums">{row.units}</TableCell>
@@ -457,6 +545,33 @@ function RankingRow({
       <TableCell className="text-right tabular-nums">{formatCents(row.revenueCents)}</TableCell>
       <TableCell className="text-right tabular-nums text-muted-foreground">
         {(row.revenueShare * 100).toFixed(1)}%
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {profit ? (
+          <span
+            // Part of its sales came before the cost was loaded.
+            title={
+              profit.coverage < 1
+                ? `Sobre ${formatCents(row.costedRevenueCents)} de ventas con costo`
+                : undefined
+            }
+          >
+            {formatCents(profit.profitCents)}
+            {profit.marginPercent !== undefined && (
+              <span
+                className={`block text-xs ${
+                  profit.profitCents < 0
+                    ? "text-destructive"
+                    : "text-muted-foreground"
+                }`}
+              >
+                {formatMarginPercent(profit.marginPercent)}
+              </span>
+            )}
+          </span>
+        ) : (
+          "–"
+        )}
       </TableCell>
       <TableCell className="text-right tabular-nums">{stock ?? "–"}</TableCell>
       <TableCell className="text-right tabular-nums">

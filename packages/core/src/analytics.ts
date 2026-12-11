@@ -40,11 +40,54 @@ export interface SaleLine {
   quantity: number;
   /** What the line charged after every discount; absent → list price. */
   totalCents?: number;
+  /**
+   * What one unit of the line cost the business when it was sold, the
+   * counterpart of `unitPriceCents`; absent → not known (the product had no
+   * cost loaded, the line was typed by hand, or the row predates the field).
+   */
+  unitCostCents?: number | undefined;
 }
 
 /** What a line actually charged (rows recorded before discounts have no totalCents). */
 export function chargedLineCents(line: SaleLine): number {
   return line.totalCents ?? listLineTotalCents(line);
+}
+
+/** What the units of a line cost the business, or undefined when it was not known. */
+export function lineCostCents(line: SaleLine): number | undefined {
+  return line.unitCostCents === undefined
+    ? undefined
+    : line.unitCostCents * line.quantity;
+}
+
+/**
+ * The two numbers profit is read from, wherever sales add up (a ticket, a
+ * day, a product's period). A business loads its costs little by little,
+ * so only the lines sold with a known cost count: `costCents` is what they
+ * cost and `costedRevenueCents` what those same lines charged. The profit
+ * is their difference, and comparing `costedRevenueCents` with the whole
+ * revenue says how much of the sales it speaks for (see {@link profitOf}).
+ */
+export interface CostTotals {
+  costCents: number;
+  costedRevenueCents: number;
+}
+
+/**
+ * The cost totals of some lines. `goodsLost` is for a return whose goods
+ * did not go back on the shelf (see {@link RollupOptions}): the lines
+ * still count as costed, at no cost.
+ */
+function costTotalsOf(lines: SaleLine[], goodsLost = false): CostTotals {
+  let costCents = 0;
+  let costedRevenueCents = 0;
+  for (const line of lines) {
+    const cost = lineCostCents(line);
+    if (cost === undefined) continue;
+    costCents += goodsLost ? 0 : cost;
+    costedRevenueCents += chargedLineCents(line);
+  }
+  return { costCents, costedRevenueCents };
 }
 
 /**
@@ -64,7 +107,7 @@ export function barcodeOfKey(key: string): string | undefined {
 }
 
 /** One product's share of a ticket (or of a period, once rollups add up). */
-export interface ProductBucket {
+export interface ProductBucket extends CostTotals {
   key: string;
   /** Catalog barcode; absent for a hand-typed line. */
   barcode?: string | undefined;
@@ -73,15 +116,21 @@ export interface ProductBucket {
   revenueCents: number;
 }
 
-/** Merges a ticket's lines by product: two scans of the same code are one bucket. */
-export function bucketLines(lines: SaleLine[]): ProductBucket[] {
+/**
+ * Merges a ticket's lines by product: two scans of the same code are one
+ * bucket. `goodsLost` as in {@link RollupOptions}.
+ */
+export function bucketLines(lines: SaleLine[], goodsLost = false): ProductBucket[] {
   const buckets = new Map<string, ProductBucket>();
   for (const line of lines) {
     const key = productSalesKey(line);
+    const cost = costTotalsOf([line], goodsLost);
     const bucket = buckets.get(key);
     if (bucket) {
       bucket.units += line.quantity;
       bucket.revenueCents += chargedLineCents(line);
+      bucket.costCents += cost.costCents;
+      bucket.costedRevenueCents += cost.costedRevenueCents;
     } else {
       buckets.set(key, {
         key,
@@ -89,6 +138,7 @@ export function bucketLines(lines: SaleLine[]): ProductBucket[] {
         name: line.name,
         units: line.quantity,
         revenueCents: chargedLineCents(line),
+        ...cost,
       });
     }
   }
@@ -110,7 +160,7 @@ export interface RollupTicket {
 }
 
 /** What one ticket adds to the rollups (or subtracts, with `sign` = -1). */
-export interface RollupDelta {
+export interface RollupDelta extends CostTotals {
   day: string;
   month: string;
   hour: number;
@@ -135,6 +185,13 @@ export interface RollupOptions {
    * ticket keep meaning "sales made".
    */
   countTicket?: boolean;
+  /**
+   * True for a return whose goods did not go back on the shelf (default
+   * false). Its refund still leaves the sales, but what the goods cost
+   * stays spent: the business gave the money back and has nothing to sell
+   * again, so the whole refund comes out of the profit.
+   */
+  goodsLost?: boolean;
 }
 
 /**
@@ -145,17 +202,21 @@ export interface RollupOptions {
 export function rollupDelta(
   ticket: RollupTicket,
   sign: 1 | -1 = 1,
-  { countTicket = true }: RollupOptions = {},
+  { countTicket = true, goodsLost = false }: RollupOptions = {},
 ): RollupDelta {
   const listCents = ticket.items.reduce(
     (sum, line) => sum + listLineTotalCents(line),
     0,
   );
   const units = ticket.items.reduce((sum, line) => sum + line.quantity, 0);
-  const products = bucketLines(ticket.items).map((bucket) => ({
+  const cost = costTotalsOf(ticket.items, goodsLost);
+  const products = bucketLines(ticket.items, goodsLost).map((bucket) => ({
     ...bucket,
     units: sign * bucket.units,
     revenueCents: sign * bucket.revenueCents,
+    // `|| 0`: a lost return's cost is zero, and negating it would store -0.
+    costCents: sign * bucket.costCents || 0,
+    costedRevenueCents: sign * bucket.costedRevenueCents || 0,
   }));
   return {
     day: isoDateAtOffset(ticket.createdAt, ticket.utcOffsetMinutes),
@@ -167,6 +228,8 @@ export function rollupDelta(
     salesCents: ticket.invoiced ? 0 : sign * ticket.totalCents,
     discountCents: sign * Math.max(listCents - ticket.totalCents, 0),
     units: sign * units,
+    costCents: sign * cost.costCents || 0,
+    costedRevenueCents: sign * cost.costedRevenueCents || 0,
     paymentMethod: ticket.paymentMethod,
     products,
   };
@@ -196,6 +259,9 @@ export interface DailyTotals {
   salesCents: number;
   discountCents: number;
   units: number;
+  /** See {@link CostTotals}; absent on a row no costed line ever reached. */
+  costCents?: number | undefined;
+  costedRevenueCents?: number | undefined;
   /** 24 slots, one per hour of the register's day. */
   hours: Slot[];
   payments: PaymentSlot[];
@@ -207,7 +273,7 @@ export function emptyHours(): Slot[] {
 }
 
 /** The headline numbers of a period, added up from its daily rows. */
-export interface PeriodSummary {
+export interface PeriodSummary extends CostTotals {
   tickets: number;
   revenueCents: number;
   invoicedCents: number;
@@ -235,6 +301,8 @@ export function summarizeDays(days: DailyTotals[]): PeriodSummary {
   let salesCents = 0;
   let discountCents = 0;
   let units = 0;
+  let costCents = 0;
+  let costedRevenueCents = 0;
   for (const day of days) {
     tickets += day.tickets;
     revenueCents += day.revenueCents;
@@ -242,6 +310,8 @@ export function summarizeDays(days: DailyTotals[]): PeriodSummary {
     salesCents += day.salesCents;
     discountCents += day.discountCents;
     units += day.units;
+    costCents += day.costCents ?? 0;
+    costedRevenueCents += day.costedRevenueCents ?? 0;
     day.hours.forEach((slot, hour) => {
       const target = hours[hour];
       if (!target) return;
@@ -268,11 +338,53 @@ export function summarizeDays(days: DailyTotals[]): PeriodSummary {
     salesCents,
     discountCents,
     units,
+    costCents,
+    costedRevenueCents,
     averageTicketCents: tickets > 0 ? Math.round(revenueCents / tickets) : 0,
     unitsPerTicket: tickets > 0 ? units / tickets : 0,
     hours,
     weekdays,
     payments: [...payments.values()].sort((a, b) => b.cents - a.cents),
+  };
+}
+
+/** What some sales left, as far as their cost was known. */
+export interface Profit {
+  /** What the lines sold with a known cost charged, minus what they cost. */
+  profitCents: number;
+  /**
+   * The share of those lines' revenue that is profit, in percent (bought at
+   * $ 60 and sold at $ 100 is 40); undefined when they charged nothing.
+   */
+  marginPercent: number | undefined;
+  /**
+   * How much of the whole revenue those lines are, 0–1: under 1, part of
+   * the sales had no cost and the profit says nothing about them.
+   */
+  coverage: number;
+}
+
+/**
+ * The profit of some sales (a period, a product in it), or undefined when
+ * none of them had a cost and there is nothing to say.
+ */
+export function profitOf(totals: {
+  revenueCents: number;
+  costCents?: number | undefined;
+  costedRevenueCents?: number | undefined;
+}): Profit | undefined {
+  const costCents = totals.costCents ?? 0;
+  const costedRevenueCents = totals.costedRevenueCents ?? 0;
+  if (costCents === 0 && costedRevenueCents === 0) return undefined;
+  const profitCents = costedRevenueCents - costCents;
+  return {
+    profitCents,
+    marginPercent:
+      costedRevenueCents > 0 ? (100 * profitCents) / costedRevenueCents : undefined,
+    coverage:
+      totals.revenueCents > 0
+        ? Math.min(Math.max(costedRevenueCents / totals.revenueCents, 0), 1)
+        : 1,
   };
 }
 
@@ -319,49 +431,82 @@ export interface ProductSalesRow {
   units: number;
   revenueCents: number;
   tickets: number;
+  /** See {@link CostTotals}; absent on a row no costed line ever reached. */
+  costCents?: number | undefined;
+  costedRevenueCents?: number | undefined;
 }
 
 /** A product's place in the ranking of a period. */
 export interface RankedProduct extends ProductSalesRow {
   /** Share of the period's product revenue, 0–1. */
   revenueShare: number;
+  /** Always present once the periods are merged; zero without costed sales. */
+  costCents: number;
+  costedRevenueCents: number;
 }
+
+/** What a ranking sorts by: money charged, units, or profit. */
+export type RankingOrder = "revenue" | "units" | "profit";
 
 /**
  * Merges the product rows of every period a range spans and ranks them.
  * The name shown is the most recent one recorded, so a renamed product
- * keeps a single row under its current name.
+ * keeps a single row under its current name. By profit, the products sold
+ * without a known cost close the list, in revenue order.
  */
 export function rankProducts(
   rows: ProductSalesRow[],
-  by: "revenue" | "units" = "revenue",
+  by: RankingOrder = "revenue",
 ): RankedProduct[] {
-  const merged = new Map<string, ProductSalesRow>();
+  const merged = new Map<string, ProductSalesRow & CostTotals>();
   for (const row of rows) {
+    const costCents = row.costCents ?? 0;
+    const costedRevenueCents = row.costedRevenueCents ?? 0;
     const target = merged.get(row.key);
     if (target) {
       target.units += row.units;
       target.revenueCents += row.revenueCents;
       target.tickets += row.tickets;
+      target.costCents += costCents;
+      target.costedRevenueCents += costedRevenueCents;
       target.name = row.name;
     } else {
-      merged.set(row.key, { ...row });
+      merged.set(row.key, { ...row, costCents, costedRevenueCents });
     }
   }
+  const byRevenue = (a: ProductSalesRow, b: ProductSalesRow) =>
+    b.revenueCents - a.revenueCents || b.units - a.units;
+  const byProfit = (a: ProductSalesRow, b: ProductSalesRow) => {
+    const profitA = profitOf(a)?.profitCents;
+    const profitB = profitOf(b)?.profitCents;
+    if (profitA === undefined || profitB === undefined) {
+      return (
+        Number(profitA === undefined) - Number(profitB === undefined) ||
+        byRevenue(a, b)
+      );
+    }
+    return profitB - profitA || byRevenue(a, b);
+  };
   const total = [...merged.values()].reduce(
     (sum, row) => sum + Math.max(row.revenueCents, 0),
     0,
   );
   return [...merged.values()]
-    .filter((row) => row.units !== 0 || row.revenueCents !== 0)
+    // A product whose units all came back still shows when it left a cost
+    // behind: goods returned damaged are a loss the ranking must not hide.
+    .filter(
+      (row) => row.units !== 0 || row.revenueCents !== 0 || row.costCents !== 0,
+    )
     .map((row) => ({
       ...row,
       revenueShare: total > 0 ? Math.max(row.revenueCents, 0) / total : 0,
     }))
     .sort((a, b) =>
       by === "revenue"
-        ? b.revenueCents - a.revenueCents || b.units - a.units
-        : b.units - a.units || b.revenueCents - a.revenueCents,
+        ? byRevenue(a, b)
+        : by === "profit"
+          ? byProfit(a, b)
+          : b.units - a.units || b.revenueCents - a.revenueCents,
     );
 }
 

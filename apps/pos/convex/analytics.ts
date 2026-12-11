@@ -44,6 +44,8 @@ export async function applyRollups(
     salesCents: 0,
     discountCents: 0,
     units: 0,
+    costCents: 0,
+    costedRevenueCents: 0,
     hours: emptyHours(),
     payments: [],
   };
@@ -80,6 +82,9 @@ export async function applyRollups(
     salesCents: totals.salesCents + delta.salesCents,
     discountCents: totals.discountCents + delta.discountCents,
     units: totals.units + delta.units,
+    costCents: (totals.costCents ?? 0) + delta.costCents,
+    costedRevenueCents:
+      (totals.costedRevenueCents ?? 0) + delta.costedRevenueCents,
     hours,
     payments,
   };
@@ -103,6 +108,9 @@ export async function applyRollups(
           units: row.units + bucket.units,
           revenueCents: row.revenueCents + bucket.revenueCents,
           tickets: row.tickets + delta.tickets,
+          costCents: (row.costCents ?? 0) + bucket.costCents,
+          costedRevenueCents:
+            (row.costedRevenueCents ?? 0) + bucket.costedRevenueCents,
         });
       } else {
         await ctx.db.insert("productSales", {
@@ -114,6 +122,8 @@ export async function applyRollups(
           units: bucket.units,
           revenueCents: bucket.revenueCents,
           tickets: delta.tickets,
+          costCents: bucket.costCents,
+          costedRevenueCents: bucket.costedRevenueCents,
         });
       }
     }
@@ -375,7 +385,10 @@ export const backfill = internalMutation({
           : (row as Doc<"sales">).returnedSaleId !== undefined ||
             (row as Doc<"sales">).returnWithoutTicket === true;
       if (ticket && isReturn) {
-        await applyRollups(ctx, row.orgId, ticket, -1, { countTicket: false });
+        await applyRollups(ctx, row.orgId, ticket, -1, {
+          countTicket: false,
+          goodsLost: row.restocked === false,
+        });
       } else if (ticket) {
         await applyRollups(ctx, row.orgId, ticket);
         await stampLastSold(ctx, row.orgId, ticket);
