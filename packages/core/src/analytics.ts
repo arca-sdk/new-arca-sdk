@@ -358,10 +358,23 @@ export interface Profit {
    */
   marginPercent: number | undefined;
   /**
-   * How much of the whole revenue those lines are, 0–1: under 1, part of
-   * the sales had no cost and the profit says nothing about them.
+   * How much of the whole revenue those lines are: 1 when all of it came
+   * from lines with a cost, a share under 1 when part of the sales had
+   * none (the profit says nothing about them). Undefined when part had
+   * none and no share says how much: returns took the revenue to zero or
+   * below, or outweighed the sales among the lines of either kind.
    */
-  coverage: number;
+  coverage: number | undefined;
+}
+
+function coverageOf(
+  revenueCents: number,
+  costedRevenueCents: number,
+): number | undefined {
+  if (costedRevenueCents === revenueCents) return 1;
+  if (revenueCents <= 0) return undefined;
+  const share = costedRevenueCents / revenueCents;
+  return share >= 0 && share < 1 ? share : undefined;
 }
 
 /**
@@ -381,10 +394,7 @@ export function profitOf(totals: {
     profitCents,
     marginPercent:
       costedRevenueCents > 0 ? (100 * profitCents) / costedRevenueCents : undefined,
-    coverage:
-      totals.revenueCents > 0
-        ? Math.min(Math.max(costedRevenueCents / totals.revenueCents, 0), 1)
-        : 1,
+    coverage: coverageOf(totals.revenueCents, costedRevenueCents),
   };
 }
 

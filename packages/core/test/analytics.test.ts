@@ -303,6 +303,20 @@ describe("profitOf", () => {
     const profit = profitOf({ revenueCents: -500, costCents: 0, costedRevenueCents: -500 });
     expect(profit?.profitCents).toBe(-500);
     expect(profit?.marginPercent).toBeUndefined();
+    expect(profit?.coverage).toBe(1);
+  });
+
+  it("gives no share when returns leave no revenue to take it from", () => {
+    // $ 800 sold without a cost and $ 200 with one, then $ 1.200 returned
+    // from the lines without a cost: part of the sales had none.
+    const profit = profitOf({ revenueCents: -200, costCents: 120, costedRevenueCents: 200 });
+    expect(profit?.profitCents).toBe(80);
+    expect(profit?.coverage).toBeUndefined();
+  });
+
+  it("gives no share when the lines without a cost net below zero", () => {
+    const profit = profitOf({ revenueCents: 500, costCents: 400, costedRevenueCents: 700 });
+    expect(profit?.coverage).toBeUndefined();
   });
 });
 

@@ -254,7 +254,11 @@ function ProfitTiles({
     );
   }
   const previousProfit = profitOf(previous);
-  const covered = `${Math.round(profit.coverage * 100)}%`;
+  // Under 1 some sale had no cost, so it never rounds up to "el 100%".
+  const covered =
+    profit.coverage === undefined
+      ? undefined
+      : `${Math.min(Math.round(profit.coverage * 100), 99)}%`;
   return (
     <div className="grid gap-3 sm:grid-cols-3">
       <StatTile
@@ -286,9 +290,11 @@ function ProfitTiles({
         value={formatCents(summary.costCents)}
         detail={`de ${formatCents(summary.costedRevenueCents)} cobrados`}
         change={
-          profit.coverage < 1
-            ? `el ${covered} de las ventas: el resto no tenía costo`
-            : "todas las ventas tenían costo"
+          profit.coverage === 1
+            ? "todas las ventas tenían costo"
+            : covered === undefined
+              ? "parte de las ventas no tenía costo"
+              : `el ${covered} de las ventas: el resto no tenía costo`
         }
       />
     </div>
@@ -551,7 +557,7 @@ function RankingRow({
           <span
             // Part of its sales came before the cost was loaded.
             title={
-              profit.coverage < 1
+              profit.coverage !== 1
                 ? `Sobre ${formatCents(row.costedRevenueCents)} de ventas con costo`
                 : undefined
             }
