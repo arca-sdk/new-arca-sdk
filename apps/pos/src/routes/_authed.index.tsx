@@ -433,6 +433,18 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     String(RECEPTOR_CONDITIONS_A[0].id),
   );
   const [receptorDoc, setReceptorDoc] = useState("");
+  /**
+   * Once a ticket is charged, back to the default class with no receiver:
+   * the receiver was that customer's, and Factura A is the exception, so a
+   * cashier who forgets to switch back would issue every following ticket
+   * as an A for the same CUIT.
+   */
+  function resetReceiver() {
+    setInvoiceClass(classes[0]!);
+    setReceptorCuit("");
+    setReceptorCondicionIVAId(String(RECEPTOR_CONDITIONS_A[0].id));
+    setReceptorDoc("");
+  }
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
   /**
@@ -714,8 +726,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
         invoiceOperation.clear();
         cart.reset([]);
         setLastRemoved(undefined);
-        setReceptorCuit("");
-        setReceptorDoc("");
+        resetReceiver();
         // The global discount and the payment method are per ticket (they
         // depend on how this customer pays), so neither carries over.
         setGlobalDiscount("");
@@ -1133,8 +1144,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     saleOperation.clear();
     // Like a charge that got its answer: the receiver, the discount and
     // the payment method were that ticket's, not the next one's.
-    setReceptorCuit("");
-    setReceptorDoc("");
+    resetReceiver();
     setGlobalDiscount("");
     setPaymentMethod("cash");
     leaveInField();

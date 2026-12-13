@@ -29,7 +29,6 @@ import {
   isFacturaAFamily,
   RECEPTOR_CONDITIONS_A,
   VOUCHER_TYPE_BY_CLASS,
-  type InvoiceClass,
 } from "@arca-sdk/core/invoice";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import {
@@ -51,6 +50,11 @@ import { ReceiptStatusBadge } from "@arca-sdk/reports/components/receipt-status"
 import { InvoiceResult } from "#/components/invoice-result";
 import { ReceiptList } from "#/components/receipt-list";
 import { mergeReceipts, resultPrintable } from "#/lib/receipts";
+import {
+  defaultReceiver,
+  receiverAfterInvoice,
+  type Receiver,
+} from "#/lib/receiver";
 import type { InvoiceRow, SaleRow } from "#/lib/types";
 import {
   createInvoice,
@@ -112,12 +116,15 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     settings.issuerIvaCondition,
     settings.facturaALeyenda,
   );
-  const [invoiceClass, setInvoiceClass] = useState<InvoiceClass>(classes[0]!);
-  const [receptorCuit, setReceptorCuit] = useState("");
-  const [receptorCondicionIVAId, setReceptorCondicionIVAId] = useState(
-    String(RECEPTOR_CONDITIONS_A[0].id),
-  );
-  const [receptorDoc, setReceptorDoc] = useState("");
+  // One state for the class and the receiver, so an answered factura can
+  // reset them only if all of them still hold what it was sent with (see
+  // receiverAfterInvoice).
+  const [receiver, setReceiver] = useState(() => defaultReceiver(classes));
+  const { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc } =
+    receiver;
+  function editReceiver(change: Partial<Receiver>) {
+    setReceiver((current) => ({ ...current, ...change }));
+  }
   const [rawAmount, setRawAmount] = useState("");
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [printable, setPrintable] = useState<PrintableInvoice | undefined>();
@@ -144,10 +151,24 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   // resends exactly what the idempotency key was issued for, even if the
   // operator changed the class or receiver in the meantime.
   const mutation = useMutation({
-    mutationFn: ({ data }: { data: CreateInvoiceInput; print: boolean }) =>
-      createInvoice({ data }),
-    onSuccess: (data, { print }) => {
+    mutationFn: ({
+      data,
+    }: {
+      data: CreateInvoiceInput;
+      print: boolean;
+      /** The class and receiver as the form held them when sent. */
+      receiver: Receiver;
+    }) => createInvoice({ data }),
+    onSuccess: (data, { print, receiver: sent }) => {
       setPrintRequested(print);
+      // The factura went out (or was left pending as a ticket), so the next
+      // sale starts from the default class (Factura B for a Responsable
+      // Inscripto) with no receiver: a cashier who forgets to switch back
+      // after a Factura A issues every sale after it as an A. A rejected
+      // one keeps the form, for the operator to fix and resend.
+      if (data.status !== "rejected") {
+        setReceiver((current) => receiverAfterInvoice(current, sent, classes));
+      }
       if (data.status === "pending") {
         // ARCA's answer never came (or ARCA could not be reached): the sale
         // was saved as a ticket waiting on its factura, so the customer
@@ -204,6 +225,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
     saleMutation.reset();
     mutation.mutate({
       print,
+      receiver,
       data: {
         amountCents,
         operationId: invoiceOperation.acquire(),
@@ -276,19 +298,23 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
           <InvoiceClassSelector
             classes={classes}
             value={invoiceClass}
-            onChange={setInvoiceClass}
+            onChange={(value) => editReceiver({ invoiceClass: value })}
             labels={{ ALEY: "Factura A (Operación sujeta a retención)" }}
           />
           <ReceptorFields
             invoiceClass={invoiceClass}
             receptorCuit={receptorCuit}
-            onReceptorCuitChange={setReceptorCuit}
+            onReceptorCuitChange={(value) =>
+              editReceiver({ receptorCuit: value })
+            }
             receptorCuitInvalid={receptorCuit !== "" && !receptorReady}
             receptorConditions={RECEPTOR_CONDITIONS_A}
             receptorCondicionIVAId={receptorCondicionIVAId}
-            onReceptorCondicionIVAIdChange={setReceptorCondicionIVAId}
+            onReceptorCondicionIVAIdChange={(value) =>
+              editReceiver({ receptorCondicionIVAId: value })
+            }
             receptorDoc={receptorDoc}
-            onReceptorDocChange={setReceptorDoc}
+            onReceptorDocChange={(value) => editReceiver({ receptorDoc: value })}
           />
           <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
             <div className="flex flex-1 flex-col gap-2 sm:min-w-64">
