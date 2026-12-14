@@ -144,8 +144,8 @@ describe("adding staff", () => {
       clerk.organizations.createOrganizationMembership,
     ).not.toHaveBeenCalled();
     expect(await listPendingMembers(clerk, organizationId)).toEqual([
-      { email: "older@example.com", addedAt: 1 },
-      { email, addedAt: expect.any(Number) },
+      { email: "older@example.com", addedAt: 1, blocked: false },
+      { email, addedAt: expect.any(Number), blocked: false },
     ]);
   });
 
@@ -169,7 +169,7 @@ describe("adding staff", () => {
       addMemberByEmail(clerk, { organizationId, email }),
     ).resolves.toEqual({ status: "already_member", name: "Ana Pérez" });
     expect(await listPendingMembers(clerk, organizationId)).toEqual([
-      { email: "other@example.com", addedAt: 3 },
+      { email: "other@example.com", addedAt: 3, blocked: false },
     ]);
   });
 });
@@ -265,11 +265,11 @@ describe("checking memberships at sign-in", () => {
       organizationId,
     );
     expect(await listPendingMembers(clerk, "full")).toEqual([
-      { email, addedAt: 1 },
+      { email, addedAt: 1, blocked: false },
     ]);
   });
 
-  it("allows a retry when Clerk confirms a failed join created no membership", async () => {
+  it("lets an admin clear and retry a failed join after an empty lookup", async () => {
     const { clerk } = fakeClerk([
       org(organizationId, { [email]: { addedAt: 1 } }),
     ]);
@@ -285,11 +285,40 @@ describe("checking memberships at sign-in", () => {
       limit: 1,
     });
     expect(await listPendingMembers(clerk, organizationId)).toEqual([
-      { email, addedAt: 1 },
+      { email, addedAt: 1, blocked: true },
     ]);
-    expect((await checkMemberships(clerk, userId)).organizationId).toBe(
-      organizationId,
+    expect((await checkMemberships(clerk, userId)).count).toBe(0);
+    expect(
+      (await addMemberByEmail(clerk, { organizationId, email })).status,
+    ).toBe("blocked");
+    await removePendingMember(clerk, { organizationId, email });
+    expect(await listPendingMembers(clerk, organizationId)).toEqual([]);
+    expect(
+      (await addMemberByEmail(clerk, { organizationId, email })).status,
+    ).toBe("added");
+  });
+
+  it("keeps a removal final when it happens before the lost-response lookup", async () => {
+    const { clerk, memberships } = fakeClerk([
+      org(organizationId, { [email]: { addedAt: 1 } }),
+    ]);
+    clerk.organizations.createOrganizationMembership.mockImplementationOnce(
+      async () => {
+        memberships.add(organizationId);
+        throw new Error("timeout");
+      },
     );
+    clerk.organizations.getOrganizationMembershipList.mockImplementationOnce(
+      async () => {
+        expect(memberships.delete(organizationId)).toBe(true);
+        return { data: [] };
+      },
+    );
+    await expect(checkMemberships(clerk, userId)).rejects.toThrow("timeout");
+    expect((await checkMemberships(clerk, userId)).count).toBe(0);
+    expect(
+      clerk.organizations.createOrganizationMembership,
+    ).toHaveBeenCalledTimes(1);
   });
 
   it("consumes the entry if Clerk created the membership but its response was lost", async () => {
@@ -353,10 +382,34 @@ describe("checking memberships at sign-in", () => {
       new Error("offline"),
     );
     await expect(checkMemberships(clerk, userId)).rejects.toThrow("offline");
+    expect(await listPendingMembers(clerk, organizationId)).toEqual([
+      { email, addedAt: 1, blocked: true },
+    ]);
     expect((await checkMemberships(clerk, userId)).count).toBe(0);
     expect(
       clerk.organizations.createOrganizationMembership,
     ).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets an admin clear a failed cleanup without removing the member", async () => {
+    const { clerk, memberships } = fakeClerk([
+      org(organizationId, { [email]: { addedAt: 1 } }),
+    ]);
+    clerk.organizations.createOrganizationMembership.mockImplementationOnce(
+      async () => {
+        memberships.add(organizationId);
+        clerk.organizations.updateOrganizationMetadata.mockRejectedValueOnce(
+          new Error("offline"),
+        );
+      },
+    );
+    await expect(checkMemberships(clerk, userId)).rejects.toThrow("offline");
+    expect(await listPendingMembers(clerk, organizationId)).toEqual([
+      { email, addedAt: 1, blocked: true },
+    ]);
+    await removePendingMember(clerk, { organizationId, email });
+    expect(await listPendingMembers(clerk, organizationId)).toEqual([]);
+    expect(memberships.has(organizationId)).toBe(true);
   });
 
   it("checks that the entry still exists when reserving it", async () => {

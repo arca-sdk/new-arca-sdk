@@ -29,15 +29,23 @@ export function Team({ orgId }: { orgId: string }) {
   const queryKey = ["pending-members", orgId];
   const pending = useQuery({ queryKey, queryFn: () => listPendingMembers() });
   const [email, setEmail] = useState("");
-  // Remount Clerk's member list after a direct addition so it fetches again.
+  // Refresh Clerk's list even if the membership write lost its response.
   const [profileKey, setProfileKey] = useState(0);
   const add = useMutation({
     mutationFn: () => addMemberByEmail({ data: { email } }),
     onSuccess: (result) => {
       if (result.status === "added" || result.status === "pending")
         setEmail("");
-      if (result.status === "added") setProfileKey((key) => key + 1);
-      void queryClient.invalidateQueries({ queryKey });
+    },
+    onSettled: (result, error) => {
+      if (
+        error ||
+        result?.status === "added" ||
+        result?.status === "already_member"
+      ) {
+        setProfileKey((key) => key + 1);
+      }
+      return queryClient.invalidateQueries({ queryKey });
     },
   });
   const remove = useMutation({
@@ -89,7 +97,8 @@ export function Team({ orgId }: { orgId: string }) {
             </form>
             {add.isError && (
               <p role="alert" className="text-sm text-destructive">
-                No se pudo agregar. Probá de nuevo.
+                No se pudo confirmar el alta. Revisá los pendientes y la lista
+                de miembros.
               </p>
             )}
             {add.data && <ResultMessage result={add.data} />}
@@ -112,11 +121,19 @@ export function Team({ orgId }: { orgId: string }) {
                         <p className="text-xs text-muted-foreground">
                           Agregado el {addedDate.format(member.addedAt)}
                         </p>
+                        {member.blocked && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Ingreso automático pausado. Revisá la lista de
+                            miembros. Quitar el pendiente no cancela un alta en
+                            curso ni elimina a un miembro. Si la persona sigue
+                            sin acceso, quitá el pendiente y volvé a agregarla.
+                          </p>
+                        )}
                       </div>
                       <Button
                         variant="outline"
                         size="sm"
-                        aria-label={`Quitar a ${member.email}`}
+                        aria-label={`Quitar pendiente de ${member.email}`}
                         disabled={remove.isPending}
                         onClick={() => remove.mutate(member.email)}
                       >
@@ -162,6 +179,13 @@ function ResultMessage({ result }: { result: AddMemberResult }) {
       return (
         <p role="status" className="text-sm text-muted-foreground">
           {result.email} quedó pendiente. Se sumará al iniciar sesión.
+        </p>
+      );
+    case "blocked":
+      return (
+        <p role="alert" className="text-sm text-destructive">
+          Hay un alta sin confirmar para este email. Revisá la lista de
+          pendientes.
         </p>
       );
     case "withdrawn":

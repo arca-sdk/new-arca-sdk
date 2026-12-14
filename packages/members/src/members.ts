@@ -56,12 +56,7 @@ export interface MembersApi {
 export type AddMemberResult =
   | { status: "added" | "already_member"; name: string }
   | { status: "pending"; email: string }
-  | { status: "limit_reached" | "invalid_email" | "withdrawn" };
-
-interface PendingMember {
-  email: string;
-  addedAt: number;
-}
+  | { status: "limit_reached" | "invalid_email" | "withdrawn" | "blocked" };
 
 export function normalizeEmail(input: string): string | null {
   const email = input.trim().toLowerCase();
@@ -77,25 +72,19 @@ function verifiedEmails(user: ClerkUser) {
 }
 
 /** Only the backend can read the addresses waiting for their first sign-in. */
-function pendingMembers(org: Organization, ownClaim?: string): PendingMember[] {
+function pendingMembers(org: Organization) {
   const stored = org.privateMetadata?.pendingMembers;
   if (typeof stored !== "object" || stored === null) return [];
   return Object.entries(stored).flatMap(([email, entry]) => {
     if (typeof entry !== "object" || entry === null) return [];
-    const claims = "claims" in entry ? entry.claims : null;
-    const active =
-      claims && typeof claims === "object"
-        ? Object.entries(claims).filter(([, value]) => value)
-        : [];
-    if (
-      ownClaim
-        ? active.length !== 1 || active[0][0] !== ownClaim
-        : active.length > 0
-    ) {
-      return [];
-    }
     const addedAt = "addedAt" in entry ? entry.addedAt : undefined;
-    return typeof addedAt === "number" ? [{ email, addedAt }] : [];
+    if (typeof addedAt !== "number") return [];
+    const claims = "claims" in entry ? entry.claims : null;
+    const activeClaims =
+      claims && typeof claims === "object"
+        ? Object.entries(claims).flatMap(([id, active]) => (active ? [id] : []))
+        : [];
+    return [{ email, addedAt, activeClaims }];
   });
 }
 
@@ -118,7 +107,15 @@ export async function listPendingMembers(
   organizationId: string,
 ) {
   const org = await clerk.organizations.getOrganization({ organizationId });
-  return pendingMembers(org).sort((a, b) => a.addedAt - b.addedAt);
+  // Admins can clear a stalled attempt even when it cannot be retried
+  // automatically. Claim IDs stay on the server.
+  return pendingMembers(org)
+    .map(({ email, addedAt, activeClaims }) => ({
+      email,
+      addedAt,
+      blocked: activeClaims.length > 0,
+    }))
+    .sort((a, b) => a.addedAt - b.addedAt);
 }
 
 export async function removePendingMember(
@@ -143,8 +140,10 @@ export async function addMemberByEmail(
   // The search can also find an unverified address on another account.
   const user = users.find((u) => verifiedEmails(u).includes(email));
   const pending = await listPendingMembers(clerk, organizationId);
+  const existing = pending.find((p) => p.email === email);
+  if (existing?.blocked) return { status: "blocked" };
   if (!user) {
-    if (!pending.some((p) => p.email === email)) {
+    if (!existing) {
       await writePending(clerk, organizationId, {
         [email]: { addedAt: Date.now() },
       });
@@ -157,7 +156,7 @@ export async function addMemberByEmail(
     clerk,
     organizationId,
     user.id,
-    pending.filter((p) => verified.includes(p.email)),
+    pending.filter((p) => !p.blocked && verified.includes(p.email)),
   );
   if (status === "limit_reached" || status === "withdrawn") return { status };
   const name =
@@ -182,11 +181,17 @@ async function claimPendingMemberships(clerk: MembersApi, userId: string) {
       orderBy: "+created_at",
     });
     for (const org of data) {
-      if (!pendingMembers(org).some((p) => verified.includes(p.email)))
+      if (
+        !pendingMembers(org).some(
+          (p) => !p.activeClaims.length && verified.includes(p.email),
+        )
+      )
         continue;
       // An admin may have withdrawn the entry since we fetched the page.
       const pending = await listPendingMembers(clerk, org.id);
-      const matches = pending.filter((p) => verified.includes(p.email));
+      const matches = pending.filter(
+        (p) => !p.blocked && verified.includes(p.email),
+      );
       if (matches.length) await join(clerk, org.id, userId, matches);
     }
     offset += data.length;
@@ -219,7 +224,7 @@ async function join(
   clerk: MembersApi,
   organizationId: string,
   userId: string,
-  pending: PendingMember[],
+  pending: { email: string }[],
 ): Promise<"added" | "already_member" | "limit_reached" | "withdrawn"> {
   const claim = crypto.randomUUID();
   const mark = (active: true | null) =>
@@ -235,8 +240,11 @@ async function join(
     const reserved = await mark(true);
     // The merged result also reflects any removal or other claim that won
     // the race between our read and the reservation.
-    const available = pendingMembers(reserved, claim);
-    if (!available.length) {
+    const reservedByUs = pendingMembers(reserved).some(
+      ({ activeClaims }) =>
+        activeClaims.length === 1 && activeClaims[0] === claim,
+    );
+    if (!reservedByUs) {
       await mark(null);
       return "withdrawn";
     }
@@ -258,17 +266,15 @@ async function join(
     }
     if (code !== "already_a_member_in_organization") {
       if (!pending.length) throw error;
-      // A lost response can follow a successful join. Only unblock retries
-      // if Clerk confirms absence. If the lookup fails, stay fail-closed.
+      // An empty result cannot distinguish a failed creation from a member
+      // already removed after a lost response. Keep the claim blocked in
+      // either case until an admin clears it and explicitly adds them again.
       const { data } = await clerk.organizations.getOrganizationMembershipList({
         organizationId,
         userId: [userId],
         limit: 1,
       });
-      if (!data.length) {
-        await mark(null);
-        throw error;
-      }
+      if (!data.length) throw error;
     }
     status = "already_member";
   }

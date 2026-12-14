@@ -109,6 +109,11 @@ inicie sesión con ese email verificado o el cajero la quite. No se
 envía ningún correo. Los cambios de rol y las bajas de integrantes se hacen
 en el perfil de la organización de Clerk.
 
+Si Clerk no confirma el alta, **Equipo** muestra el ingreso automático
+pausado. Revisá primero la lista de miembros. Si la persona sigue sin acceso,
+quitá el pendiente y volvé a agregarla. Quitar el pendiente no cancela un
+alta en curso ni elimina una membresía existente.
+
 ## Comandos
 
 ```sh
