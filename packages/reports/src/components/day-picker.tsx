@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@arca-sdk/ui/components/button";
-import { Input } from "@arca-sdk/ui/components/input";
-import { isIsoDate, shiftIsoDate } from "@arca-sdk/core/format";
+import { shiftIsoDate } from "@arca-sdk/core/format";
+import { DateInput } from "./date-input.tsx";
 
 /**
  * Steps through days up to `today`: the previous and next day, a date
@@ -27,16 +27,12 @@ export function DayPicker({
       >
         <ChevronLeft />
       </Button>
-      <Input
-        type="date"
-        aria-label="Día"
-        className="w-auto"
+      <DateInput
+        label="Día"
         value={day}
         max={today}
-        onChange={(event) => {
-          // `max` only limits the picker; a typed date can still go past it.
-          const next = event.target.value;
-          if (isIsoDate(next) && next <= today) onChange(next);
+        onChange={(next) => {
+          if (next <= today) onChange(next);
         }}
       />
       <Button
