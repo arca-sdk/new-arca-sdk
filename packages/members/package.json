@@ -1,0 +1,31 @@
+{
+  "name": "@arca-sdk/members",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./team": "./src/team.tsx",
+    "./organization-picker": "./src/organization-picker.tsx"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@arca-sdk/ui": "workspace:*",
+    "@clerk/tanstack-react-start": "catalog:",
+    "@tanstack/react-query": "catalog:",
+    "@tanstack/react-router": "catalog:",
+    "@tanstack/react-start": "catalog:"
+  },
+  "peerDependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@arca-sdk/config": "workspace:*",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

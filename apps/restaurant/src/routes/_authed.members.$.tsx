@@ -1,8 +1,8 @@
-import { OrganizationProfile } from "@clerk/tanstack-react-start";
+import { Team } from "@arca-sdk/members/team";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
 /**
- * Where the cashier invites the waiters of the restaurant and removes them.
+ * Where the cashier adds the waiters of the restaurant and removes them.
  * Catch-all so Clerk can own its sub-paths (`/members/organization-members`,
  * …) with path-based routing.
  */
@@ -16,9 +16,6 @@ export const Route = createFileRoute("/_authed/members/$")({
 });
 
 function MembersPage() {
-  return (
-    <div className="flex justify-center">
-      <OrganizationProfile path="/members" />
-    </div>
-  );
+  const { orgId } = Route.useRouteContext();
+  return <Team key={orgId} orgId={orgId} />;
 }

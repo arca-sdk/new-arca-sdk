@@ -793,18 +793,24 @@ En el dashboard de Clerk:
 - Límite de organizaciones que puede crear un usuario: **1**. La aplicación
   no tiene selector de negocio una vez adentro.
 
-`/business` entra solo al negocio de quien pertenece a uno solo (Clerk abre
-cada sesión sin organización activa). A los demás les muestra la lista de
-Clerk: a quien no tiene negocio, sus invitaciones y el formulario para crear
-el suyo; a quien aceptó invitaciones de varios (el límite de Clerk es solo
-para los que crea), para que elija, porque adivinar sería vender con el CUIT
-de otro.
+`/business` revisa los ingresos pendientes al iniciar sesión sin un
+negocio activo. Si la persona pertenece a un solo negocio, entra
+directamente. Si pertenece a varios, elige en la lista de Clerk. Quien
+todavía no pertenece a ninguno puede crear el suyo o tocar **Ya me agregaron**
+para volver a consultar sin cerrar sesión.
 
-### Quién puede qué
+### Equipo
 
-Quien crea el negocio es su administrador (`admin` en Clerk) e invita a los
-cajeros desde **Equipo** (`/members`, el `<OrganizationProfile>` de Clerk), que
-entran como `member`. Todos venden, facturan y editan el catálogo; solo un
+Quien crea el negocio es su administrador (`org:admin` en Clerk). Desde
+**Equipo** (`/members`) puede agregar cajeros como `org:member` con el email
+de su cuenta de Google. Si Clerk ya tiene la dirección verificada, la persona
+entra al equipo en el momento. En caso contrario, la dirección queda en
+`privateMetadata.pendingMembers` de la organización hasta que la persona
+inicie sesión con ese email verificado o el administrador la quite. No se
+envía ningún correo. Los cambios de rol y las bajas de integrantes se hacen
+en el perfil de la organización de Clerk.
+
+Todos venden, facturan y editan el catálogo. Solo un
 administrador guarda los datos de ARCA (`requireAdminOrgId` en
 `config.saveConfig`) y ve **Equipo**. La impresora, las teclas de rubro y las
 plantillas de balanza de **Configuración** son de cualquier cajero, porque se

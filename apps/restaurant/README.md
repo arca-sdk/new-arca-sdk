@@ -92,14 +92,22 @@ En el dashboard de Clerk:
 - Límite de organizaciones que puede crear un usuario: **1**. La aplicación
   no tiene selector de restaurante una vez adentro.
 
-`/select-org` entra solo al restaurante de quien pertenece a uno solo (Clerk
-abre cada sesión sin organización activa). A los demás les muestra la lista
-de Clerk: a quien no tiene restaurante, sus invitaciones y el formulario para
-crear el suyo; a quien aceptó invitaciones de varios (el límite de Clerk es
-solo para los que crea), para que elija.
+`/select-org` revisa los ingresos pendientes al iniciar sesión sin un
+restaurante activo. Si la persona pertenece a un solo restaurante, entra
+directamente. Si pertenece a varios, elige en la lista de Clerk. Quien
+todavía no pertenece a ninguno puede crear el suyo o tocar **Ya me agregaron**
+para volver a consultar sin cerrar sesión.
 
-Quien crea el restaurante es su cajero e invita a los mozos desde **Equipo**
-(`/members`, el `<OrganizationProfile>` de Clerk), que entran como `member`.
+### Equipo
+
+Quien crea el restaurante es su cajero (`org:admin` en Clerk). Desde
+**Equipo** (`/members`) puede agregar mozos como `org:member` con el email
+de su cuenta de Google. Si Clerk ya tiene la dirección verificada, la persona
+entra al equipo en el momento. En caso contrario, la dirección queda en
+`privateMetadata.pendingMembers` de la organización hasta que la persona
+inicie sesión con ese email verificado o el cajero la quite. No se
+envía ningún correo. Los cambios de rol y las bajas de integrantes se hacen
+en el perfil de la organización de Clerk.
 
 ## Comandos
 
