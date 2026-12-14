@@ -1,0 +1,314 @@
+.table-floor {
+  --free: #159b60;
+  --occupied: #da3545;
+  --bill: #ffc13a;
+  --target: #2762f2;
+  container-type: inline-size;
+  isolation: isolate;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--background) 55%, var(--muted));
+  font-variant-numeric: tabular-nums;
+}
+
+.floor-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 60px;
+  padding-inline: 16px;
+  background: #252a30;
+  color: white;
+  border-radius: 13px 13px 0 0;
+}
+
+.floor-sections {
+  position: relative;
+  display: flex;
+  align-self: stretch;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-top: 9px;
+}
+
+.floor-sections a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 18px;
+  border-radius: 9px 9px 0 0;
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+  color: #d1d4d8;
+}
+
+.floor-sections a:hover {
+  color: white;
+}
+
+.floor-sections a[data-current="true"] {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--background) 55%, var(--muted));
+}
+
+.floor-sections span {
+  padding: 2px 6px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 5px;
+  font-size: 11px;
+}
+
+.floor-counts {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(10px, 3.5cqw, 26px);
+  padding: 20px 4px;
+  color: var(--muted-foreground);
+  font-size: clamp(11px, 3.3cqw, 14px);
+  flex-wrap: wrap;
+}
+
+.floor-counts span::before {
+  content: "";
+  display: inline-block;
+  background: var(--fill);
+  width: .78em;
+  height: .78em;
+  border-radius: 3px;
+  margin-right: .4em;
+}
+
+.floor-counts b {
+  color: var(--foreground);
+}
+
+.table-floor [data-state="available"] { --fill: var(--free); }
+.table-floor [data-state="occupied"] { --fill: var(--occupied); }
+.table-floor [data-state="bill_requested"] { --fill: var(--bill); }
+
+/* Both layers use the same pitch. The grid cells never move during a drag. */
+.floor-grid {
+  --gap: clamp(12px, 3cqw, 20px);
+  --shape: 1.22;
+  --board: min(91cqw, 680px);
+  --step-x: calc((var(--board) + var(--gap)) / var(--grid-columns));
+  --step-y: calc((var(--step-x) - var(--gap)) / var(--shape) + var(--gap));
+  display: grid;
+  position: relative;
+  grid-template-columns: repeat(var(--grid-columns), minmax(0, 1fr));
+  grid-auto-rows: calc(var(--step-y) - var(--gap));
+  gap: var(--gap);
+  width: var(--board);
+  margin: 6px auto 28px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.floor-tile, .floor-cell {
+  width: 100%;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+a.floor-tile {
+  grid-column: calc(var(--col) + 1) / span var(--cols);
+  grid-row: calc(var(--row) + 1) / span var(--rows);
+}
+
+button.floor-cell {
+  border: 1.5px dashed color-mix(in srgb, var(--muted-foreground) 55%, var(--border));
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.floor-cell svg {
+  width: 19px;
+}
+
+.floor-target, button.floor-cell:hover {
+  color: var(--target);
+  background: color-mix(in srgb, var(--target) 13%, transparent);
+  border: 2px dashed var(--target);
+  outline: 2px solid var(--target);
+  outline-offset: 4px;
+}
+
+.floor-tile {
+  position: relative;
+  flex-direction: column;
+  gap: clamp(4px, 1cqw, 7px);
+  color: white;
+  background: linear-gradient(175deg, color-mix(in srgb, var(--fill) 93%, white), var(--fill));
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--fill), black 21%),
+    0 5px 7px #1d293514, inset 0 1px #ffffff24;
+  line-height: 1;
+  transition: filter 150ms;
+  -webkit-touch-callout: none;
+}
+
+.floor-tile:hover { filter: brightness(1.04); }
+
+.floor-tile strong {
+  font-size: clamp(23px, 6.3cqw, 40px);
+  letter-spacing: -.04em;
+}
+
+.floor-tile strong[data-digits="3"] { font-size: clamp(18px, 5.6cqw, 33px); }
+.floor-tile strong[data-digits="4"] { font-size: clamp(15px, 4.5cqw, 27px); }
+
+.floor-tile span {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  border-radius: 30px;
+  background: white;
+  color: #a21b2d;
+  padding: 3px clamp(4px, 1cqw, 9px);
+  font-size: clamp(9px, 2.55cqw, 12px);
+  font-weight: 700;
+}
+
+.floor-tile span svg {
+  width: 1.08em;
+  height: 1.08em;
+}
+
+.table-floor .floor-tile[data-state="bill_requested"] {
+  --fill: var(--occupied);
+  box-shadow: 0 0 0 3px var(--bill), 0 3px 0 3px #e6a41d, 0 6px 8px #252e461a;
+}
+
+.floor-tile[data-state="bill_requested"] span {
+  color: #573906;
+  background: #ffe292;
+}
+
+.floor-grid :focus-visible {
+  outline: 3px solid var(--target);
+  outline-offset: 5px;
+}
+
+/* Translate independently of the lift scale so the pointer stays anchored.
+   Interrupted previews reverse from the current position, even on drop. */
+button.floor-tile, .floor-target, .resize-frame {
+  position: absolute;
+  z-index: 0;
+  inset: 0 auto auto 0;
+  width: calc(var(--cols) * var(--step-x) - var(--gap));
+  height: calc(var(--rows) * var(--step-y) - var(--gap));
+  translate: calc(var(--col) * var(--step-x)) calc(var(--row) * var(--step-y));
+  border-radius: 10px;
+}
+
+button.floor-tile, .resize-frame {
+  touch-action: none;
+  cursor: grab;
+  transition: translate 235ms cubic-bezier(.22, 1, .36, 1),
+    width 165ms ease-out, height 165ms ease-out,
+    scale 180ms ease-out, filter 180ms ease-out, z-index 0s 235ms;
+}
+
+.floor-target, .resize-frame {
+  pointer-events: none;
+  z-index: 2;
+}
+
+.floor-target[data-invalid="true"] {
+  --target: #ce1d38;
+  background: repeating-linear-gradient(135deg, #ec525536 0 7px, #fff8 7px 14px);
+}
+
+.resize-frame {
+  outline: 2px solid var(--target);
+  outline-offset: 5px;
+}
+
+.resize-handle {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  translate: -50% -50%;
+}
+
+.resize-handle::after {
+  content: "";
+  width: 15px;
+  height: 15px;
+  border: 2px solid white;
+  background: var(--target);
+  border-radius: 50%;
+  box-shadow: 0 1px 4px #11224e60;
+}
+
+.resize-handle:is(:hover, :active)::after { scale: 1.2; }
+.resize-handle[data-edge="left"] { top: 50%; left: -6px; cursor: ew-resize; }
+.resize-handle[data-edge="right"] { top: 50%; left: calc(100% + 6px); cursor: ew-resize; }
+.resize-handle[data-edge="top"] { top: -6px; left: 50%; cursor: ns-resize; }
+.resize-handle[data-edge="bottom"] { top: calc(100% + 6px); left: 50%; cursor: ns-resize; }
+
+/* The fixed edge must stay still when resizing from the left or top. */
+.resize-frame, button.floor-tile[aria-pressed="true"] {
+  transition: translate 165ms ease-out, width 165ms ease-out, height 165ms ease-out;
+}
+
+.floor-tile[data-displaced="true"] {
+  z-index: 1;
+  /* Passing over a cell on the way to another shouldn't scatter the row. */
+  transition-delay: 65ms, 0s, 0s, 0s;
+}
+
+button.floor-tile[data-lifted="true"] {
+  translate: var(--drag-x) var(--drag-y);
+  transition: scale 150ms ease-out, filter 150ms ease-out;
+  scale: 1.04;
+  filter: drop-shadow(0 9px 10px #15223740) brightness(1.05);
+  z-index: 3;
+  cursor: grabbing;
+}
+
+.floor-hint {
+  font-size: .8rem;
+  padding: 13px;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  text-align: center;
+  text-wrap: balance;
+}
+
+@container (max-width: 500px) {
+  .floor-grid {
+    --board: calc(100cqw - 24px);
+    --gap: clamp(10px, 3cqw, 12px);
+    --shape: .9;
+  }
+  .floor-header { min-height: 54px; padding-inline: 8px; gap: 4px; }
+  .floor-sections { gap: 1px; }
+  .floor-sections a { font-size: 12px; padding-inline: 7px; gap: 4px; }
+  .floor-sections span { font-size: 10px; padding: 2px 4px; }
+  .floor-tile { border-radius: 8px; }
+  .floor-hint { min-height: 66px; }
+}
+
+@container (max-width: 360px) {
+  .floor-tile span svg { display: none; }
+  .floor-tile span { padding-inline: 3px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.floor-tile, button.floor-tile[aria-pressed], .resize-frame {
+    transition: none;
+    scale: 1;
+  }
+}
