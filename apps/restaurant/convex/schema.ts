@@ -128,6 +128,8 @@ export default defineSchema({
   sections: defineTable({
     orgId: v.string(),
     name: v.string(),
+    /** Changes to the layout, independent of orders opening and closing. */
+    layoutVersion: v.optional(v.number()),
   }).index("by_org", ["orgId"]),
 
   /** A physical table, identified by a number unique within the restaurant. */
@@ -135,6 +137,12 @@ export default defineSchema({
     orgId: v.string(),
     sectionId: v.id("sections"),
     number: v.number(),
+    /** Older layouts used a flat index into a four-column grid. */
+    position: v.optional(
+      v.union(v.number(), v.object({ row: v.number(), column: v.number() })),
+    ),
+    columns: v.optional(v.number()),
+    rows: v.optional(v.number()),
     state: tableStateValidator,
     /** The open order when state ≠ available; cleared on settle/cancel. */
     currentOrderId: v.optional(v.id("orders")),

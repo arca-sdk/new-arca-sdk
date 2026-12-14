@@ -134,7 +134,11 @@ function TableDetail() {
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <Link to="/" className="text-muted-foreground hover:text-foreground">
+          <Link
+            to="/"
+            search={{ section: detail.table.sectionId }}
+            className="text-muted-foreground hover:text-foreground"
+          >
             <ArrowLeft className="size-5" aria-label="Volver a mesas" />
           </Link>
           <h1 className="text-lg font-semibold">
@@ -154,7 +158,7 @@ function TableDetail() {
 
       {settled &&
       (detail.order === null || detail.order._id === settled.orderId) ? (
-        <SettledCard settled={settled} />
+        <SettledCard settled={settled} sectionId={detail.table.sectionId} />
       ) : null}
 
       {detail.order === null ? (
@@ -1008,7 +1012,13 @@ interface Settled {
  * is pending because ARCA did not answer — the guests paid and the table
  * is free either way.
  */
-function SettledCard({ settled }: { settled: Settled }) {
+function SettledCard({
+  settled,
+  sectionId,
+}: {
+  settled: Settled;
+  sectionId: Id<"sections">;
+}) {
   const { result, method } = settled;
   return (
     <Card>
@@ -1042,7 +1052,10 @@ function SettledCard({ settled }: { settled: Settled }) {
             ARCA llegó a autorizarla se recupera esa, no se emite otra.
           </p>
         ) : null}
-        <Button className="mt-2 self-start" render={<Link to="/" />}>
+        <Button
+          className="mt-2 self-start"
+          render={<Link to="/" search={{ section: sectionId }} />}
+        >
           Volver a mesas
         </Button>
       </CardContent>

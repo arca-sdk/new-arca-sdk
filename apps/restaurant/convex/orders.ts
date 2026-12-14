@@ -74,6 +74,7 @@ export const getTableDetail = query({
         _id: table._id,
         number: table.number,
         state: table.state,
+        sectionId: table.sectionId,
         sectionName: section?.name ?? "",
       },
       order:

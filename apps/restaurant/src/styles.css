@@ -3,6 +3,7 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter";
 @import "@arca-sdk/ui/globals.css";
+@import "./components/table-floor.css";
 
 /* Workspace packages live behind node_modules symlinks, which Tailwind's
    automatic source detection skips — point it at the shared UI sources. */

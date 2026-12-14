@@ -25,6 +25,25 @@ carta y facturación a través de su membresía (ver "Restaurantes").
 Los permisos se aplican en las funciones de Convex y en los server functions
 (`requireCashier` / `requireCashierSession`); lo que la UI oculta es solo UX.
 
+## Distribución de mesas
+
+En **Mesas**, cada sección tiene una grilla de cinco columnas que conserva
+los espacios vacíos en todos los dispositivos. El cajero puede tocar **Editar**
+y arrastrar una mesa para ver cómo quedarían las posiciones antes de soltarla.
+También puede tocar la mesa y después el destino. Para cancelar el movimiento,
+soltá fuera de la grilla o presioná Escape.
+
+Para cambiar el tamaño, seleccioná una mesa y arrastrá los puntos azules de
+los bordes o usá **Ancho** y **Alto**. Cada mesa ocupa entre una y cinco
+columnas y entre una y cuatro filas. Solo puede crecer hacia espacios libres.
+Si al moverla intercambiás dos mesas, ambas tienen que caber en su destino.
+Cada mesa conserva su número y su comanda, independientemente de su tamaño.
+
+Tocá un espacio vacío para agregar una mesa o seleccioná una mesa libre para
+quitarla. **Deshacer** revierte el último cambio y **Cancelar** descarta el
+borrador. **Guardar** aplica todos los cambios de la sección en una sola
+operación. Al mover una mesa, su comanda sigue asociada a ella.
+
 ## Estados de una mesa
 
 ```
@@ -88,5 +107,5 @@ Quien crea el restaurante es su cajero e invita a los mozos desde **Equipo**
 pnpm dev    # http://localhost:4002
 pnpm build
 pnpm check
-pnpm test   # todavía no hay unit tests en la app; pasa con --passWithNoTests
+pnpm test   # pruebas de la grilla, distribución de mesas, cobro y facturación
 ```
