@@ -1,7 +1,6 @@
 import { useId } from "react";
 import { Button } from "@arca-sdk/ui/components/button";
-import { Input } from "@arca-sdk/ui/components/input";
-import { isIsoDate } from "@arca-sdk/core/format";
+import { DateInput } from "./date-input.tsx";
 import {
   reportPresets,
   reportRangeProblem,
@@ -45,29 +44,23 @@ export function ReportRangePicker({
         <label htmlFor={`${id}-from`} className="text-sm text-muted-foreground">
           Desde
         </label>
-        <Input
+        <DateInput
           id={`${id}-from`}
-          type="date"
-          className="w-auto"
+          label="Desde"
           value={from}
           max={to}
-          onChange={(event) => {
-            if (isIsoDate(event.target.value)) onChange({ from: event.target.value, to });
-          }}
+          onChange={(from) => onChange({ from, to })}
         />
         <label htmlFor={`${id}-to`} className="text-sm text-muted-foreground">
           Hasta
         </label>
-        <Input
+        <DateInput
           id={`${id}-to`}
-          type="date"
-          className="w-auto"
+          label="Hasta"
           value={to}
           min={from}
           max={today}
-          onChange={(event) => {
-            if (isIsoDate(event.target.value)) onChange({ from, to: event.target.value });
-          }}
+          onChange={(to) => onChange({ from, to })}
         />
       </div>
       {problem === "reversed" && (
