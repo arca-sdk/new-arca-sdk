@@ -19,6 +19,7 @@ interface Gesture {
   offsetX: number;
   offsetY: number;
   gap: number;
+  dropRows: number;
   lifted: boolean;
   frame?: number;
 }
@@ -39,6 +40,10 @@ export function useTableDrag(onDrop: (preview: Preview) => void) {
     if (drag.frame !== undefined) cancelAnimationFrame(drag.frame);
     if (drag.tile.hasPointerCapture(drag.id)) drag.tile.releasePointerCapture(drag.id);
     setPreview(null);
+  }
+
+  function cancelPointer(event: PointerEvent<HTMLButtonElement>) {
+    if (gesture.current?.id === event.pointerId) cancel();
   }
 
   useEffect(() => {
@@ -82,6 +87,8 @@ export function useTableDrag(onDrop: (preview: Preview) => void) {
       offsetX: event.clientX - rect.left,
       offsetY: event.clientY - rect.top + (event.pointerType === "touch" ? 22 : 8),
       gap,
+      // Include the space for the entire table before the first preview renders.
+      dropRows: Number(board.dataset.rows) + table.rows - 1,
       lifted: false,
     };
   }
@@ -90,23 +97,20 @@ export function useTableDrag(onDrop: (preview: Preview) => void) {
     const bounds = drag.board.getBoundingClientRect();
     const x = clientX - bounds.left;
     const y = clientY - bounds.top;
-    const { edge, table, gap } = drag;
-    const totalRows = Number(drag.board.dataset.rows);
+    const { edge, table, gap, dropRows } = drag;
+    const rowPitch = (bounds.height + gap) / Number(drag.board.dataset.rows);
     if (edge) {
       const horizontal = edge === "left" || edge === "right";
       const delta = horizontal
         ? (x - (drag.startX - drag.boardLeft)) / ((bounds.width + gap) / COLUMNS)
-        : (y - (drag.startY - drag.boardTop)) / ((bounds.height + gap) / totalRows);
+        : (y - (drag.startY - drag.boardTop)) / rowPitch;
       return resize(table, edge, Math.round(delta));
     }
     drag.tile.style.setProperty("--drag-x", `${x - drag.offsetX}px`);
     drag.tile.style.setProperty("--drag-y", `${y - drag.offsetY}px`);
-    const cell = dropCell(x, y, bounds.width, bounds.height, gap, totalRows);
+    const cell = dropCell(x, y, bounds.width, rowPitch, gap, dropRows);
     if (cell === null) return null;
-    const anchor = anchorAt(table, cell, drag.grabCol, drag.grabRow);
-    const position =
-      Math.min(Math.floor(anchor / COLUMNS), totalRows - table.rows) * COLUMNS +
-      (anchor % COLUMNS);
+    const position = anchorAt(table, cell, drag.grabCol, drag.grabRow, dropRows);
     return { ...table, position };
   }
 
@@ -160,14 +164,18 @@ export function useTableDrag(onDrop: (preview: Preview) => void) {
 
   return {
     preview,
+    onClickCapture(event: React.MouseEvent) {
+      // A keyboard or second-pointer click must not unmount the captured handle.
+      if (gesture.current) event.stopPropagation();
+    },
     handlers(table: Placement, select?: () => void, edge?: Edge) {
       return {
         onPointerDown: (event: PointerEvent<HTMLButtonElement>) =>
           start(event, table, edge),
         onPointerMove: move,
         onPointerUp: finish,
-        onPointerCancel: cancel,
-        onLostPointerCapture: cancel,
+        onPointerCancel: cancelPointer,
+        onLostPointerCapture: cancelPointer,
         onClick: (event: React.MouseEvent) => {
           if (!event.detail || !suppressClick.current) select?.();
         },

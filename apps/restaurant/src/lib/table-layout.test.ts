@@ -76,14 +76,14 @@ describe("fixed five-column grid", () => {
 
   it("preserves the grabbed cell and clamps to the nearest edge", () => {
     const big = table(8, 0, 2, 3);
-    expect(anchorAt(big, 17, 1, 2)).toBe(6);
-    expect(anchorAt(big, 0, 1, 2)).toBe(0);
-    expect(anchorAt(big, 9, 0, 0)).toBe(8);
+    expect(anchorAt(big, 17, 1, 2, 4)).toBe(6);
+    expect(anchorAt(big, 0, 1, 2, 4)).toBe(0);
+    expect(anchorAt(big, 9, 0, 0, 4)).toBe(8);
   });
 
   it("uses the gap midpoint and fixed cells even while a tile is sliding", () => {
     // 5 × 3 cells of 100 × 80, with 12px gaps.
-    const cell = (x: number, y: number) => dropCell(x, y, 548, 264, 12, 3);
+    const cell = (x: number, y: number) => dropCell(x, y, 548, 92, 12, 3);
     expect(cell(0, 0)).toBe(0);
     expect(cell(105, 85)).toBe(0);
     expect(cell(106, 86)).toBe(6);
@@ -92,5 +92,15 @@ describe("fixed five-column grid", () => {
     expect(cell(0, 264)).toBeNull();
     expect(cell(-1, 80)).toBeNull();
     expect(cell(10, -1)).toBeNull();
+  });
+
+  it("lets a tall table start in the spare row and clamps its bottom edge", () => {
+    const tall = table(8, 0, 1, 2);
+    const dropRows = 3 + tall.rows - 1;
+    const cell = (y: number) => dropCell(50, y, 548, 92, 12, dropRows);
+    expect(anchorAt(tall, cell(224)!, 0, 0, dropRows)).toBe(10);
+    expect(anchorAt(tall, cell(316)!, 0, 0, dropRows)).toBe(10);
+    expect(anchorAt(tall, cell(316)!, 0, 1, dropRows)).toBe(10);
+    expect(cell(356)).toBeNull();
   });
 });

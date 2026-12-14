@@ -48,9 +48,11 @@ export function LayoutEditor({
     save.reset();
   }
 
-  const { preview, handlers } = useTableDrag(({ table, target, edge }) => {
-    if (target) change(arrange(layout, target), edge ? table.number : null);
-  });
+  const { preview, handlers, onClickCapture } = useTableDrag(
+    ({ table, target, edge }) => {
+      if (target) change(arrange(layout, target), edge ? table.number : null);
+    },
+  );
   const moving = preview && !preview.edge ? preview.table : null;
   const target = preview?.target;
   const proposed = target ? arrange(layout, target) : layout;
@@ -98,7 +100,11 @@ export function LayoutEditor({
       : save.error && "No se pudo guardar la distribución. Intentá de nuevo.";
 
   return (
-    <fieldset disabled={save.isPending} className="min-w-0">
+    <fieldset
+      disabled={save.isPending}
+      className="min-w-0"
+      onClickCapture={onClickCapture}
+    >
       <div className="floor-header">
         <strong className="flex min-w-0 items-center gap-2">
           <Grip className="size-4 shrink-0" />

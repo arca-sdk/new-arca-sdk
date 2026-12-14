@@ -74,13 +74,14 @@ export function dropCell(
   x: number,
   y: number,
   width: number,
-  height: number,
+  rowPitch: number,
   gap: number,
-  rows: number,
+  dropRows: number,
 ) {
-  if (x < 0 || y < 0 || x >= width || y >= height) return null;
+  const dropHeight = rowPitch * dropRows - gap;
+  if (x < 0 || y < 0 || x >= width || y >= dropHeight) return null;
   const col = Math.floor(((x + gap / 2) * COLUMNS) / (width + gap));
-  const row = Math.floor(((y + gap / 2) * rows) / (height + gap));
+  const row = Math.floor((y + gap / 2) / rowPitch);
   return row * COLUMNS + col;
 }
 
@@ -90,8 +91,12 @@ export function anchorAt(
   cell: number,
   grabCol: number,
   grabRow: number,
+  dropRows: number,
 ) {
   const col = Math.max(0, Math.min(COLUMNS - table.columns, (cell % COLUMNS) - grabCol));
-  const row = Math.max(0, Math.floor(cell / COLUMNS) - grabRow);
+  const row = Math.max(
+    0,
+    Math.min(dropRows - table.rows, Math.floor(cell / COLUMNS) - grabRow),
+  );
   return row * COLUMNS + col;
 }
