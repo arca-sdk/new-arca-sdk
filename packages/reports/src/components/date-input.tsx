@@ -48,7 +48,7 @@ export function DateInput({
       <input
         ref={calendar}
         type="date"
-        aria-hidden="true"
+        aria-label={`Calendario de ${label}`}
         tabIndex={-1}
         className="pointer-events-none absolute inset-0 size-full opacity-0"
         value={value}
@@ -65,8 +65,11 @@ export function DateInput({
         aria-label={`Abrir calendario de ${label}`}
         onClick={() => {
           const input = calendar.current;
-          if (input?.showPicker) input.showPicker();
-          else input?.click();
+          if (!input) return;
+          // iOS Safari opens native pickers on focus even when showPicker is a no-op.
+          input.focus({ preventScroll: true });
+          if (input.showPicker) input.showPicker();
+          else input.click();
         }}
       >
         <CalendarDays />
