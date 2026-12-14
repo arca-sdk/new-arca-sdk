@@ -25,6 +25,23 @@ function org(id: string, pendingMembers: Record<string, unknown> = {}) {
   return { id, privateMetadata: { pendingMembers } };
 }
 
+// Clerk deep-merges object patches and deletes keys whose value is null.
+function mergeMetadata(
+  target: Record<string, unknown>,
+  patch: Record<string, unknown>,
+) {
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete target[key];
+    else if (typeof value === "object") {
+      const nested = (target[key] ??= {});
+      mergeMetadata(
+        nested as Record<string, unknown>,
+        value as Record<string, unknown>,
+      );
+    } else target[key] = value;
+  }
+}
+
 function fakeClerk(organizations = [org(organizationId)]) {
   const byId = (id: string) => organizations.find((o) => o.id === id)!;
   const memberships = new Set<string>();
@@ -54,6 +71,11 @@ function fakeClerk(organizations = [org(organizationId)]) {
           totalCount: organizations.length,
         }),
       ),
+      getOrganizationMembershipList: vi.fn(
+        async ({ organizationId }: { organizationId: string }) => ({
+          data: memberships.has(organizationId) ? [{}] : [],
+        }),
+      ),
       createOrganizationMembership: vi.fn(
         async ({ organizationId }: { organizationId: string }) => {
           memberships.add(organizationId);
@@ -62,15 +84,9 @@ function fakeClerk(organizations = [org(organizationId)]) {
       updateOrganizationMetadata: vi.fn<
         MembersApi["organizations"]["updateOrganizationMetadata"]
       >(async (id, { privateMetadata }) => {
-        const pending = byId(id).privateMetadata.pendingMembers;
-        const changes = privateMetadata.pendingMembers as Record<
-          string,
-          unknown
-        >;
-        for (const [key, entry] of Object.entries(changes)) {
-          if (entry === null) delete pending[key];
-          else pending[key] = entry;
-        }
+        const organization = byId(id);
+        mergeMetadata(organization.privateMetadata, privateMetadata);
+        return structuredClone(organization);
       }),
     },
   } satisfies MembersApi;
@@ -253,7 +269,110 @@ describe("checking memberships at sign-in", () => {
     ]);
   });
 
-  it("never grants access if clearing the pending entry failed", async () => {
+  it("allows a retry when Clerk confirms a failed join created no membership", async () => {
+    const { clerk } = fakeClerk([
+      org(organizationId, { [email]: { addedAt: 1 } }),
+    ]);
+    clerk.organizations.createOrganizationMembership.mockRejectedValueOnce(
+      new Error("timeout"),
+    );
+    await expect(checkMemberships(clerk, userId)).rejects.toThrow("timeout");
+    expect(
+      clerk.organizations.getOrganizationMembershipList,
+    ).toHaveBeenCalledWith({
+      organizationId,
+      userId: [userId],
+      limit: 1,
+    });
+    expect(await listPendingMembers(clerk, organizationId)).toEqual([
+      { email, addedAt: 1 },
+    ]);
+    expect((await checkMemberships(clerk, userId)).organizationId).toBe(
+      organizationId,
+    );
+  });
+
+  it("consumes the entry if Clerk created the membership but its response was lost", async () => {
+    const { clerk, memberships } = fakeClerk([
+      org(organizationId, { [email]: { addedAt: 1 } }),
+    ]);
+    clerk.organizations.createOrganizationMembership.mockImplementationOnce(
+      async () => {
+        memberships.add(organizationId);
+        throw new Error("timeout");
+      },
+    );
+    expect((await checkMemberships(clerk, userId)).organizationId).toBe(
+      organizationId,
+    );
+    memberships.clear();
+    expect((await checkMemberships(clerk, userId)).count).toBe(0);
+    expect(
+      clerk.organizations.createOrganizationMembership,
+    ).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["quota", "timeout"])(
+    "does not undo an admin removal during %s recovery",
+    async (failure) => {
+      const { clerk } = fakeClerk([
+        org(organizationId, { [email]: { addedAt: 1 } }),
+      ]);
+      clerk.organizations.createOrganizationMembership.mockImplementationOnce(
+        async () => {
+          await removePendingMember(clerk, { organizationId, email });
+          if (failure === "quota") {
+            throw Object.assign(new Error(failure), {
+              errors: [{ code: "organization_membership_quota_exceeded" }],
+            });
+          }
+          throw new Error(failure);
+        },
+      );
+      if (failure === "quota") await checkMemberships(clerk, userId);
+      else
+        await expect(checkMemberships(clerk, userId)).rejects.toThrow(
+          "timeout",
+        );
+      expect(await listPendingMembers(clerk, organizationId)).toEqual([]);
+      expect((await checkMemberships(clerk, userId)).count).toBe(0);
+      expect(
+        clerk.organizations.createOrganizationMembership,
+      ).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps the entry blocked when the outcome cannot be verified", async () => {
+    const { clerk } = fakeClerk([
+      org(organizationId, { [email]: { addedAt: 1 } }),
+    ]);
+    clerk.organizations.createOrganizationMembership.mockRejectedValueOnce(
+      new Error("timeout"),
+    );
+    clerk.organizations.getOrganizationMembershipList.mockRejectedValueOnce(
+      new Error("offline"),
+    );
+    await expect(checkMemberships(clerk, userId)).rejects.toThrow("offline");
+    expect((await checkMemberships(clerk, userId)).count).toBe(0);
+    expect(
+      clerk.organizations.createOrganizationMembership,
+    ).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks that the entry still exists when reserving it", async () => {
+    const { clerk } = fakeClerk();
+    clerk.organizations.getOrganization.mockResolvedValueOnce(
+      org(organizationId, { [email]: { addedAt: 1 } }),
+    );
+    await expect(
+      addMemberByEmail(clerk, { organizationId, email }),
+    ).resolves.toEqual({ status: "withdrawn" });
+    expect(
+      clerk.organizations.createOrganizationMembership,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("never grants access if reserving the pending entry failed", async () => {
     const { clerk } = fakeClerk([
       org(organizationId, { [email]: { addedAt: 1 } }),
     ]);

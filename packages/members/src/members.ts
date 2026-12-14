@@ -39,7 +39,12 @@ export interface MembersApi {
     updateOrganizationMetadata(
       organizationId: string,
       params: { privateMetadata: Record<string, unknown> },
-    ): Promise<unknown>;
+    ): Promise<Organization>;
+    getOrganizationMembershipList(params: {
+      organizationId: string;
+      userId: string[];
+      limit: number;
+    }): Promise<{ data: unknown[] }>;
     createOrganizationMembership(params: {
       organizationId: string;
       userId: string;
@@ -51,7 +56,7 @@ export interface MembersApi {
 export type AddMemberResult =
   | { status: "added" | "already_member"; name: string }
   | { status: "pending"; email: string }
-  | { status: "limit_reached" | "invalid_email" };
+  | { status: "limit_reached" | "invalid_email" | "withdrawn" };
 
 interface PendingMember {
   email: string;
@@ -72,11 +77,23 @@ function verifiedEmails(user: ClerkUser) {
 }
 
 /** Only the backend can read the addresses waiting for their first sign-in. */
-function pendingMembers(org: Organization): PendingMember[] {
+function pendingMembers(org: Organization, ownClaim?: string): PendingMember[] {
   const stored = org.privateMetadata?.pendingMembers;
   if (typeof stored !== "object" || stored === null) return [];
   return Object.entries(stored).flatMap(([email, entry]) => {
     if (typeof entry !== "object" || entry === null) return [];
+    const claims = "claims" in entry ? entry.claims : null;
+    const active =
+      claims && typeof claims === "object"
+        ? Object.entries(claims).filter(([, value]) => value)
+        : [];
+    if (
+      ownClaim
+        ? active.length !== 1 || active[0][0] !== ownClaim
+        : active.length > 0
+    ) {
+      return [];
+    }
     const addedAt = "addedAt" in entry ? entry.addedAt : undefined;
     return typeof addedAt === "number" ? [{ email, addedAt }] : [];
   });
@@ -86,7 +103,10 @@ function pendingMembers(org: Organization): PendingMember[] {
 function writePending(
   clerk: MembersApi,
   organizationId: string,
-  changes: Record<string, { addedAt: number } | null>,
+  changes: Record<
+    string,
+    { addedAt: number } | { claims: Record<string, true | null> } | null
+  >,
 ) {
   return clerk.organizations.updateOrganizationMetadata(organizationId, {
     privateMetadata: { pendingMembers: changes },
@@ -139,7 +159,7 @@ export async function addMemberByEmail(
     user.id,
     pending.filter((p) => verified.includes(p.email)),
   );
-  if (status === "limit_reached") return { status };
+  if (status === "limit_reached" || status === "withdrawn") return { status };
   const name =
     [user.firstName, user.lastName].filter(Boolean).join(" ") || email;
   return { status, name };
@@ -190,16 +210,70 @@ export async function checkMemberships(clerk: MembersApi, userId: string) {
 }
 
 /**
- * Clear all verified aliases before granting access. A leftover entry would
- * let a removed member rejoin on the next sign-in. Restore them only when
- * Clerk explicitly refused the join because the organization is full.
+ * Only an admin adding an address writes addedAt. Reserve the entries with
+ * a separate marker per attempt so retries can release just their own marker.
+ * An admin deleting the entry also deletes addedAt, so a late release can
+ * never make the address eligible again.
  */
 async function join(
   clerk: MembersApi,
   organizationId: string,
   userId: string,
   pending: PendingMember[],
-): Promise<"added" | "already_member" | "limit_reached"> {
+): Promise<"added" | "already_member" | "limit_reached" | "withdrawn"> {
+  const claim = crypto.randomUUID();
+  const mark = (active: true | null) =>
+    writePending(
+      clerk,
+      organizationId,
+      Object.fromEntries(
+        pending.map(({ email }) => [email, { claims: { [claim]: active } }]),
+      ),
+    );
+
+  if (pending.length) {
+    const reserved = await mark(true);
+    // The merged result also reflects any removal or other claim that won
+    // the race between our read and the reservation.
+    const available = pendingMembers(reserved, claim);
+    if (!available.length) {
+      await mark(null);
+      return "withdrawn";
+    }
+  }
+
+  let status: "added" | "already_member" = "added";
+  try {
+    await clerk.organizations.createOrganizationMembership({
+      organizationId,
+      userId,
+      role: "org:member",
+    });
+  } catch (error) {
+    const code = (error as { errors?: { code: string }[] } | null)?.errors?.[0]
+      ?.code;
+    if (code === "organization_membership_quota_exceeded") {
+      if (pending.length) await mark(null);
+      return "limit_reached";
+    }
+    if (code !== "already_a_member_in_organization") {
+      if (!pending.length) throw error;
+      // A lost response can follow a successful join. Only unblock retries
+      // if Clerk confirms absence. If the lookup fails, stay fail-closed.
+      const { data } = await clerk.organizations.getOrganizationMembershipList({
+        organizationId,
+        userId: [userId],
+        limit: 1,
+      });
+      if (!data.length) {
+        await mark(null);
+        throw error;
+      }
+    }
+    status = "already_member";
+  }
+
+  // If cleanup fails the marker still prevents automatic re-entry.
   if (pending.length) {
     await writePending(
       clerk,
@@ -207,27 +281,5 @@ async function join(
       Object.fromEntries(pending.map((p) => [p.email, null])),
     );
   }
-  try {
-    await clerk.organizations.createOrganizationMembership({
-      organizationId,
-      userId,
-      role: "org:member",
-    });
-    return "added";
-  } catch (error) {
-    const code = (error as { errors?: { code: string }[] } | null)?.errors?.[0]
-      ?.code;
-    if (code === "already_a_member_in_organization") return "already_member";
-    if (code !== "organization_membership_quota_exceeded") throw error;
-    if (pending.length) {
-      await writePending(
-        clerk,
-        organizationId,
-        Object.fromEntries(
-          pending.map((p) => [p.email, { addedAt: p.addedAt }]),
-        ),
-      );
-    }
-    return "limit_reached";
-  }
+  return status;
 }

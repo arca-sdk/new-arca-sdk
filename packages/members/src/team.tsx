@@ -164,6 +164,13 @@ function ResultMessage({ result }: { result: AddMemberResult }) {
           {result.email} quedó pendiente. Se sumará al iniciar sesión.
         </p>
       );
+    case "withdrawn":
+      return (
+        <p role="alert" className="text-sm text-destructive">
+          La lista de pendientes cambió. Revisá el equipo antes de volver a
+          agregar a la persona.
+        </p>
+      );
     case "limit_reached":
       return (
         <p role="alert" className="text-sm text-destructive">
