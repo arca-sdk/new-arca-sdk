@@ -343,6 +343,8 @@ export function startDesktopApp(config: DesktopAppConfig): void {
       setUpPrinterBridge({
         appOrigin,
         approveLanPrinter: printers.approveLanPrinter,
+        lanPrinter: printers.lanPrinter,
+        rememberLanPrinter: printers.rememberLanPrinter,
         forgetPrinters: printers.forgetAll,
       });
     }

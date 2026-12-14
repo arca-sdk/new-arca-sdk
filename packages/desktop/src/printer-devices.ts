@@ -1,5 +1,6 @@
 import path from "node:path";
 import { app, dialog, type BrowserWindow, type Session } from "electron";
+import { isMacAddress, isPrivateIpv4 } from "./bridge.ts";
 import { readJsonFile, writeJsonFile } from "./json-file.ts";
 import {
   isSameSerialPort,
@@ -9,12 +10,13 @@ import {
   type RememberedSerialPort,
   type RememberedUsbDevice,
 } from "./device-identity.ts";
+import { isApprovedLanPrinter, type LanPrinterRecord } from "./lan-record.ts";
 
 interface Remembered {
   usb: RememberedUsbDevice | null;
   serial: RememberedSerialPort | null;
   /** The network printer the operator approved (see `approveLanPrinter`). */
-  lan: { host: string; port: number } | null;
+  lan: LanPrinterRecord | null;
 }
 
 function text(value: unknown): string | undefined {
@@ -52,7 +54,14 @@ function parseRemembered(value: unknown): Remembered {
         : null,
     lan:
       lan && typeof lan.host === "string" && typeof lan.port === "number"
-        ? { host: lan.host, port: lan.port }
+        ? {
+            host: lan.host,
+            port: lan.port,
+            ...(isMacAddress(lan.mac) ? { mac: lan.mac } : {}),
+            ...(typeof lan.currentHost === "string" && isPrivateIpv4(lan.currentHost)
+              ? { currentHost: lan.currentHost }
+              : {}),
+          }
         : null,
   };
 }
@@ -77,6 +86,14 @@ export function setUpPrinterDevices(input: {
   /** Forgets without asking: the operator already asked for it in the page. */
   forgetAll: () => void;
   approveLanPrinter: (host: string, port: number) => Promise<boolean>;
+  /** The approved network printer, with what printing to it taught the shell. */
+  lanPrinter: () => LanPrinterRecord | null;
+  /**
+   * Keeps what a print taught, provided `startedFrom` is still the record
+   * (a printer forgotten and approved again meanwhile is not to inherit the
+   * old one's MAC).
+   */
+  rememberLanPrinter: (record: LanPrinterRecord, startedFrom: LanPrinterRecord | null) => void;
 } {
   const file = path.join(app.getPath("userData"), "printer-devices.json");
   let remembered = parseRemembered(readJsonFile(file));
@@ -195,9 +212,7 @@ export function setUpPrinterDevices(input: {
   const asking = new Map<string, Promise<boolean>>();
 
   function approveLanPrinter(host: string, port: number): Promise<boolean> {
-    if (remembered.lan?.host === host && remembered.lan.port === port) {
-      return Promise.resolve(true);
-    }
+    if (isApprovedLanPrinter(remembered.lan, host, port)) return Promise.resolve(true);
     const window = input.getWindow();
     if (!window) return Promise.resolve(false);
     const key = `${host}:${port}`;
@@ -216,6 +231,8 @@ export function setUpPrinterDevices(input: {
         })
         .then(({ response }) => {
           if (response !== 0) return false;
+          // Another address is another printer until proven otherwise: what
+          // the old one's MAC was is no longer of use.
           remembered.lan = { host, port };
           save();
           return true;
@@ -264,5 +281,17 @@ export function setUpPrinterDevices(input: {
       .catch(() => {});
   }
 
-  return { forgetPrinter, forgetAll, approveLanPrinter };
+  return {
+    forgetPrinter,
+    forgetAll,
+    approveLanPrinter,
+    lanPrinter: () => remembered.lan,
+    rememberLanPrinter: (record, startedFrom) => {
+      // Every change replaces the object, so identity is the generation.
+      if (remembered.lan !== startedFrom) return;
+      if (!isApprovedLanPrinter(remembered.lan, record.host, record.port)) return;
+      remembered.lan = record;
+      save();
+    },
+  };
 }

@@ -1,5 +1,6 @@
 import {
   DEFAULT_PRINTER_PORT,
+  isMacAddress,
   isPrivateIpv4,
   isValidPort,
 } from "@arca-sdk/desktop/bridge";
@@ -18,7 +19,13 @@ export type SerialFlowControl = "none" | "hardware";
 export interface PrinterConfig {
   transport: PrinterTransport;
   serial: { baudRate: BaudRate; flowControl: SerialFlowControl };
-  lan: { host: string; port: number };
+  /**
+   * `host` is where the printer was last reached. Its `mac` and `name` are
+   * what the network said about it when it was picked from a search: shown
+   * so the operator knows which box this is, since the desktop shell
+   * follows the printer by MAC when the router changes its address.
+   */
+  lan: { host: string; port: number; mac?: string; name?: string };
 }
 
 export const DEFAULT_PRINTER_CONFIG: PrinterConfig = {
@@ -59,6 +66,10 @@ export function parsePrinterConfig(value: unknown): PrinterConfig {
     lan: {
       host: typeof lan.host === "string" ? lan.host.trim() : "",
       port: isValidPort(lan.port) ? lan.port : fallback.lan.port,
+      ...(isMacAddress(lan.mac) ? { mac: lan.mac } : {}),
+      ...(typeof lan.name === "string" && lan.name.trim() !== ""
+        ? { name: lan.name.trim().slice(0, 80) }
+        : {}),
     },
   };
 }

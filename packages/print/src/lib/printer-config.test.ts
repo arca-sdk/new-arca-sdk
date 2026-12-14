@@ -24,6 +24,17 @@ describe("parsePrinterConfig", () => {
       lan: { host: "192.168.0.50", port: 9100 },
     });
   });
+
+  it("keeps what the network said about the printer, if it is well formed", () => {
+    const lan = { host: "192.168.0.50", port: 9100, mac: "00:11:62:aa:bb:cc", name: " EPSON TM-T20III " };
+    expect(parsePrinterConfig({ transport: "lan", lan }).lan).toEqual({
+      ...lan,
+      name: "EPSON TM-T20III",
+    });
+    expect(
+      parsePrinterConfig({ transport: "lan", lan: { ...lan, mac: "00-11-62-AA-BB-CC", name: "" } }).lan,
+    ).toEqual({ host: "192.168.0.50", port: 9100 });
+  });
 });
 
 describe("lanConfigError", () => {
