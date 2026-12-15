@@ -36,7 +36,7 @@ const navLinks = [
 const navLinkClass =
   "rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground";
 
-/** Where the owner invites cashiers; only admins see it. */
+/** Where the owner adds cashiers; only admins see it. */
 const teamLink = { to: "/members/$", label: "Equipo" } as const;
 
 function AdminShell() {

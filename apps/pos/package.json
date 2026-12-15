@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
+    "@arca-sdk/members": "workspace:*",
     "@arca-sdk/print": "workspace:*",
     "@arca-sdk/reports": "workspace:*",
     "@arca-sdk/ui": "workspace:*",

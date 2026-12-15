@@ -91,7 +91,7 @@ const cashierNavLinks = [
   { to: "/catalog", label: "Carta" },
   { to: "/manage", label: "Salón" },
   { to: "/settings", label: "Configuración" },
-  // Where the cashier invites the waiters.
+  // Where the cashier adds the waiters.
   { to: "/members/$", label: "Equipo" },
 ] as const;
 
