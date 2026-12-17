@@ -124,6 +124,6 @@ a Convex team access token. The same script runs by hand with
 
 ## Requirements
 
-- Node.js >= 24, pnpm 11
+- Node.js 26.x, pnpm 12
 - An ARCA certificate + private key authorized for the `wsfe` service
   (see apps/web/README.md for how to obtain one per environment)

@@ -19,14 +19,14 @@ jobs:
     steps:
       # Checks out the base branch, so the script that receives the token is
       # never the PR's own version of it.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: scripts
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
 
       # The branch name goes through the environment, not into the command
       # line, because it is attacker-controlled text.

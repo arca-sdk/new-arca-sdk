@@ -10,7 +10,7 @@ const external = [
 
 export default defineConfig({
   build: {
-    target: "node20",
+    target: "node26",
     sourcemap: true,
     copyPublicDir: false,
     lib: {

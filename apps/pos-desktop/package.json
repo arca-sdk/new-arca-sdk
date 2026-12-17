@@ -1,6 +1,9 @@
 {
   "name": "pos-desktop",
   "private": true,
+  "engines": {
+    "node": "26.x"
+  },
   "version": "0.1.0",
   "description": "Versión de escritorio del punto de venta.",
   "author": "Alejandro Chen",
@@ -18,7 +21,7 @@
     "@arca-sdk/desktop": "workspace:*",
     "@types/node": "catalog:",
     "electron": "catalog:",
-    "electron-builder": "^26.15.3",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "typescript": "catalog:"
   }
