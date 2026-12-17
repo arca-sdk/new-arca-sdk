@@ -69,9 +69,8 @@ function SectionDialog({ floor, section, close }: SectionProps & { close: () => 
     },
     onSuccess: (id) => {
       close();
-      if (id !== section?._id) {
-        void navigate({ to: "/", search: { section: id }, replace: true, resetScroll: false });
-      }
+      // A rename can change which section comes first on the unfiltered floor.
+      void navigate({ to: "/", search: { section: id }, replace: true, resetScroll: false });
     },
   });
 
