@@ -156,6 +156,16 @@ button.floor-cell {
 
 .floor-tile:hover { filter: brightness(1.04); }
 
+@media (prefers-reduced-motion: no-preference) {
+  .floor-tile[data-new="true"] {
+    animation: table-added 500ms ease-out;
+  }
+}
+
+@keyframes table-added {
+  from { filter: brightness(1.35); }
+}
+
 .floor-tile strong {
   font-size: clamp(23px, 6.3cqw, 40px);
   letter-spacing: -.04em;

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ConvexError } from "convex/values";
-import { Check, Grip, Minus, Move, Plus, Trash2, Undo2 } from "lucide-react";
+import { Check, Grip, Minus, Move, Plus, Trash2, Undo2, X } from "lucide-react";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Dialog,
@@ -27,14 +27,18 @@ export function LayoutEditor({
 }: FloorProps & { now: number; close: () => void }) {
   const [version] = useState(section.layoutVersion);
   const [history, setHistory] = useState<Placement[][]>(() => [section.tables]);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selection, setSelection] = useState<{
+    number: number;
+    mode: "edit" | "move";
+  } | null>(null);
   const [adding, setAdding] = useState<number | null>(null);
   const [blocked, setBlocked] = useState(false);
   const save = useMutation({ mutationFn: saveLayout, onSuccess: close });
   const layout = history[history.length - 1]!;
   const cells = occupancy(layout)!;
   const tables = new Map(section.tables.map((table) => [table.number, table]));
-  const chosen = layout.find((t) => t.number === selected);
+  const chosen = layout.find((t) => t.number === selection?.number);
+  const moveMode = selection?.mode === "move";
   const canRemove =
     chosen && (tables.get(chosen.number)?.state ?? "available") === "available";
   const stale = version !== section.layoutVersion;
@@ -44,7 +48,7 @@ export function LayoutEditor({
     setBlocked(!next);
     if (!next || next === layout) return;
     setHistory([...history, next]);
-    setSelected(keep);
+    setSelection(keep === null ? null : { number: keep, mode: "edit" });
     save.reset();
   }
 
@@ -69,10 +73,16 @@ export function LayoutEditor({
   function select(position: number) {
     setBlocked(false);
     const number = cells.get(position);
-    if (chosen && chosen.number === number) setSelected(null);
-    else if (chosen) change(arrange(layout, { ...chosen, position }));
-    else if (number) setSelected(number);
+    if (chosen && chosen.number === number) setSelection(null);
+    else if (chosen && moveMode) change(arrange(layout, { ...chosen, position }));
+    else if (number) setSelection({ number, mode: "edit" });
     else setAdding(position);
+  }
+
+  function toggleMove() {
+    if (!chosen) return;
+    setBlocked(false);
+    setSelection({ number: chosen.number, mode: moveMode ? "edit" : "move" });
   }
 
   function hint() {
@@ -89,8 +99,10 @@ export function LayoutEditor({
         ? `Intercambiar mesas ${target.number} y ${other.number}`
         : `Moviendo mesa ${target.number}`;
     }
+    if (chosen && moveMode)
+      return `Tocá un espacio libre para mover la mesa ${chosen.number} u otra mesa para intercambiarlas.`;
     if (chosen)
-      return "Arrastrá los bordes hacia espacios libres o tocá otro lugar para mover la mesa.";
+      return "Arrastrá los bordes para ajustar el tamaño o tocá Mover para elegir un destino.";
     return "Arrastrá para mover. Tocá una mesa para cambiar su tamaño o un espacio vacío para agregar una.";
   }
 
@@ -104,6 +116,9 @@ export function LayoutEditor({
       disabled={save.isPending}
       className="min-w-0"
       onClickCapture={onClickCapture}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && moveMode && !preview) toggleMove();
+      }}
     >
       <div className="floor-header">
         <strong className="flex min-w-0 items-center gap-2">
@@ -129,37 +144,57 @@ export function LayoutEditor({
         </Button>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2 py-4">
+        {moveMode ? (
+          <strong className="text-sm">Mesa {chosen?.number}</strong>
+        ) : (
+          <>
+            <Button
+              size="lg"
+              disabled={!!preview}
+              aria-label="Agregar mesa"
+              onClick={() => setAdding(firstEmpty(cells))}
+            >
+              <Plus /> Mesa
+            </Button>
+            <Button
+              variant="outline"
+              size="lg"
+              aria-label="Deshacer"
+              disabled={!!preview || history.length === 1}
+              onClick={() => {
+                setHistory(history.slice(0, -1));
+                setBlocked(false);
+                setSelection(null);
+                save.reset();
+              }}
+            >
+              <Undo2 />
+              <span className="hidden sm:inline">Deshacer</span>
+            </Button>
+          </>
+        )}
         <Button
+          variant={moveMode ? "default" : "outline"}
           size="lg"
-          disabled={!!preview}
-          aria-label="Agregar mesa"
-          onClick={() => setAdding(firstEmpty(cells))}
+          disabled={!!preview || !chosen}
+          onClick={toggleMove}
         >
-          <Plus /> Mesa
+          {moveMode ? <X /> : <Move />}
+          {moveMode ? "Cancelar movimiento" : "Mover"}
         </Button>
-        <Button
-          variant="outline"
-          size="lg"
-          aria-label="Deshacer"
-          disabled={!!preview || history.length === 1}
-          onClick={() => {
-            setHistory(history.slice(0, -1));
-            setBlocked(false);
-            setSelected(null);
-            save.reset();
-          }}
-        >
-          <Undo2 />
-          <span className="hidden sm:inline">Deshacer</span>
-        </Button>
-        <Button
-          variant="destructive"
-          size="lg"
-          disabled={!!preview || !canRemove}
-          onClick={() => change(layout.filter((table) => table.number !== selected))}
-        >
-          <Trash2 /> Quitar
-        </Button>
+        {!moveMode && (
+          <Button
+            variant="destructive"
+            size="lg"
+            aria-label="Quitar"
+            disabled={!!preview || !canRemove}
+            onClick={() =>
+              change(layout.filter((table) => table.number !== selection?.number))
+            }
+          >
+            <Trash2 /> <span className="hidden sm:inline">Quitar</span>
+          </Button>
+        )}
       </div>
       {(error || (stale && !save.isPending)) && (
         <p className="mb-4 text-center text-sm text-destructive" role="alert">
@@ -171,6 +206,7 @@ export function LayoutEditor({
         {layout.map((item, index) => {
           const { number, position } = item;
           const table = tables.get(number);
+          const label = table ? describe(table) : `Mesa ${number} · Nueva`;
           const lifted = moving?.number === number;
           const rect = lifted ? item : shown[index]!;
           return (
@@ -178,11 +214,18 @@ export function LayoutEditor({
               key={number}
               type="button"
               className="floor-tile"
+              data-new={!table}
               data-state={table?.state ?? "available"}
               data-lifted={lifted}
               data-displaced={!!moving && !lifted && rect.position !== position}
-              aria-pressed={!moving && selected === number}
-              aria-label={table ? describe(table) : `Mesa ${number} · Nueva`}
+              aria-pressed={!moving && chosen?.number === number}
+              aria-label={
+                moveMode && chosen
+                  ? chosen.number === number
+                    ? `Cancelar movimiento de mesa ${number}`
+                    : `Intercambiar mesas ${chosen.number} y ${number}`
+                  : label
+              }
               {...placementProps(rect)}
               {...handlers(item, () => select(position))}
             >
@@ -198,10 +241,10 @@ export function LayoutEditor({
               key={index}
               type="button"
               className="floor-cell"
-              aria-label={`${chosen ? "Mover mesa" : "Agregar mesa"}, fila ${Math.floor(index / COLUMNS) + 1}, columna ${(index % COLUMNS) + 1}`}
+              aria-label={`${moveMode ? "Mover mesa" : "Agregar mesa"}, fila ${Math.floor(index / COLUMNS) + 1}, columna ${(index % COLUMNS) + 1}`}
               onClick={() => select(index)}
             >
-              {chosen || preview ? <Move /> : <Plus />}
+              {moveMode || moving ? <Move /> : <Plus />}
             </button>
           );
         })}
@@ -221,22 +264,23 @@ export function LayoutEditor({
             className="resize-frame"
             {...placementProps(frame)}
           >
-            {edges.map(({ edge, name }) => (
-              <button
-                key={edge}
-                type="button"
-                className="resize-handle"
-                data-edge={edge}
-                aria-label={`Ajustar borde ${name}`}
-                tabIndex={-1}
-                {...handlers(chosen, undefined, edge)}
-              />
-            ))}
+            {!moveMode &&
+              edges.map(({ edge, name }) => (
+                <button
+                  key={edge}
+                  type="button"
+                  className="resize-handle"
+                  data-edge={edge}
+                  aria-label={`Ajustar borde ${name}`}
+                  tabIndex={-1}
+                  {...handlers(chosen, undefined, edge)}
+                />
+              ))}
           </div>
         )}
       </div>
       <div className="floor-hint">
-        {chosen && frame && (
+        {chosen && frame && !moveMode && (
           <SizeControls
             table={chosen}
             frame={frame}
@@ -260,10 +304,7 @@ export function LayoutEditor({
           )}
           close={() => setAdding(null)}
           add={(number) => {
-            change(
-              [...layout, { number, position: adding, columns: 1, rows: 1 }],
-              number,
-            );
+            change([...layout, { number, position: adding, columns: 1, rows: 1 }]);
             setAdding(null);
           }}
         />
