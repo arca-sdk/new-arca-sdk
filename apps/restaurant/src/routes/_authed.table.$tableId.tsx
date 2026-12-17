@@ -6,6 +6,10 @@ import { Authenticated } from "convex/react";
 import { ArrowLeft, Plus } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import {
+  MenuCategorySelect,
+  useNewItemCategory,
+} from "#/components/menu-category-select";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -56,18 +60,6 @@ export const Route = createFileRoute("/_authed/table/$tableId")({
 });
 
 type OrderLine = Doc<"orders">["items"][number];
-type MenuCategory = Doc<"menuItems">["category"];
-
-const CATEGORY_LABELS: Record<MenuCategory, string> = {
-  food: "Comida",
-  drink: "Bebida",
-  dessert: "Postre",
-  other: "Otro",
-};
-
-const categoryItems = (
-  Object.entries(CATEGORY_LABELS) as [MenuCategory, string][]
-).map(([value, label]) => ({ value, label }));
 
 const PAYMENT_LABELS = {
   cash: "Efectivo",
@@ -305,7 +297,7 @@ function ItemsCard({
                     <TableCell className={voided ? "line-through" : undefined}>
                       {line.name}
                       <span className="ml-2 text-xs text-muted-foreground">
-                        {CATEGORY_LABELS[line.category]}
+                        {line.categoryLabel}
                       </span>
                       {voided ? (
                         <Badge className="ml-2 bg-muted text-muted-foreground">
@@ -390,6 +382,12 @@ function ItemsCard({
  * it to the carta for next time). Both roles can do this.
  */
 function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
+  const {
+    category: newCategory,
+    setCategory: setNewCategory,
+    labels,
+    loading: loadingCategories,
+  } = useNewItemCategory();
   const { data: menu } = useQuery(convexQuery(api.menu.listMenu, {}));
   const addItem = useMutation({
     mutationFn: useConvexMutation(api.orders.addItem),
@@ -399,7 +397,6 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
   const [quantity, setQuantity] = useState("1");
   const [showNew, setShowNew] = useState(false);
   const [newName, setNewName] = useState("");
-  const [newCategory, setNewCategory] = useState<MenuCategory>("food");
   const [newPrice, setNewPrice] = useState("");
   const [saveToMenu, setSaveToMenu] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
@@ -408,7 +405,7 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
   const qtyValid = Number.isInteger(qty) && qty > 0 && qty <= 999;
 
   const matches = (menu ?? [])
-    .filter((item) => item.active)
+    .filter((item) => item.active && labels.has(item.category))
     .filter((item) =>
       search.trim().length === 0
         ? true
@@ -418,6 +415,7 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
     .slice(0, 8);
 
   function submitNewItem() {
+    if (!newCategory) return;
     setFormError(null);
     const priceCents = parsePriceToCents(newPrice);
     if (newName.trim().length === 0) {
@@ -480,8 +478,13 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
           </Field>
         </div>
 
-        {menu === undefined ? (
+        {menu === undefined || loadingCategories ? (
           <p className="text-sm text-muted-foreground">Cargando carta…</p>
+        ) : labels.size === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No hay categorías activas. El cajero puede crear o restaurar una
+            en la carta.
+          </p>
         ) : matches.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             Nada en la carta con ese nombre: cargalo como ítem nuevo.
@@ -496,7 +499,7 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
                 <div>
                   <p className="text-sm">{item.name}</p>
                   <p className="text-xs text-muted-foreground">
-                    {CATEGORY_LABELS[item.category]} ·{" "}
+                    {labels.get(item.category)} ·{" "}
                     {formatCents(item.unitPriceCents)}
                   </p>
                 </div>
@@ -534,22 +537,10 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
               </Field>
               <Field>
                 <FieldLabel>Categoría</FieldLabel>
-                <Select
-                  items={categoryItems}
+                <MenuCategorySelect
                   value={newCategory}
-                  onValueChange={(next) => setNewCategory(next as MenuCategory)}
-                >
-                  <SelectTrigger className="w-full" aria-label="Categoría">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {categoryItems.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  onChange={setNewCategory}
+                />
               </Field>
               <Field>
                 <FieldLabel htmlFor="new-price">Precio (ARS)</FieldLabel>
@@ -574,7 +565,7 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
               <Button
                 size="sm"
                 onClick={submitNewItem}
-                disabled={addItem.isPending}
+                disabled={!newCategory || addItem.isPending}
               >
                 Agregar a la comanda
               </Button>
@@ -592,6 +583,7 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
             variant="outline"
             size="sm"
             className="self-start"
+            disabled={!newCategory}
             onClick={() => setShowNew(true)}
           >
             Ítem nuevo (no está en la carta)

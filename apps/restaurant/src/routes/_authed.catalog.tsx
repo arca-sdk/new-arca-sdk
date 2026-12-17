@@ -3,18 +3,36 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
-import { Pencil } from "lucide-react";
+import { ConvexError } from "convex/values";
+import { Pencil, Plus } from "lucide-react";
 import { api } from "../../convex/_generated/api";
 import type { Doc } from "../../convex/_generated/dataModel";
+import {
+  MenuCategorySelect,
+  useMenuCategories,
+  useNewItemCategory,
+  type MenuCategory,
+} from "#/components/menu-category-select";
+import { MenuCategoryManager } from "#/components/menu-category-manager";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@arca-sdk/ui/components/dialog";
 import {
   Field,
   FieldGroup,
@@ -61,45 +79,109 @@ export const Route = createFileRoute("/_authed/catalog")({
   component: CatalogPage,
 });
 
-type MenuCategory = Doc<"menuItems">["category"];
-
-/** Display order of the carta: how a menu usually reads, extras last. */
-const CATEGORIES: { value: MenuCategory; label: string }[] = [
-  { value: "food", label: "Comida" },
-  { value: "drink", label: "Bebida" },
-  { value: "dessert", label: "Postre" },
-  { value: "other", label: "Otro" },
-];
-
-const categoryLabel = (category: MenuCategory) =>
-  CATEGORIES.find((c) => c.value === category)!.label;
-
-function CategorySelect({
+function CategoryField({
   value,
   onChange,
   ariaLabel,
 }: {
-  value: MenuCategory;
+  value: MenuCategory | null;
   onChange: (value: MenuCategory) => void;
   ariaLabel?: string;
 }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const createCategory = useConvexMutation(api.menu.createCategory);
+  const create = useMutation({
+    mutationFn: (name: string) => createCategory({ name }),
+    onSuccess: (category) => {
+      onChange(category);
+      setOpen(false);
+    },
+  });
+  const error =
+    create.error instanceof ConvexError
+      ? String(create.error.data)
+      : create.error && "No se pudo crear la categoría. Intentá de nuevo.";
+
   return (
-    <Select
-      items={CATEGORIES}
-      value={value}
-      onValueChange={(next) => onChange(next as MenuCategory)}
-    >
-      <SelectTrigger className="w-full" aria-label={ariaLabel}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {CATEGORIES.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <div className="flex min-w-0 items-center gap-1">
+      <MenuCategorySelect
+        value={value}
+        onChange={onChange}
+        ariaLabel={ariaLabel}
+      />
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (create.isPending) return;
+          if (next) {
+            setName("");
+            create.reset();
+          }
+          setOpen(next);
+        }}
+      >
+        <DialogTrigger
+          render={<Button type="button" size="icon" variant="outline" />}
+          aria-label="Nueva categoría"
+          title="Nueva categoría"
+        >
+          <Plus />
+        </DialogTrigger>
+        <DialogContent showCloseButton={!create.isPending}>
+          <DialogHeader>
+            <DialogTitle>Nueva categoría</DialogTitle>
+            <DialogDescription>
+              La categoría quedará disponible para toda la carta.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              // Portal events also reach the item form.
+              event.stopPropagation();
+              if (name.trim() && !create.isPending) create.mutate(name);
+            }}
+          >
+            <Field>
+              <FieldLabel htmlFor="category-name">
+                Nombre de la categoría
+              </FieldLabel>
+              <Input
+                id="category-name"
+                autoFocus
+                placeholder="Entradas"
+                value={name}
+                disabled={create.isPending}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  if (create.isError) create.reset();
+                }}
+              />
+              {error && (
+                <p role="alert" className="text-sm text-destructive">
+                  {error}
+                </p>
+              )}
+            </Field>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={create.isPending}
+                onClick={() => setOpen(false)}
+              >
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={!name.trim() || create.isPending}>
+                {create.isPending ? "Creando…" : "Crear categoría"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }
 
@@ -159,7 +241,7 @@ function Catalog() {
 
 function MenuItemForm() {
   const [name, setName] = useState("");
-  const [category, setCategory] = useState<MenuCategory>("food");
+  const { category, setCategory } = useNewItemCategory();
   const [price, setPrice] = useState("");
   const [ivaRateId, setIvaRateId] = useState(String(DEFAULT_IVA_RATE_ID));
 
@@ -174,7 +256,8 @@ function MenuItemForm() {
   });
 
   const priceCents = parsePriceToCents(price);
-  const canSave = name.trim() !== "" && priceCents !== undefined;
+  const canSave =
+    category !== null && name.trim() !== "" && priceCents !== undefined;
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -212,9 +295,9 @@ function MenuItemForm() {
                   onChange={(event) => setName(event.target.value)}
                 />
               </Field>
-              <Field>
+              <Field className="min-w-0">
                 <FieldLabel>Categoría</FieldLabel>
-                <CategorySelect
+                <CategoryField
                   value={category}
                   onChange={setCategory}
                   ariaLabel="Categoría"
@@ -263,7 +346,8 @@ function MenuItemForm() {
 }
 
 function MenuList({ items }: { items: Doc<"menuItems">[] | undefined }) {
-  if (!items) {
+  const { categories } = useMenuCategories();
+  if (!items || !categories) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
 
@@ -271,6 +355,9 @@ function MenuList({ items }: { items: Doc<"menuItems">[] | undefined }) {
     <Card>
       <CardHeader>
         <CardTitle>Carta ({items.length})</CardTitle>
+        <CardAction>
+          <MenuCategoryManager categories={categories} />
+        </CardAction>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
         {items.length === 0 ? (
@@ -281,7 +368,7 @@ function MenuList({ items }: { items: Doc<"menuItems">[] | undefined }) {
             historial.
           </p>
         ) : (
-          CATEGORIES.map(({ value, label }) => {
+          categories.map(({ value, label, archived }) => {
             const inCategory = items.filter((item) => item.category === value);
             if (inCategory.length === 0) return null;
             // Actives first: the carta as served, with the retired dishes
@@ -293,7 +380,14 @@ function MenuList({ items }: { items: Doc<"menuItems">[] | undefined }) {
                   ? -1
                   : 1,
             );
-            return <CategorySection key={value} label={label} items={sorted} />;
+            return (
+              <CategorySection
+                key={value}
+                label={label}
+                archived={archived}
+                items={sorted}
+              />
+            );
           })
         )}
       </CardContent>
@@ -303,14 +397,18 @@ function MenuList({ items }: { items: Doc<"menuItems">[] | undefined }) {
 
 function CategorySection({
   label,
+  archived,
   items,
 }: {
   label: string;
+  archived: boolean;
   items: Doc<"menuItems">[];
 }) {
   return (
     <div className="flex flex-col gap-2">
-      <h3 className="text-sm font-medium text-muted-foreground">{label}</h3>
+      <h3 className="text-sm font-medium wrap-anywhere text-muted-foreground">
+        {label} {archived && <Badge variant="secondary">Archivada</Badge>}
+      </h3>
       <Table>
         <TableHeader>
           <TableRow>
@@ -323,7 +421,7 @@ function CategorySection({
         </TableHeader>
         <TableBody>
           {items.map((item) => (
-            <MenuItemRow key={item._id} item={item} />
+            <MenuItemRow key={item._id} item={item} categoryLabel={label} />
           ))}
         </TableBody>
       </Table>
@@ -349,7 +447,13 @@ function editorValuesOf(item: Doc<"menuItems">) {
  * Desactivar reuses the same update mutation with the flag flipped —
  * deactivation replaces deletion so order history keeps resolving.
  */
-function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
+function MenuItemRow({
+  item,
+  categoryLabel,
+}: {
+  item: Doc<"menuItems">;
+  categoryLabel: string;
+}) {
   const [editing, setEditing] = useState(false);
   /** The fields as the editor opened, to tell whether any was changed. */
   const [opened, setOpened] = useState(() => editorValuesOf(item));
@@ -397,9 +501,7 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
             {!item.active && <Badge variant="secondary">Inactivo</Badge>}
           </span>
         </TableCell>
-        <TableCell className="text-muted-foreground">
-          {categoryLabel(item.category)}
-        </TableCell>
+        <TableCell className="text-muted-foreground">{categoryLabel}</TableCell>
         <TableCell className="text-right tabular-nums">
           {formatCents(item.unitPriceCents)}
         </TableCell>
@@ -464,7 +566,7 @@ function MenuItemRow({ item }: { item: Doc<"menuItems"> }) {
         />
       </TableCell>
       <TableCell>
-        <CategorySelect
+        <CategoryField
           value={category}
           onChange={setCategory}
           ariaLabel={`Categoría de ${item.name}`}

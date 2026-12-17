@@ -31,12 +31,17 @@ export const issuerIvaConditionValidator = v.union(
   v.literal("responsable_inscripto"),
 );
 
-/** Where a menu item lands on the carta; "other" covers sides, extras, etc. */
-export const menuCategoryValidator = v.union(
+/** Existing built-in keys stay valid on both menu items and historical lines. */
+const builtInCategoryValidator = v.union(
   v.literal("food"),
   v.literal("drink"),
   v.literal("dessert"),
   v.literal("other"),
+);
+
+export const menuCategoryValidator = v.union(
+  builtInCategoryValidator,
+  v.id("menuCategories"),
 );
 
 /**
@@ -71,6 +76,8 @@ export const orderItemValidator = v.object({
   menuItemId: v.optional(v.id("menuItems")),
   name: v.string(),
   category: menuCategoryValidator,
+  /** Captured when ordered. Older lines use the category's original name. */
+  categoryLabel: v.optional(v.string()),
   unitPriceCents: v.number(),
   quantity: v.number(),
   /** AlicIva Id (5 = 21%, 4 = 10,5%, …); absent → 21%. Only used for A/B. */
@@ -150,6 +157,17 @@ export default defineSchema({
     .index("by_org", ["orgId"])
     .index("by_org_number", ["orgId", "number"])
     .index("by_section", ["sectionId"]),
+
+  /** Built-ins only need a row once a restaurant customizes its categories. */
+  menuCategories: defineTable({
+    orgId: v.string(),
+    builtIn: v.optional(builtInCategoryValidator),
+    /** Keep the original name for orders placed before label snapshots. */
+    name: v.string(),
+    displayName: v.optional(v.string()),
+    position: v.optional(v.number()),
+    archived: v.optional(v.boolean()),
+  }).index("by_org_builtin", ["orgId", "builtIn"]),
 
   /**
    * The carta. Prices are integer cents of ARS so bill math stays exact.
