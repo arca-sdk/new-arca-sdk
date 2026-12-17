@@ -2,7 +2,7 @@
   "name": "arca-sdk",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@11.28.5",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "build": "turbo run build",
     "check": "turbo run check",
@@ -13,9 +13,9 @@
     "convex:delete-previews": "node scripts/delete-convex-previews.mjs"
   },
   "devDependencies": {
-    "@shadcn/lint": "^0.2.0",
-    "oxlint": "^1.87.0",
-    "turbo": "^2.11.7"
+    "@shadcn/lint": "^0.2.5",
+    "oxlint": "^1.98.0",
+    "turbo": "^2.11.16"
   },
   "engines": {
     "node": ">=24"
