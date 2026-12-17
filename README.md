@@ -43,6 +43,19 @@ WSFEv1 (electronic invoicing, CAE authorization).
 - `docs/` — `core-api-contract.md` (the SDK's public API surface) and the
   condensed WSFEv1 developer-manual reference.
 
+## Working with Effect
+
+The SDK exposes [Promise and Effect APIs](packages/core/README.md#composing-calls-with-effect).
+All three apps share WSAA logins through `createArcaClientPool`. Each request
+supplies its own authenticated ticket store. The browser-safe core subpaths
+keep arithmetic, formatting and search independent of the Effect runtime.
+
+In the POS, `runOrgEffect` authenticates a Convex handler and translates
+expected failures into `ConvexError` data. Add operator-facing errors to the
+`PosError` schema and decode them with `errorMessage` on the page.
+Mercado Pago uses Effect's HTTP client and response schemas. Printer
+transports use scopes to release devices and writers on failure.
+
 ## Getting started
 
 ```sh
