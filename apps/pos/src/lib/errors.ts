@@ -1,4 +1,5 @@
 import { formatCents } from "@arca-sdk/core/format";
+import { PRODUCT_DISCOUNT_MESSAGES, PROMOTION_NAME_MAX_LENGTH } from "@arca-sdk/core/invoice";
 import { ConvexError } from "convex/values";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -84,6 +85,68 @@ export class ScaleTwinError extends Schema.TaggedError<ScaleTwinError>()(
   }
 }
 
+export class ProductNotFoundError extends Schema.TaggedError<ProductNotFoundError>()(
+  "ProductNotFoundError",
+  { barcode: Schema.optional(Schema.String) },
+) {
+  override get message(): string {
+    return this.barcode === undefined
+      ? "Producto inexistente."
+      : `El código ${this.barcode} no está en el catálogo.`;
+  }
+}
+
+export class LabelBatchTooLargeError extends Schema.TaggedError<LabelBatchTooLargeError>()(
+  "LabelBatchTooLargeError",
+  { limit: Schema.Number },
+) {
+  override get message(): string {
+    return `Se admiten hasta ${this.limit} productos por tanda.`;
+  }
+}
+
+export class InvalidStockDeltaError extends Schema.TaggedError<InvalidStockDeltaError>()(
+  "InvalidStockDeltaError",
+  {},
+) {
+  override get message(): string {
+    return "La cantidad a recibir debe ser un entero distinto de cero.";
+  }
+}
+
+export class CatalogNotEmptyError extends Schema.TaggedError<CatalogNotEmptyError>()(
+  "CatalogNotEmptyError",
+  {},
+) {
+  override get message(): string {
+    return "El catálogo ya tiene productos.";
+  }
+}
+
+export class InvalidPromotionError extends Schema.TaggedError<InvalidPromotionError>()(
+  "InvalidPromotionError",
+  {
+    reason: Schema.Literals([
+      "name", "percent", "price", "above-list", "nForM", "pack-units", "pack-price", "pack-above-list",
+    ]),
+  },
+) {
+  override get message(): string {
+    return this.reason === "name"
+      ? `El nombre de la promo debe tener entre 1 y ${PROMOTION_NAME_MAX_LENGTH} caracteres.`
+      : PRODUCT_DISCOUNT_MESSAGES[this.reason];
+  }
+}
+
+export class PromotionTooLargeError extends Schema.TaggedError<PromotionTooLargeError>()(
+  "PromotionTooLargeError",
+  { limit: Schema.Number },
+) {
+  override get message(): string {
+    return `La promo tiene más de ${this.limit} productos y la regla no se puede verificar contra todos; repartilos en varias promos.`;
+  }
+}
+
 /** The promotion was deleted, or belongs to another business. */
 export class PromotionNotFoundError extends Schema.TaggedError<PromotionNotFoundError>()(
   "PromotionNotFoundError",
@@ -139,6 +202,12 @@ export class PromotionAboveListPriceError extends Schema.TaggedError<PromotionAb
 /** Every error a Convex function sends the page; see the top of this file. */
 export const PosError = Schema.Union([
   InvalidProductError,
+  ProductNotFoundError,
+  InvalidStockDeltaError,
+  LabelBatchTooLargeError,
+  CatalogNotEmptyError,
+  InvalidPromotionError,
+  PromotionTooLargeError,
   ProductDeletedError,
   ScaleTwinError,
   PromotionNotFoundError,

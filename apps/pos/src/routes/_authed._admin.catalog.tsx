@@ -1016,7 +1016,7 @@ function ProductForm({
             )}
             {receive.isError && (
               <p className="text-sm text-destructive">
-                {(receive.error as Error).message}
+                {errorMessage(receive.error)}
               </p>
             )}
           </FieldGroup>
@@ -1114,7 +1114,7 @@ function ProductList({
             </Button>
             {seed.isError && (
               <p className="text-sm text-destructive">
-                {(seed.error as Error).message}
+                {errorMessage(seed.error)}
               </p>
             )}
           </div>
@@ -1163,7 +1163,7 @@ function ProductList({
         )}
         {remove.isError && (
           <p className="text-sm text-destructive">
-            {(remove.error as Error).message}
+            {errorMessage(remove.error)}
           </p>
         )}
         {editor.panel}
@@ -1959,7 +1959,7 @@ function LegacyWeightCard() {
         )}
         {migrate.isError && (
           <p className="text-sm text-destructive">
-            {(migrate.error as Error).message}
+            {errorMessage(migrate.error)}
           </p>
         )}
       </CardContent>

@@ -13,7 +13,8 @@
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
     "@arca-sdk/desktop": "workspace:*",
-    "@arca-sdk/ui": "workspace:*"
+    "@arca-sdk/ui": "workspace:*",
+    "effect": "catalog:"
   },
   "peerDependencies": {
     "react": "catalog:",

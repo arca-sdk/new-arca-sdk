@@ -16,17 +16,11 @@ import { callConvex, type WsaaTicketRow } from "./convex";
  * identity carried by `client` — the cache key stays purely about the
  * certificate.
  *
- * The client is swappable because the owning `ArcaClient` outlives the request
- * that created it (see getArcaClient) while Clerk tokens are short-lived: each
- * request rebinds its own freshly authenticated client.
+ * Each request supplies its own client so overlapping calls cannot change
+ * the authenticated session of a ticket read or write in progress.
  */
 export class ConvexWsaaTicketCache implements WsaaTicketCache {
-  constructor(private client: ConvexHttpClient) {}
-
-  /** Points the cache at the current request's authenticated client. */
-  bind(client: ConvexHttpClient): void {
-    this.client = client;
-  }
+  constructor(private readonly client: ConvexHttpClient) {}
 
   async get(key: WsaaTicketCacheKey): Promise<CachedWsaaTicket | undefined> {
     const row = (await callConvex(this.client, (client) =>

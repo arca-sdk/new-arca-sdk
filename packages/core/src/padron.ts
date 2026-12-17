@@ -1,4 +1,6 @@
-import { resolveAuthTicket, type ArcaAuthInput } from "./auth";
+import * as Effect from "effect/Effect";
+import { resolveAuthTicketEffect, type ArcaAuthInput } from "./auth";
+import { ArcaConfigurationError } from "./errors";
 import { normalizeCuit, type ArcaCuit } from "./cuit";
 import { SoapTransport } from "./soap/transport";
 import { childElements, directTextContent, elementLocalName, findChildElement, type Element } from "./xml";
@@ -98,20 +100,32 @@ export class PadronClient {
   }
 
   /** getPersona_v2: looks up a CUIT's registered data in the padrón. */
-  async getPersona(idPersona: ArcaCuit): Promise<PadronPersonaResult> {
-    const ticket = await resolveAuthTicket(this.auth);
-    const personaReturn = await this.transport.invoke(
-      "getPersona_v2",
-      {
-        token: ticket.token,
-        sign: ticket.sign,
-        cuitRepresentada: this.cuit,
-        idPersona: normalizeCuit(idPersona),
-      },
-      "personaReturn",
-    );
+  getPersona(idPersona: ArcaCuit): Promise<PadronPersonaResult> {
+    return Effect.runPromise(this.getPersonaEffect(idPersona));
+  }
 
-    return parsePersonaReturn(personaReturn);
+  getPersonaEffect(idPersona: ArcaCuit) {
+    const { cuit, auth, transport } = this;
+    return Effect.gen(function* () {
+      const ticket = yield* resolveAuthTicketEffect(auth);
+      const requestedCuit = yield* Effect.try({
+        try: () => normalizeCuit(idPersona),
+        catch: (cause) => cause instanceof ArcaConfigurationError
+          ? cause
+          : new ArcaConfigurationError("Invalid CUIT.", { cause }),
+      });
+      const personaReturn = yield* transport.invoke(
+        "getPersona_v2",
+        {
+          token: ticket.token,
+          sign: ticket.sign,
+          cuitRepresentada: cuit,
+          idPersona: requestedCuit,
+        },
+        "personaReturn",
+      );
+      return parsePersonaReturn(personaReturn);
+    });
   }
 }
 

@@ -1,7 +1,12 @@
 import { createHmac } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { describe, expect, it, vi } from "vitest";
 import {
   buenosAiresIso,
+  getPayment,
+  refundAndReconcile,
+  runMercadoPago,
   isTestAccount,
   isValidWebhookSignature,
   paymentsToRecord,
@@ -51,10 +56,7 @@ describe("preferenceBody", () => {
       },
       { id: "2", title: "Yerba", quantity: 1, unit_price: 4500.5, currency_id: "ARS" },
     ]);
-    const cents = body.items.reduce(
-      (sum, item) => sum + Math.round(item.unit_price * 100),
-      0,
-    );
+    const cents = body.items.reduce((sum, item) => sum + Math.round(item.unit_price * 100), 0);
     expect(cents).toBe(451_051);
     expect(body.external_reference).toBe("order123");
     expect(body.expiration_date_to).toBe("2026-10-09T12:00:00.000-03:00");
@@ -151,12 +153,27 @@ describe("paymentsToRecord", () => {
     currency_id: "ARS",
     date_created: "2026-10-07T10:00:00.000-03:00",
   };
-  const pending = { ...rejected, id: 2, status: "in_process", date_created: "2026-10-07T11:00:00.000-03:00" };
-  const approved = { ...rejected, id: 3, status: "approved", date_created: "2026-10-07T09:00:00.000-03:00" };
+  const pending = {
+    ...rejected,
+    id: 2,
+    status: "in_process",
+    date_created: "2026-10-07T11:00:00.000-03:00",
+  };
+  const approved = {
+    ...rejected,
+    id: 3,
+    status: "approved",
+    date_created: "2026-10-07T09:00:00.000-03:00",
+  };
   const approvedAgain = { ...approved, id: 4, date_created: "2026-10-07T12:00:00.000-03:00" };
 
   it("keeps every payment that took money, oldest first", () => {
-    const refunded = { ...approved, id: 5, status: "refunded", date_created: "2026-10-07T08:00:00.000-03:00" };
+    const refunded = {
+      ...approved,
+      id: 5,
+      status: "refunded",
+      date_created: "2026-10-07T08:00:00.000-03:00",
+    };
     expect(
       paymentsToRecord([approvedAgain, rejected, pending, approved, refunded]).map(
         (payment) => payment.id,
@@ -202,11 +219,122 @@ describe("isValidWebhookSignature", () => {
 
   it("refuses a wrong secret, a tampered id or a malformed header", () => {
     const v1 = sign("id:123456;request-id:req-1;ts:100;");
-    const base = { xSignature: `ts=100,v1=${v1}`, xRequestId: "req-1", dataId: "123456", secret };
+    const base = {
+      xSignature: `ts=100,v1=${v1}`,
+      xRequestId: "req-1",
+      dataId: "123456",
+      secret,
+    };
     expect(isValidWebhookSignature({ ...base, secret: "other" })).toBe(false);
     expect(isValidWebhookSignature({ ...base, dataId: "123457" })).toBe(false);
     expect(isValidWebhookSignature({ ...base, xSignature: `v1=${v1}` })).toBe(false);
     expect(isValidWebhookSignature({ ...base, xSignature: null })).toBe(false);
     expect(isValidWebhookSignature({ ...base, xSignature: "ts=100,v1=zz" })).toBe(false);
+  });
+});
+
+describe("Mercado Pago HTTP client", () => {
+  const paid = {
+    id: 987,
+    status: "approved",
+    transaction_amount: 10.5,
+    currency_id: "ARS",
+    external_reference: "order1",
+  };
+
+  function responses(...replies: Response[]) {
+    return vi.fn<typeof fetch>(async () => {
+      const reply = replies.shift();
+      if (!reply) throw new Error("Unexpected HTTP request");
+      return reply;
+    });
+  }
+
+  it("aborts a stalled payment request at the deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const fetch = vi.fn<typeof globalThis.fetch>(() => new Promise<Response>(() => {}));
+      const result = runMercadoPago(
+        getPayment("secret", "987").pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+      );
+      const rejected = expect(result).rejects.toMatchObject({ _tag: "TimeoutError" });
+      await vi.advanceTimersByTimeAsync(14_999);
+      const signal = fetch.mock.calls[0]?.[1]?.signal;
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await rejected;
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("accepts only a decoded payment, and maps just a 404 to a missing payment", async () => {
+    const fetch = responses(
+      Response.json({ ...paid, extra: "private" }),
+      Response.json({ ...paid, transaction_amount: "10.5" }),
+      new Response(null, { status: 404 }),
+      new Response("private content", { status: 401 }),
+    );
+    const read = () =>
+      runMercadoPago(
+        getPayment("secret", "987").pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+      );
+    await expect(read()).resolves.toEqual(paid);
+    await expect(read()).rejects.toMatchObject({ _tag: "InvalidMercadoPagoResponse" });
+    await expect(read()).resolves.toBeNull();
+    await expect(read()).rejects.toMatchObject({ _tag: "MercadoPagoError", status: 401 });
+  });
+
+  function refund(fetch: typeof globalThis.fetch) {
+    const record = vi.fn(async () => {});
+    const dropRequest = vi.fn(async () => {});
+    const result = runMercadoPago(
+      refundAndReconcile("secret", "987", "refund-987-abc", { record, dropRequest }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, fetch),
+      ),
+    );
+    return { record, dropRequest, result };
+  }
+
+  it("retries only the read and reconciles a refund whose first answer was lost", async () => {
+    const refunded = { ...paid, status: "refunded" };
+    const fetch = responses(
+      new Response(null, { status: 502 }),
+      new Response(null, { status: 503 }),
+      Response.json(refunded),
+    );
+    const { record, dropRequest, result } = refund(fetch);
+    await expect(result).resolves.toEqual({ status: "refunded" });
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET", "GET"]);
+    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("x-idempotency-key")).toBe("refund-987-abc");
+    expect(headers.get("authorization")).toBe("Bearer secret");
+    expect(record).toHaveBeenCalledWith("order1", refunded);
+    expect(dropRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 500])(
+    "drops the refund request only on a definitive refusal (%i)",
+    async (status) => {
+      const { record, dropRequest, result } = refund(
+        responses(new Response(null, { status }), Response.json(paid)),
+      );
+      await expect(result).rejects.toMatchObject({ _tag: "MercadoPagoError", status });
+      expect(record).toHaveBeenCalledWith("order1", paid);
+      expect(dropRequest).toHaveBeenCalledTimes(status === 400 ? 1 : 0);
+    },
+  );
+
+  it("keeps an unconfirmed refund if the payment cannot be read back", async () => {
+    const { record, dropRequest, result } = refund(
+      responses(Response.json({ id: 111 }), new Response("invalid"), new Response("invalid")),
+    );
+    await expect(result).rejects.toMatchObject({
+      _tag: "InvalidMercadoPagoResponse",
+      operation: "payment",
+    });
+    expect(record).not.toHaveBeenCalled();
+    expect(dropRequest).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,5 @@
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useConvex } from "convex/react";
 import { useDebounced } from "./use-debounced.ts";
@@ -74,19 +76,11 @@ export function withTimeout<T>(
   ms: number,
   message: string,
 ): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
+  return Effect.runPromise(
+    Effect.tryPromise({ try: () => promise, catch: (error) => error }).pipe(
+      Effect.timeoutOrElse({ duration: ms, orElse: () => Effect.fail(new Error(message)) }),
+    ),
+  );
 }
 
 /**
@@ -130,25 +124,26 @@ export interface RequestGate {
 }
 
 export function createRequestGate(): RequestGate {
-  const inFlight = new Set<() => void>();
+  // Each group of requests shares one signal. Racing it releases the
+  // waiter on completion or timeout, even if the underlying call hangs.
+  let cut = Deferred.makeUnsafe<never, UnconfirmedRequestError>();
   return {
-    send<T>(start: () => Promise<T>, ms: number): Promise<T> {
-      let giveUp = () => {};
-      const cut = new Promise<never>((_, reject) => {
-        giveUp = () => reject(new UnconfirmedRequestError());
-      });
-      inFlight.add(giveUp);
-      const timer = setTimeout(giveUp, ms);
-      // `start` runs inside the chain, so that one which throws before
-      // returning its promise still goes through the cleanup below instead
-      // of leaving its entry, and its timer, behind.
-      return Promise.race([Promise.resolve().then(start), cut]).finally(() => {
-        clearTimeout(timer);
-        inFlight.delete(giveUp);
-      });
+    send(start, ms) {
+      return Effect.runPromise(
+        // Register the disconnect listener before start can cut the link or throw.
+        Effect.tryPromise({ try: () => Promise.resolve().then(start), catch: (error) => error }).pipe(
+          Effect.raceFirst(Deferred.await(cut)),
+          Effect.timeoutOrElse({
+            duration: ms,
+            orElse: () => Effect.fail(new UnconfirmedRequestError()),
+          }),
+        ),
+      );
     },
     cut() {
-      for (const giveUp of [...inFlight]) giveUp();
+      const pending = cut;
+      cut = Deferred.makeUnsafe<never, UnconfirmedRequestError>();
+      Effect.runSync(Deferred.fail(pending, new UnconfirmedRequestError()));
     },
   };
 }

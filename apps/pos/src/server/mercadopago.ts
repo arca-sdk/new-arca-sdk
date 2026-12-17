@@ -1,10 +1,16 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { moneyReturned } from "#/lib/store";
 
 /*
  * The slice of Mercado Pago's REST API the online store uses: Checkout Pro
- * preferences, payments, and the signature of webhook notifications. Plain
- * `fetch`, like the ARCA client, instead of the SDK. Every call runs with
+ * preferences, payments, and the signature of webhook notifications. Every call runs with
  * the access token of the business that sells, so the money goes to its
  * account.
  */
@@ -12,62 +18,73 @@ import { moneyReturned } from "#/lib/store";
 const API_URL = "https://api.mercadopago.com";
 const TIMEOUT_MS = 15_000;
 
-export class MercadoPagoError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-    this.name = "MercadoPagoError";
+/** An HTTP refusal. Network failures and unreadable replies leave a write uncertain. */
+export class MercadoPagoError extends Schema.TaggedError<MercadoPagoError>()(
+  "MercadoPagoError",
+  { status: Schema.Number },
+) {
+  override get message() {
+    return `Mercado Pago respondió ${this.status}.`;
   }
 }
 
-async function call<T>(
+class InvalidMercadoPagoResponse extends Schema.TaggedError<InvalidMercadoPagoResponse>()(
+  "InvalidMercadoPagoResponse",
+  { operation: Schema.Literals(["account", "preference", "payment", "refund", "search"]) },
+) {
+  override get message() {
+    return this.operation === "preference"
+      ? "Mercado Pago no devolvió el link de pago."
+      : "Mercado Pago devolvió una respuesta inválida.";
+  }
+}
+
+/** Provide fetch at the TanStack handler or webhook boundary. */
+export function runMercadoPago<A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) {
+  return Effect.runPromise(effect.pipe(Effect.provide(FetchHttpClient.layer)));
+}
+
+function call<A>(
+  operation: InvalidMercadoPagoResponse["operation"],
+  schema: Schema.Decoder<A>,
   accessToken: string,
   path: string,
-  init: { method?: "GET" | "POST"; body?: unknown; idempotencyKey?: string } = {},
-): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    method: init.method ?? "GET",
-    headers: {
-      authorization: `Bearer ${accessToken}`,
-      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
-      ...(init.idempotencyKey ? { "x-idempotency-key": init.idempotencyKey } : {}),
-    },
-    body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
-  const text = await response.text();
-  let json: unknown;
-  try {
-    json = text === "" ? undefined : JSON.parse(text);
-  } catch {
-    json = undefined;
-  }
-  if (!response.ok) {
-    const detail =
-      json && typeof json === "object" && "message" in json
-        ? String((json as { message: unknown }).message)
-        : text.slice(0, 200);
-    throw new MercadoPagoError(
-      `Mercado Pago respondió ${response.status}: ${detail}`,
-      response.status,
+  post?: { body: unknown; idempotencyKey: string },
+) {
+  return Effect.gen(function* () {
+    const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+    const url = `${API_URL}${path}`;
+    const request = post
+      ? HttpClientRequest.post(url).pipe(
+          HttpClientRequest.setHeader("x-idempotency-key", post.idempotencyKey),
+          HttpClientRequest.bodyJsonUnsafe(post.body),
+        )
+      : HttpClientRequest.get(url);
+    const response = yield* client.execute(HttpClientRequest.bearerToken(request, accessToken));
+    if (response.status < 200 || response.status >= 300) {
+      return yield* new MercadoPagoError({ status: response.status });
+    }
+
+    // Never put a raw payment, credential, or decoder diagnostic into a
+    // seller-facing error. Only the fields the store uses cross this boundary.
+    const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(schema))(
+      yield* response.text,
     );
-  }
-  return json as T;
+    if (Option.isNone(decoded)) return yield* new InvalidMercadoPagoResponse({ operation });
+    return decoded.value;
+  }).pipe(Effect.scoped, Effect.timeout(TIMEOUT_MS));
 }
 
-/** The account a token belongs to (the fields the store reads). */
-export interface MercadoPagoAccount {
-  id: number;
-  nickname?: string;
-  site_id?: string;
-  tags?: string[];
-}
+const MercadoPagoAccount = Schema.Struct({
+  id: Schema.Finite,
+  nickname: Schema.optional(Schema.String),
+  site_id: Schema.optional(Schema.String),
+  tags: Schema.optional(Schema.Array(Schema.String)),
+});
+export type MercadoPagoAccount = typeof MercadoPagoAccount.Type;
 
-/** Whose account a token belongs to; fails when Mercado Pago refuses it. */
-export async function getAccount(accessToken: string) {
-  return await call<MercadoPagoAccount>(accessToken, "/users/me");
+export function getAccount(accessToken: string) {
+  return call("account", MercadoPagoAccount, accessToken, "/users/me");
 }
 
 /**
@@ -111,9 +128,7 @@ export interface PreferenceInput {
  * (UTC−3 all year): 2026-10-09T12:00:00.000-03:00.
  */
 export function buenosAiresIso(date: Date): string {
-  return new Date(date.getTime() - 3 * 60 * 60 * 1000)
-    .toISOString()
-    .replace("Z", "-03:00");
+  return new Date(date.getTime() - 3 * 60 * 60 * 1000).toISOString().replace("Z", "-03:00");
 }
 
 /** The longest statement_descriptor Checkout Pro takes. */
@@ -178,30 +193,27 @@ export function preferenceBody(input: PreferenceInput) {
  * Creates the preference. The order id is the idempotency key, so a retry
  * after a lost response gets the same preference instead of a second one.
  */
-export async function createPreference(accessToken: string, input: PreferenceInput) {
-  const preference = await call<{ id: string; init_point: string }>(
+export function createPreference(accessToken: string, input: PreferenceInput) {
+  return call(
+    "preference",
+    Schema.Struct({ id: Schema.NonEmptyString, init_point: Schema.NonEmptyString }),
     accessToken,
     "/checkout/preferences",
-    { method: "POST", body: preferenceBody(input), idempotencyKey: input.orderId },
-  );
-  if (!preference.id || !preference.init_point) {
-    throw new Error("Mercado Pago no devolvió el link de pago.");
-  }
-  return { id: preference.id, checkoutUrl: preference.init_point };
+    { body: preferenceBody(input), idempotencyKey: input.orderId },
+  ).pipe(Effect.map(({ id, init_point }) => ({ id, checkoutUrl: init_point })));
 }
 
-/** A payment as Mercado Pago's API reports it (the fields the store reads). */
-export interface RawPayment {
-  id: number | string;
-  status: string;
-  status_detail?: string;
-  transaction_amount: number;
-  /** What was refunded of it so far. */
-  transaction_amount_refunded?: number;
-  currency_id: string;
-  external_reference?: string | null;
-  date_created?: string;
-}
+const RawPayment = Schema.Struct({
+  id: Schema.Union([Schema.Finite, Schema.NonEmptyString]),
+  status: Schema.NonEmptyString,
+  status_detail: Schema.optional(Schema.NullOr(Schema.String)),
+  transaction_amount: Schema.Finite,
+  transaction_amount_refunded: Schema.optional(Schema.NullOr(Schema.Finite)),
+  currency_id: Schema.NonEmptyString,
+  external_reference: Schema.optional(Schema.NullOr(Schema.String)),
+  date_created: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type RawPayment = typeof RawPayment.Type;
 
 /** A payment in the shape storeServer.recordPayment stores. */
 export function storePayment(raw: RawPayment) {
@@ -217,55 +229,76 @@ export function storePayment(raw: RawPayment) {
 }
 
 /** The payment, or null when this account has none with that id. */
-export async function getPayment(
-  accessToken: string,
-  paymentId: string,
-): Promise<RawPayment | null> {
-  try {
-    return await call<RawPayment>(
-      accessToken,
-      `/v1/payments/${encodeURIComponent(paymentId)}`,
-    );
-  } catch (error) {
-    if (error instanceof MercadoPagoError && error.status === 404) return null;
-    throw error;
-  }
-}
-
-/**
- * Gives a payment back to the buyer in full (what is left of it, after any
- * partial refund). `idempotencyKey` is one per attempt of the seller's, so
- * a retry after a lost response finds the refund already made instead of
- * asking for another.
- */
-export async function refundPayment(
-  accessToken: string,
-  paymentId: string,
-  idempotencyKey: string,
-) {
-  return await call<{ id: number; status?: string; amount?: number }>(
+export function getPayment(accessToken: string, paymentId: string) {
+  return call(
+    "payment",
+    RawPayment,
     accessToken,
-    `/v1/payments/${encodeURIComponent(paymentId)}/refunds`,
-    { method: "POST", body: {}, idempotencyKey },
+    `/v1/payments/${encodeURIComponent(paymentId)}`,
+  ).pipe(
+    Effect.catchTags({
+      MercadoPagoError: (error) =>
+        error.status === 404 ? Effect.succeed(null) : Effect.fail(error),
+    }),
   );
 }
 
-/** The payments of an order (by external_reference), newest first. */
-export async function searchOrderPayments(
+/**
+ * Send the refund exactly once, then reconcile with the payment even after
+ * a lost answer. Only reads are retried. A definitive refusal frees the
+ * request unless an earlier attempt already refunded the payment.
+ */
+export const refundAndReconcile = Effect.fn("MercadoPago.refundAndReconcile")(function* (
   accessToken: string,
-  orderId: string,
-): Promise<RawPayment[]> {
+  paymentId: string,
+  idempotencyKey: string,
+  callbacks: {
+    record: (reference: string, payment: RawPayment) => Promise<unknown>;
+    dropRequest: () => Promise<unknown>;
+  },
+) {
+  const refund = yield* Effect.result(
+    call(
+      "refund",
+      Schema.Struct({ id: Schema.Union([Schema.Finite, Schema.NonEmptyString]) }),
+      accessToken,
+      `/v1/payments/${encodeURIComponent(paymentId)}/refunds`,
+      { body: {}, idempotencyKey },
+    ),
+  );
+  const read = yield* Effect.result(
+    getPayment(accessToken, paymentId).pipe(Effect.retry({ times: 1 })),
+  );
+  const payment = Result.isSuccess(read) ? read.success : null;
+  const reference = payment?.external_reference;
+  if (payment && reference) {
+    yield* Effect.promise(() => callbacks.record(reference, payment));
+  }
+  if (Result.isFailure(refund) && payment?.status !== "refunded") {
+    const error = refund.failure;
+    if (error._tag === "MercadoPagoError" && error.status < 500) {
+      yield* Effect.promise(() => callbacks.dropRequest());
+    }
+    return yield* Effect.fail(error);
+  }
+  if (Result.isFailure(read)) return yield* Effect.fail(read.failure);
+  return { status: payment?.status };
+});
+
+/** The payments of an order (by external_reference), newest first. */
+export function searchOrderPayments(accessToken: string, orderId: string) {
   const query = new URLSearchParams({
     external_reference: orderId,
     sort: "date_created",
     criteria: "desc",
     limit: "30",
   });
-  const result = await call<{ results?: RawPayment[] }>(
+  return call(
+    "search",
+    Schema.Struct({ results: Schema.optional(Schema.Array(RawPayment)) }),
     accessToken,
     `/v1/payments/search?${query}`,
-  );
-  return result.results ?? [];
+  ).pipe(Effect.map((result) => result.results ?? []));
 }
 
 /**

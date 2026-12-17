@@ -1,4 +1,5 @@
 import {
+  ArcaAmbiguousEmissionError,
   ArcaAuthError,
   ArcaConfigurationError,
   ArcaSdkError,
@@ -72,26 +73,6 @@ export interface VoucherEmission {
 }
 
 /**
- * FECAESolicitar was sent and whether ARCA authorized the voucher could not
- * be established: the answer never arrived (or was unreadable) and
- * FECompConsultar could not settle it. Asking for a new voucher now could
- * authorize the same sale twice; call `emitVoucher` again with `voucher` as
- * the `priorAttempt` instead.
- */
-export class ArcaAmbiguousEmissionError extends ArcaSdkError {
-  readonly voucher: VoucherIdentity;
-
-  constructor(voucher: VoucherIdentity, cause: unknown) {
-    super(
-      `FECAESolicitar for voucher ${voucher.voucherType}-${voucher.pointOfSale}-${voucher.voucherNumber} ` +
-        "ended without a known outcome.",
-      { cause, operation: "FECAESolicitar" },
-    );
-    this.voucher = voucher;
-  }
-}
-
-/**
  * Whether an emission failed for want of ARCA's answer, as opposed to ARCA
  * (or a validation) saying no: the request went out and its outcome stayed
  * unknown (`ArcaAmbiguousEmissionError`), or ARCA could not be reached at
@@ -143,7 +124,7 @@ export async function findAuthorizedVoucher(
   if (!found) {
     const errors = toWsfeMessages(response.Errors?.Err);
     // 602: "no existen datos en nuestros registros" for that voucher.
-    if (errors.length === 0 || errors.every((error) => error.code === 602)) return undefined;
+    if (errors.every((error) => error.code === 602)) return undefined;
     throw new ArcaSdkError(`FECompConsultar: ${describeMessages(errors)}`, { operation: "FECompConsultar" });
   }
   if (found.Resultado !== "A" || !found.CodAutorizacion || !describesSameVoucher(found, detail)) {

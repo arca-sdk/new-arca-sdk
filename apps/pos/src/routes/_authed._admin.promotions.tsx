@@ -13,6 +13,7 @@ import {
   sellsByScaleLabel,
 } from "#/lib/barcodes.ts";
 import { GlobalDiscountSelect } from "#/components/global-discount-select.tsx";
+import { errorMessage } from "#/lib/errors";
 import { COUNTED_PRODUCTS_LIMIT } from "#/lib/promotions.ts";
 import { useDebounced } from "#/lib/use-debounced.ts";
 import {
@@ -408,7 +409,7 @@ function PromotionEditor({
             </div>
             {upsert.isError && (
               <p className="text-sm text-destructive">
-                {(upsert.error as Error).message}
+                {errorMessage(upsert.error)}
               </p>
             )}
           </FieldGroup>
@@ -552,7 +553,7 @@ function PromotionList({
         )}
         {remove.isError && (
           <p className="text-sm text-destructive">
-            {(remove.error as Error).message}
+            {errorMessage(remove.error)}
           </p>
         )}
         <AlertDialog
@@ -643,7 +644,7 @@ function PromotionProductsCard({ promotion }: { promotion: Promotion }) {
       scanRef.current?.focus();
     },
     onError: (error) => {
-      setFeedback({ kind: "error", message: (error as Error).message });
+      setFeedback({ kind: "error", message: errorMessage(error) });
       // The code stays on screen, selected, so the next scan replaces it.
       scanRef.current?.focus();
       scanRef.current?.select();
@@ -819,7 +820,7 @@ function PromotionProductsCard({ promotion }: { promotion: Promotion }) {
         )}
         {removeMember.isError && (
           <p className="text-sm text-destructive">
-            {(removeMember.error as Error).message}
+            {errorMessage(removeMember.error)}
           </p>
         )}
       </CardContent>
@@ -1004,7 +1005,7 @@ function LegacyDataCard({ pending }: { pending: boolean }) {
         )}
         {migrate.isError && (
           <p className="text-sm text-destructive">
-            {(migrate.error as Error).message}
+            {errorMessage(migrate.error)}
           </p>
         )}
       </CardContent>

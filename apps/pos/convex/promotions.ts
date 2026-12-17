@@ -1,6 +1,5 @@
 import {
-  assertValidProductDiscount,
-  isValidProductDiscount,
+  productDiscountProblem,
   PROMOTION_NAME_MAX_LENGTH,
   type ProductDiscount,
   type Promotion,
@@ -8,15 +7,18 @@ import {
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import * as Effect from "effect/Effect";
+import { runOrgEffect } from "./effect";
 import { requireOrgId } from "./auth";
 import {
   bumpCatalogVersion,
-  catalogVersionOnce,
   productForBarcode,
 } from "./products";
 import { productDiscountValidator } from "./schema";
 import { keptOnScaleLabel, sellsByScaleLabel } from "../src/lib/barcodes";
 import {
+  InvalidPromotionError,
+  ProductNotFoundError,
+  PromotionTooLargeError,
   PromotionAboveListPriceError,
   PromotionNotFoundError,
   ScaleArticlePromotionError,
@@ -56,7 +58,7 @@ export function checkDiscountFitsProduct(
   product: { name: string; unitPriceCents: number },
 ): Effect.Effect<
   void,
-  ScaleArticlePromotionError | PromotionAboveListPriceError
+  ScaleArticlePromotionError | PromotionAboveListPriceError | InvalidPromotionError
 > {
   return Effect.gen(function* () {
     if (sellsByScaleLabel(product) && !keptOnScaleLabel(discount)) {
@@ -64,17 +66,19 @@ export function checkDiscountFitsProduct(
         productName: product.name,
       });
     }
-    if (isValidProductDiscount(discount, product.unitPriceCents)) return;
-    if (discount.kind === "price" || discount.kind === "pack") {
+    const reason = productDiscountProblem(discount, product.unitPriceCents);
+    if (!reason) return;
+    if (
+      (reason === "above-list" && discount.kind === "price") ||
+      (reason === "pack-above-list" && discount.kind === "pack")
+    ) {
       return yield* new PromotionAboveListPriceError({
         productName: product.name,
         unitPriceCents: product.unitPriceCents,
         offer: discount,
       });
     }
-    // A percentage or an NxM fits any price, so only a malformed rule gets
-    // here: the validators keep those out, and this throws a defect.
-    assertValidProductDiscount(discount, product.unitPriceCents);
+    return yield* new InvalidPromotionError({ reason });
   });
 }
 
@@ -161,18 +165,18 @@ function memberQuery(
  */
 export const promotionProductCounts = query({
   args: {},
-  handler: async (ctx): Promise<{ id: string; count: number }[]> => {
-    const orgId = await requireOrgId(ctx);
-    const rows = await promotionRows(ctx, orgId);
-    return await Promise.all(
-      rows.map(async (row) => ({
-        id: row._id,
-        count: (
-          await memberQuery(ctx, orgId, row._id).take(COUNTED_PRODUCTS_LIMIT + 1)
-        ).length,
-      })),
-    );
-  },
+  handler: (ctx) =>
+    runOrgEffect(ctx, function* (orgId) {
+      const rows = yield* Effect.promise(() => promotionRows(ctx, orgId));
+      return yield* Effect.forEach(
+        rows,
+        (row) => Effect.promise(async () => {
+          const members = await memberQuery(ctx, orgId, row._id).take(COUNTED_PRODUCTS_LIMIT + 1);
+          return { id: row._id, count: members.length };
+        }),
+        { concurrency: 8 },
+      );
+    }),
 });
 
 /** The products on sale that belong to a promotion, one page at a time. */
@@ -201,46 +205,40 @@ export const upsertPromotion = mutation({
     discount: productDiscountValidator,
     globalDiscountApplies: v.optional(v.boolean()),
   },
-  handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
-    const name = args.name.trim();
-    if (name === "" || name.length > PROMOTION_NAME_MAX_LENGTH) {
-      throw new Error(
-        `El nombre de la promo debe tener entre 1 y ${PROMOTION_NAME_MAX_LENGTH} caracteres.`,
-      );
-    }
-    assertValidProductDiscount(args.discount, Number.POSITIVE_INFINITY);
+  handler: (ctx, args) =>
+    runOrgEffect(ctx, function* (orgId) {
+      const name = args.name.trim();
+      if (name === "" || name.length > PROMOTION_NAME_MAX_LENGTH) {
+        return yield* new InvalidPromotionError({ reason: "name" });
+      }
+      const reason = productDiscountProblem(args.discount, Number.POSITIVE_INFINITY);
+      if (reason) return yield* new InvalidPromotionError({ reason });
 
-    const fields = {
-      name,
-      discount: args.discount,
-      // Undefined deletes on patch: the opt-out is only stored when false.
-      globalDiscountApplies:
-        args.globalDiscountApplies === false ? false : undefined,
-    };
-    if (args.id) {
-      await Effect.runPromise(requirePromotion(ctx, orgId, args.id));
-      // A sale price or a pack depends on the list price, and an article
-      // without one takes a percentage only: any rule but a percentage can
-      // clash with a member.
+      const fields = {
+        name,
+        discount: args.discount,
+        // Undefined deletes on patch. Only the opt-out is stored.
+        globalDiscountApplies: args.globalDiscountApplies === false ? false : undefined,
+      };
+      const { id } = args;
+      if (!id) return yield* Effect.promise(() => ctx.db.insert("promotions", { orgId, ...fields }));
+      yield* requirePromotion(ctx, orgId, id);
+      // A sale price or pack depends on the list price. An article without a
+      // price takes a percentage only, so any other rule can clash with a member.
       if (args.discount.kind !== "percent") {
-        const members = await memberQuery(ctx, orgId, args.id).take(
-          MAX_VALIDATED_MEMBERS + 1,
+        const members = yield* Effect.promise(() =>
+          memberQuery(ctx, orgId, id).take(MAX_VALIDATED_MEMBERS + 1),
         );
         if (members.length > MAX_VALIDATED_MEMBERS) {
-          throw new Error(
-            `La promo tiene más de ${MAX_VALIDATED_MEMBERS} productos y la regla no se puede verificar contra todos; repartilos en varias promos.`,
-          );
+          return yield* new PromotionTooLargeError({ limit: MAX_VALIDATED_MEMBERS });
         }
         for (const member of members) {
-          Effect.runSync(checkDiscountFitsProduct(args.discount, member));
+          yield* checkDiscountFitsProduct(args.discount, member);
         }
       }
-      await ctx.db.patch(args.id, fields);
-      return args.id;
-    }
-    return await ctx.db.insert("promotions", { orgId, ...fields });
-  },
+      yield* Effect.promise(() => ctx.db.patch(id, fields));
+      return id;
+    }),
 });
 
 /**
@@ -252,27 +250,28 @@ export const upsertPromotion = mutation({
  */
 export const removePromotion = mutation({
   args: { id: v.id("promotions") },
-  handler: async (ctx, args): Promise<{ done: boolean }> => {
-    const orgId = await requireOrgId(ctx);
-    const row = await ctx.db.get(args.id);
-    if (!row || row.orgId !== orgId) return { done: true };
-    // Removed products are cleared too, so a revived one starts clean.
-    const members = await ctx.db
-      .query("products")
-      .withIndex("by_org_promotion", (q) =>
-        q.eq("orgId", orgId).eq("promotionId", args.id),
-      )
-      .take(MEMBER_WRITE_BATCH + 1);
-    if (members.length > 0) {
-      const catalogVersion = await bumpCatalogVersion(ctx, orgId);
-      for (const member of members.slice(0, MEMBER_WRITE_BATCH)) {
-        await ctx.db.patch(member._id, { promotionId: undefined, catalogVersion });
+  handler: (ctx, args) =>
+    runOrgEffect(ctx, function* (orgId) {
+      const row = yield* Effect.promise(() => ctx.db.get(args.id));
+      if (!row || row.orgId !== orgId) return { done: true };
+      // Removed products are cleared too, so a revived one starts clean.
+      const members = yield* Effect.promise(() =>
+        ctx.db.query("products").withIndex("by_org_promotion", (q) =>
+          q.eq("orgId", orgId).eq("promotionId", args.id),
+        ).take(MEMBER_WRITE_BATCH + 1),
+      );
+      if (members.length > 0) {
+        const catalogVersion = yield* bumpCatalogVersion(ctx, orgId);
+        for (const member of members.slice(0, MEMBER_WRITE_BATCH)) {
+          yield* Effect.promise(() =>
+            ctx.db.patch(member._id, { promotionId: undefined, catalogVersion }),
+          );
+        }
       }
-    }
-    if (members.length > MEMBER_WRITE_BATCH) return { done: false };
-    await ctx.db.delete(args.id);
-    return { done: true };
-  },
+      if (members.length > MEMBER_WRITE_BATCH) return { done: false };
+      yield* Effect.promise(() => ctx.db.delete(args.id));
+      return { done: true };
+    }),
 });
 
 /**
@@ -288,64 +287,50 @@ export const addProductToPromotion = mutation({
     barcode: v.string(),
     move: v.optional(v.boolean()),
   },
-  handler: async (
-    ctx,
-    args,
-  ): Promise<
-    | { status: "added" | "already"; product: { name: string; barcode: string } }
-    | {
-        status: "conflict";
-        product: { name: string; barcode: string };
-        currentPromotion: { id: Id<"promotions">; name: string };
+  handler: (ctx, args) =>
+    runOrgEffect(ctx, function* (orgId) {
+      const promotion = yield* requirePromotion(ctx, orgId, args.promotionId);
+      const barcode = args.barcode.trim();
+      const product = yield* Effect.promise(() => productForBarcode(ctx, orgId, barcode));
+      if (!product) return yield* new ProductNotFoundError({ barcode });
+      const summary = { name: product.name, barcode: product.barcode };
+      const currentId = product.promotionId;
+      if (currentId === promotion._id) {
+        return { status: "already" as const, product: summary };
       }
-  > => {
-    const orgId = await requireOrgId(ctx);
-    const promotion = await Effect.runPromise(
-      requirePromotion(ctx, orgId, args.promotionId),
-    );
-    const barcode = args.barcode.trim();
-    const product = await productForBarcode(ctx, orgId, barcode);
-    if (!product) {
-      throw new Error(`El código ${barcode} no está en el catálogo.`);
-    }
-    const summary = { name: product.name, barcode: product.barcode };
-    if (product.promotionId === promotion._id) {
-      return { status: "already", product: summary };
-    }
-    if (product.promotionId !== undefined && !args.move) {
-      const current = await ctx.db.get(product.promotionId);
-      if (current && current.orgId === orgId) {
-        return {
-          status: "conflict",
-          product: summary,
-          currentPromotion: { id: current._id, name: current.name },
-        };
+      if (currentId !== undefined && !args.move) {
+        const current = yield* Effect.promise(() => ctx.db.get(currentId));
+        if (current && current.orgId === orgId) {
+          return {
+            status: "conflict" as const,
+            product: summary,
+            currentPromotion: { id: current._id, name: current.name },
+          };
+        }
+        // A dangling id (promotion deleted mid-removal) is no conflict.
       }
-      // A dangling id (promotion deleted mid-removal) is no conflict.
-    }
-    Effect.runSync(checkDiscountFitsProduct(promotion.discount, product));
-    const catalogVersion = await bumpCatalogVersion(ctx, orgId);
-    await ctx.db.patch(product._id, {
-      promotionId: promotion._id,
-      catalogVersion,
-    });
-    return { status: "added", product: summary };
-  },
+      yield* checkDiscountFitsProduct(promotion.discount, product);
+      const catalogVersion = yield* bumpCatalogVersion(ctx, orgId);
+      yield* Effect.promise(() =>
+        ctx.db.patch(product._id, { promotionId: promotion._id, catalogVersion }),
+      );
+      return { status: "added" as const, product: summary };
+    }),
 });
 
 /** Takes a product out of whatever promotion it is in. */
 export const removeProductFromPromotion = mutation({
   args: { productId: v.id("products") },
-  handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
-    const product = await ctx.db.get(args.productId);
-    if (!product || product.orgId !== orgId) {
-      throw new Error("Producto inexistente.");
-    }
-    if (product.promotionId === undefined) return;
-    const catalogVersion = await bumpCatalogVersion(ctx, orgId);
-    await ctx.db.patch(product._id, { promotionId: undefined, catalogVersion });
-  },
+  handler: (ctx, args) =>
+    runOrgEffect(ctx, function* (orgId) {
+      const product = yield* Effect.promise(() => ctx.db.get(args.productId));
+      if (!product || product.orgId !== orgId) return yield* new ProductNotFoundError({});
+      if (product.promotionId === undefined) return;
+      const catalogVersion = yield* bumpCatalogVersion(ctx, orgId);
+      yield* Effect.promise(() =>
+        ctx.db.patch(product._id, { promotionId: undefined, catalogVersion }),
+      );
+    }),
 });
 
 /* -------------------------------------------------------------------------
@@ -451,54 +436,40 @@ async function legacyPromotionIdFor(
  */
 export const migrateLegacyPromotions = mutation({
   args: { paginationOpts: paginationOptsValidator },
-  handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
-    const page = await ctx.db
-      .query("products")
-      .withIndex("by_org", (q) => q.eq("orgId", orgId))
-      .paginate(args.paginationOpts);
-    let converted = 0;
-    // Any patch to a product on sale changes what the register's copy
-    // holds (a legacy discount is part of it), so the version bumps once
-    // per page that touched one; removed products are not in the copy.
-    const catalogVersion = catalogVersionOnce(ctx, orgId);
-    const clearLegacy = async (product: Doc<"products">) => {
-      if (!hasLegacyFields(product)) return;
-      await ctx.db.patch(product._id, {
-        ...CLEARED_LEGACY_FIELDS,
-        ...(product.deletedAt === undefined
-          ? { catalogVersion: await catalogVersion() }
-          : {}),
-      });
-    };
-    for (const product of page.page) {
-      if (product.deletedAt !== undefined || product.promotionId !== undefined) {
-        await clearLegacy(product);
-        continue;
+  handler: (ctx, args) =>
+    runOrgEffect(ctx, function* (orgId) {
+      const page = yield* Effect.promise(() =>
+        ctx.db.query("products").withIndex("by_org", (q) => q.eq("orgId", orgId))
+          .paginate(args.paginationOpts),
+      );
+      let converted = 0;
+      // Only rows visible at the register need a stamp. The first such row
+      // increments the version and all subsequent rows share it.
+      const version = yield* Effect.cached(bumpCatalogVersion(ctx, orgId));
+      for (const product of page.page) {
+        const active = product.deletedAt === undefined;
+        const promotionId = active && product.promotionId === undefined
+          ? yield* Effect.promise(() => legacyPromotionIdFor(ctx, orgId, product))
+          : undefined;
+        if (promotionId === undefined && !hasLegacyFields(product)) continue;
+        const catalogVersion = active ? yield* version : undefined;
+        yield* Effect.promise(() =>
+          ctx.db.patch(product._id, {
+            ...CLEARED_LEGACY_FIELDS,
+            ...(promotionId === undefined ? {} : { promotionId }),
+            ...(catalogVersion === undefined ? {} : { catalogVersion }),
+          }),
+        );
+        if (promotionId !== undefined) converted++;
       }
-      const promotionId = await legacyPromotionIdFor(ctx, orgId, product);
-      if (promotionId === undefined) {
-        await clearLegacy(product);
-        continue;
-      }
-      await ctx.db.patch(product._id, {
-        ...CLEARED_LEGACY_FIELDS,
-        promotionId,
-        catalogVersion: await catalogVersion(),
-      });
-      converted++;
-    }
-    if (page.isDone) {
-      for (const row of await promotionRows(ctx, orgId)) {
-        if (row.target !== undefined) {
-          await ctx.db.patch(row._id, { target: undefined });
+      if (page.isDone) {
+        const rows = yield* Effect.promise(() => promotionRows(ctx, orgId));
+        for (const row of rows) {
+          if (row.target !== undefined) {
+            yield* Effect.promise(() => ctx.db.patch(row._id, { target: undefined }));
+          }
         }
       }
-    }
-    return {
-      converted,
-      isDone: page.isDone,
-      continueCursor: page.continueCursor,
-    };
-  },
+      return { converted, isDone: page.isDone, continueCursor: page.continueCursor };
+    }),
 });

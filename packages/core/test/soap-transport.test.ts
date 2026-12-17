@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vitest";
 import { SoapTransport } from "../src/soap/transport";
 import { ArcaNetworkError, ArcaSoapFaultError, ArcaUnexpectedResponseError } from "../src";
@@ -35,11 +36,11 @@ describe("SoapTransport", () => {
     const fetchMock = fetchReturning(okResponse);
     const transport = createTransport(fetchMock);
 
-    const result = await transport.invoke(
+    const result = await Effect.runPromise(transport.invoke(
       "FECompUltimoAutorizado",
       { Auth: { Token: "tok", Sign: "sig", Cuit: 20_123_456_786 }, PtoVta: 1, CbteTipo: 6 },
       "FECompUltimoAutorizadoResult",
-    );
+    ));
 
     const [url, init] = vi.mocked(fetchMock).mock.calls[0] ?? [];
     const requestXml = String(init?.body ?? "");
@@ -63,11 +64,11 @@ describe("SoapTransport", () => {
     const fetchMock = fetchReturning(okResponse);
     const transport = createTransport(fetchMock);
 
-    await transport.invoke(
+    await Effect.runPromise(transport.invoke(
       "FECompUltimoAutorizado",
       { Items: { Item: [{ Id: 1 }, { Id: 2 }] }, Note: 'a<b&"c"' },
       "FECompUltimoAutorizadoResult",
-    );
+    ));
 
     const requestXml = transport.lastRequestXml ?? "";
 
@@ -79,11 +80,11 @@ describe("SoapTransport", () => {
     const fetchMock = fetchReturning(okResponse);
     const transport = createTransport(fetchMock);
 
-    await transport.invoke(
+    await Effect.runPromise(transport.invoke(
       "FECompUltimoAutorizado",
       { Present: 1, Missing: undefined, Nil: null },
       "FECompUltimoAutorizadoResult",
-    );
+    ));
 
     const requestXml = transport.lastRequestXml ?? "";
 
@@ -104,7 +105,7 @@ describe("SoapTransport", () => {
       </soap:Envelope>`;
     const transport = createTransport(fetchReturning(faultResponse, 500));
 
-    const error = await transport.invoke("FEDummy", {}, "FEDummyResult").catch((caught: unknown) => caught);
+    const error = await Effect.runPromise(Effect.flip(transport.invoke("FEDummy", {}, "FEDummyResult")));
 
     expect(error).toBeInstanceOf(ArcaSoapFaultError);
     expect((error as ArcaSoapFaultError).faultCode).toBe("soap:Client");
@@ -123,7 +124,7 @@ describe("SoapTransport", () => {
       </env:Envelope>`;
     const transport = createTransport(fetchReturning(faultResponse, 400));
 
-    const error = await transport.invoke("FEDummy", {}, "FEDummyResult").catch((caught: unknown) => caught);
+    const error = await Effect.runPromise(Effect.flip(transport.invoke("FEDummy", {}, "FEDummyResult")));
 
     expect(error).toBeInstanceOf(ArcaSoapFaultError);
     expect((error as ArcaSoapFaultError).faultCode).toBe("env:Sender");
@@ -133,7 +134,7 @@ describe("SoapTransport", () => {
   it("throws ArcaUnexpectedResponseError with a snippet for non-XML responses", async () => {
     const transport = createTransport(fetchReturning("<html>gateway timeout", 504));
 
-    const error = await transport.invoke("FEDummy", {}, "FEDummyResult").catch((caught: unknown) => caught);
+    const error = await Effect.runPromise(Effect.flip(transport.invoke("FEDummy", {}, "FEDummyResult")));
 
     expect(error).toBeInstanceOf(ArcaUnexpectedResponseError);
     expect((error as ArcaUnexpectedResponseError).status).toBe(504);
@@ -149,7 +150,7 @@ describe("SoapTransport", () => {
       </soap:Envelope>`;
     const transport = createTransport(fetchReturning(emptyResponse));
 
-    await expect(transport.invoke("FEDummy", {}, "FEDummyResult")).rejects.toBeInstanceOf(
+    await expect(Effect.runPromise(transport.invoke("FEDummy", {}, "FEDummyResult"))).rejects.toBeInstanceOf(
       ArcaUnexpectedResponseError,
     );
   });
@@ -157,9 +158,7 @@ describe("SoapTransport", () => {
   it("throws ArcaUnexpectedResponseError for HTTP errors without a fault", async () => {
     const transport = createTransport(fetchReturning(okResponse, 500));
 
-    const error = await transport
-      .invoke("FECompUltimoAutorizado", {}, "FECompUltimoAutorizadoResult")
-      .catch((caught: unknown) => caught);
+    const error = await Effect.runPromise(Effect.flip(transport.invoke("FECompUltimoAutorizado", {}, "FECompUltimoAutorizadoResult")));
 
     expect(error).toBeInstanceOf(ArcaUnexpectedResponseError);
     expect((error as ArcaUnexpectedResponseError).status).toBe(500);
@@ -174,9 +173,7 @@ describe("SoapTransport", () => {
     }) as unknown as typeof fetch;
     const transport = createTransport(fetchMock);
 
-    const error = await transport
-      .invoke("FEDummy", {}, "FEDummyResult")
-      .catch((caught: unknown) => caught);
+    const error = await Effect.runPromise(Effect.flip(transport.invoke("FEDummy", {}, "FEDummyResult")));
 
     expect(error).toBeInstanceOf(ArcaNetworkError);
     const networkError = error as ArcaNetworkError;

@@ -359,6 +359,20 @@ describe("underEmissionClaim", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("translates recoverable errors thrown while replaying a recorded voucher", async () => {
+    const store = fakeStore({ state: "recorded", invoice: "row" });
+    const cause = new ArcaEmissionPendingError("pending");
+    const onRecorded = () => {
+      throw cause;
+    };
+    const messages = { pending: "en curso", ambiguous: "sin confirmar" };
+    await expect(underEmissionClaim(store, onRecorded, vi.fn(), messages)).rejects.toMatchObject({
+      message: messages.pending,
+      cause,
+    });
+    expect(store.release).not.toHaveBeenCalled();
+  });
+
   it("refuses a claim another request holds", async () => {
     const store = fakeStore({ state: "pending" });
 
@@ -387,6 +401,14 @@ describe("underEmissionClaim", () => {
       }),
     ).rejects.toThrow("invalid cart");
     expect(store.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the original error even if releasing the claim fails", async () => {
+    const store = fakeStore({ state: "claimed", token: 7 });
+    store.release.mockRejectedValue(new Error("store down"));
+    const failure = new Error("invalid cart");
+    await expect(underEmissionClaim(store, String, async () => { throw failure; })).rejects.toBe(failure);
+    expect(store.release).toHaveBeenCalledWith(7);
   });
 
   it("releases the claim on an ambiguous emission, so the store keeps the attempt", async () => {

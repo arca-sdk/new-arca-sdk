@@ -1,12 +1,8 @@
-import { ArcaSdkError } from "../errors";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import { ArcaAmbiguousEmissionError, ArcaEmissionPendingError } from "../errors";
 import type { WsfeClient } from "./client";
-import {
-  ArcaAmbiguousEmissionError,
-  emitVoucher,
-  type EmitVoucherRequest,
-  type VoucherEmission,
-  type VoucherIdentity,
-} from "./emission";
+import { emitVoucher, type EmitVoucherRequest, type VoucherEmission, type VoucherIdentity } from "./emission";
 
 /** What the store decided about an operation id when asked to claim it. */
 export type EmissionClaim<Row> =
@@ -51,9 +47,6 @@ export interface EmissionClaimStore<Row> {
   isRecordedElsewhere?(voucher: VoucherIdentity): Promise<boolean>;
 }
 
-/** The operation id is claimed by a request that may still be in flight. */
-export class ArcaEmissionPendingError extends ArcaSdkError {}
-
 /** Asks ARCA for one voucher on behalf of the claim `underEmissionClaim` holds. */
 export type ClaimedEmit = (wsfe: WsfeClient, request: EmitVoucherRequest) => Promise<VoucherEmission>;
 
@@ -83,57 +76,56 @@ export interface EmissionClaimMessages {
  * releases the claim; after it the claim is left for the record step (or a
  * later retry's reconciliation) to resolve.
  */
-export async function underEmissionClaim<Row, T>(
+export function underEmissionClaim<Row, T>(
   store: EmissionClaimStore<Row>,
   onRecorded: (row: Row) => T,
   run: (emit: ClaimedEmit) => Promise<T>,
   messages?: EmissionClaimMessages,
 ): Promise<T> {
-  try {
-    return await runUnderClaim(store, onRecorded, run);
-  } catch (error) {
-    if (messages && error instanceof ArcaEmissionPendingError) {
-      throw new Error(messages.pending, { cause: error });
-    }
-    if (messages && error instanceof ArcaAmbiguousEmissionError) {
-      throw new Error(messages.ambiguous, { cause: error });
-    }
-    throw error;
-  }
-}
-
-async function runUnderClaim<Row, T>(
-  store: EmissionClaimStore<Row>,
-  onRecorded: (row: Row) => T,
-  run: (emit: ClaimedEmit) => Promise<T>,
-): Promise<T> {
-  const claim = await store.claim();
-  if (claim.state === "recorded") return onRecorded(claim.invoice);
-  if (claim.state === "pending") {
-    throw new ArcaEmissionPendingError("An emission for this operation is already in progress.");
-  }
-
   let answered = false;
-  const emit: ClaimedEmit = async (wsfe, request) => {
-    const emission = await emitVoucher(wsfe, request, {
-      ...(claim.priorAttempt ? { priorAttempt: claim.priorAttempt } : {}),
-      ...(store.isRecordedElsewhere
-        ? { isRecordedElsewhere: (voucher: VoucherIdentity) => store.isRecordedElsewhere!(voucher) }
-        : {}),
-      onAttempt: (attempt) => store.noteAttempt(attempt, claim.token),
-    });
-    answered = true;
-    return emission;
-  };
+  const program = Effect.acquireUseRelease(
+    Effect.tryPromise({ try: () => store.claim(), catch: (error) => error }),
+    (claim) => {
+      if (claim.state === "recorded") {
+        return Effect.tryPromise({ try: async () => onRecorded(claim.invoice), catch: (error) => error });
+      }
+      if (claim.state === "pending") {
+        return Effect.fail(
+          new ArcaEmissionPendingError("An emission for this operation is already in progress."),
+        );
+      }
 
-  try {
-    return await run(emit);
-  } catch (error) {
-    if (!answered) {
-      // The original error matters more than a claim that could not be let
-      // go; a later retry surfaces the stuck claim as pending.
-      await store.release(claim.token).catch(() => undefined);
-    }
-    throw error;
-  }
+      const emit: ClaimedEmit = async (wsfe, request) => {
+        const emission = await emitVoucher(wsfe, request, {
+          ...(claim.priorAttempt ? { priorAttempt: claim.priorAttempt } : {}),
+          ...(store.isRecordedElsewhere
+            ? { isRecordedElsewhere: store.isRecordedElsewhere.bind(store) }
+            : {}),
+          onAttempt: (attempt) => store.noteAttempt(attempt, claim.token),
+        });
+        answered = true;
+        return emission;
+      };
+      return Effect.tryPromise({ try: () => run(emit), catch: (error) => error });
+    },
+    (claim, exit) => {
+      if (claim.state !== "claimed" || answered || Exit.isSuccess(exit)) return Effect.void;
+      // Keep the original failure even if release fails. A later retry will
+      // observe the stuck claim as pending.
+      return Effect.ignore(Effect.tryPromise(() => store.release(claim.token)));
+    },
+  );
+  return Effect.runPromise(
+    program.pipe(
+      Effect.mapError((error) => {
+        if (messages && error instanceof ArcaEmissionPendingError) {
+          return new Error(messages.pending, { cause: error });
+        }
+        if (messages && error instanceof ArcaAmbiguousEmissionError) {
+          return new Error(messages.ambiguous, { cause: error });
+        }
+        return error;
+      }),
+    ),
+  );
 }

@@ -3,7 +3,7 @@ export { ARCA_ENDPOINTS, resolveArcaEndpoints } from "./environments";
 export type { ArcaEnvironment, ArcaEnvironmentEndpoints } from "./environments";
 
 // Auth
-export { isArcaAuthProvider, resolveAuthTicket } from "./auth";
+export { isArcaAuthProvider, resolveAuthTicket, resolveAuthTicketEffect } from "./auth";
 export type { ArcaAuthInput, ArcaAuthProvider, ArcaAuthTicket } from "./auth";
 
 // CUIT
@@ -12,6 +12,8 @@ export type { ArcaCuit } from "./cuit";
 
 // Errors
 export {
+  ArcaAmbiguousEmissionError,
+  ArcaEmissionPendingError,
   ArcaAuthError,
   ArcaConfigurationError,
   ArcaNetworkError,
@@ -55,6 +57,7 @@ export { PADRON_WSAA_SERVICE, PadronClient, parsePersonaReturn } from "./padron"
 export type { PadronClientOptions, PadronPersonaResult } from "./padron";
 
 // Client
+export { createArcaClientPool, type ArcaCredentials } from "./client-pool";
 export { createArcaClient } from "./client";
 export type { ArcaClient, CreateArcaClientOptions } from "./client";
 export { WsfeClient } from "./wsfe/client";
@@ -63,14 +66,13 @@ export type * from "./wsfe/types.generated";
 
 // Voucher emission (FECAESolicitar with reconciliation of unknown outcomes)
 export {
-  ArcaAmbiguousEmissionError,
   emitVoucher,
   findAuthorizedVoucher,
   isUnansweredEmission,
   lastAuthorizedVoucherNumber,
   toWsfeMessages,
 } from "./wsfe/emission";
-export { ArcaEmissionPendingError, underEmissionClaim } from "./wsfe/claim";
+export { underEmissionClaim } from "./wsfe/claim";
 export type { ClaimedEmit, EmissionClaim, EmissionClaimMessages, EmissionClaimStore } from "./wsfe/claim";
 export type {
   EmitVoucherOptions,

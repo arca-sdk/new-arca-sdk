@@ -1,4 +1,10 @@
-import { ArcaNetworkError, ArcaSoapFaultError, ArcaUnexpectedResponseError, describeErrorChain } from "../errors";
+import * as Effect from "effect/Effect";
+import {
+  ArcaNetworkError,
+  ArcaSoapFaultError,
+  ArcaUnexpectedResponseError,
+  describeErrorChain,
+} from "../errors";
 import { getDefaultArcaFetch } from "../http/fetch";
 import {
   childElements,
@@ -9,6 +15,8 @@ import {
   parseXmlDocument,
   type Element,
 } from "../xml";
+
+export type SoapError = ArcaNetworkError | ArcaSoapFaultError | ArcaUnexpectedResponseError;
 
 type FetchImplementation = typeof globalThis.fetch;
 
@@ -62,101 +70,40 @@ export class SoapTransport {
    * Invokes a SOAP operation and returns the DOM element named `resultKey`
    * found inside the response body (e.g. `FECAESolicitarResult`).
    */
-  async invoke(operation: string, body: unknown, resultKey: string): Promise<Element> {
-    const endpoint = this.options.endpoint;
-    const requestXml = this.buildEnvelope(operation, body);
-    const soapAction = this.options.soapAction(operation);
+  invoke(operation: string, body: unknown, resultKey: string): Effect.Effect<Element, SoapError> {
+    return Effect.suspend(() => {
+      const { endpoint } = this.options;
+      const requestXml = this.buildEnvelope(operation, body);
+      const soapAction = this.options.soapAction(operation);
+      this.lastRequestXml = requestXml;
+      this.lastResponseXml = undefined;
 
-    this.lastRequestXml = requestXml;
-    this.lastResponseXml = undefined;
-
-    let response: Response;
-    let rawResponse: string;
-
-    try {
-      response = await this.fetchImpl(endpoint, {
-        method: "POST",
-        headers: {
-          Accept: "text/xml,application/xml,*/*",
-          "Content-Type": "text/xml; charset=utf-8",
-          SOAPAction: `"${soapAction}"`,
+      return Effect.tryPromise({
+        try: async (signal) => {
+          const response = await this.fetchImpl(endpoint, {
+            method: "POST",
+            headers: {
+              Accept: "text/xml,application/xml,*/*",
+              "Content-Type": "text/xml; charset=utf-8",
+              SOAPAction: `"${soapAction}"`,
+            },
+            body: requestXml,
+            signal,
+          });
+          return { response, rawResponse: await response.text() };
         },
-        body: requestXml,
-      });
-      rawResponse = await response.text();
-    } catch (cause) {
-      throw new ArcaNetworkError(
-        `SOAP operation ${operation} could not reach ${endpoint}: ${describeErrorChain(cause)}`,
-        { cause, endpoint, operation },
+        catch: (cause) =>
+          new ArcaNetworkError(
+            `SOAP operation ${operation} could not reach ${endpoint}: ${describeErrorChain(cause)}`,
+            { cause, endpoint, operation },
+          ),
+      }).pipe(
+        Effect.flatMap(({ response, rawResponse }) => {
+          this.lastResponseXml = rawResponse;
+          return decodeResponse(response, rawResponse, endpoint, operation, resultKey);
+        }),
       );
-    }
-
-    this.lastResponseXml = rawResponse;
-
-    let document;
-
-    try {
-      document = parseXmlDocument(stripBom(rawResponse));
-    } catch (cause) {
-      throw new ArcaUnexpectedResponseError(
-        `SOAP operation ${operation} returned a non-XML response (HTTP ${response.status}).`,
-        {
-          cause,
-          endpoint,
-          operation,
-          responseSnippet: snippet(rawResponse),
-          status: response.status,
-        },
-      );
-    }
-
-    const envelope = childElements(document).find((element) => elementLocalName(element) === "Envelope");
-    const bodyElement = envelope ? findChildElement(envelope, "Body") : undefined;
-
-    if (!bodyElement) {
-      throw new ArcaUnexpectedResponseError(
-        `SOAP operation ${operation} response did not contain an Envelope/Body (HTTP ${response.status}).`,
-        {
-          endpoint,
-          operation,
-          responseSnippet: snippet(rawResponse),
-          status: response.status,
-        },
-      );
-    }
-
-    const faultElement = findChildElement(bodyElement, "Fault");
-
-    if (faultElement) {
-      throw createSoapFaultError(faultElement, { endpoint, operation });
-    }
-
-    if (!response.ok) {
-      throw new ArcaUnexpectedResponseError(`SOAP operation ${operation} failed with HTTP ${response.status}.`, {
-        endpoint,
-        operation,
-        responseSnippet: snippet(rawResponse),
-        status: response.status,
-      });
-    }
-
-    const responseElement = childElements(bodyElement)[0];
-    const resultElement = responseElement
-      ? elementLocalName(responseElement) === resultKey
-        ? responseElement
-        : findChildElement(responseElement, resultKey)
-      : undefined;
-
-    if (!resultElement) {
-      throw new ArcaUnexpectedResponseError(`SOAP operation ${operation} did not return ${resultKey}.`, {
-        endpoint,
-        operation,
-        responseSnippet: snippet(rawResponse),
-        status: response.status,
-      });
-    }
-
-    return resultElement;
+    });
   }
 
   private buildEnvelope(operation: string, body: unknown): string {
@@ -176,6 +123,46 @@ export class SoapTransport {
     );
   }
 }
+
+const decodeResponse = Effect.fnUntraced(function* (
+  response: Response,
+  rawResponse: string,
+  endpoint: string,
+  operation: string,
+  resultKey: string,
+) {
+  const { status } = response;
+  const unexpected = (reason: string, cause?: unknown) =>
+    new ArcaUnexpectedResponseError(`SOAP operation ${operation} ${reason}.`, {
+      endpoint,
+      operation,
+      status,
+      cause,
+      responseSnippet: rawResponse.slice(0, RESPONSE_SNIPPET_LENGTH),
+    });
+  const document = yield* Effect.try({
+    try: () => parseXmlDocument(stripBom(rawResponse)),
+    catch: (cause) => unexpected(`returned a non-XML response (HTTP ${status})`, cause),
+  });
+  const envelope = childElements(document).find((element) => elementLocalName(element) === "Envelope");
+  const bodyElement = envelope && findChildElement(envelope, "Body");
+  if (!bodyElement) {
+    return yield* Effect.fail(unexpected(`response did not contain an Envelope/Body (HTTP ${status})`));
+  }
+
+  // A SOAP fault carries the reason even when the HTTP status is 500.
+  const faultElement = findChildElement(bodyElement, "Fault");
+  if (faultElement) {
+    return yield* Effect.fail(createSoapFaultError(faultElement, { endpoint, operation }));
+  }
+  if (!response.ok) return yield* Effect.fail(unexpected(`failed with HTTP ${status}`));
+
+  const result = childElements(bodyElement)[0];
+  const element =
+    result && (elementLocalName(result) === resultKey ? result : findChildElement(result, resultKey));
+  if (!element) return yield* Effect.fail(unexpected(`did not return ${resultKey}`));
+  return element;
+});
 
 function serializeElement(name: string, value: unknown, extraAttributes = ""): string {
   if (value === undefined) {
@@ -217,8 +204,9 @@ function createSoapFaultError(
   const faultString =
     textOfChild(faultElement, "faultstring") ?? textOfNestedChild(faultElement, ["Reason", "Text"]);
   const message =
-    [faultCode, faultString].filter((part): part is string => typeof part === "string" && part.length > 0).join(": ") ||
-    "SOAP fault";
+    [faultCode, faultString]
+      .filter((part): part is string => typeof part === "string" && part.length > 0)
+      .join(": ") || "SOAP fault";
 
   const options: ConstructorParameters<typeof ArcaSoapFaultError>[1] = {
     endpoint: context.endpoint,
@@ -253,8 +241,4 @@ function textOfNestedChild(parent: Element, path: string[]): string | undefined 
 
 function stripBom(value: string): string {
   return value.replace(/^\uFEFF/, "");
-}
-
-function snippet(value: string): string {
-  return value.slice(0, RESPONSE_SNIPPET_LENGTH);
 }

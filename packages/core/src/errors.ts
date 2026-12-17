@@ -1,3 +1,5 @@
+import type { VoucherIdentity } from "./wsfe/emission";
+
 export interface ArcaErrorOptions {
   cause?: unknown;
   endpoint?: string;
@@ -22,16 +24,22 @@ export class ArcaSdkError extends Error {
   }
 }
 
-export class ArcaConfigurationError extends ArcaSdkError {}
+export class ArcaConfigurationError extends ArcaSdkError {
+  readonly _tag = "ArcaConfigurationError";
+}
 
-export class ArcaAuthError extends ArcaSdkError {}
+export class ArcaAuthError extends ArcaSdkError {
+  readonly _tag = "ArcaAuthError";
+}
 
 /**
  * Network-level failure reaching the ARCA endpoint (DNS, TLS, refused or
  * dropped connection). The message includes the root cause that native fetch
  * hides behind a generic "fetch failed"; the original error is in `cause`.
  */
-export class ArcaNetworkError extends ArcaSdkError {}
+export class ArcaNetworkError extends ArcaSdkError {
+  readonly _tag = "ArcaNetworkError";
+}
 
 /**
  * The network failure behind an error that means ARCA could not be reached
@@ -92,6 +100,8 @@ export interface ArcaSoapFaultErrorOptions extends ArcaErrorOptions {
 }
 
 export class ArcaSoapFaultError extends ArcaSdkError {
+  readonly _tag = "ArcaSoapFaultError";
+
   readonly faultCode?: string;
   readonly faultString?: string;
 
@@ -114,6 +124,8 @@ export interface ArcaUnexpectedResponseErrorOptions extends ArcaErrorOptions {
 }
 
 export class ArcaUnexpectedResponseError extends ArcaSdkError {
+  readonly _tag = "ArcaUnexpectedResponseError";
+
   readonly responseSnippet?: string;
   readonly status?: number;
 
@@ -128,4 +140,30 @@ export class ArcaUnexpectedResponseError extends ArcaSdkError {
       this.status = options.status;
     }
   }
+}
+
+/**
+ * FECAESolicitar was sent and whether ARCA authorized the voucher could not
+ * be established: the answer never arrived (or was unreadable) and
+ * FECompConsultar could not settle it. Asking for a new voucher now could
+ * authorize the same sale twice; call `emitVoucher` again with `voucher` as
+ * the `priorAttempt` instead.
+ */
+export class ArcaAmbiguousEmissionError extends ArcaSdkError {
+  readonly _tag = "ArcaAmbiguousEmissionError";
+  readonly voucher: VoucherIdentity;
+
+  constructor(voucher: VoucherIdentity, cause: unknown) {
+    super(
+      `FECAESolicitar for voucher ${voucher.voucherType}-${voucher.pointOfSale}-${voucher.voucherNumber} ` +
+        "ended without a known outcome.",
+      { cause, operation: "FECAESolicitar" },
+    );
+    this.voucher = voucher;
+  }
+}
+
+/** The operation id is claimed by a request that may still be in flight. */
+export class ArcaEmissionPendingError extends ArcaSdkError {
+  readonly _tag = "ArcaEmissionPendingError";
 }
