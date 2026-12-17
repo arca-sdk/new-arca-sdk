@@ -86,7 +86,9 @@ export function underEmissionClaim<Row, T>(
   const program = Effect.acquireUseRelease(
     Effect.tryPromise({ try: () => store.claim(), catch: (error) => error }),
     (claim) => {
-      if (claim.state === "recorded") return Effect.sync(() => onRecorded(claim.invoice));
+      if (claim.state === "recorded") {
+        return Effect.tryPromise({ try: async () => onRecorded(claim.invoice), catch: (error) => error });
+      }
       if (claim.state === "pending") {
         return Effect.fail(
           new ArcaEmissionPendingError("An emission for this operation is already in progress."),

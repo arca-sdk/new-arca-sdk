@@ -359,6 +359,20 @@ describe("underEmissionClaim", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("translates recoverable errors thrown while replaying a recorded voucher", async () => {
+    const store = fakeStore({ state: "recorded", invoice: "row" });
+    const cause = new ArcaEmissionPendingError("pending");
+    const onRecorded = () => {
+      throw cause;
+    };
+    const messages = { pending: "en curso", ambiguous: "sin confirmar" };
+    await expect(underEmissionClaim(store, onRecorded, vi.fn(), messages)).rejects.toMatchObject({
+      message: messages.pending,
+      cause,
+    });
+    expect(store.release).not.toHaveBeenCalled();
+  });
+
   it("refuses a claim another request holds", async () => {
     const store = fakeStore({ state: "pending" });
 

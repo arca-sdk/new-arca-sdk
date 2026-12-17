@@ -117,6 +117,15 @@ describe("createRequestGate", () => {
     await expect(second).rejects.toBeInstanceOf(UnconfirmedRequestError);
   });
 
+  it("honors a cut that happens before start throws", async () => {
+    const gate = createRequestGate();
+    const result = gate.send(() => {
+      gate.cut();
+      throw new Error("start failed");
+    }, 1000);
+    await expect(result).rejects.toBeInstanceOf(UnconfirmedRequestError);
+  });
+
   it("forgets a request whose start throws before returning a promise", async () => {
     vi.useFakeTimers();
     try {

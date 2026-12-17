@@ -130,7 +130,8 @@ export function createRequestGate(): RequestGate {
   return {
     send(start, ms) {
       return Effect.runPromise(
-        Effect.tryPromise({ try: () => start(), catch: (error) => error }).pipe(
+        // Register the disconnect listener before start can cut the link or throw.
+        Effect.tryPromise({ try: () => Promise.resolve().then(start), catch: (error) => error }).pipe(
           Effect.raceFirst(Deferred.await(cut)),
           Effect.timeoutOrElse({
             duration: ms,
