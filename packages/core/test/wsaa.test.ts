@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ArcaAuthError,
   computeCertificateFingerprint,
+  createArcaClientPool,
   createFileWsaaTicketCache,
   createInMemoryWsaaTicketCache,
   createLoginTicketRequestXml,
@@ -206,6 +207,43 @@ describe("createWsaaAuthProvider", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(firstTicket.token).toBe("token-value");
     expect(secondTicket).toEqual(firstTicket);
+  });
+
+  it("shares a failed refresh without caching it or hiding it behind a failed fallback", async () => {
+    const cause = new Error("network down");
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockRejectedValueOnce(cause)
+      .mockResolvedValueOnce(new Response(loginCmsEnvelope(FUTURE_EXPIRATION)));
+    const get = vi.fn<WsaaTicketCache["get"]>()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("fallback unavailable"))
+      .mockResolvedValue(undefined);
+    const provider = createWsaaAuthProvider({
+      ...createTestCertificatePair(), service: "wsfe", environment: "homologacion",
+      fetch, cache: { get, set: vi.fn(async () => {}) },
+    });
+    const results = await Promise.allSettled([provider(), provider()]);
+    for (const result of results) {
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { _tag: "ArcaAuthError", cause: { _tag: "ArcaNetworkError", cause } },
+      });
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await expect(provider()).resolves.toMatchObject({ token: "token-value" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("retains the issued ticket when writing to the external cache fails", async () => {
+    const cause = new Error("cache offline");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(loginCmsEnvelope(FUTURE_EXPIRATION)));
+    const provider = createWsaaAuthProvider({
+      ...createTestCertificatePair(), service: "wsfe", environment: "homologacion", fetch,
+      cache: { get: async () => undefined, set: async () => { throw cause; } },
+    });
+    await expect(provider()).rejects.toBe(cause);
+    await expect(provider()).resolves.toMatchObject({ token: "token-value" });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("uses the external cache before logging in and writes through on login", async () => {
@@ -416,5 +454,56 @@ describe("ticket caches", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe("createArcaClientPool", () => {
+  const credentials = {
+    cuit: 20_123_456_786, environment: "homologacion" as const,
+    certificatePem: "test certificate", privateKeyPem: "test key",
+  };
+  function store(token: string) {
+    return {
+      get: vi.fn(async () => ({
+        token, sign: "sig", generationTime: "2026-01-01T00:00:00.000Z", expirationTime: FUTURE_EXPIRATION,
+      })),
+      set: vi.fn(async () => {}),
+    };
+  }
+  const soap = "<Envelope><Body><FECompTotXRequestResult/></Body></Envelope>";
+
+  it("shares a ticket without rebinding the first request's store or SOAP diagnostics", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(soap));
+    const pool = createArcaClientPool({ fetch });
+    const firstStore = store("first");
+    const secondStore = store("second");
+    const first = pool.arca("shop", credentials, firstStore).wsfe;
+    const second = pool.arca("shop", credentials, secondStore).wsfe;
+    await first.FECompTotXRequest();
+    expect(first.lastRequestXml).toContain("<Token>first</Token>");
+    expect(second.lastRequestXml).toBeUndefined();
+    await second.FECompTotXRequest();
+    expect(second.lastRequestXml).toContain("<Token>first</Token>");
+    expect(firstStore.get).toHaveBeenCalledTimes(1);
+    expect(secondStore.get).not.toHaveBeenCalled();
+  });
+
+  it("isolates owners, service tickets and rotated credentials, evicting the least recent owner", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(soap));
+    const pool = createArcaClientPool({ capacity: 2, fetch });
+    const cache = store("one");
+    const read = (owner: string, config = credentials) => pool.arca(owner, config, cache).wsfe.FECompTotXRequest();
+    await read("one");
+    await read("two");
+    await read("one");
+    await read("three");
+    await read("one");
+    expect(cache.get).toHaveBeenCalledTimes(3);
+    await read("two");
+    await read("two", { ...credentials, privateKeyPem: "rotated" });
+    expect(cache.get).toHaveBeenCalledTimes(5);
+    fetch.mockResolvedValueOnce(new Response("<Envelope><Body><personaReturn/></Body></Envelope>"));
+    await pool.padron("two", credentials, cache).getPersona(credentials.cuit);
+    expect(cache.get).toHaveBeenLastCalledWith(expect.objectContaining({ service: "ws_sr_constancia_inscripcion" }));
   });
 });

@@ -10,9 +10,12 @@
  */
 
 import { normalizeCuit } from "./cuit";
-import { describeErrorChain, unreachableArcaError } from "./errors";
-import { ArcaEmissionPendingError } from "./wsfe/claim";
-import { ArcaAmbiguousEmissionError } from "./wsfe/emission";
+import {
+  ArcaAmbiguousEmissionError,
+  ArcaEmissionPendingError,
+  describeErrorChain,
+  unreachableArcaError,
+} from "./errors";
 import {
   formatCents,
   formatCuit,
@@ -222,13 +225,30 @@ export function assertValidProductDiscount(
   discount: ProductDiscount | undefined,
   unitPriceCents: number,
 ): void {
+  const problem = productDiscountProblem(discount, unitPriceCents);
+  if (problem) throw new Error(PRODUCT_DISCOUNT_MESSAGES[problem]);
+}
+
+export const PRODUCT_DISCOUNT_MESSAGES = {
+  "percent": "El porcentaje de descuento debe ser un entero entre 1 y 99.",
+  "price": "El precio de oferta debe ser mayor a cero.",
+  "above-list": "El precio de oferta debe ser menor al precio de lista.",
+  "nForM": "La promo NxM debe cobrar menos unidades de las que se llevan (ej. 2x1, 3x2).",
+  "pack-units": "La promo por cantidad debe ser de al menos 2 unidades.",
+  "pack-price": "El precio del pack debe ser mayor a cero.",
+  "pack-above-list": "El precio del pack debe ser menor a las unidades al precio de lista.",
+} as const;
+
+/** A stable reason both the form and the server can describe without throwing. */
+export function productDiscountProblem(
+  discount: ProductDiscount | undefined,
+  unitPriceCents: number,
+): keyof typeof PRODUCT_DISCOUNT_MESSAGES | undefined {
   if (!discount) return;
   switch (discount.kind) {
     case "percent":
       if (!isValidDiscountPercent(discount.percent)) {
-        throw new Error(
-          "El porcentaje de descuento debe ser un entero entre 1 y 99.",
-        );
+        return "percent";
       }
       return;
     case "price":
@@ -236,35 +256,29 @@ export function assertValidProductDiscount(
         !Number.isInteger(discount.salePriceCents) ||
         discount.salePriceCents <= 0
       ) {
-        throw new Error("El precio de oferta debe ser mayor a cero.");
+        return "price";
       }
       if (discount.salePriceCents >= unitPriceCents) {
-        throw new Error(
-          "El precio de oferta debe ser menor al precio de lista.",
-        );
+        return "above-list";
       }
       return;
     case "nForM":
       if (!isValidNForM(discount.buy, discount.pay)) {
-        throw new Error(
-          "La promo NxM debe cobrar menos unidades de las que se llevan (ej. 2x1, 3x2).",
-        );
+        return "nForM";
       }
       return;
     case "pack":
       if (!Number.isInteger(discount.units) || discount.units < 2) {
-        throw new Error("La promo por cantidad debe ser de al menos 2 unidades.");
+        return "pack-units";
       }
       if (
         !Number.isInteger(discount.packPriceCents) ||
         discount.packPriceCents <= 0
       ) {
-        throw new Error("El precio del pack debe ser mayor a cero.");
+        return "pack-price";
       }
       if (discount.packPriceCents >= discount.units * unitPriceCents) {
-        throw new Error(
-          "El precio del pack debe ser menor a las unidades al precio de lista.",
-        );
+        return "pack-above-list";
       }
       return;
   }
@@ -281,12 +295,7 @@ export function isValidProductDiscount(
   discount: ProductDiscount | undefined,
   unitPriceCents: number,
 ): boolean {
-  try {
-    assertValidProductDiscount(discount, unitPriceCents);
-    return true;
-  } catch {
-    return false;
-  }
+  return productDiscountProblem(discount, unitPriceCents) === undefined;
 }
 
 /**

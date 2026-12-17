@@ -19,6 +19,7 @@ catalog:
   "@types/react-dom": "^19.3.0"
   "concurrently": "^10.1.0"
   "convex": "^1.51.2"
+  "effect": "^4.2.1"
   "electron": ^45.8.0
   "lucide-react": ^1.93.0
   "react": "^19.3.1"

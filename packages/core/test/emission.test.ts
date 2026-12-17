@@ -389,6 +389,14 @@ describe("underEmissionClaim", () => {
     expect(store.release).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the original error even if releasing the claim fails", async () => {
+    const store = fakeStore({ state: "claimed", token: 7 });
+    store.release.mockRejectedValue(new Error("store down"));
+    const failure = new Error("invalid cart");
+    await expect(underEmissionClaim(store, String, async () => { throw failure; })).rejects.toBe(failure);
+    expect(store.release).toHaveBeenCalledWith(7);
+  });
+
   it("releases the claim on an ambiguous emission, so the store keeps the attempt", async () => {
     const store = fakeStore({ state: "claimed", token: 7 });
     const { client } = fakeWsfe({

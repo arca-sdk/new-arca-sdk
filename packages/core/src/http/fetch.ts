@@ -52,7 +52,12 @@ export function createArcaFetch(options: CreateArcaFetchOptions = {}): typeof fe
     return new Promise<Response>((resolvePromise, rejectPromise) => {
       const clientRequest = request(
         url,
-        { ...tlsOptions, method: init?.method ?? "GET", headers: requestHeaders },
+        {
+          ...tlsOptions,
+          method: init?.method ?? "GET",
+          headers: requestHeaders,
+          signal: init?.signal ?? undefined,
+        },
         (incoming) => {
           const chunks: Buffer[] = [];
 

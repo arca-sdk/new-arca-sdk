@@ -7,7 +7,7 @@ Type-safe TypeScript SDK for ARCA (ex AFIP, Argentina) electronic invoicing web 
 - Node.js 26+
 - ESM-only package
 - SOAP transport implemented locally on top of native `fetch` (no runtime WSDL parsing; response shapes come from static metadata generated from the WSDL)
-- Only two runtime dependencies: `node-forge` (CMS/PKCS#7 signing) and `@xmldom/xmldom` (XML parsing)
+- Runtime dependencies include `effect` for asynchronous operations, `node-forge` for CMS/PKCS#7 signing and `@xmldom/xmldom` for XML parsing.
 
 ## Basic usage
 
@@ -110,6 +110,34 @@ console.log("Invoice created:", {
 });
 ```
 
+## Composing calls with Effect
+
+All 22 WSFE operations have a Promise method and a lazy Effect form.
+Pass the operation name to `wsfe.execute` followed by the same arguments you
+would give the method. The operation determines the request and response types.
+
+```ts
+import * as Effect from "effect/Effect";
+
+const check = client.wsfe.execute("FEDummy").pipe(
+  Effect.map((result) => result.AppServer ?? "unknown"),
+  Effect.catchTags({ ArcaNetworkError: () => Effect.succeed("offline") }),
+);
+
+const appServer = await Effect.runPromise(check);
+```
+
+`resolveAuthTicketEffect(auth)` and `padron.getPersonaEffect(cuit)` also compose
+with `yield*`. SDK failures carry a `_tag` and keep their `Error` class. Custom
+Promise providers can reject with `ArcaAuthError` to signal an authentication
+failure. Other thrown values from application callbacks propagate as defects
+and retain their identity when a Promise rejects.
+
+Interrupting a request signals the underlying HTTP client. ARCA may have
+already received it. For invoice issuance, use the reconciliation and
+idempotency helpers in [Emitting a voucher safely](#emitting-a-voucher-safely)
+before attempting another authorization.
+
 ## Environments
 
 | Environment | WSAA | WSFE |
@@ -183,6 +211,17 @@ const client = createArcaClient({
 });
 ```
 
+### Sharing tickets across server requests
+
+Create one `createArcaClientPool()` per server application. For each request,
+call `pool.arca(ownerId, credentials, cache)` or
+`pool.padron(ownerId, credentials, cache)` with the authenticated tenant ID,
+an `ArcaCredentials` value, and a ticket store scoped to that request.
+Each service keeps up to 50 credential sets by default. A change of owner,
+environment, CUIT, certificate, key or passphrase starts a separate session.
+Overlapping calls for the same credentials share the first request's WSAA
+refresh. Each client has its own SOAP debugging fields.
+
 ## Implemented WSFEv1 operations
 
 All operations from the WSFEv1 WSDL, with official ARCA names: `FECAESolicitar`, `FECompTotXRequest`, `FEDummy`, `FECompUltimoAutorizado`, `FECompConsultar`, `FECAEARegInformativo`, `FECAEASolicitar`, `FECAEASinMovimientoConsultar`, `FECAEASinMovimientoInformar`, `FECAEAConsultar`, `FEParamGetCotizacion`, `FEParamGetTiposTributos`, `FEParamGetTiposMonedas`, `FEParamGetTiposIva`, `FEParamGetTiposOpcional`, `FEParamGetTiposConcepto`, `FEParamGetPtosVenta`, `FEParamGetTiposCbte`, `FEParamGetCondicionIvaReceptor`, `FEParamGetTiposDoc`, `FEParamGetTiposPaises`, `FEParamGetActividades`.
@@ -213,6 +252,7 @@ It numbers the voucher after `FECompUltimoAutorizado`, requests the CAE, and whe
 - `ArcaSdkError` — base class.
 - `ArcaConfigurationError` — invalid configuration (bad CUIT, unknown environment, ...).
 - `ArcaAuthError` — WSAA failures, including SOAP faults from `loginCms`.
+- `ArcaNetworkError` — a failure to reach ARCA or read its response.
 - `ArcaSoapFaultError` — SOAP fault from WSFE; carries `faultCode` / `faultString`.
 - `ArcaUnexpectedResponseError` — non-XML or malformed responses; carries `status` and a `responseSnippet` of the raw body.
 - `ArcaAmbiguousEmissionError` — `emitVoucher` could not establish whether ARCA authorized the `voucher` it carries.

@@ -1,3 +1,5 @@
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vitest";
 import { ArcaAuthError, ArcaConfigurationError, WsfeClient, createArcaClient } from "../src";
 import type { FECAESolicitarResponse } from "../src";
@@ -251,6 +253,17 @@ describe("WsfeClient", () => {
     expect(result.CbteNro).toBe(7);
   });
 
+  it("preserves custom provider errors through the Promise API", async () => {
+    const failure = new Error("custom failure");
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const { wsfe } = createArcaClient({
+      environment: "homologacion", cuit: 20_123_456_786,
+      auth: async () => { throw failure; }, fetch,
+    });
+    await expect(wsfe.FECompTotXRequest()).rejects.toBe(failure);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("rejects auth providers that return empty tickets", async () => {
     const client = createArcaClient({
       environment: "homologacion",
@@ -279,5 +292,39 @@ describe("WsfeClient", () => {
 
     expect(client.wsfe.lastRequestXml).toContain("<FEDummy");
     expect(client.wsfe.lastResponseXml).toBe(response);
+  });
+});
+
+describe("WsfeClient.execute", () => {
+  it("defers authentication and lets callers recover by error tag", async () => {
+    const auth = vi.fn(async () => ({ token: "", sign: "sig" }));
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const { wsfe } = createArcaClient({ environment: "homologacion", cuit: 20_123_456_786, auth, fetch });
+    const last = wsfe.execute("FECompUltimoAutorizado", { PtoVta: 1, CbteTipo: 6 });
+    expect(auth).not.toHaveBeenCalled();
+    const result = await Effect.runPromise(last.pipe(
+      Effect.map((response) => response.CbteNro),
+      Effect.catchTags({ ArcaAuthError: () => Effect.succeed("check credentials") }),
+    ));
+    expect(result).toBe("check credentials");
+    expect(auth).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("propagates interruption to an outstanding HTTP request", async () => {
+    const started = Deferred.makeUnsafe<AbortSignal>();
+    const fetch = vi.fn<typeof globalThis.fetch>((_input, init) => {
+      Effect.runSync(Deferred.succeed(started, init!.signal!));
+      return new Promise<Response>(() => {});
+    });
+    const { wsfe } = createArcaClient({
+      environment: "homologacion", cuit: 20_123_456_786, auth: { token: "t", sign: "s" }, fetch,
+    });
+    const controller = new AbortController();
+    const request = Effect.runPromiseExit(wsfe.execute("FEDummy"), { signal: controller.signal });
+    const signal = await Effect.runPromise(Deferred.await(started));
+    controller.abort();
+    expect((await request)._tag).toBe("Failure");
+    expect(signal.aborted).toBe(true);
   });
 });

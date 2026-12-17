@@ -2,6 +2,7 @@ import { builtinModules } from "node:module";
 import { defineConfig } from "vitest/config";
 
 const external = [
+  /^effect\//,
   "node-forge",
   "@xmldom/xmldom",
   ...builtinModules,

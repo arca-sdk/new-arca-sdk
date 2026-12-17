@@ -1,5 +1,8 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { ArcaAuthError } from "../errors";
 import type { ArcaEnvironment } from "../environments";
@@ -12,14 +15,14 @@ export interface WsaaTicketCacheKey {
   certificateFingerprint: string;
 }
 
-export interface CachedWsaaTicket {
-  token: string;
-  sign: string;
-  /** ISO 8601 */
-  generationTime: string;
-  /** ISO 8601 */
-  expirationTime: string;
-}
+const CachedWsaaTicket = Schema.Struct({
+  token: Schema.NonEmptyString,
+  sign: Schema.NonEmptyString,
+  generationTime: Schema.String,
+  expirationTime: Schema.String.check(Schema.makeFilter((value) => Number.isFinite(Date.parse(value)))),
+});
+export type CachedWsaaTicket = typeof CachedWsaaTicket.Type;
+const decodeTicket = Schema.decodeUnknownOption(Schema.fromJsonString(CachedWsaaTicket));
 
 export interface WsaaTicketCache {
   get(key: WsaaTicketCacheKey): Promise<CachedWsaaTicket | undefined>;
@@ -55,34 +58,38 @@ export function createFileWsaaTicketCache(directory: string): WsaaTicketCache {
   const resolvedDirectory = resolve(directory);
 
   return {
-    async get(key) {
+    get(key) {
       const path = getCacheFilePath(resolvedDirectory, key);
-      let content: string;
-
-      try {
-        content = await readFile(path, "utf8");
-      } catch (cause) {
-        if (isNodeError(cause) && cause.code === "ENOENT") {
-          return undefined;
-        }
-
-        throw new ArcaAuthError("Unable to read WSAA ticket cache.", { cause });
-      }
-
-      return parseStoredTicket(content);
+      return Effect.runPromise(
+        Effect.tryPromise({
+          try: () => readFile(path, "utf8"),
+          catch: (cause) => new ArcaAuthError("Unable to read WSAA ticket cache.", { cause }),
+        }).pipe(
+          Effect.map((content) => Option.getOrUndefined(decodeTicket(content))),
+          Effect.catchIf(
+            ({ cause }) => isNodeError(cause) && cause.code === "ENOENT",
+            () => Effect.succeed(undefined),
+          ),
+        ),
+      );
     },
 
-    async set(key, ticket) {
+    set(key, ticket) {
       const path = getCacheFilePath(resolvedDirectory, key);
-      const tempPath = `${path}.${process.pid}.${Date.now()}.tmp`;
-
-      try {
-        await mkdir(resolvedDirectory, { recursive: true, mode: 0o700 });
-        await writeFile(tempPath, `${JSON.stringify(ticket, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-        await rename(tempPath, path);
-      } catch (cause) {
-        throw new ArcaAuthError("Unable to write WSAA ticket cache.", { cause });
-      }
+      const tempPath = `${path}.${randomUUID()}.tmp`;
+      return Effect.runPromise(
+        Effect.tryPromise({
+          try: async () => {
+            await mkdir(resolvedDirectory, { recursive: true, mode: 0o700 });
+            await writeFile(tempPath, `${JSON.stringify(ticket, null, 2)}\n`, {
+              encoding: "utf8",
+              mode: 0o600,
+            });
+            await rename(tempPath, path);
+          },
+          catch: (cause) => new ArcaAuthError("Unable to write WSAA ticket cache.", { cause }),
+        }).pipe(Effect.onError(() => Effect.ignore(Effect.tryPromise(() => rm(tempPath, { force: true }))))),
+      );
     },
   };
 }
@@ -99,45 +106,6 @@ function getCacheFilePath(directory: string, key: WsaaTicketCacheKey): string {
   ].join("-");
 
   return join(directory, `${filename}.json`);
-}
-
-function parseStoredTicket(content: string): CachedWsaaTicket | undefined {
-  let parsed: unknown;
-
-  try {
-    parsed = JSON.parse(content);
-  } catch {
-    return undefined;
-  }
-
-  if (!isCachedWsaaTicket(parsed)) {
-    return undefined;
-  }
-
-  return {
-    token: parsed.token,
-    sign: parsed.sign,
-    generationTime: parsed.generationTime,
-    expirationTime: parsed.expirationTime,
-  };
-}
-
-function isCachedWsaaTicket(value: unknown): value is CachedWsaaTicket {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-
-  const candidate = value as Partial<CachedWsaaTicket>;
-
-  return (
-    typeof candidate.token === "string" &&
-    candidate.token.length > 0 &&
-    typeof candidate.sign === "string" &&
-    candidate.sign.length > 0 &&
-    typeof candidate.generationTime === "string" &&
-    typeof candidate.expirationTime === "string" &&
-    !Number.isNaN(new Date(candidate.expirationTime).getTime())
-  );
 }
 
 function sanitizeForFilename(value: string): string {

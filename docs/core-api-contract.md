@@ -18,13 +18,18 @@ export type ArcaEnvironment = "production" | "homologacion";
 ## Auth
 
 ```ts
+import type * as Effect from "effect/Effect";
+
 export interface ArcaAuthTicket {
   token: string;
   sign: string;
   expirationTime?: Date;
 }
 
-export type ArcaAuthProvider = () => Promise<ArcaAuthTicket>;
+export interface ArcaAuthProvider {
+  (): Promise<ArcaAuthTicket>;
+  readonly ticketEffect?: Effect.Effect<ArcaAuthTicket, ArcaAuthError>;
+}
 export type ArcaAuthInput = ArcaAuthTicket | ArcaAuthProvider;
 ```
 
@@ -117,12 +122,33 @@ export type FECompUltimoAutorizadoRequest = { PtoVta: number; CbteTipo: number }
 export type FECompUltimoAutorizadoResponse = ... // includes CbteNro
 ```
 
+### Effect APIs
+
+`wsfe.execute(operation, ...args)` returns a lazy Effect with the matching
+WSFE method's response type. It can fail with `ArcaAuthError`,
+`ArcaNetworkError`, `ArcaSoapFaultError` or `ArcaUnexpectedResponseError`.
+`PadronClient.getPersonaEffect(cuit)` can also fail with
+`ArcaConfigurationError` for an invalid CUIT. `resolveAuthTicketEffect(auth)`
+returns an Effect with an `ArcaAuthTicket` success and `ArcaAuthError` failure.
+The corresponding Promise methods remain available.
+Application-specific errors from custom providers or ticket stores propagate
+as defects and retain their identity when the Promise rejects.
+
+`createArcaClientPool(options?)` shares a bounded set of WSAA sessions per
+service. Options include `capacity` (default 50) and a `fetch` override.
+`pool.arca(ownerId, credentials, cache)` returns an
+`ArcaClient`, and `pool.padron(ownerId, credentials, cache)` returns a
+`PadronClient`. Each request supplies its own `WsaaTicketCache`.
+`ArcaCredentials` contains `environment`, numeric `cuit`, `certificatePem`,
+`privateKeyPem` and optional `privateKeyPassphrase`.
+
 ## Errors
 
 ```ts
 export class ArcaSdkError extends Error {}
 export class ArcaConfigurationError extends ArcaSdkError {}
 export class ArcaAuthError extends ArcaSdkError {}          // WSAA failures (incl. SOAP faults from loginCms)
+export class ArcaNetworkError extends ArcaSdkError {}
 export class ArcaSoapFaultError extends ArcaSdkError {}     // SOAP Fault from WSFE; carries faultCode/faultString
 export class ArcaUnexpectedResponseError extends ArcaSdkError {}
 ```

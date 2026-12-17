@@ -1,6 +1,8 @@
-import { resolveAuthTicket, type ArcaAuthInput } from "../auth";
+import * as Effect from "effect/Effect";
+import type { ArcaAuthError } from "../errors";
+import { resolveAuthTicketEffect, type ArcaAuthInput } from "../auth";
 import { normalizeCuit, type ArcaCuit } from "../cuit";
-import { SoapTransport } from "../soap/transport";
+import { SoapTransport, type SoapError } from "../soap/transport";
 import { decodeWsfeResult } from "./decode";
 import { WSFE_NAMESPACE, WSFE_OPERATION_RESULT_TYPES } from "./metadata.generated";
 import type * as WsfeTypes from "./types.generated";
@@ -45,156 +47,142 @@ export class WsfeClient {
     return this.transport.lastResponseXml;
   }
 
-  async FEDummy(): Promise<WsfeTypes.FEDummyResponse> {
-    return (await this.call("FEDummy", {}, false)) as WsfeTypes.FEDummyResponse;
+  FEDummy(): Promise<WsfeTypes.FEDummyResponse> {
+    return Effect.runPromise(this.execute("FEDummy"));
   }
 
-  async FECAESolicitar(request: WsfeTypes.FECAESolicitarRequest): Promise<WsfeTypes.FECAESolicitarResponse> {
-    return (await this.call("FECAESolicitar", request)) as WsfeTypes.FECAESolicitarResponse;
+  FECAESolicitar(request: WsfeTypes.FECAESolicitarRequest): Promise<WsfeTypes.FECAESolicitarResponse> {
+    return Effect.runPromise(this.execute("FECAESolicitar", request));
   }
 
-  async FECompTotXRequest(): Promise<WsfeTypes.FECompTotXRequestResponse> {
-    return (await this.call("FECompTotXRequest", {})) as WsfeTypes.FECompTotXRequestResponse;
+  FECompTotXRequest(): Promise<WsfeTypes.FECompTotXRequestResponse> {
+    return Effect.runPromise(this.execute("FECompTotXRequest"));
   }
 
-  async FECompUltimoAutorizado(
+  FECompUltimoAutorizado(
     request: WsfeTypes.FECompUltimoAutorizadoRequest,
   ): Promise<WsfeTypes.FECompUltimoAutorizadoResponse> {
-    return (await this.call("FECompUltimoAutorizado", request)) as WsfeTypes.FECompUltimoAutorizadoResponse;
+    return Effect.runPromise(this.execute("FECompUltimoAutorizado", request));
   }
 
-  async FECompConsultar(request: WsfeTypes.FECompConsultarRequest): Promise<WsfeTypes.FECompConsultarResponse> {
-    return (await this.call("FECompConsultar", request)) as WsfeTypes.FECompConsultarResponse;
+  FECompConsultar(request: WsfeTypes.FECompConsultarRequest): Promise<WsfeTypes.FECompConsultarResponse> {
+    return Effect.runPromise(this.execute("FECompConsultar", request));
   }
 
-  async FECAEARegInformativo(
+  FECAEARegInformativo(
     request: WsfeTypes.FECAEARegInformativoRequest,
   ): Promise<WsfeTypes.FECAEARegInformativoResponse> {
-    return (await this.call("FECAEARegInformativo", request)) as WsfeTypes.FECAEARegInformativoResponse;
+    return Effect.runPromise(this.execute("FECAEARegInformativo", request));
   }
 
-  async FECAEASolicitar(request: WsfeTypes.FECAEASolicitarRequest): Promise<WsfeTypes.FECAEASolicitarResponse> {
-    return (await this.call("FECAEASolicitar", request)) as WsfeTypes.FECAEASolicitarResponse;
+  FECAEASolicitar(request: WsfeTypes.FECAEASolicitarRequest): Promise<WsfeTypes.FECAEASolicitarResponse> {
+    return Effect.runPromise(this.execute("FECAEASolicitar", request));
   }
 
-  async FECAEASinMovimientoConsultar(
+  FECAEASinMovimientoConsultar(
     request: WsfeTypes.FECAEASinMovimientoConsultarRequest,
   ): Promise<WsfeTypes.FECAEASinMovimientoConsultarResponse> {
-    return (await this.call(
-      "FECAEASinMovimientoConsultar",
-      request,
-    )) as WsfeTypes.FECAEASinMovimientoConsultarResponse;
+    return Effect.runPromise(this.execute("FECAEASinMovimientoConsultar", request));
   }
 
-  async FECAEASinMovimientoInformar(
+  FECAEASinMovimientoInformar(
     request: WsfeTypes.FECAEASinMovimientoInformarRequest,
   ): Promise<WsfeTypes.FECAEASinMovimientoInformarResponse> {
-    return (await this.call(
-      "FECAEASinMovimientoInformar",
-      request,
-    )) as WsfeTypes.FECAEASinMovimientoInformarResponse;
+    return Effect.runPromise(this.execute("FECAEASinMovimientoInformar", request));
   }
 
-  async FECAEAConsultar(request: WsfeTypes.FECAEAConsultarRequest): Promise<WsfeTypes.FECAEAConsultarResponse> {
-    return (await this.call("FECAEAConsultar", request)) as WsfeTypes.FECAEAConsultarResponse;
+  FECAEAConsultar(request: WsfeTypes.FECAEAConsultarRequest): Promise<WsfeTypes.FECAEAConsultarResponse> {
+    return Effect.runPromise(this.execute("FECAEAConsultar", request));
   }
 
-  async FEParamGetCotizacion(
+  FEParamGetCotizacion(
     request: WsfeTypes.FEParamGetCotizacionRequest = {},
   ): Promise<WsfeTypes.FEParamGetCotizacionResponse> {
-    return (await this.call("FEParamGetCotizacion", request)) as WsfeTypes.FEParamGetCotizacionResponse;
+    return Effect.runPromise(this.execute("FEParamGetCotizacion", request));
   }
 
-  async FEParamGetTiposTributos(): Promise<WsfeTypes.FEParamGetTiposTributosResponse> {
-    return (await this.call("FEParamGetTiposTributos", {})) as WsfeTypes.FEParamGetTiposTributosResponse;
+  FEParamGetTiposTributos(): Promise<WsfeTypes.FEParamGetTiposTributosResponse> {
+    return Effect.runPromise(this.execute("FEParamGetTiposTributos"));
   }
 
-  async FEParamGetTiposMonedas(): Promise<WsfeTypes.FEParamGetTiposMonedasResponse> {
-    return (await this.call("FEParamGetTiposMonedas", {})) as WsfeTypes.FEParamGetTiposMonedasResponse;
+  FEParamGetTiposMonedas(): Promise<WsfeTypes.FEParamGetTiposMonedasResponse> {
+    return Effect.runPromise(this.execute("FEParamGetTiposMonedas"));
   }
 
-  async FEParamGetTiposIva(): Promise<WsfeTypes.FEParamGetTiposIvaResponse> {
-    return (await this.call("FEParamGetTiposIva", {})) as WsfeTypes.FEParamGetTiposIvaResponse;
+  FEParamGetTiposIva(): Promise<WsfeTypes.FEParamGetTiposIvaResponse> {
+    return Effect.runPromise(this.execute("FEParamGetTiposIva"));
   }
 
-  async FEParamGetTiposOpcional(): Promise<WsfeTypes.FEParamGetTiposOpcionalResponse> {
-    return (await this.call("FEParamGetTiposOpcional", {})) as WsfeTypes.FEParamGetTiposOpcionalResponse;
+  FEParamGetTiposOpcional(): Promise<WsfeTypes.FEParamGetTiposOpcionalResponse> {
+    return Effect.runPromise(this.execute("FEParamGetTiposOpcional"));
   }
 
-  async FEParamGetTiposConcepto(): Promise<WsfeTypes.FEParamGetTiposConceptoResponse> {
-    return (await this.call("FEParamGetTiposConcepto", {})) as WsfeTypes.FEParamGetTiposConceptoResponse;
+  FEParamGetTiposConcepto(): Promise<WsfeTypes.FEParamGetTiposConceptoResponse> {
+    return Effect.runPromise(this.execute("FEParamGetTiposConcepto"));
   }
 
-  async FEParamGetPtosVenta(): Promise<WsfeTypes.FEParamGetPtosVentaResponse> {
-    return (await this.call("FEParamGetPtosVenta", {})) as WsfeTypes.FEParamGetPtosVentaResponse;
+  FEParamGetPtosVenta(): Promise<WsfeTypes.FEParamGetPtosVentaResponse> {
+    return Effect.runPromise(this.execute("FEParamGetPtosVenta"));
   }
 
-  async FEParamGetTiposCbte(): Promise<WsfeTypes.FEParamGetTiposCbteResponse> {
-    return (await this.call("FEParamGetTiposCbte", {})) as WsfeTypes.FEParamGetTiposCbteResponse;
+  FEParamGetTiposCbte(): Promise<WsfeTypes.FEParamGetTiposCbteResponse> {
+    return Effect.runPromise(this.execute("FEParamGetTiposCbte"));
   }
 
-  async FEParamGetCondicionIvaReceptor(
+  FEParamGetCondicionIvaReceptor(
     request: WsfeTypes.FEParamGetCondicionIvaReceptorRequest = {},
   ): Promise<WsfeTypes.FEParamGetCondicionIvaReceptorResponse> {
-    return (await this.call(
-      "FEParamGetCondicionIvaReceptor",
-      request,
-    )) as WsfeTypes.FEParamGetCondicionIvaReceptorResponse;
+    return Effect.runPromise(this.execute("FEParamGetCondicionIvaReceptor", request));
   }
 
-  async FEParamGetTiposDoc(): Promise<WsfeTypes.FEParamGetTiposDocResponse> {
-    return (await this.call("FEParamGetTiposDoc", {})) as WsfeTypes.FEParamGetTiposDocResponse;
+  FEParamGetTiposDoc(): Promise<WsfeTypes.FEParamGetTiposDocResponse> {
+    return Effect.runPromise(this.execute("FEParamGetTiposDoc"));
   }
 
-  async FEParamGetTiposPaises(): Promise<WsfeTypes.FEParamGetTiposPaisesResponse> {
-    return (await this.call("FEParamGetTiposPaises", {})) as WsfeTypes.FEParamGetTiposPaisesResponse;
+  FEParamGetTiposPaises(): Promise<WsfeTypes.FEParamGetTiposPaisesResponse> {
+    return Effect.runPromise(this.execute("FEParamGetTiposPaises"));
   }
 
-  async FEParamGetActividades(): Promise<WsfeTypes.FEParamGetActividadesResponse> {
-    return (await this.call("FEParamGetActividades", {})) as WsfeTypes.FEParamGetActividadesResponse;
+  FEParamGetActividades(): Promise<WsfeTypes.FEParamGetActividadesResponse> {
+    return Effect.runPromise(this.execute("FEParamGetActividades"));
   }
 
   /** Alias for {@link FEDummy}. */
-  async dummy(): Promise<WsfeTypes.FEDummyResponse> {
+  dummy(): Promise<WsfeTypes.FEDummyResponse> {
     return this.FEDummy();
   }
 
   /** Alias for {@link FECAESolicitar}. */
-  async requestCAE(request: WsfeTypes.FECAESolicitarRequest): Promise<WsfeTypes.FECAESolicitarResponse> {
+  requestCAE(request: WsfeTypes.FECAESolicitarRequest): Promise<WsfeTypes.FECAESolicitarResponse> {
     return this.FECAESolicitar(request);
   }
 
   /** Alias for {@link FECompUltimoAutorizado}. */
-  async getLastVoucher(
+  getLastVoucher(
     request: WsfeTypes.FECompUltimoAutorizadoRequest,
   ): Promise<WsfeTypes.FECompUltimoAutorizadoResponse> {
     return this.FECompUltimoAutorizado(request);
   }
 
   /** Alias for {@link FECompConsultar}. */
-  async consultVoucher(request: WsfeTypes.FECompConsultarRequest): Promise<WsfeTypes.FECompConsultarResponse> {
+  consultVoucher(request: WsfeTypes.FECompConsultarRequest): Promise<WsfeTypes.FECompConsultarResponse> {
     return this.FECompConsultar(request);
   }
 
-  private async call(
-    operation: WsfeTypes.WsfeOperationName,
-    request: object,
-    withAuth = true,
-  ): Promise<unknown> {
-    const body = withAuth ? { Auth: await this.createAuthRequest(), ...request } : { ...request };
-    const resultElement = await this.transport.invoke(operation, body, `${operation}Result`);
-    const resultType = WSFE_OPERATION_RESULT_TYPES[operation] ?? "";
-
-    return decodeWsfeResult(resultElement, resultType);
-  }
-
-  private async createAuthRequest(): Promise<WsfeTypes.FEAuthRequest> {
-    const ticket = await resolveAuthTicket(this.auth);
-
-    return {
-      Token: ticket.token,
-      Sign: ticket.sign,
-      Cuit: this.cuit,
-    };
+  /** Lazy, interruptible counterpart of each Promise method, with the same arguments and result. */
+  execute<Op extends WsfeTypes.WsfeOperationName>(
+    operation: Op,
+    ...args: Parameters<WsfeClient[Op]>
+  ): Effect.Effect<Awaited<ReturnType<WsfeClient[Op]>>, ArcaAuthError | SoapError> {
+    const { cuit, auth, transport } = this;
+    return Effect.gen(function* () {
+      const ticket = operation === "FEDummy" ? undefined : yield* resolveAuthTicketEffect(auth);
+      const body = ticket
+        ? { Auth: { Token: ticket.token, Sign: ticket.sign, Cuit: cuit }, ...args[0] }
+        : {};
+      const result = yield* transport.invoke(operation, body, `${operation}Result`);
+      const resultType = WSFE_OPERATION_RESULT_TYPES[operation] ?? "";
+      return decodeWsfeResult(result, resultType) as Awaited<ReturnType<WsfeClient[Op]>>;
+    });
   }
 }
