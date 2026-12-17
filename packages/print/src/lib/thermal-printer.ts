@@ -3,13 +3,15 @@
  * connection was chosen in the printer settings (USB unless told otherwise).
  */
 import { getDesktopBridge } from "@arca-sdk/desktop/bridge";
-import { printLan } from "./lan-printer";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Semaphore from "effect/Semaphore";
+import { sendLan } from "./lan-printer";
 import { loadPrinterConfig, type PrinterConfig } from "./printer-config";
-import { forgetSerialPrinters, printSerial } from "./serial-printer";
-import { forgetUsbPrinters, printUsb } from "./usb-printer";
+import { forgetSerialPrinters, sendSerial } from "./serial-printer";
+import { forgetUsbPrinters, sendUsb } from "./usb-printer";
 
-/** The print being sent; the next one starts once it is over (see printRaw). */
-let printing: Promise<unknown> = Promise.resolve();
+const printer = Semaphore.makeUnsafe(1);
 
 /**
  * Longest a print waits for the one before it. A printer out of paper or
@@ -27,30 +29,26 @@ export function printRaw(
   bytes: Uint8Array,
   config: PrinterConfig = loadPrinterConfig(),
 ): Promise<void> {
-  const job = printing.then(() => send(bytes, config));
-  // The wait counts from when this print starts, not from when it was
-  // asked for: counted from the request, every ticket queued behind a
-  // stuck one would give up on it at the same moment and start together.
-  printing = printing
-    .then(() => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const gaveUp = new Promise((resolve) => {
-        timer = setTimeout(resolve, QUEUE_WAIT_MS);
-      });
-      return Promise.race([job, gaveUp]).finally(() => clearTimeout(timer));
-    })
-    .catch(() => {});
-  return job;
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const job = yield* Effect.forkChild(send(bytes, config));
+      // Start the deadline only after acquiring the printer. Timing out the
+      // wait frees the next ticket while the original caller still gets the
+      // actual result of this job, however late it arrives.
+      yield* Fiber.await(job).pipe(Effect.timeoutOption(QUEUE_WAIT_MS));
+      return job;
+    }).pipe(printer.withPermit, Effect.flatMap(Fiber.join)),
+  );
 }
 
-async function send(bytes: Uint8Array, config: PrinterConfig): Promise<void> {
+function send(bytes: Uint8Array, config: PrinterConfig) {
   switch (config.transport) {
     case "serial":
-      return printSerial(bytes, config.serial);
+      return sendSerial(bytes, config.serial);
     case "lan":
-      return printLan(bytes, config.lan);
+      return sendLan(bytes, config.lan);
     case "usb":
-      return printUsb(bytes);
+      return sendUsb(bytes);
   }
 }
 
