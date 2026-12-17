@@ -120,7 +120,7 @@ describe("section layout", () => {
     expect((await floor()).layoutVersion).toBe(1);
   });
 
-  it("rejects stale saves, including edits from Salón, and never packs gaps", async () => {
+  it("rejects stale saves, including direct table edits, and never packs gaps", async () => {
     await save([null, null, 8]);
     await expect(save([])).rejects.toThrow(/Cambió/);
     const id = await db.client.mutation(api.tables.createTable, {

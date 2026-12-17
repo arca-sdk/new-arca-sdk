@@ -1,8 +1,9 @@
-import { Link, createFileRoute } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
 import { api } from "../../convex/_generated/api";
+import { SectionAction } from "#/components/section-action";
 import { TableFloor } from "#/components/table-floor";
 
 export const Route = createFileRoute("/_authed/")({
@@ -35,18 +36,9 @@ function Floor() {
   if (!current) {
     return (
       <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-        Todavía no hay secciones ni mesas.{" "}
+        <p>Todavía no hay secciones ni mesas.</p>
         {floor.role === "cashier" ? (
-          <>
-            Armá el salón desde{" "}
-            <Link
-              to="/manage"
-              className="font-medium text-foreground underline"
-            >
-              Salón
-            </Link>
-            .
-          </>
+          <SectionAction floor={floor} />
         ) : (
           "Pedile al cajero que arme el salón."
         )}

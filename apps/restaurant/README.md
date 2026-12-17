@@ -12,9 +12,10 @@ carta y facturación a través de su membresía (ver "Restaurantes").
 ## Roles
 
 - **Cajero** = admin de la organización (`admin` en Clerk). Ve y hace todo:
-  administra secciones/mesas (**Salón**), la **Carta**, la **Configuración**
+  administra secciones y mesas en **Mesas**, la **Carta**, la **Configuración**
   de ARCA y el **Equipo**, y en cada mesa puede anular líneas, aplicar
-  descuentos, cancelar comandas y **cobrar**.
+  descuentos, cancelar comandas y **cobrar**. En **Historial** puede consultar
+  las comandas cobradas o canceladas y emitir o reintentar facturas.
 - **Mozo** = miembro (`member` en Clerk). Solo ve **Mesas**: abre mesas, agrega
   ítems (de la carta o creados al vuelo) y pide la cuenta. No puede sacar
   ítems: en este restaurante cada ítem se manda a cocina al cargarlo, así que
@@ -27,7 +28,11 @@ Los permisos se aplican en las funciones de Convex y en los server functions
 
 ## Distribución de mesas
 
-En **Mesas**, cada sección tiene una grilla de cinco columnas que conserva
+En **Mesas**, tocá el **+** junto a las pestañas para crear una sección.
+Usá **⋯** en la pestaña activa para renombrarla o eliminarla. Solo podés
+eliminar una sección si todas sus mesas están libres.
+
+Cada sección tiene una grilla de cinco columnas que conserva
 los espacios vacíos en todos los dispositivos. El cajero puede tocar **Editar**
 y arrastrar una mesa para ver cómo quedarían las posiciones antes de soltarla.
 También puede seleccionar una mesa, tocar **Mover** y después el destino.

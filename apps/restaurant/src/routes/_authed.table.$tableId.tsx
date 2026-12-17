@@ -1040,8 +1040,8 @@ function SettledCard({
           <p>
             ARCA no respondió, así que la mesa quedó cobrada y la factura
             pendiente. Cuando ARCA vuelva, buscala en{" "}
-            <Link to="/manage" className="font-medium underline">
-              Salón › Historial
+            <Link to="/history" className="font-medium underline">
+              Historial
             </Link>{" "}
             y tocá <span className="font-medium">Reintentar factura</span>: si
             ARCA llegó a autorizarla se recupera esa, no se emite otra.

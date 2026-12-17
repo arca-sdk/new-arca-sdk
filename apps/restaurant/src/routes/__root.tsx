@@ -88,8 +88,8 @@ function RootLayout() {
 const waiterNavLinks = [{ to: "/", label: "Mesas" }] as const;
 const cashierNavLinks = [
   ...waiterNavLinks,
+  { to: "/history", label: "Historial" },
   { to: "/catalog", label: "Carta" },
-  { to: "/manage", label: "Salón" },
   { to: "/settings", label: "Configuración" },
   // Where the cashier adds the waiters.
   { to: "/members/$", label: "Equipo" },
