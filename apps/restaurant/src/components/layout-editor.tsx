@@ -28,7 +28,10 @@ export function LayoutEditor({
 }: FloorProps & { now: number; close: () => void }) {
   const [initial] = useState(section);
   const version = initial.draft?.layoutVersion ?? initial.layoutVersion;
-  const draftId = useRef(initial.draft?._id);
+  // Queued writes need the latest ID before React renders. Keep the same
+  // acknowledgment in state so a later failed mutation doesn't erase it.
+  const [savedId, setSavedId] = useState(initial.draft?._id);
+  const draftId = useRef(savedId);
   const [history, setHistory] = useState<Placement[][]>(() => [
     initial.draft?.layout ?? initial.tables,
   ]);
@@ -63,7 +66,7 @@ export function LayoutEditor({
         action.kind === "discard" || !action.layout ? null : toSlots(action.layout);
       const id = await saveLayoutDraft({ ...args, slots });
       draftId.current = id ?? undefined;
-      return id;
+      setSavedId(draftId.current);
     },
     onSuccess: (_, action) => {
       if (action.kind !== "draft") close();
@@ -71,8 +74,7 @@ export function LayoutEditor({
   });
   const finishing = save.isPending && save.variables.kind !== "draft";
   const hasChanges = !!initial.draft || history.length > 1;
-  const savedId = save.isSuccess ? (save.data ?? undefined) : initial.draft?._id;
-  const replaced = !save.isPending && !save.isError && savedId !== section.draft?._id;
+  const replaced = !save.isPending && savedId !== section.draft?._id;
   const layout = history[history.length - 1]!;
   const cells = occupancy(layout)!;
   const tables = new Map(section.tables.map((table) => [table.number, table]));
@@ -229,7 +231,7 @@ export function LayoutEditor({
               : error}
         </p>
       )}
-      {discarding && (
+      {discarding && !replaced && (
         <Dialog open onOpenChange={setDiscarding}>
           <DialogContent>
             <DialogHeader>
