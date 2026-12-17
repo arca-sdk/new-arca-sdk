@@ -24,13 +24,12 @@ import { decrypt, encrypt, type EncryptedValue } from "./crypto";
 import {
   createPreference,
   getAccount,
-  getPayment,
   isTestAccount,
   type MercadoPagoAccount,
   MercadoPagoError,
   paymentsToRecord,
-  type RawPayment,
-  refundPayment,
+  refundAndReconcile,
+  runMercadoPago,
   searchOrderPayments,
   storePayment,
 } from "./mercadopago";
@@ -128,7 +127,7 @@ export const saveStoreSettings = createServerFn({ method: "POST" })
         }
         let account: MercadoPagoAccount;
         try {
-          account = await getAccount(data.mercadoPagoAccessToken);
+          account = await runMercadoPago(getAccount(data.mercadoPagoAccessToken));
         } catch (error) {
           throw new Error(
             error instanceof MercadoPagoError && error.status === 401
@@ -229,7 +228,7 @@ export const createStoreCheckout = createServerFn({ method: "POST" })
       }
       const origin = getRequestUrl().origin;
       const secure = origin.startsWith("https://");
-      const preference = await createPreference(decrypt(store.accessToken), {
+      const preference = await runMercadoPago(createPreference(decrypt(store.accessToken), {
         orderId: order._id,
         storeName: store.name,
         lines: order.items.map((item) => ({
@@ -241,7 +240,7 @@ export const createStoreCheckout = createServerFn({ method: "POST" })
         returnUrl: orderPageUrl(origin, store.slug, order._id, order.accessToken),
         notificationUrl: secure ? `${origin}${webhookPath(store.storeId)}` : undefined,
         expiresAt: new Date(order.createdAt + STORE_ORDER_TTL_MS),
-      });
+      }));
       const saved = await convex.mutation(api.storeServer.setCheckout, {
         secret,
         orderId: order._id,
@@ -277,7 +276,7 @@ export const syncStoreOrder = createServerFn({ method: "POST" })
       });
       if (!store?.accessToken) return { status: order.status };
       const payments = paymentsToRecord(
-        await searchOrderPayments(decrypt(store.accessToken), order.orderId),
+        await runMercadoPago(searchOrderPayments(decrypt(store.accessToken), order.orderId)),
       );
       let paid = false;
       for (const payment of payments) {
@@ -351,49 +350,21 @@ export const refundStorePayment = createServerFn({ method: "POST" })
         });
         throw error;
       }
-      let refundError: unknown;
-      try {
-        await refundPayment(
-          accessToken,
-          data.paymentId,
-          `refund-${data.paymentId}-${data.operationId}`,
-        );
-      } catch (error) {
-        refundError = error;
-      }
-      // Mercado Pago answered no: nothing was refunded, so the request is
-      // forgotten. Any other failure may have refunded it, or still may, so
-      // the request stays for the notification.
-      const dropRequestIfRefused = async () => {
-        if (refundError instanceof MercadoPagoError && refundError.status < 500) {
-          await dropRequest();
-        }
-      };
-      let payment: RawPayment | null;
-      try {
-        // Read twice before giving up: a refund that went through but could
-        // not be read back waits for its notification with the request held.
-        payment = await getPayment(accessToken, data.paymentId).catch(() =>
-          getPayment(accessToken, data.paymentId),
-        );
-      } catch (readError) {
-        if (refundError === undefined) throw readError;
-        await dropRequestIfRefused();
-        throw refundError;
-      }
-      if (payment?.external_reference) {
-        await convex.mutation(api.storeServer.recordPayment, {
-          secret,
-          storeId,
-          orderReference: payment.external_reference,
-          payment: storePayment(payment),
-        });
-      }
-      if (refundError !== undefined && payment?.status !== "refunded") {
-        await dropRequestIfRefused();
-        throw refundError;
-      }
-      return { status: payment?.status };
+      return runMercadoPago(refundAndReconcile(
+        accessToken,
+        data.paymentId,
+        `refund-${data.paymentId}-${data.operationId}`,
+        {
+          dropRequest,
+          record: (orderReference, payment) =>
+            convex.mutation(api.storeServer.recordPayment, {
+              secret,
+              storeId,
+              orderReference,
+              payment: storePayment(payment),
+            }),
+        },
+      ));
     }),
   );
 

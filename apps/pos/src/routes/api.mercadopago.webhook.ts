@@ -6,6 +6,7 @@ import { decrypt } from "#/server/crypto";
 import {
   getPayment,
   isValidWebhookSignature,
+  runMercadoPago,
   storePayment,
 } from "#/server/mercadopago";
 
@@ -60,7 +61,7 @@ export const Route = createFileRoute("/api/mercadopago/webhook")({
           ) {
             return new Response("invalid signature", { status: 401 });
           }
-          const payment = await getPayment(decrypt(store.accessToken), paymentId);
+          const payment = await runMercadoPago(getPayment(decrypt(store.accessToken), paymentId));
           if (!payment?.external_reference) {
             return new Response("ignored", { status: 200 });
           }
