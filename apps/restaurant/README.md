@@ -42,9 +42,18 @@ Cada mesa conserva su número y su comanda, independientemente de su tamaño.
 Tocá un **+** para agregar una mesa. La nueva mesa queda sin seleccionar
 para que puedas seguir agregando otras. Tocá una mesa para seleccionarla,
 otra para cambiar la selección o la misma para deseleccionarla. Solo podés
-quitar mesas libres. **Deshacer** revierte el último cambio y **Cancelar** descarta el
-borrador. **Guardar** aplica todos los cambios de la sección en una sola
-operación. Al mover una mesa, su comanda sigue asociada a ella.
+quitar mesas libres. **Deshacer** revierte el último cambio de esta sesión.
+
+Cada cambio se guarda automáticamente en un borrador privado por cajero y
+sección. Cuando veas **Borrador guardado**, podés volver al salón con la
+flecha y elegir **Retomar borrador** más tarde, incluso en otro dispositivo.
+**Descartar cambios** elimina tu borrador después de pedirte confirmación.
+
+Tocá **Listo** para publicar toda la sección en una sola operación. Hasta
+entonces, el personal sigue trabajando con la distribución publicada. Si
+otra persona cambió la distribución, el editor bloquea la publicación para
+que no sobrescribas sus cambios. Si se ocupó una mesa que habías quitado,
+tu borrador se conserva y podés corregirlo.
 
 ## Estados de una mesa
 

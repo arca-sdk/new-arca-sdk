@@ -1,7 +1,7 @@
-import { ConvexError, v } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
-import { mutation, query } from "./_generated/server";
-import { requireCashier, requireOrg } from "./auth";
+import { ConvexError, v, type Infer } from "convex/values";
+import type { Doc, Id } from "./_generated/dataModel";
+import { mutation, query, type MutationCtx } from "./_generated/server";
+import { requireCashier, requireOrg, type OrgSession } from "./auth";
 import { orderTotals, activeItems } from "./totals";
 import {
   cellsOf,
@@ -60,9 +60,9 @@ function requireAvailable(table: Doc<"tables">) {
 export const listFloor = query({
   args: {},
   handler: async (ctx) => {
-    const { orgId, role } = await requireOrg(ctx);
+    const { orgId, role, userId } = await requireOrg(ctx);
 
-    const [sections, tables, openOrders] = await Promise.all([
+    const [sections, tables, openOrders, drafts] = await Promise.all([
       ctx.db
         .query("sections")
         .withIndex("by_org", (q) => q.eq("orgId", orgId))
@@ -77,17 +77,30 @@ export const listFloor = query({
           q.eq("orgId", orgId).eq("status", "open"),
         )
         .collect(),
+      role === "cashier"
+        ? ctx.db
+            .query("layoutDrafts")
+            .withIndex("by_owner", (q) =>
+              q.eq("orgId", orgId).eq("userId", userId),
+            )
+            .collect()
+        : [],
     ]);
 
+    const draftBySection = new Map(
+      drafts.map((draft) => [draft.sectionId, draft]),
+    );
     const orderByTable = new Map(openOrders.map((o) => [o.tableId, o]));
 
     return {
       role,
+      userId,
       sections: sections
         .sort((a, b) => a.name.localeCompare(b.name, "es"))
         .map((section) => ({
           _id: section._id,
           name: section.name,
+          draft: draftBySection.get(section._id) ?? null,
           layoutVersion: section.layoutVersion ?? 0,
           tables: positioned(
             tables.filter((t) => t.sectionId === section._id),
@@ -178,6 +191,107 @@ export const deleteTable = mutation({
   },
 });
 
+// Single cells keep their number. Larger tables appear once, at the
+// top-left cell, with the remaining cells left null.
+const slotsValidator = v.array(
+  v.union(
+    v.number(),
+    v.null(),
+    v.object({
+      number: v.number(),
+      columns: v.number(),
+      rows: v.number(),
+    }),
+  ),
+);
+
+function parseLayout(slots: Infer<typeof slotsValidator>) {
+  const layout: Placement[] = [];
+  const numbers = new Set<number>();
+  for (const [position, slot] of slots.entries()) {
+    if (slot === null) continue;
+    const table =
+      typeof slot === "number"
+        ? { position, number: slot, columns: 1, rows: 1 }
+        : { position, ...slot };
+    checkNumber(table.number);
+    if (numbers.has(table.number)) {
+      throw new ConvexError(`Ya existe la mesa ${table.number}.`);
+    }
+    numbers.add(table.number);
+    layout.push(table);
+  }
+  if (!occupancy(layout)) {
+    throw new ConvexError(
+      "Las mesas no pueden superponerse ni exceder la grilla.",
+    );
+  }
+  return layout;
+}
+
+async function checkSection(
+  ctx: MutationCtx,
+  { orgId }: OrgSession,
+  sectionId: Id<"sections">,
+  version: number | null,
+) {
+  const section = await ctx.db.get(sectionId);
+  if (!section || section.orgId !== orgId) {
+    throw new ConvexError("Sección inexistente.");
+  }
+  if (version !== null && (section.layoutVersion ?? 0) !== version) {
+    throw new ConvexError("Cambió la distribución. Volvé a abrir el editor.");
+  }
+}
+
+// Each replacement gets a fresh id. An older tab cannot overwrite, publish
+// or discard a newer draft. A failed transaction keeps the previous copy.
+async function clearDraft(
+  ctx: MutationCtx,
+  { orgId, userId }: OrgSession,
+  sectionId: Id<"sections">,
+  draftId?: Id<"layoutDrafts">,
+) {
+  const current = await ctx.db
+    .query("layoutDrafts")
+    .withIndex("by_owner", (q) =>
+      q.eq("orgId", orgId).eq("userId", userId).eq("sectionId", sectionId),
+    )
+    .unique();
+  if (current?._id !== draftId) {
+    throw new ConvexError("Cambió tu borrador. Volvé a abrir el editor.");
+  }
+  if (current) await ctx.db.delete(current._id);
+}
+
+export const saveLayoutDraft = mutation({
+  args: {
+    sectionId: v.id("sections"),
+    layoutVersion: v.number(),
+    draftId: v.optional(v.id("layoutDrafts")),
+    slots: v.union(slotsValidator, v.null()),
+  },
+  handler: async (ctx, { sectionId, layoutVersion, draftId, slots }) => {
+    const session = await requireCashier(ctx);
+    // Discard remains possible after another cashier publishes.
+    await checkSection(
+      ctx,
+      session,
+      sectionId,
+      slots === null ? null : layoutVersion,
+    );
+    await clearDraft(ctx, session, sectionId, draftId);
+    if (slots === null) return null;
+    return await ctx.db.insert("layoutDrafts", {
+      orgId: session.orgId,
+      userId: session.userId,
+      sectionId,
+      layoutVersion,
+      layout: parseLayout(slots),
+    });
+  },
+});
+
 /**
  * Commit one section in a single transaction. Numbers are immutable and unique
  * in a restaurant. Moving or resizing only patches the rectangle, so its id,
@@ -187,46 +301,15 @@ export const saveLayout = mutation({
   args: {
     sectionId: v.id("sections"),
     layoutVersion: v.number(),
-    // Single cells keep their number. Larger tables appear once, at the
-    // top-left cell, with the remaining cells left null.
-    slots: v.array(
-      v.union(
-        v.number(),
-        v.null(),
-        v.object({
-          number: v.number(),
-          columns: v.number(),
-          rows: v.number(),
-        }),
-      ),
-    ),
+    slots: slotsValidator,
+    draftId: v.optional(v.id("layoutDrafts")),
   },
-  handler: async (ctx, { sectionId, layoutVersion, slots }) => {
-    const { orgId } = await requireCashier(ctx);
-    const section = await ctx.db.get(sectionId);
-    if (!section || section.orgId !== orgId) {
-      throw new ConvexError("Sección inexistente.");
-    }
-    if ((section.layoutVersion ?? 0) !== layoutVersion) {
-      throw new ConvexError(
-        "Cambió la distribución. Cancelá y volvé a editar.",
-      );
-    }
-
-    const layout: Placement[] = [];
-    for (const [position, slot] of slots.entries()) {
-      if (slot === null) continue;
-      layout.push(
-        typeof slot === "number"
-          ? { position, number: slot, columns: 1, rows: 1 }
-          : { position, ...slot },
-      );
-    }
-    if (!occupancy(layout)) {
-      throw new ConvexError(
-        "Las mesas no pueden superponerse ni exceder la grilla.",
-      );
-    }
+  handler: async (ctx, { sectionId, layoutVersion, slots, draftId }) => {
+    const session = await requireCashier(ctx);
+    const { orgId } = session;
+    await checkSection(ctx, session, sectionId, layoutVersion);
+    await clearDraft(ctx, session, sectionId, draftId);
+    const layout = parseLayout(slots);
 
     const tables = await ctx.db
       .query("tables")
@@ -235,9 +318,8 @@ export const saveLayout = mutation({
     const byNumber = new Map(tables.map((t) => [t.number, t]));
     const placed = new Set<number>();
     for (const { position, number, columns, rows } of layout) {
-      checkNumber(number);
       const table = byNumber.get(number);
-      if (placed.has(number) || (table && table.sectionId !== sectionId)) {
+      if (table && table.sectionId !== sectionId) {
         throw new ConvexError(`Ya existe la mesa ${number}.`);
       }
       placed.add(number);

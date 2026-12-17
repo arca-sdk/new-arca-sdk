@@ -61,6 +61,11 @@ export const deleteSection = mutation({
     for (const table of tables) {
       await ctx.db.delete(table._id);
     }
+    const drafts = await ctx.db
+      .query("layoutDrafts")
+      .withIndex("by_section", (q) => q.eq("sectionId", args.sectionId))
+      .collect();
+    for (const draft of drafts) await ctx.db.delete(draft._id);
     await ctx.db.delete(args.sectionId);
   },
 });

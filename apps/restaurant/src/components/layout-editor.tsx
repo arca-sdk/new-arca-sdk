@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ConvexError } from "convex/values";
-import { Check, Grip, Minus, Move, Plus, Trash2, Undo2, X } from "lucide-react";
+import { ArrowLeft, Check, Minus, Move, Plus, Trash2, Undo2, X } from "lucide-react";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Dialog,
@@ -22,18 +22,57 @@ export function LayoutEditor({
   floor,
   section,
   saveLayout,
+  saveLayoutDraft,
   now,
   close,
 }: FloorProps & { now: number; close: () => void }) {
-  const [version] = useState(section.layoutVersion);
-  const [history, setHistory] = useState<Placement[][]>(() => [section.tables]);
+  const [initial] = useState(section);
+  const version = initial.draft?.layoutVersion ?? initial.layoutVersion;
+  const draftId = useRef(initial.draft?._id);
+  const [history, setHistory] = useState<Placement[][]>(() => [
+    initial.draft?.layout ?? initial.tables,
+  ]);
+  const [discarding, setDiscarding] = useState(false);
   const [selection, setSelection] = useState<{
     number: number;
     mode: "edit" | "move";
   } | null>(null);
   const [adding, setAdding] = useState<number | null>(null);
   const [blocked, setBlocked] = useState(false);
-  const save = useMutation({ mutationFn: saveLayout, onSuccess: close });
+  // Keep editing responsive while writes run in order. Listo and discard use
+  // the same queue so neither can be overtaken by an earlier autosave.
+  const save = useMutation({
+    scope: { id: `layout:${floor.userId}:${section._id}` },
+    networkMode: "always",
+    mutationFn: async (
+      action:
+        | { kind: "draft"; layout: Placement[] | null }
+        | { kind: "publish"; layout: Placement[] }
+        | { kind: "discard" },
+    ) => {
+      const args = {
+        sectionId: section._id,
+        layoutVersion: version,
+        draftId: draftId.current,
+      };
+      if (action.kind === "publish") {
+        await saveLayout({ ...args, slots: toSlots(action.layout) });
+        return;
+      }
+      const slots =
+        action.kind === "discard" || !action.layout ? null : toSlots(action.layout);
+      const id = await saveLayoutDraft({ ...args, slots });
+      draftId.current = id ?? undefined;
+      return id;
+    },
+    onSuccess: (_, action) => {
+      if (action.kind !== "draft") close();
+    },
+  });
+  const finishing = save.isPending && save.variables.kind !== "draft";
+  const hasChanges = !!initial.draft || history.length > 1;
+  const savedId = save.isSuccess ? (save.data ?? undefined) : initial.draft?._id;
+  const replaced = !save.isPending && !save.isError && savedId !== section.draft?._id;
   const layout = history[history.length - 1]!;
   const cells = occupancy(layout)!;
   const tables = new Map(section.tables.map((table) => [table.number, table]));
@@ -45,11 +84,12 @@ export function LayoutEditor({
   const rows = Math.max(3, ...layout.map((t) => bottom(t) + 1));
 
   function change(next: Placement[] | null, keep: number | null = null) {
+    if (stale || replaced || finishing) return;
     setBlocked(!next);
     if (!next || next === layout) return;
     setHistory([...history, next]);
     setSelection(keep === null ? null : { number: keep, mode: "edit" });
-    save.reset();
+    save.mutate({ kind: "draft", layout: next });
   }
 
   const { preview, handlers, onClickCapture } = useTableDrag(
@@ -106,14 +146,37 @@ export function LayoutEditor({
     return "Arrastrá para mover. Tocá una mesa para cambiar su tamaño o un espacio vacío para agregar una.";
   }
 
+  function draftStatus() {
+    if (finishing) return null;
+    if (save.isPending) return "Guardando borrador…";
+    if (replaced || stale) return "Borrador desactualizado";
+    if (save.isError) {
+      if (save.variables.kind !== "draft") return null;
+      return (
+        <Button
+          variant="link"
+          size="xs"
+          onClick={() =>
+            save.mutate({ kind: "draft", layout: hasChanges ? layout : null })
+          }
+        >
+          Reintentar guardar borrador
+        </Button>
+      );
+    }
+    return hasChanges
+      ? "Borrador guardado"
+      : "Solo vos ves los cambios hasta tocar Listo";
+  }
+
   const error =
     save.error instanceof ConvexError
       ? String(save.error.data)
-      : save.error && "No se pudo guardar la distribución. Intentá de nuevo.";
+      : save.error && "No se pudieron guardar los cambios. Intentá de nuevo.";
 
   return (
     <fieldset
-      disabled={save.isPending}
+      disabled={finishing}
       className="min-w-0"
       onClickCapture={onClickCapture}
       onKeyDown={(event) => {
@@ -121,182 +184,234 @@ export function LayoutEditor({
       }}
     >
       <div className="floor-header">
-        <strong className="flex min-w-0 items-center gap-2">
-          <Grip className="size-4 shrink-0" />
-          <span className="truncate">{section.name}</span>
-        </strong>
-        <Button variant="ghost" className="ml-auto" onClick={close}>
-          Cancelar
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Volver al salón"
+          disabled={!!preview || save.isPending}
+          onClick={close}
+        >
+          <ArrowLeft />
         </Button>
+        <strong className="min-w-0 truncate">{section.name}</strong>
         <Button
           variant="secondary"
           size="lg"
-          disabled={!!preview || stale || history.length === 1}
-          onClick={() =>
-            save.mutate({
-              sectionId: section._id,
-              layoutVersion: version,
-              slots: toSlots(layout),
-            })
-          }
+          className="ml-auto"
+          disabled={!!preview || stale || replaced || !hasChanges}
+          onClick={() => save.mutate({ kind: "publish", layout })}
         >
-          <Check /> {save.isPending ? "Guardando…" : "Guardar"}
+          <Check />{" "}
+          {finishing && save.variables.kind === "publish" ? "Publicando…" : "Listo"}
         </Button>
       </div>
-      <div className="flex flex-wrap items-center justify-center gap-2 py-4">
-        {moveMode ? (
-          <strong className="text-sm">Mesa {chosen?.number}</strong>
-        ) : (
-          <>
-            <Button
-              size="lg"
-              disabled={!!preview}
-              aria-label="Agregar mesa"
-              onClick={() => setAdding(firstEmpty(cells))}
-            >
-              <Plus /> Mesa
-            </Button>
-            <Button
-              variant="outline"
-              size="lg"
-              aria-label="Deshacer"
-              disabled={!!preview || history.length === 1}
-              onClick={() => {
-                setHistory(history.slice(0, -1));
-                setBlocked(false);
-                setSelection(null);
-                save.reset();
-              }}
-            >
-              <Undo2 />
-              <span className="hidden sm:inline">Deshacer</span>
-            </Button>
-          </>
-        )}
-        <Button
-          variant={moveMode ? "default" : "outline"}
-          size="lg"
-          disabled={!!preview || !chosen}
-          onClick={toggleMove}
-        >
-          {moveMode ? <X /> : <Move />}
-          {moveMode ? "Cancelar movimiento" : "Mover"}
-        </Button>
-        {!moveMode && (
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-1 px-3 pt-2 text-xs text-muted-foreground">
+        <span role="status">{draftStatus()}</span>
+        {(hasChanges || save.isError) && !replaced && (
           <Button
-            variant="destructive"
-            size="lg"
-            aria-label="Quitar"
-            disabled={!!preview || !canRemove}
-            onClick={() =>
-              change(layout.filter((table) => table.number !== selection?.number))
-            }
+            variant="ghost"
+            size="xs"
+            disabled={!!preview}
+            onClick={() => setDiscarding(true)}
           >
-            <Trash2 /> <span className="hidden sm:inline">Quitar</span>
+            Descartar cambios
           </Button>
         )}
       </div>
-      {(error || (stale && !save.isPending)) && (
-        <p className="mb-4 text-center text-sm text-destructive" role="alert">
-          {stale ? "Cambió la distribución. Cancelá y volvé a editar." : error}
+      {!finishing && (error || stale || replaced) && (
+        <p className="mx-3 mt-2 text-center text-sm text-destructive" role="alert">
+          {replaced
+            ? "Cambió tu borrador en otro dispositivo. Volvé a abrir el editor."
+            : stale
+              ? hasChanges
+                ? "Cambió la distribución del salón. Descartá este borrador para empezar de nuevo."
+                : "Cambió la distribución del salón. Volvé a abrir el editor."
+              : error}
         </p>
       )}
-      <div className="floor-grid" data-rows={visibleRows}>
-        {/* Stable DOM order allows a displaced table to finish sliding on release. */}
-        {layout.map((item, index) => {
-          const { number, position } = item;
-          const table = tables.get(number);
-          const label = table ? describe(table) : `Mesa ${number} · Nueva`;
-          const lifted = moving?.number === number;
-          const rect = lifted ? item : shown[index]!;
-          return (
-            <button
-              key={number}
-              type="button"
-              className="floor-tile"
-              data-new={!table}
-              data-state={table?.state ?? "available"}
-              data-lifted={lifted}
-              data-displaced={!!moving && !lifted && rect.position !== position}
-              aria-pressed={!moving && chosen?.number === number}
-              aria-label={
-                moveMode && chosen
-                  ? chosen.number === number
-                    ? `Cancelar movimiento de mesa ${number}`
-                    : `Intercambiar mesas ${chosen.number} y ${number}`
-                  : label
-              }
-              {...placementProps(rect)}
-              {...handlers(item, () => select(position))}
-            >
-              <TileContent number={number} table={table} now={now} />
-            </button>
-          );
-        })}
-        {Array.from({ length: visibleRows * COLUMNS }, (_, index) => {
-          if (cells.has(index))
-            return <div key={index} className="floor-cell" aria-hidden />;
-          return (
-            <button
-              key={index}
-              type="button"
-              className="floor-cell"
-              aria-label={`${moveMode ? "Mover mesa" : "Agregar mesa"}, fila ${Math.floor(index / COLUMNS) + 1}, columna ${(index % COLUMNS) + 1}`}
-              onClick={() => select(index)}
-            >
-              {moveMode || moving ? <Move /> : <Plus />}
-            </button>
-          );
-        })}
-        {target && (moving || !proposed) && (
-          <div
-            aria-hidden
-            className="floor-target"
-            data-target="true"
-            data-invalid={!proposed}
-            {...placementProps(target)}
-          />
-        )}
-        {chosen && frame && (
-          <div
-            role="group"
-            aria-label="Bordes de la mesa"
-            className="resize-frame"
-            {...placementProps(frame)}
+      {discarding && (
+        <Dialog open onOpenChange={setDiscarding}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>¿Descartar los cambios de {section.name}?</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm">Se eliminará tu borrador. El salón seguirá igual.</p>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDiscarding(false)}>
+                Cancelar
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={() => {
+                  setDiscarding(false);
+                  save.mutate({ kind: "discard" });
+                }}
+              >
+                Descartar cambios
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+      <fieldset className="min-w-0" disabled={stale || replaced}>
+        <div className="flex flex-wrap items-center justify-center gap-2 py-4">
+          {moveMode ? (
+            <strong className="text-sm">Mesa {chosen?.number}</strong>
+          ) : (
+            <>
+              <Button
+                size="lg"
+                disabled={!!preview}
+                aria-label="Agregar mesa"
+                onClick={() => setAdding(firstEmpty(cells))}
+              >
+                <Plus /> Mesa
+              </Button>
+              <Button
+                variant="outline"
+                size="lg"
+                aria-label="Deshacer"
+                disabled={!!preview || history.length === 1}
+                onClick={() => {
+                  setHistory(history.slice(0, -1));
+                  setBlocked(false);
+                  setSelection(null);
+                  save.mutate({
+                    kind: "draft",
+                    layout:
+                      history.length === 2 && !initial.draft
+                        ? null
+                        : history[history.length - 2]!,
+                  });
+                }}
+              >
+                <Undo2 />
+                <span className="hidden sm:inline">Deshacer</span>
+              </Button>
+            </>
+          )}
+          <Button
+            variant={moveMode ? "default" : "outline"}
+            size="lg"
+            disabled={!!preview || !chosen}
+            onClick={toggleMove}
           >
-            {!moveMode &&
-              edges.map(({ edge, name }) => (
-                <button
-                  key={edge}
-                  type="button"
-                  className="resize-handle"
-                  data-edge={edge}
-                  aria-label={`Ajustar borde ${name}`}
-                  tabIndex={-1}
-                  {...handlers(chosen, undefined, edge)}
-                />
-              ))}
-          </div>
-        )}
-      </div>
-      <div className="floor-hint">
-        {chosen && frame && !moveMode && (
-          <SizeControls
-            table={chosen}
-            frame={frame}
-            layout={layout}
-            disabled={!!preview}
-            onChange={(next) => change(next, chosen.number)}
-          />
-        )}
-        <p
-          role="status"
-          className={!proposed || (blocked && !preview) ? "text-destructive" : undefined}
-        >
-          {hint()}
-        </p>
-      </div>
-      {adding !== null && (
+            {moveMode ? <X /> : <Move />}
+            {moveMode ? "Cancelar movimiento" : "Mover"}
+          </Button>
+          {!moveMode && (
+            <Button
+              variant="destructive"
+              size="lg"
+              aria-label="Quitar"
+              disabled={!!preview || !canRemove}
+              onClick={() =>
+                change(layout.filter((table) => table.number !== selection?.number))
+              }
+            >
+              <Trash2 /> <span className="hidden sm:inline">Quitar</span>
+            </Button>
+          )}
+        </div>
+        <div className="floor-grid" data-rows={visibleRows}>
+          {/* Stable DOM order allows a displaced table to finish sliding on release. */}
+          {layout.map((item, index) => {
+            const { number, position } = item;
+            const table = tables.get(number);
+            const label = table ? describe(table) : `Mesa ${number} · Nueva`;
+            const lifted = moving?.number === number;
+            const rect = lifted ? item : shown[index]!;
+            return (
+              <button
+                key={number}
+                type="button"
+                className="floor-tile"
+                data-new={!table}
+                data-state={table?.state ?? "available"}
+                data-lifted={lifted}
+                data-displaced={!!moving && !lifted && rect.position !== position}
+                aria-pressed={!moving && chosen?.number === number}
+                aria-label={
+                  moveMode && chosen
+                    ? chosen.number === number
+                      ? `Cancelar movimiento de mesa ${number}`
+                      : `Intercambiar mesas ${chosen.number} y ${number}`
+                    : label
+                }
+                {...placementProps(rect)}
+                {...handlers(item, () => select(position))}
+              >
+                <TileContent number={number} table={table} now={now} />
+              </button>
+            );
+          })}
+          {Array.from({ length: visibleRows * COLUMNS }, (_, index) => {
+            if (cells.has(index))
+              return <div key={index} className="floor-cell" aria-hidden />;
+            return (
+              <button
+                key={index}
+                type="button"
+                className="floor-cell"
+                aria-label={`${moveMode ? "Mover mesa" : "Agregar mesa"}, fila ${Math.floor(index / COLUMNS) + 1}, columna ${(index % COLUMNS) + 1}`}
+                onClick={() => select(index)}
+              >
+                {moveMode || moving ? <Move /> : <Plus />}
+              </button>
+            );
+          })}
+          {target && (moving || !proposed) && (
+            <div
+              aria-hidden
+              className="floor-target"
+              data-target="true"
+              data-invalid={!proposed}
+              {...placementProps(target)}
+            />
+          )}
+          {chosen && frame && (
+            <div
+              role="group"
+              aria-label="Bordes de la mesa"
+              className="resize-frame"
+              {...placementProps(frame)}
+            >
+              {!moveMode &&
+                edges.map(({ edge, name }) => (
+                  <button
+                    key={edge}
+                    type="button"
+                    className="resize-handle"
+                    data-edge={edge}
+                    aria-label={`Ajustar borde ${name}`}
+                    tabIndex={-1}
+                    {...handlers(chosen, undefined, edge)}
+                  />
+                ))}
+            </div>
+          )}
+        </div>
+        <div className="floor-hint">
+          {chosen && frame && !moveMode && (
+            <SizeControls
+              table={chosen}
+              frame={frame}
+              layout={layout}
+              disabled={!!preview}
+              onChange={(next) => change(next, chosen.number)}
+            />
+          )}
+          <p
+            role="status"
+            className={
+              !proposed || (blocked && !preview) ? "text-destructive" : undefined
+            }
+          >
+            {hint()}
+          </p>
+        </div>
+      </fieldset>
+      {adding !== null && !stale && !replaced && (
         <AddTableDialog
           numbers={layout.map((t) => t.number)}
           taken={floor.sections.flatMap((s) =>

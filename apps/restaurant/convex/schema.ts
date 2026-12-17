@@ -139,6 +139,24 @@ export default defineSchema({
     layoutVersion: v.optional(v.number()),
   }).index("by_org", ["orgId"]),
 
+  /** One private working copy per cashier and section. */
+  layoutDrafts: defineTable({
+    orgId: v.string(),
+    userId: v.string(),
+    sectionId: v.id("sections"),
+    layoutVersion: v.number(),
+    layout: v.array(
+      v.object({
+        number: v.number(),
+        position: v.number(),
+        columns: v.number(),
+        rows: v.number(),
+      }),
+    ),
+  })
+    .index("by_owner", ["orgId", "userId", "sectionId"])
+    .index("by_section", ["sectionId"]),
+
   /** A physical table, identified by a number unique within the restaurant. */
   tables: defineTable({
     orgId: v.string(),

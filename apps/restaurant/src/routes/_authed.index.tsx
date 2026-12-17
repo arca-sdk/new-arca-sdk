@@ -22,6 +22,7 @@ function FloorPage() {
 function Floor() {
   const { section } = Route.useSearch();
   const { data: floor } = useQuery(convexQuery(api.tables.listFloor, {}));
+  const saveLayoutDraft = useConvexMutation(api.tables.saveLayoutDraft);
   const saveLayout = useConvexMutation(api.tables.saveLayout);
 
   if (!floor) {
@@ -54,10 +55,11 @@ function Floor() {
 
   return (
     <TableFloor
-      key={current._id}
+      key={`${floor.userId}:${current._id}`}
       floor={floor}
       section={current}
       saveLayout={saveLayout}
+      saveLayoutDraft={saveLayoutDraft}
     />
   );
 }
