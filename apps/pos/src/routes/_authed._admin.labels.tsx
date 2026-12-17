@@ -5,6 +5,7 @@ import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated, useConvex, usePaginatedQuery } from "convex/react";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { Minus, Plus, Printer } from "lucide-react";
+import { errorMessage } from "#/lib/errors";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import {
@@ -733,7 +734,7 @@ function Labels() {
               {markPrinted.isError && (
                 <p role="alert" className="text-sm text-destructive">
                   No se pudieron sacar de pendientes:{" "}
-                  {(markPrinted.error as Error).message} Probá de nuevo.
+                  {errorMessage(markPrinted.error)}
                 </p>
               )}
               <AlertDialogFooter>
@@ -781,7 +782,7 @@ function Labels() {
               {clearUnprinted.isError && (
                 <p role="alert" className="text-sm text-destructive">
                   No se pudieron sacar de pendientes:{" "}
-                  {(clearUnprinted.error as Error).message} Probá de nuevo.
+                  {errorMessage(clearUnprinted.error)}
                 </p>
               )}
               <AlertDialogFooter>

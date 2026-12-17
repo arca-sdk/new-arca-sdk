@@ -1,4 +1,7 @@
 import { v } from "convex/values";
+import * as Effect from "effect/Effect";
+import { InvalidStockDeltaError, ProductNotFoundError } from "../src/lib/errors";
+import { runOrgEffect } from "./effect";
 import { requireOrgId } from "./auth";
 import { mutation, query } from "./_generated/server";
 
@@ -11,27 +14,27 @@ import { mutation, query } from "./_generated/server";
  */
 export const receiveStock = mutation({
   args: { productId: v.id("products"), delta: v.number() },
-  handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
-    const product = await ctx.db.get(args.productId);
-    if (!product || product.orgId !== orgId || product.deletedAt !== undefined) {
-      throw new Error("Producto inexistente.");
-    }
-    if (!Number.isInteger(args.delta) || args.delta === 0) {
-      throw new Error(
-        "La cantidad a recibir debe ser un entero distinto de cero.",
+  handler: (ctx, args) =>
+    runOrgEffect(ctx, function* (orgId) {
+      const product = yield* Effect.promise(() => ctx.db.get(args.productId));
+      if (!product || product.orgId !== orgId || product.deletedAt !== undefined) {
+        return yield* new ProductNotFoundError({});
+      }
+      if (!Number.isInteger(args.delta) || args.delta === 0) {
+        return yield* new InvalidStockDeltaError();
+      }
+      const stockQuantity = (product.stockQuantity ?? 0) + args.delta;
+      yield* Effect.promise(() => ctx.db.patch(product._id, { stockQuantity }));
+      yield* Effect.promise(() =>
+        ctx.db.insert("stockMovements", {
+          orgId,
+          productId: product._id,
+          delta: args.delta,
+          reason: product.stockQuantity === undefined ? "initial" : "received",
+        }),
       );
-    }
-    const stockQuantity = (product.stockQuantity ?? 0) + args.delta;
-    await ctx.db.patch(product._id, { stockQuantity });
-    await ctx.db.insert("stockMovements", {
-      orgId,
-      productId: product._id,
-      delta: args.delta,
-      reason: product.stockQuantity === undefined ? "initial" : "received",
-    });
-    return stockQuantity;
-  },
+      return stockQuantity;
+    }),
 });
 
 /** The product's latest stock movements, newest first. */

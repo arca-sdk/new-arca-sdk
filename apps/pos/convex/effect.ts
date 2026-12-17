@@ -1,11 +1,14 @@
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Option from "effect/Option";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import { ConvexError } from "convex/values";
 import { PosError } from "../src/lib/errors";
+import { requireOrgId } from "./auth";
+import type { QueryCtx } from "./_generated/server";
 
+// Convex queries and mutations can yield to microtasks but cannot use
+// timers. This also covers large batches that yield between CPU-bound checks.
+const scheduler = new Scheduler.MixedScheduler("sync");
 const encodePosError = Schema.encodeSync(PosError);
 
 /**
@@ -15,19 +18,25 @@ const encodePosError = Schema.encodeSync(PosError);
  * else is a bug and is thrown as is, so Convex logs it and (in production)
  * shows the page only "Server Error". Either way a mutation's writes are
  * rolled back.
- *
- * Functions move to Effect one at a time: a handler that still throws plain
- * errors keeps calling the helpers that are already Effects through
- * `Effect.runPromise`/`Effect.runSync`, which throw the error itself.
  */
-export async function runEffect<A>(
+export function runEffect<A>(
   effect: Effect.Effect<A, PosError>,
 ): Promise<A> {
-  const exit = await Effect.runPromiseExit(effect);
-  if (Exit.isSuccess(exit)) return exit.value;
-  const error = Cause.findErrorOption(exit.cause);
-  if (Option.isSome(error)) {
-    throw new ConvexError(encodePosError(error.value));
-  }
-  throw Cause.squash(exit.cause);
+  return Effect.runPromise(
+    effect.pipe(Effect.mapError((error) => new ConvexError(encodePosError(error)))),
+    { scheduler },
+  );
+}
+
+/** Authenticate once and run the whole handler in the same fiber and transaction. */
+export function runOrgEffect<A>(
+  ctx: QueryCtx,
+  run: (orgId: string) => Generator<Effect.Effect<unknown, PosError>, A, unknown>,
+): Promise<A> {
+  return runEffect(
+    Effect.gen(function* () {
+      const orgId = yield* Effect.promise(() => requireOrgId(ctx));
+      return yield* run(orgId);
+    }),
+  );
 }
