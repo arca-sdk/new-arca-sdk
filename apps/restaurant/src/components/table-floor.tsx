@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link } from "@tanstack/react-router";
-import type { FunctionArgs } from "convex/server";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Pencil } from "lucide-react";
 import { Button } from "@arca-sdk/ui/components/button";
 import type { api } from "../../convex/_generated/api";
@@ -12,6 +12,9 @@ import { LayoutEditor } from "./layout-editor";
 export type FloorProps = {
   floor: Floor;
   section: Section;
+  saveLayoutDraft: (
+    args: FunctionArgs<typeof api.tables.saveLayoutDraft>,
+  ) => Promise<FunctionReturnType<typeof api.tables.saveLayoutDraft>>;
   saveLayout: (args: FunctionArgs<typeof api.tables.saveLayout>) => Promise<unknown>;
 };
 
@@ -64,7 +67,7 @@ export function TableFloor(props: FloorProps) {
             </nav>
             {cashier && (
               <Button variant="secondary" size="lg" onClick={() => setEditing(true)}>
-                <Pencil /> Editar
+                <Pencil /> {section.draft ? "Retomar borrador" : "Editar"}
               </Button>
             )}
           </div>

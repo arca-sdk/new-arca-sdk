@@ -155,3 +155,89 @@ describe("section layout", () => {
     expect(db.row(tableId)).toBeDefined();
   });
 });
+
+describe("private layout drafts", () => {
+  function draft(slots: Slots | null, draftId?: Id<"layoutDrafts">) {
+    return db.client.mutation(api.tables.saveLayoutDraft, {
+      sectionId,
+      slots,
+      draftId,
+      layoutVersion: 1,
+    });
+  }
+
+  function publish(slots: Slots, draftId: Id<"layoutDrafts">) {
+    return db.client.mutation(api.tables.saveLayout, {
+      sectionId,
+      slots,
+      draftId,
+      layoutVersion: 1,
+    });
+  }
+
+  it("restores only the owner's draft and publishes the section in one step", async () => {
+    const slots = [null, 8, { number: 9, columns: 2, rows: 2 }];
+    const id = await draft(slots);
+    const section = await floor();
+    expect(section.layoutVersion).toBe(1);
+    expect(toSlots(section.tables)).toEqual([8]);
+    expect(toSlots(section.draft!.layout)).toEqual(slots);
+
+    db.setIdentity({ subject: "one", o: { id: "resto", rol: "member" } });
+    expect((await floor()).draft).toBeNull();
+    await expect(draft(null, id)).rejects.toThrow(/cajero/);
+    db.setIdentity({ subject: "one", o: { id: "another", rol: "admin" } });
+    await expect(draft([], id)).rejects.toThrow(/inexistente/);
+    db.setIdentity({ subject: "two", o: { id: "resto", rol: "admin" } });
+    expect((await floor()).draft).toBeNull();
+    await expect(draft(null, id)).rejects.toThrow(/borrador/);
+    const other = await draft([8, 10]);
+
+    db.setIdentity({ subject: "one", o: { id: "resto", rol: "admin" } });
+    await publish(slots, id);
+    expect((await floor()).draft).toBeNull();
+    expect(toSlots((await floor()).tables)).toEqual(slots);
+    expect((await floor()).layoutVersion).toBe(2);
+
+    db.setIdentity({ subject: "two", o: { id: "resto", rol: "admin" } });
+    await expect(publish([8, 10], other)).rejects.toThrow(/Cambió/);
+    await expect(draft([8, 11], other)).rejects.toThrow(/Cambió/);
+    expect((await floor()).draft?._id).toBe(other);
+    await draft(null, other);
+    expect((await floor()).draft).toBeNull();
+    expect(toSlots((await floor()).tables)).toEqual(slots);
+  });
+
+  it("protects a newer revision against stale edits, discard and publish", async () => {
+    const first = await draft([8, 9]);
+    const second = await draft([8, 9, 10], first);
+    await expect(draft([], first)).rejects.toThrow(/borrador/);
+    await expect(draft(null, first)).rejects.toThrow(/borrador/);
+    await expect(publish([8, 9], first)).rejects.toThrow(/borrador/);
+    await expect(save([8])).rejects.toThrow(/borrador/);
+    expect((await floor()).draft?._id).toBe(second);
+    await draft(null, second);
+    expect((await floor()).layoutVersion).toBe(1);
+    expect(toSlots((await floor()).tables)).toEqual([8]);
+  });
+
+  it("keeps an empty draft when publishing would remove an occupied table", async () => {
+    const id = await draft([]);
+    await db.client.mutation(api.orders.openTable, { tableId });
+    await expect(publish([], id)).rejects.toThrow(/ocupada/);
+    expect((await floor()).draft).toMatchObject({ _id: id, layout: [] });
+    expect((await floor()).tables[0]?.state).toBe("occupied");
+  });
+
+  it("rejects invalid drafts and removes saved copies when deleting a section", async () => {
+    const id = await draft([8]);
+    await expect(draft([8, 8], id)).rejects.toThrow(/existe/);
+    await expect(draft([0], id)).rejects.toThrow(/entero/);
+    await expect(draft([{ number: 8, columns: 2, rows: 2 }, 9], id)).rejects.toThrow(
+      /grilla/,
+    );
+    expect((await floor()).draft?._id).toBe(id);
+    await db.client.mutation(api.sections.deleteSection, { sectionId });
+    expect(db.rows("layoutDrafts")).toEqual([]);
+  });
+});
