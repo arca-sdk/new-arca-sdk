@@ -1,22 +1,34 @@
 import { v } from "convex/values";
-import { mutation } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { mutation, type QueryCtx } from "./_generated/server";
 import { requireCashier } from "./auth";
+
+async function validateSectionName(
+  ctx: QueryCtx,
+  orgId: string,
+  input: string,
+  sectionId?: Id<"sections">,
+) {
+  const name = input.trim();
+  if (name.length === 0) {
+    throw new Error("El nombre de la sección no puede estar vacío.");
+  }
+  const existing = await ctx.db
+    .query("sections")
+    .withIndex("by_org", (q) => q.eq("orgId", orgId))
+    .collect();
+  const normalized = name.toLowerCase();
+  if (existing.some((s) => s._id !== sectionId && s.name.toLowerCase() === normalized)) {
+    throw new Error(`Ya existe una sección llamada "${name}".`);
+  }
+  return name;
+}
 
 export const createSection = mutation({
   args: { name: v.string() },
   handler: async (ctx, args) => {
     const { orgId } = await requireCashier(ctx);
-    const name = args.name.trim();
-    if (name.length === 0) {
-      throw new Error("El nombre de la sección no puede estar vacío.");
-    }
-    const existing = await ctx.db
-      .query("sections")
-      .withIndex("by_org", (q) => q.eq("orgId", orgId))
-      .collect();
-    if (existing.some((s) => s.name.toLowerCase() === name.toLowerCase())) {
-      throw new Error(`Ya existe una sección llamada "${name}".`);
-    }
+    const name = await validateSectionName(ctx, orgId, args.name);
     return await ctx.db.insert("sections", { orgId, name });
   },
 });
@@ -29,10 +41,7 @@ export const renameSection = mutation({
     if (!section || section.orgId !== orgId) {
       throw new Error("Sección inexistente.");
     }
-    const name = args.name.trim();
-    if (name.length === 0) {
-      throw new Error("El nombre de la sección no puede estar vacío.");
-    }
+    const name = await validateSectionName(ctx, orgId, args.name, args.sectionId);
     await ctx.db.patch(args.sectionId, { name });
   },
 });

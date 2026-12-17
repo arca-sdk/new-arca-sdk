@@ -33,6 +33,23 @@ beforeEach(async () => {
   tableId = await db.client.mutation(api.tables.createTable, { sectionId, number: 8 });
 });
 
+it("keeps section names unique per restaurant when another cashier renames a section", async () => {
+  const other = await db.client.mutation(api.sections.createSection, { name: "Patio" });
+  await db.client.mutation(api.sections.renameSection, { sectionId: other, name: "Terraza" });
+
+  db.setIdentity({ subject: "two", o: { id: "resto", rol: "admin" } });
+  await expect(
+    db.client.mutation(api.sections.renameSection, { sectionId, name: " TERRAZA " }),
+  ).rejects.toThrow(/Ya existe/);
+  expect((await floor()).name).toBe("Salón");
+
+  await db.client.mutation(api.sections.renameSection, { sectionId, name: " SALÓN " });
+  expect((await floor()).name).toBe("SALÓN");
+
+  db.setIdentity({ subject: "two", o: { id: "elsewhere", rol: "admin" } });
+  await db.client.mutation(api.sections.createSection, { name: "Terraza" });
+});
+
 describe("section layout", () => {
   it("keeps the table and open order together across a swap and preserves gaps", async () => {
     await save([8, null, null, 9]);
