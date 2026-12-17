@@ -4,6 +4,7 @@ import { mutation, query } from "./_generated/server";
 import type { QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireCashier, requireOrg, type OrgSession } from "./auth";
+import { orderLinesWithLabels, requireMenuCategory } from "./menu";
 import {
   menuCategoryValidator,
   paymentMethodValidator,
@@ -84,7 +85,7 @@ export const getTableDetail = query({
               openedAt: order.openedAt,
               billRequestedAt: order.billRequestedAt ?? null,
               globalDiscountPercent: order.globalDiscountPercent ?? null,
-              items: order.items,
+              items: await orderLinesWithLabels(ctx, order),
               totals: orderTotals(order.items, order.globalDiscountPercent),
             }
           : null,
@@ -209,6 +210,11 @@ export const addItem = mutation({
       };
     }
 
+    const categoryLabel = await requireMenuCategory(
+      ctx,
+      session.orgId,
+      line.category,
+    );
     await ctx.db.patch(order._id, {
       items: [
         ...order.items,
@@ -216,6 +222,7 @@ export const addItem = mutation({
           // Lines are append-only, so the index makes the id unique.
           lineId: `l${order.items.length}`,
           ...line,
+          categoryLabel,
           quantity: args.quantity,
           addedBy: session.userId,
           addedAt: Date.now(),
