@@ -26,7 +26,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
 
       # The branch name goes through the environment, not into the command
       # line, because it is attacker-controlled text.

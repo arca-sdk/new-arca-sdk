@@ -35,7 +35,8 @@ await build({
   bundle: true,
   platform: "node",
   format: "cjs",
-  target: "node22",
+  // Electron 45 embeds Node 24 even when the build runs on Node 26.
+  target: "node24",
   external: ["electron"],
   sourcemap: true,
   define: {

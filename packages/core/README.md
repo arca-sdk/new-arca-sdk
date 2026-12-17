@@ -4,7 +4,7 @@ Type-safe TypeScript SDK for ARCA (ex AFIP, Argentina) electronic invoicing web 
 
 ## Runtime
 
-- Node.js 24+
+- Node.js 26+
 - ESM-only package
 - SOAP transport implemented locally on top of native `fetch` (no runtime WSDL parsing; response shapes come from static metadata generated from the WSDL)
 - Only two runtime dependencies: `node-forge` (CMS/PKCS#7 signing) and `@xmldom/xmldom` (XML parsing)
