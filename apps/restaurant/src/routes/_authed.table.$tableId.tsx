@@ -398,7 +398,7 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
   const [showNew, setShowNew] = useState(false);
   const [newName, setNewName] = useState("");
   const [newPrice, setNewPrice] = useState("");
-  const [saveToMenu, setSaveToMenu] = useState(true);
+  const [saveToMenu, setSaveToMenu] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const qty = Number.parseInt(quantity, 10);
@@ -584,7 +584,10 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
             size="sm"
             className="self-start"
             disabled={!newCategory}
-            onClick={() => setShowNew(true)}
+            onClick={() => {
+              setSaveToMenu(false);
+              setShowNew(true);
+            }}
           >
             Ítem nuevo (no está en la carta)
           </Button>
