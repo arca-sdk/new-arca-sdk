@@ -337,6 +337,11 @@ export default defineSchema({
     subscriptionId: v.id("subscriptions"),
   }).index("by_link", ["linkId"]),
 
+  /** IDs committed to cancellation, including requests still in flight at Rebill. */
+  rebillRetiredSubscriptions: defineTable({
+    rebillId: v.string(),
+  }).index("by_rebill_id", ["rebillId"]),
+
   /**
    * Rebill notifications already handled, by their delivery id. Rebill
    * delivers at least once and does not timestamp what it signs, so this is
