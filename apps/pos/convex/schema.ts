@@ -312,6 +312,11 @@ export default defineSchema({
      */
     rebillPaymentLinkId: v.optional(v.string()),
     rebillPaymentLinkUrl: v.optional(v.string()),
+    /** Opaque reference sent with new checkout URLs, required on recovered payments. */
+    rebillCheckoutReference: v.optional(v.string()),
+    rebillCheckoutStartedAt: v.optional(v.number()),
+    /** Queued duplicates from the still-open link that could yet be the first to pay. */
+    rebillCheckoutCandidates: v.optional(v.array(v.string())),
     rebillSubscriptionId: v.optional(v.string()),
     /** Rebill's own status and detail, kept to explain ours when debugging. */
     rebillStatus: v.optional(v.string()),
@@ -337,6 +342,7 @@ export default defineSchema({
   /** Keep the owner of a spent link for late payments, even after a new checkout. */
   rebillUsedLinks: defineTable({
     linkId: v.string(),
+    reference: v.optional(v.string()),
     subscriptionId: v.id("subscriptions"),
   }).index("by_link", ["linkId"]),
 

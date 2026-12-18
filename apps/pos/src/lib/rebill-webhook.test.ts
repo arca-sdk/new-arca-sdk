@@ -52,13 +52,13 @@ describe("readRebillNotification", () => {
     });
   });
 
-  it("falls back to the link id Rebill leaves in the payment's metadata", () => {
+  it("leaves metadata-only links for payment verification", () => {
     expect(
       readRebillNotification({
         data: { payment: { metadata: { paymentLinkId: "pl_2" } }, subscriptionId: "sub_1" },
         webhook: webhook("payment.created"),
-      })?.paymentLinkId,
-    ).toBe("pl_2");
+      }),
+    ).toEqual({ logId: "we_log_1", event: "payment.created", subscriptionId: "sub_1" });
   });
 
   it("reads a one-time payment, which has no subscription", () => {

@@ -384,6 +384,9 @@ importers:
       concurrently:
         specifier: 'catalog:'
         version: 10.1.0
+      convex-test:
+        specifier: ^0.0.76
+        version: 0.0.76(convex@1.51.2(@clerk/react@6.22.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -2796,6 +2799,11 @@ packages:
 
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
+
+  convex-test@0.0.76:
+    resolution: {integrity: sha512-I0btEK1YAdqUMm056EEJOQk5IMmQvWlOg5jvPH7Q/yuw0M0RNQSmS+14s8VpAy5Lt3Ww9xUwt9JZtS7b6oAvPQ==}
+    peerDependencies:
+      convex: ^1.46.0
 
   convex@1.51.2:
     resolution: {integrity: sha512-FHTW+yxQ8NLTMmEup04gx1tQ+RXizHGmXETTT4w5zSAbrYixBIb3mw7rEFokTQSE/xp9JJbzNjJaAisGC9oxNw==}
@@ -6366,6 +6374,10 @@ snapshots:
       semver: 7.8.6
 
   convert-source-map@2.0.0: {}
+
+  convex-test@0.0.76(convex@1.51.2(@clerk/react@6.22.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)):
+    dependencies:
+      convex: 1.51.2(@clerk/react@6.22.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
 
   convex@1.51.2(@clerk/react@6.22.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1):
     dependencies:

@@ -95,9 +95,9 @@ export function readRebillNotification(body: unknown): RebillNotification | unde
         logId,
         event,
         subscriptionId: asId(data["subscriptionId"]),
-        paymentLinkId:
-          asId(data["paymentLinkId"]) ??
-          asId(asRecord(asRecord(data["payment"])["metadata"])["paymentLinkId"]),
+        // Hosted checkout metadata can include URL parameters. Without the
+        // provider's own link ID, let sync verify the payment and checkout.
+        paymentLinkId: asId(data["paymentLinkId"]),
       };
     case "subscription.created":
       return { logId, event, subscriptionId: asId(asRecord(data["subscription"])["id"]) };
