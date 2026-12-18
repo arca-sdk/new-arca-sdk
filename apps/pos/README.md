@@ -844,12 +844,12 @@ queda en el log): cerrarle la caja a un comercio que quizás está al día,
 porque Rebill le puso nombre a algo nuevo, le cuesta ventas; la gracia cuesta
 como mucho `GRACE_DAYS`.
 
-Cómo se mueve:
+La pantalla **Suscripción** y la página de retorno del pago se agregan en el PR #90.
+El flujo en Convex funciona así:
 
-1. El administrador va a **Suscripción** y `billing.createCheckout` crea en
-   Rebill un link de pago del plan, propio del negocio, y lo guarda. El primer
-   pago solo dice por qué link entró: así encuentra al negocio. Se abre en
-   otra pestaña (en el escritorio, en el navegador del sistema).
+1. Cuando un administrador llama a `billing.createCheckout`, Convex crea en
+   Rebill un link de pago del plan y lo guarda para identificar al negocio
+   cuando llegue el aviso del primer pago.
 2. Rebill avisa a `POST <CONVEX_SITE_URL>/webhooks/rebill` (`convex/http.ts`).
    Se verifica la firma (`x-rebill-signature`, HMAC-SHA256 del cuerpo tal como
    llegó), se descarta el aviso repetido por su `logId` y se responde enseguida.
@@ -858,8 +858,8 @@ Cómo se mueve:
    fecha, así que uno viejo repetido no puede pisar nada. Si Rebill no
    contesta reintenta sola, y un cron diario (`convex/crons.ts`) repasa todas
    las suscripciones vivas por si un aviso nunca llegó.
-4. La pantalla está suscripta a la fila, así que se destraba sola cuando entra
-   el pago, también en el escritorio.
+4. La consulta `billing.status` refleja el nuevo estado del negocio en cuanto
+   se actualiza la fila.
 
 Rebill cancela en el acto y para siempre (no existe "al final del período"),
 por eso `paidThrough` se guarda de este lado mientras la suscripción está al
@@ -883,7 +883,8 @@ no comparten ni ids ni webhooks):
    `subscription.renewal_soon`. El secreto `whsec_` se muestra una sola vez.
 4. **Settings → Notifications**: los avisos al cliente por cobro rechazado.
 
-En Convex: las variables de `.env.example`. `APP_URL` es adonde Rebill manda
+En Convex, configurá las variables de `.env.example`. Dejá `APP_URL` sin definir
+hasta publicar la página de retorno. Esa URL es adonde Rebill manda
 al navegador después de pagar (`/billing/return`, que no pide sesión porque
 en el escritorio es otro navegador); Rebill rechaza `localhost`, así que en
 desarrollo se deja sin definir y Rebill muestra su propia pantalla. Para
