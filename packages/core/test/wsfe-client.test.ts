@@ -2,7 +2,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vitest";
 import { ArcaAuthError, ArcaConfigurationError, WsfeClient, createArcaClient } from "../src";
-import type { FECAESolicitarResponse } from "../src";
+import type { FECAEDetRequest, FECAESolicitarResponse } from "../src";
 
 function soapEnvelope(inner: string): string {
   return (
@@ -49,6 +49,19 @@ describe("createArcaClient", () => {
   });
 });
 
+const detail: FECAEDetRequest = {
+  Concepto: 1, DocTipo: 99, DocNro: 0, CbteDesde: 43, CbteHasta: 43, CbteFch: "20260814",
+  ImpTotal: 121, ImpTotConc: 0, ImpNeto: 100, ImpOpEx: 0, ImpTrib: 0, ImpIVA: 21,
+  MonId: "PES", MonCotiz: 1, CondicionIVAReceptorId: 5,
+};
+
+const caeRequest = {
+  FeCAEReq: {
+    FeCabReq: { CantReg: 1, PtoVta: 3, CbteTipo: 6 },
+    FeDetReq: { FECAEDetRequest: [{ ...detail, Iva: { AlicIva: [{ Id: 5, BaseImp: 100, Importe: 21 }] } }] },
+  },
+};
+
 describe("WsfeClient", () => {
   it("injects Auth from the auth provider into authenticated calls", async () => {
     const response = soapEnvelope(
@@ -67,7 +80,7 @@ describe("WsfeClient", () => {
       fetch: fetchMock,
     });
 
-    const result = await client.wsfe.FECompUltimoAutorizado({ PtoVta: 3, CbteTipo: 11 });
+    const result = await client.wsfe.FECompUltimoAutorizado({ CbteTipo: 11, PtoVta: 3 });
 
     expect(result).toEqual({ PtoVta: 3, CbteTipo: 11, CbteNro: 42 });
     expect(result.CbteNro).toBeTypeOf("number");
@@ -113,7 +126,7 @@ describe("WsfeClient", () => {
       '<FECAESolicitarResponse xmlns="http://ar.gov.afip.dif.FEV1/">' +
         "<FECAESolicitarResult>" +
         "<FeCabResp>" +
-        "<Cuit>20123456786</Cuit><PtoVta>3</PtoVta><CbteTipo>11</CbteTipo>" +
+        "<Cuit>20123456786</Cuit><PtoVta>3</PtoVta><CbteTipo>6</CbteTipo>" +
         "<FchProceso>20260814101530</FchProceso><CantReg>1</CantReg><Resultado>A</Resultado><Reproceso>N</Reproceso>" +
         "</FeCabResp>" +
         "<FeDetResp>" +
@@ -136,36 +149,12 @@ describe("WsfeClient", () => {
       fetch: fetchReturning(response),
     });
 
-    const result: FECAESolicitarResponse = await client.wsfe.FECAESolicitar({
-      FeCAEReq: {
-        FeCabReq: { CantReg: 1, PtoVta: 3, CbteTipo: 11 },
-        FeDetReq: {
-          FECAEDetRequest: [
-            {
-              Concepto: 1,
-              DocTipo: 99,
-              DocNro: 0,
-              CbteDesde: 43,
-              CbteHasta: 43,
-              CbteFch: "20260814",
-              ImpTotal: 121,
-              ImpTotConc: 0,
-              ImpNeto: 100,
-              ImpOpEx: 0,
-              ImpTrib: 0,
-              ImpIVA: 21,
-              MonId: "PES",
-              MonCotiz: 1,
-            },
-          ],
-        },
-      },
-    });
+    const result: FECAESolicitarResponse = await client.wsfe.FECAESolicitar(caeRequest);
 
     expect(result.FeCabResp).toEqual({
       Cuit: 20_123_456_786,
       PtoVta: 3,
-      CbteTipo: 11,
+      CbteTipo: 6,
       FchProceso: "20260814101530",
       CantReg: 1,
       Resultado: "A",
@@ -201,12 +190,85 @@ describe("WsfeClient", () => {
       fetch: fetchReturning(response),
     });
 
-    const result = await client.wsfe.FECAESolicitar({ FeCAEReq: {} });
+    const result = await client.wsfe.FECAESolicitar(caeRequest);
 
     expect(result.Errors?.Err).toEqual([
       { Code: 10_016, Msg: "Campo CbteDesde invalido" },
       { Code: 10_018, Msg: "Otro error" },
     ]);
+  });
+
+  it("orders nested voucher fields by the WSDL without reordering items or mutating input", async () => {
+    const { wsfe } = createArcaClient({
+      environment: "homologacion", cuit: 20_123_456_786, auth: { token: "t", sign: "s" },
+      fetch: fetchReturning(soapEnvelope("<FECAESolicitarResult/>")),
+    });
+    const credit = {
+      Iva: { AlicIva: [{ Importe: 21, Id: 5, BaseImp: 100 }] },
+      CbtesAsoc: { CbteAsoc: [{ Nro: 9, PtoVta: 3, Tipo: 6 }, { Nro: 4, Tipo: 6, PtoVta: 3 }] },
+      ...detail,
+    };
+    await wsfe.requestCAE({
+      FeCAEReq: {
+        FeDetReq: { FECAEDetRequest: [credit] },
+        FeCabReq: { CbteTipo: 8, CantReg: 1, PtoVta: 3 },
+      },
+    });
+    expect(wsfe.lastRequestXml).toContain(
+      "<FeCabReq><CantReg>1</CantReg><PtoVta>3</PtoVta><CbteTipo>8</CbteTipo></FeCabReq><FeDetReq>",
+    );
+    expect(wsfe.lastRequestXml).toContain(
+      "<MonId>PES</MonId><MonCotiz>1</MonCotiz><CondicionIVAReceptorId>5</CondicionIVAReceptorId>" +
+      "<CbtesAsoc><CbteAsoc><Tipo>6</Tipo><PtoVta>3</PtoVta><Nro>9</Nro></CbteAsoc>" +
+      "<CbteAsoc><Tipo>6</Tipo><PtoVta>3</PtoVta><Nro>4</Nro></CbteAsoc></CbtesAsoc>" +
+      "<Iva><AlicIva><Id>5</Id><BaseImp>100</BaseImp><Importe>21</Importe></AlicIva></Iva>",
+    );
+    expect(Object.keys(credit)[0]).toBe("Iva");
+  });
+
+  it("rejects a missing or malformed IVA condition anywhere in a batch before authentication", async () => {
+    const auth = vi.fn(async () => ({ token: "t", sign: "s" }));
+    const { wsfe } = createArcaClient({
+      environment: "homologacion", cuit: 20_123_456_786, auth, fetch: fetchReturning("unused"),
+    });
+    await expect(wsfe.FECAESolicitar({
+      FeCAEReq: { FeDetReq: { FECAEDetRequest: [] } },
+    })).rejects.toBeInstanceOf(ArcaConfigurationError);
+    for (const id of [undefined, null, 0, -1, 1.5, "5", 100]) {
+      const invalid = { ...detail, CondicionIVAReceptorId: id as number };
+      await expect(wsfe.FECAESolicitar({
+        FeCAEReq: { FeDetReq: { FECAEDetRequest: [detail, invalid] } },
+      })).rejects.toThrow(/detail 2.*CondicionIVAReceptorId/);
+      await expect(wsfe.FECAEARegInformativo({
+        FeCAEARegInfReq: { FeDetReq: { FECAEADetRequest: [{ ...invalid, CbteFchHsGen: "20261218123456" }] } },
+      })).rejects.toThrow(/CondicionIVAReceptorId/);
+    }
+    expect(auth).not.toHaveBeenCalled();
+  });
+
+  it("validates CAEA generation timestamps in the lazy Effect and orders the extension after its base", async () => {
+    const auth = vi.fn(async () => ({ token: "t", sign: "s" }));
+    const { wsfe } = createArcaClient({
+      environment: "homologacion", cuit: 20_123_456_786, auth,
+      fetch: fetchReturning(soapEnvelope("<FECAEARegInformativoResult/>")),
+    });
+    const report = (timestamp: string) => wsfe.execute("FECAEARegInformativo", {
+      FeCAEARegInfReq: {
+        FeCabReq: { PtoVta: 3, CbteTipo: 6, CantReg: 1 },
+        FeDetReq: { FECAEADetRequest: [{ CbteFchHsGen: timestamp, CAEA: "12345678901234", ...detail }] },
+      },
+    });
+    for (const invalid of [undefined, "", "20260229000000", "20260814240000", "20260814120060", "202608141200"]) {
+      const error = await Effect.runPromise(Effect.flip(report(invalid as string)));
+      expect(error).toBeInstanceOf(ArcaConfigurationError);
+      expect(error.message).toContain("CbteFchHsGen");
+    }
+    expect(auth).not.toHaveBeenCalled();
+    await Effect.runPromise(report("20240229235959"));
+    expect(wsfe.lastRequestXml).toContain(
+      "<CondicionIVAReceptorId>5</CondicionIVAReceptorId><CAEA>12345678901234</CAEA>" +
+      "<CbteFchHsGen>20240229235959</CbteFchHsGen></FECAEADetRequest>",
+    );
   });
 
   it("decodes FEParamGet* list responses into arrays", async () => {

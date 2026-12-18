@@ -27,10 +27,11 @@ const ALL_OPERATIONS = [
 ] as const;
 
 describe("WSFE generated metadata", () => {
-  it("covers all 22 operations with a known result type", () => {
+  it("covers all 22 operations with request fields and a known result type", () => {
     expect(Object.keys(WSFE_OPERATION_RESULT_TYPES).sort()).toEqual([...ALL_OPERATIONS].sort());
 
     for (const operation of ALL_OPERATIONS) {
+      expect(WSFE_COMPLEX_TYPES[operation], `request fields for ${operation}`).toBeDefined();
       const resultType = WSFE_OPERATION_RESULT_TYPES[operation];
 
       expect(resultType, `result type for ${operation}`).toBeTypeOf("string");

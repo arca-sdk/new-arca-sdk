@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ArcaAmbiguousEmissionError,
   ArcaAuthError,
+  ArcaConfigurationError,
   ArcaEmissionPendingError,
   ArcaNetworkError,
   ArcaSoapFaultError,
+  createArcaClient,
   emitVoucher,
   findAuthorizedVoucher,
   underEmissionClaim,
@@ -103,6 +105,33 @@ function fakeWsfe(handlers: {
 const networkError = () => new ArcaNetworkError("socket hang up");
 
 describe("emitVoucher", () => {
+  it("serializes assigned voucher numbers before the date and totals", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(
+        "<Envelope><Body><FECompUltimoAutorizadoResult><CbteNro>42</CbteNro></FECompUltimoAutorizadoResult></Body></Envelope>",
+      ))
+      .mockResolvedValueOnce(new Response(
+        "<Envelope><Body><FECAESolicitarResult><Errors><Err><Code>10016</Code></Err></Errors></FECAESolicitarResult></Body></Envelope>",
+      ));
+    const { wsfe } = createArcaClient({
+      environment: "homologacion", cuit: 20_123_456_786, auth: { token: "t", sign: "s" }, fetch,
+    });
+    await emitVoucher(wsfe, REQUEST);
+    expect(wsfe.lastRequestXml).toContain(
+      "<DocNro>0</DocNro><CbteDesde>43</CbteDesde><CbteHasta>43</CbteHasta><CbteFch>20260918</CbteFch><ImpTotal>",
+    );
+  });
+
+  it("rejects an invalid receiver condition before numbering or recording an attempt", async () => {
+    const { client, wsfe } = fakeWsfe({});
+    const onAttempt = vi.fn();
+    await expect(emitVoucher(client, {
+      ...REQUEST, detail: { ...DETAIL, CondicionIVAReceptorId: 0 },
+    }, { onAttempt })).rejects.toBeInstanceOf(ArcaConfigurationError);
+    expect(wsfe.FECompUltimoAutorizado).not.toHaveBeenCalled();
+    expect(onAttempt).not.toHaveBeenCalled();
+  });
+
   it("numbers the voucher after the last authorized one and returns the CAE", async () => {
     const { wsfe, client } = fakeWsfe({});
     const onAttempt = vi.fn();

@@ -2,10 +2,9 @@
  * GENERATED FILE - do not edit by hand.
  * Produced by scripts/generate-wsfe-metadata.mjs from wsdl/wsfev1.homo.wsdl.
  *
- * Static metadata for decoding WSFEv1 document/literal responses:
- * which fields are arrays, which are numeric/boolean, and how complex types
- * nest. Dates (e.g. CbteFch, CAEFchVto) are xs:string in the WSDL and are
- * kept as the yyyymmdd strings ARCA returns.
+ * Field maps preserve xs:sequence order for WSFEv1 requests, including
+ * inline operation types. The response decoder uses the same maps for
+ * repeated fields, nested types and numeric/boolean coercion.
  */
 
 export type WsfePrimitiveKind = "string" | "number" | "boolean";
@@ -209,6 +208,11 @@ export const WSFE_COMPLEX_TYPES: Readonly<Record<string, WsfeComplexTypeMetadata
     "Resultado": { primitive: "string" },
     "Reproceso": { primitive: "string" },
   },
+  "FECAEAConsultar": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "Periodo": { primitive: "number" },
+    "Orden": { primitive: "number" },
+  },
   "FECAEADetRequest": {
     "Concepto": { primitive: "number" },
     "DocTipo": { primitive: "number" },
@@ -265,6 +269,10 @@ export const WSFE_COMPLEX_TYPES: Readonly<Record<string, WsfeComplexTypeMetadata
     "Errors": { complexType: "ArrayOfErr" },
     "Events": { complexType: "ArrayOfEvt" },
   },
+  "FECAEARegInformativo": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "FeCAEARegInfReq": { complexType: "FECAEARequest" },
+  },
   "FECAEARequest": {
     "FeCabReq": { complexType: "FECAEACabRequest" },
     "FeDetReq": { complexType: "ArrayOfFECAEADetRequest" },
@@ -292,6 +300,21 @@ export const WSFE_COMPLEX_TYPES: Readonly<Record<string, WsfeComplexTypeMetadata
     "Resultado": { primitive: "string" },
     "Errors": { complexType: "ArrayOfErr" },
     "Events": { complexType: "ArrayOfEvt" },
+  },
+  "FECAEASinMovimientoConsultar": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "CAEA": { primitive: "string" },
+    "PtoVta": { primitive: "number" },
+  },
+  "FECAEASinMovimientoInformar": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "PtoVta": { primitive: "number" },
+    "CAEA": { primitive: "string" },
+  },
+  "FECAEASolicitar": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "Periodo": { primitive: "number" },
+    "Orden": { primitive: "number" },
   },
   "FECAECabRequest": {
     "CantReg": { primitive: "number" },
@@ -357,6 +380,10 @@ export const WSFE_COMPLEX_TYPES: Readonly<Record<string, WsfeComplexTypeMetadata
     "Events": { complexType: "ArrayOfEvt" },
     "Errors": { complexType: "ArrayOfErr" },
   },
+  "FECAESolicitar": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "FeCAEReq": { complexType: "FECAERequest" },
+  },
   "FECabRequest": {
     "CantReg": { primitive: "number" },
     "PtoVta": { primitive: "number" },
@@ -417,6 +444,18 @@ export const WSFE_COMPLEX_TYPES: Readonly<Record<string, WsfeComplexTypeMetadata
     "Errors": { complexType: "ArrayOfErr" },
     "Events": { complexType: "ArrayOfEvt" },
   },
+  "FECompConsultar": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "FeCompConsReq": { complexType: "FECompConsultaReq" },
+  },
+  "FECompTotXRequest": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FECompUltimoAutorizado": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "PtoVta": { primitive: "number" },
+    "CbteTipo": { primitive: "number" },
+  },
   "FECotizacionResponse": {
     "ResultGet": { complexType: "Cotizacion" },
     "Errors": { complexType: "ArrayOfErr" },
@@ -460,10 +499,50 @@ export const WSFE_COMPLEX_TYPES: Readonly<Record<string, WsfeComplexTypeMetadata
     "Resultado": { primitive: "string" },
     "Observaciones": { complexType: "ArrayOfObs" },
   },
+  "FEDummy": {},
   "FEPaisResponse": {
     "ResultGet": { complexType: "ArrayOfPaisTipo" },
     "Errors": { complexType: "ArrayOfErr" },
     "Events": { complexType: "ArrayOfEvt" },
+  },
+  "FEParamGetActividades": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FEParamGetCondicionIvaReceptor": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "ClaseCmp": { primitive: "string" },
+  },
+  "FEParamGetCotizacion": {
+    "Auth": { complexType: "FEAuthRequest" },
+    "MonId": { primitive: "string" },
+    "FchCotiz": { primitive: "string" },
+  },
+  "FEParamGetPtosVenta": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FEParamGetTiposCbte": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FEParamGetTiposConcepto": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FEParamGetTiposDoc": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FEParamGetTiposIva": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FEParamGetTiposMonedas": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FEParamGetTiposOpcional": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FEParamGetTiposPaises": {
+    "Auth": { complexType: "FEAuthRequest" },
+  },
+  "FEParamGetTiposTributos": {
+    "Auth": { complexType: "FEAuthRequest" },
   },
   "FEPtoVentaResponse": {
     "ResultGet": { complexType: "ArrayOfPtoVenta" },
