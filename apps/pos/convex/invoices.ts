@@ -9,6 +9,7 @@ import {
 } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
+import { requireSubscription } from "./billing";
 import { configForOrg } from "./config";
 import { productForBarcode } from "./products";
 import { unitCostOfLine } from "../src/lib/margin";
@@ -26,7 +27,7 @@ import {
 import type { Doc, Id } from "./_generated/dataModel";
 
 /** The invoiceOperations row for one (business, operationId), if any. */
-function operationByKey(ctx: MutationCtx, orgId: string, operationId: string) {
+export function operationByKey(ctx: MutationCtx, orgId: string, operationId: string) {
   return ctx.db
     .query("invoiceOperations")
     .withIndex("by_org_operation", (q) =>
@@ -642,6 +643,17 @@ export const noteOperationAttempt = mutation({
     ) {
       throw new Error("La operación ya no está en curso.");
     }
+    // Recovery can reuse the original voucher. If another register took
+    // its number, requesting the next one is a new emission.
+    const { pointOfSale, voucherType, voucherNumber } = args.attempt;
+    if (
+      existing.attempt?.pointOfSale === pointOfSale &&
+      existing.attempt.voucherType === voucherType &&
+      existing.attempt.voucherNumber === voucherNumber
+    ) {
+      return;
+    }
+    if (!isCreditNoteType(voucherType)) await requireSubscription(ctx, orgId);
     await ctx.db.patch(existing._id, { attempt: args.attempt });
   },
 });

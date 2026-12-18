@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import {
   isKnownRebillStatus,
   statusFromRebill,
+  subscriptionAccess,
   trialEndsAt,
 } from "../src/lib/subscription";
 import { internal } from "./_generated/api";
@@ -64,6 +65,23 @@ async function ensureSubscription(
     trialEndsAt: trialEndsAt(Date.now()),
   });
   return (await ctx.db.get(id))!;
+}
+
+/**
+ * Stops a business that is not paid up from ringing up anything new. Called
+ * by the mutations that start a sale, after their idempotency lookup, so the
+ * retry of something already recorded still gets its answer.
+ *
+ * Never call it from `invoices.recordInvoice`: by then ARCA has issued the
+ * CAE, and a factura that exists must be stored whatever the business owes.
+ */
+export async function requireSubscription(ctx: MutationCtx, orgId: string): Promise<void> {
+  const row = await ensureSubscription(ctx, orgId);
+  if (!subscriptionAccess(row, Date.now()).allowed) {
+    throw new Error(
+      "La suscripción del negocio está vencida. Un administrador puede renovarla en Suscripción.",
+    );
+  }
 }
 
 /**

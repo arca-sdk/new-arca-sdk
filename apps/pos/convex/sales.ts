@@ -1,11 +1,13 @@
 import { v } from "convex/values";
-import { isValidDiscountPercent } from "@arca-sdk/core/invoice";
+import { isValidDiscountPercent, VOUCHER_TYPE_BY_CLASS } from "@arca-sdk/core/invoice";
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
+import { requireSubscription } from "./billing";
 import {
   consumeStock,
   HISTORY_DAY_LIMIT,
   invoiceableSale,
+  operationByKey,
   RECENT_LIMIT,
   withUnitCosts,
 } from "./invoices";
@@ -78,6 +80,20 @@ export const recordSale = mutation({
     assertValidUtcOffset(args.utcOffsetMinutes);
     const existing = await saleByOperationId(ctx, orgId, args.operationId);
     if (existing) return existing;
+
+    // ARCA may have received the request just before the plan expired.
+    // Only a matching, already attempted invoice can finish as a pending ticket.
+    const pending = args.pendingInvoice;
+    const claim = pending?.operationId === args.operationId
+      ? await operationByKey(ctx, orgId, args.operationId)
+      : null;
+    if (
+      !pending ||
+      claim?.status !== "pending" ||
+      claim.attempt?.voucherType !== VOUCHER_TYPE_BY_CLASS[pending.invoiceClass]
+    ) {
+      await requireSubscription(ctx, orgId);
+    }
 
     if (!Number.isInteger(args.totalCents) || args.totalCents <= 0) {
       throw new Error("El total debe ser un entero positivo en centavos.");

@@ -94,6 +94,7 @@ import {
   type PaymentMethod,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
+import { useSubscription } from "#/lib/use-subscription.ts";
 import {
   lookupCandidates,
   resolveScan,
@@ -229,6 +230,30 @@ interface ExchangeOutcome {
  */
 function Home() {
   const { data: settings } = useQuery(settingsQueryOptions);
+  const { access, data } = useSubscription();
+
+  // Only the register closes. Keep its navigation and the back office
+  // available for receipts and returns, even when the trial has ended.
+  if (access && !access.allowed) {
+    return (
+      <RegisterScreen>
+        <div className="m-auto flex max-w-md flex-col gap-4 p-4 text-center">
+          <h1 className="text-xl font-semibold tracking-tight">
+            La suscripción del negocio está vencida
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {data?.isAdmin
+              ? "Renovala para volver a vender."
+              : "Avisale a un administrador del negocio para que la renueve."}
+          </p>
+          <Button render={<Link to="/billing" />}>Ver suscripción</Button>
+          <Button variant="outline" render={<Link to="/history" />}>
+            Comprobantes y devoluciones
+          </Button>
+        </div>
+      </RegisterScreen>
+    );
+  }
 
   if (!settings) {
     return (

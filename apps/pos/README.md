@@ -831,7 +831,7 @@ que cobra [Rebill](https://docs.rebill.com) con tarjeta. La fila del negocio
 en `subscriptions` es una copia de lo que dice Rebill; qué puede hacer el
 negocio con eso lo decide `subscriptionAccess` (`src/lib/subscription.ts`):
 
-| Estado | Entra | Hasta |
+| Estado | Puede vender | Hasta |
 |---|---|---|
 | Prueba gratis (`TRIAL_DAYS`, 30 días desde la primera visita) | sí | fin de la prueba |
 | Al día | sí | fin del mes pago, más la gracia si se demora la renovación |
@@ -843,6 +843,19 @@ Un estado de Rebill que este código no conoce cuenta como cobro fallido (y
 queda en el log): cerrarle la caja a un comercio que quizás está al día,
 porque Rebill le puso nombre a algo nuevo, le cuesta ventas; la gracia cuesta
 como mucho `GRACE_DAYS`.
+
+Cuando vence la suscripción, la caja ofrece renovar el plan o ir a
+**Comprobantes**. Las devoluciones, las notas de crédito, los informes y el
+catálogo siguen disponibles. Mientras se carga el estado, la caja sigue visible.
+
+Convex controla la suscripción en `sales.recordSale` y, antes de pedir una
+autorización nueva a ARCA, en `invoices.noteOperationAttempt`. Facturar un
+ticket anterior o reintentar una factura rechazada requiere una suscripción
+vigente. Se puede recuperar una venta ya registrada, consultar una factura
+aprobada y terminar de guardar una operación enviada a ARCA aunque el plan
+haya vencido. Para reintentar una factura sin respuesta con el plan vencido,
+deben coincidir el punto de venta, el tipo y el número del comprobante original.
+`invoices.recordInvoice` siempre puede registrar la respuesta.
 
 El administrador abre **Suscripción** para pagar, cambiar la tarjeta o dar
 de baja el plan. El enlace de pago se abre en otra pestaña o, en la app de
