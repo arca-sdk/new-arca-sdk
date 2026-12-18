@@ -1,17 +1,27 @@
 import { useEffect, useState, type CSSProperties } from "react";
-import { Link } from "@tanstack/react-router";
+import { useMutation } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Pencil } from "lucide-react";
 import { Button } from "@arca-sdk/ui/components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@arca-sdk/ui/components/dialog";
 import type { api } from "../../convex/_generated/api";
 import { describe, TileContent, placementProps } from "./table-tile";
-import { type Floor, type Section } from "#/lib/table-layout";
+import type { Floor, FloorTable, Section } from "#/lib/table-layout";
 import { COLUMNS } from "#/lib/table-grid";
 import { LayoutEditor } from "./layout-editor";
 
 export type FloorProps = {
   floor: Floor;
   section: Section;
+  openTable: (args: FunctionArgs<typeof api.orders.openTable>) => Promise<unknown>;
   saveLayoutDraft: (
     args: FunctionArgs<typeof api.tables.saveLayoutDraft>,
   ) => Promise<FunctionReturnType<typeof api.tables.saveLayoutDraft>>;
@@ -88,32 +98,120 @@ export function TableFloor(props: FloorProps) {
               Sin mesas en esta sección.{cashier && " Tocá Editar para agregar una."}
             </p>
           ) : (
-            <div className="floor-grid">
-              {section.tables
-                .slice()
-                .sort((a, b) => a.position - b.position)
-                .map((table) => {
-                  const label = describe(table);
-                  return (
-                    <Link
-                      key={table._id}
-                      className="floor-tile"
-                      {...placementProps(table)}
-                      data-state={table.state}
-                      to="/table/$tableId"
-                      params={{ tableId: table._id }}
-                      aria-label={label}
-                      title={label}
-                    >
-                      <TileContent number={table.number} table={table} now={now} />
-                    </Link>
-                  );
-                })}
-            </div>
+            <TableGrid section={section} now={now} openTable={props.openTable} />
           )}
-          <p className="floor-hint">Tocá una mesa para ver la comanda.</p>
+          <p className="floor-hint">Tocá una mesa para abrirla o ver la comanda.</p>
         </>
       )}
     </section>
+  );
+}
+
+function TableGrid({
+  section,
+  now,
+  openTable,
+}: Pick<FloorProps, "section" | "openTable"> & { now: number }) {
+  const navigate = useNavigate();
+  const [selectedId, setSelectedId] = useState<FloorTable["_id"] | null>(null);
+  const open = useMutation({ mutationFn: openTable });
+  const selected = section.tables.find((table) => table._id === selectedId);
+
+  // A live floor update can arrive before our own mutation resolves.
+  if (selectedId && selected?.state !== "available" && !open.isPending) {
+    setSelectedId(null);
+  }
+
+  function confirm(destination: "floor" | "order") {
+    if (!selected || open.isPending) return;
+    const tableId = selected._id;
+    open.mutate(
+      { tableId },
+      {
+        onSuccess: () => {
+          setSelectedId(null);
+          if (destination === "order") {
+            void navigate({ to: "/table/$tableId", params: { tableId } });
+          }
+        },
+      },
+    );
+  }
+
+  return (
+    <>
+      <div className="floor-grid">
+        {section.tables
+          .slice()
+          .sort((a, b) => a.position - b.position)
+          .map((table) => {
+            const label = describe(table);
+            const tile = {
+              ...placementProps(table),
+              className: "floor-tile",
+              "data-state": table.state,
+              "aria-label": label,
+              title: label,
+            };
+            const content = <TileContent number={table.number} table={table} now={now} />;
+            return table.state === "available" ? (
+              <button
+                key={table._id}
+                {...tile}
+                type="button"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  open.reset();
+                  setSelectedId(table._id);
+                }}
+              >
+                {content}
+              </button>
+            ) : (
+              <Link
+                key={table._id}
+                {...tile}
+                to="/table/$tableId"
+                params={{ tableId: table._id }}
+              >
+                {content}
+              </Link>
+            );
+          })}
+      </div>
+      {selected && (
+        <Dialog
+          open
+          onOpenChange={(visible) => {
+            if (!visible && !open.isPending) setSelectedId(null);
+          }}
+        >
+          <DialogContent className="sm:max-w-sm" showCloseButton={!open.isPending}>
+            <DialogHeader>
+              <DialogTitle>Mesa {selected.number}</DialogTitle>
+              <DialogDescription>{section.name} · Libre</DialogDescription>
+            </DialogHeader>
+            {open.isError && (
+              <p role="alert" className="text-sm text-destructive">
+                No se pudo abrir la mesa. Volvé a intentarlo.
+              </p>
+            )}
+            <DialogFooter className="flex-col">
+              <Button size="lg" disabled={open.isPending} onClick={() => confirm("floor")}>
+                {open.isPending ? "Abriendo…" : "Abrir mesa"}
+              </Button>
+              <Button
+                size="lg"
+                variant="outline"
+                disabled={open.isPending}
+                onClick={() => confirm("order")}
+              >
+                Abrir y ver comanda
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
   );
 }

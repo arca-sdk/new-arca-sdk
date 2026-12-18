@@ -327,7 +327,7 @@ export function LayoutEditor({
               <button
                 key={number}
                 type="button"
-                className="floor-tile"
+                className="floor-tile floor-tile-edit"
                 data-new={!table}
                 data-state={table?.state ?? "available"}
                 data-lifted={lifted}

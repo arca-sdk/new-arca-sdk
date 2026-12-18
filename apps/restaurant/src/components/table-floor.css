@@ -118,7 +118,8 @@
   min-width: 0;
 }
 
-a.floor-tile {
+.floor-tile:not(.floor-tile-edit) {
+  cursor: pointer;
   grid-column: calc(var(--col) + 1) / span var(--cols);
   grid-row: calc(var(--row) + 1) / span var(--rows);
 }
@@ -208,7 +209,7 @@ button.floor-cell {
 
 /* Translate independently of the lift scale so the pointer stays anchored.
    Interrupted previews reverse from the current position, even on drop. */
-button.floor-tile, .floor-target, .resize-frame {
+.floor-tile-edit, .floor-target, .resize-frame {
   position: absolute;
   z-index: 0;
   inset: 0 auto auto 0;
@@ -218,7 +219,7 @@ button.floor-tile, .floor-target, .resize-frame {
   border-radius: 10px;
 }
 
-button.floor-tile, .resize-frame {
+.floor-tile-edit, .resize-frame {
   touch-action: none;
   cursor: grab;
   transition: translate 235ms cubic-bezier(.22, 1, .36, 1),
@@ -269,7 +270,7 @@ button.floor-tile, .resize-frame {
 .resize-handle[data-edge="bottom"] { top: calc(100% + 6px); left: 50%; cursor: ns-resize; }
 
 /* The fixed edge must stay still when resizing from the left or top. */
-.resize-frame, button.floor-tile[aria-pressed="true"] {
+.resize-frame, .floor-tile-edit[aria-pressed="true"] {
   transition: translate 165ms ease-out, width 165ms ease-out, height 165ms ease-out;
 }
 
@@ -279,7 +280,7 @@ button.floor-tile, .resize-frame {
   transition-delay: 65ms, 0s, 0s, 0s;
 }
 
-button.floor-tile[data-lifted="true"] {
+.floor-tile-edit[data-lifted="true"] {
   translate: var(--drag-x) var(--drag-y);
   transition: scale 150ms ease-out, filter 150ms ease-out;
   scale: 1.04;
@@ -317,7 +318,7 @@ button.floor-tile[data-lifted="true"] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  button.floor-tile, button.floor-tile[aria-pressed], .resize-frame {
+  .floor-tile-edit, .floor-tile-edit[aria-pressed], .resize-frame {
     transition: none;
     scale: 1;
   }
