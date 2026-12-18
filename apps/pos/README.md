@@ -844,8 +844,10 @@ queda en el log): cerrarle la caja a un comercio que quizás está al día,
 porque Rebill le puso nombre a algo nuevo, le cuesta ventas; la gracia cuesta
 como mucho `GRACE_DAYS`.
 
-La pantalla **Suscripción** y la página de retorno del pago se agregan en el PR #90.
-El flujo en Convex funciona así:
+El administrador abre **Suscripción** para pagar, cambiar la tarjeta o dar
+de baja el plan. El enlace de pago se abre en otra pestaña o, en la app de
+escritorio, en el navegador del sistema. La pantalla se actualiza cuando
+Convex recibe el aviso de Rebill.
 
 1. Cuando un administrador llama a `billing.createCheckout`, Convex crea en
    Rebill un link de pago del plan y lo guarda para identificar al negocio

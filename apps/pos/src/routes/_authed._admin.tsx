@@ -1,5 +1,6 @@
 import { Link, Outlet, createFileRoute } from "@tanstack/react-router";
 import { UserButton } from "@clerk/tanstack-react-start";
+import { Authenticated } from "convex/react";
 import {
   MobileNav,
   MobileNavGroup,
@@ -9,6 +10,7 @@ import { UpdateBanner } from "@arca-sdk/ui/components/update-banner";
 import { APP_VERSION } from "@arca-sdk/ui/lib/app-update";
 import { ConnectionBanner } from "#/components/connection-banner.tsx";
 import { EnvironmentBadge } from "#/components/environment-badge.tsx";
+import { SubscriptionBanner } from "#/components/subscription-banner.tsx";
 
 /**
  * Pathless layout for the back office (comprobantes, catálogo, promociones,
@@ -31,10 +33,11 @@ const navLinks = [
   { to: "/labels", label: "Etiquetas" },
   { to: "/online-store", label: "Tienda" },
   { to: "/settings", label: "Configuración" },
+  { to: "/billing", label: "Suscripción" },
 ] as const;
 
 const navLinkClass =
-  "rounded-md px-3 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground";
+  "rounded-md px-1.5 py-1.5 text-muted-foreground transition-colors hover:text-foreground data-[status=active]:bg-muted data-[status=active]:text-foreground";
 
 /** Where the owner adds cashiers; only admins see it. */
 const teamLink = { to: "/members/$", label: "Equipo" } as const;
@@ -65,7 +68,7 @@ function AdminShell() {
           <EnvironmentBadge />
         </div>
         <div className="flex items-center gap-3 text-sm">
-          <nav className="hidden items-center gap-1 lg:flex">
+          <nav className="hidden flex-wrap items-center justify-end gap-1 lg:flex">
             {links.map((link) => (
               <Link key={link.to} to={link.to} className={navLinkClass}>
                 {link.label}
@@ -78,6 +81,9 @@ function AdminShell() {
       <main className="flex flex-1 flex-col gap-6 py-8 print:py-0">
         <UpdateBanner className="print:hidden" />
         <ConnectionBanner className="print:hidden" />
+        <Authenticated>
+          <SubscriptionBanner className="print:hidden" />
+        </Authenticated>
         <Outlet />
       </main>
       <footer className="flex justify-between gap-4 border-t py-4 text-xs text-muted-foreground print:hidden">
