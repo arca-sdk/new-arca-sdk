@@ -10,12 +10,15 @@
 
 import type * as analytics from "../analytics.js";
 import type * as auth from "../auth.js";
+import type * as billing from "../billing.js";
 import type * as config from "../config.js";
 import type * as crons from "../crons.js";
 import type * as effect from "../effect.js";
+import type * as http from "../http.js";
 import type * as invoices from "../invoices.js";
 import type * as products from "../products.js";
 import type * as promotions from "../promotions.js";
+import type * as rebill from "../rebill.js";
 import type * as returns from "../returns.js";
 import type * as sales from "../sales.js";
 import type * as settings from "../settings.js";
@@ -34,12 +37,15 @@ import type {
 declare const fullApi: ApiFromModules<{
   analytics: typeof analytics;
   auth: typeof auth;
+  billing: typeof billing;
   config: typeof config;
   crons: typeof crons;
   effect: typeof effect;
+  http: typeof http;
   invoices: typeof invoices;
   products: typeof products;
   promotions: typeof promotions;
+  rebill: typeof rebill;
   returns: typeof returns;
   sales: typeof sales;
   settings: typeof settings;

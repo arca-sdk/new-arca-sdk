@@ -824,6 +824,77 @@ ajustan en la caja.
 Cada venta y cada comprobante guarda en `createdBy` quién lo hizo; es solo
 informativo, el dueño de la fila sigue siendo el negocio.
 
+## Suscripción
+
+Cada negocio paga una suscripción mensual (ARS 50.000, `SUBSCRIPTION_PRICE_ARS`)
+que cobra [Rebill](https://docs.rebill.com) con tarjeta. La fila del negocio
+en `subscriptions` es una copia de lo que dice Rebill; qué puede hacer el
+negocio con eso lo decide `subscriptionAccess` (`src/lib/subscription.ts`):
+
+| Estado | Entra | Hasta |
+|---|---|---|
+| Prueba gratis (`TRIAL_DAYS`, 30 días desde la primera visita) | sí | fin de la prueba |
+| Al día | sí | fin del mes pago, más la gracia si se demora la renovación |
+| Falló un cobro (Rebill reintenta, o se rindió y la pausó) | sí | `GRACE_DAYS` (10) después del último día pago |
+| Cancelada | sí | el último día que ya estaba pago |
+| Prueba terminada, gracia vencida o cancelada sin días pagos | no | |
+
+Un estado de Rebill que este código no conoce cuenta como cobro fallido (y
+queda en el log): cerrarle la caja a un comercio que quizás está al día,
+porque Rebill le puso nombre a algo nuevo, le cuesta ventas; la gracia cuesta
+como mucho `GRACE_DAYS`.
+
+La pantalla **Suscripción** y la página de retorno del pago se agregan en el PR #90.
+El flujo en Convex funciona así:
+
+1. Cuando un administrador llama a `billing.createCheckout`, Convex crea en
+   Rebill un link de pago del plan y lo guarda para identificar al negocio
+   cuando llegue el aviso del primer pago.
+2. Rebill avisa a `POST <CONVEX_SITE_URL>/webhooks/rebill` (`convex/http.ts`).
+   Se verifica la firma (`x-rebill-signature`, HMAC-SHA256 del cuerpo tal como
+   llegó), se descarta el aviso repetido por su `logId` y se responde enseguida.
+3. `billing.syncSubscription` consulta a Rebill y compara `updatedAt` para
+   descartar respuestas viejas. Conserva los identificadores de la suscripción
+   y del link del primer pago hasta asociarlo al negocio. Si se agotan los
+   reintentos, el cron diario retoma los pagos pendientes y revisa las
+   suscripciones vigentes.
+4. La consulta `billing.status` refleja el nuevo estado del negocio en cuanto
+   se actualiza la fila.
+
+Cada pago aprobado cubre un mes calendario desde la fecha del pago en Argentina.
+Mover el próximo débito en Rebill no cambia ese plazo. Al cancelar, Rebill corta
+los cobros en el acto y el POS respeta los días pagos (`paidThrough`).
+
+Si Rebill informa una segunda suscripción, solo un pago confirmado por el link
+vigente puede reemplazar la anterior impaga. El POS pide cancelar la duplicada
+y borrar el link usado. Si Rebill ya aprobó dos cobros, el POS no devuelve el
+segundo automáticamente. Revisá ambos pagos en Rebill y gestioná la devolución
+que corresponda.
+
+### Configurarlo
+
+En Rebill (una vez en la organización de sandbox y otra en la productiva, que
+no comparten ni ids ni webhooks):
+
+1. **Plans → Create Plan**: mensual, ARS 50000 (pesos enteros, no centavos).
+   Dejá el plan sin prueba en Rebill. El POS ya ofrece 30 días sin tarjeta desde la primera visita.
+2. **Developer Center → API Keys**: la `sk_` se muestra una sola vez.
+3. **Developer Center → Webhooks**: URL `https://<deployment>.convex.site/webhooks/rebill`,
+   eventos `payment.created`, `subscription.created`, `subscription.updated` y
+   `subscription.renewal_soon`. El secreto `whsec_` se muestra una sola vez.
+4. **Settings → Notifications**: los avisos al cliente por cobro rechazado.
+
+En Convex, configurá las variables de `.env.example`. Dejá `APP_URL` sin definir
+hasta publicar la página de retorno. Esa URL es adonde Rebill manda
+al navegador después de pagar (`/billing/return`, que no pide sesión porque
+en el escritorio es otro navegador); Rebill rechaza `localhost`, así que en
+desarrollo se deja sin definir y Rebill muestra su propia pantalla. Para
+probar el webhook hace falta un deployment de Convex en la nube: uno local no
+tiene URL pública.
+
+Tarjetas de prueba (vencimiento 01/2099, CVV 123): `4539 1488 0343 6467`
+aprueba, `5511 0194 3632 1948` rechaza.
+
 ## Comandos
 
 ```sh

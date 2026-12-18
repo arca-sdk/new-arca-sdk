@@ -1,4 +1,7 @@
-import type { QueryCtx } from "./_generated/server";
+import type { Auth } from "convex/server";
+
+/** What queries, mutations and actions share: the verified caller. */
+type AuthCtx = { auth: Auth };
 
 /** The caller, as the verified JWT describes them. */
 export interface OrgSession {
@@ -38,7 +41,7 @@ function activeOrg(
  * an `orgId` parameter would let any authenticated client read or overwrite
  * another business's certificate, tickets and invoices.
  */
-export async function requireOrg(ctx: QueryCtx): Promise<OrgSession> {
+export async function requireOrg(ctx: AuthCtx): Promise<OrgSession> {
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) {
     throw new Error("No autenticado.");
@@ -51,7 +54,7 @@ export async function requireOrg(ctx: QueryCtx): Promise<OrgSession> {
 }
 
 /** The Clerk organization id of the caller's business. */
-export async function requireOrgId(ctx: QueryCtx): Promise<string> {
+export async function requireOrgId(ctx: AuthCtx): Promise<string> {
   return (await requireOrg(ctx)).orgId;
 }
 
@@ -59,7 +62,7 @@ export async function requireOrgId(ctx: QueryCtx): Promise<string> {
  * Like requireOrgId, for what only the owner may change: the ARCA
  * credentials and the fiscal data every receipt of the business carries.
  */
-export async function requireAdminOrgId(ctx: QueryCtx): Promise<string> {
+export async function requireAdminOrgId(ctx: AuthCtx): Promise<string> {
   const session = await requireOrg(ctx);
   if (session.role !== "admin") {
     throw new Error("Solo un administrador del negocio puede cambiar esto.");
