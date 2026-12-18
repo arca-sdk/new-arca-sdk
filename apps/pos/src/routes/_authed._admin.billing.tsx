@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef } from "react";
+import { useAuth } from "@clerk/tanstack-react-start";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { useConvexAction } from "@convex-dev/react-query";
@@ -90,10 +91,11 @@ function sendToRebill(tab: Window | null, url: string) {
 }
 
 function BillingPage() {
-  // The subscription lives in Convex, read with the Clerk identity.
+  // Clerk can switch the active business without leaving this route.
+  const { orgId } = useAuth();
   return (
     <Authenticated>
-      <Billing />
+      {orgId ? <Billing key={orgId} /> : null}
     </Authenticated>
   );
 }
@@ -101,26 +103,11 @@ function BillingPage() {
 function Billing() {
   const { data, access, error, refetch } = useSubscription();
 
-  // The Rebill page last asked for, kept to offer it as a plain link.
-  const [rebillUrl, setRebillUrl] = useState<string>();
-  const rebillTab = {
-    onSuccess: (url: string, tab: Window | null) => {
-      setRebillUrl(url);
-      sendToRebill(tab, url);
-    },
-    onError: (_error: unknown, tab: Window | null) => tab?.close(),
-  };
-
   const createCheckout = useConvexAction(api.billing.createCheckout);
-  const subscribe = useMutation({
-    mutationFn: (_tab: Window | null) => createCheckout({}),
-    ...rebillTab,
-  });
+  const subscribe = useMutation({ mutationFn: () => createCheckout({}) });
   const createCardChange = useConvexAction(api.billing.createCardChange);
-  const changeCard = useMutation({
-    mutationFn: (_tab: Window | null) => createCardChange({}),
-    ...rebillTab,
-  });
+  const changeCard = useMutation({ mutationFn: () => createCardChange({}) });
+  const rebillUrl = subscribe.data ?? changeCard.data;
   const cancelSubscription = useConvexAction(api.billing.cancel);
   const cancel = useMutation({ mutationFn: () => cancelSubscription({}) });
   // One at a time: they act on the same subscription, and a card-change
@@ -130,11 +117,31 @@ function Billing() {
   // on screen after a different one went well; and the link of an earlier
   // Rebill page must not outlive the action that replaced it.
   const clearActionState = () => {
-    setRebillUrl(undefined);
     subscribe.reset();
     changeCard.reset();
     cancel.reset();
   };
+
+  // Track the request even when the desktop app gives us no placeholder tab.
+  const pending = useRef<{ tab: Window | null } | null>(null);
+  useLayoutEffect(() => () => {
+    pending.current?.tab?.close();
+    pending.current = null;
+  }, []);
+
+  function openRebill(action: typeof subscribe) {
+    clearActionState();
+    const request = { tab: openPlaceholderTab() };
+    pending.current = request;
+    action.mutate(undefined, {
+      onSettled(url) {
+        if (pending.current !== request) return;
+        pending.current = null;
+        if (url) sendToRebill(request.tab, url);
+        else request.tab?.close();
+      },
+    });
+  }
 
   if (error) {
     return (
@@ -179,10 +186,7 @@ function Billing() {
           <div className="flex flex-wrap gap-2">
             {canSubscribe ? (
               <Button
-                onClick={() => {
-                  clearActionState();
-                  subscribe.mutate(openPlaceholderTab());
-                }}
+                onClick={() => openRebill(subscribe)}
                 disabled={busy}
               >
                 {subscribe.isPending ? "Abriendo Rebill…" : "Suscribirme"}
@@ -191,10 +195,7 @@ function Billing() {
             {data.canChangeCard ? (
               <Button
                 variant="outline"
-                onClick={() => {
-                  clearActionState();
-                  changeCard.mutate(openPlaceholderTab());
-                }}
+                onClick={() => openRebill(changeCard)}
                 disabled={busy}
               >
                 Cambiar la tarjeta
