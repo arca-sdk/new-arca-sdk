@@ -96,6 +96,7 @@ svg { width: 21px; stroke: currentColor; stroke-width: 1.9; stroke-linecap: roun
 .actions { gap: 30px; margin-top: 28px; font-weight: 620; }
 .actions .button { width: min(54%, 250px); background: var(--accent); color: var(--accent-text); }
 .actions a:hover, .login:hover { text-decoration-thickness: 2px; }
+.trial { margin-top: 12px; font-size: 16px; }
 
 #demo { width: 100%; max-width: 635px; scroll-margin-block: 20px; justify-self: center; }
 .register, dialog {
@@ -319,4 +320,15 @@ address { font-style: normal; text-align: right; }
   .button { padding-inline: 12px; font-size: 15px; }
   .features li { gap: 5px; }
   .features li::before, .features li + li::before { width: 11px; height: 11px; }
+}
+/* Keep the trial visible alongside the demo on shorter screens. */
+@media (min-width: 761px) and (max-height: 860px) {
+  .top { min-height: 76px; }
+  .hero { padding-block: 4svh; }
+  .intro h1 { font-size: min(9vw, 14svh); }
+}
+@media (max-width: 760px) and (max-height: 720px) {
+  .top { padding-block: 12px; row-gap: 12px; }
+  .hero { padding-top: 24px; }
+  .intro h1 { font-size: min(21vw, 11svh); }
 }

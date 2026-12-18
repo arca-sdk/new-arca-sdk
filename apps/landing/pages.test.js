@@ -26,6 +26,8 @@ test("the published pages include the same public identity and plan without Java
     assert.doesNotMatch(html, /{{|noindex/);
   }
   assert.match(pages["index.html"], /Sistema de punto de venta/);
+  const hero = pages["index.html"].match(/<section class="poster">.*?<\/section>/s);
+  assert.match(hero[0], /14 días gratis/);
   assert.match(pages["index.html"], /Ticket de prueba · Sin valor fiscal/);
   for (const html of [pages["index.html"], pages["terminos/index.html"]]) {
     assert.match(html, /\$50\.000/);
