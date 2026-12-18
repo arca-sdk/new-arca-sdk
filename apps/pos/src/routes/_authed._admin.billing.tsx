@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { useConvexAction } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { formatArs, formatIsoDate, toIsoDate } from "@arca-sdk/core/format";
 import { QueryError } from "@arca-sdk/reports/components/query-error";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -28,8 +29,11 @@ export const Route = createFileRoute("/_authed/_admin/billing")({
 
 const day = (timestamp: number) => formatIsoDate(toIsoDate(timestamp));
 
-/** What the owner reads first: where the business stands, in one sentence. */
-function describe(access: SubscriptionAccess, nextChargeDate?: number): string {
+/** Show the subscription status and only suggest actions the viewer can take. */
+function describe(
+  access: SubscriptionAccess,
+  { isAdmin, canChangeCard, nextChargeDate }: FunctionReturnType<typeof api.billing.status>,
+): string {
   switch (access.reason) {
     case "trial":
       return `Estás usando la prueba gratis, que termina el ${day(access.until)}.`;
@@ -42,10 +46,15 @@ function describe(access: SubscriptionAccess, nextChargeDate?: number): string {
     case "cancelled_paid":
       return `La suscripción está cancelada. La caja sigue funcionando hasta el ${day(access.until)}, que ya estaba pago.`;
     case "trial_ended":
+      if (!isAdmin) return "La prueba gratis terminó.";
       return "La prueba gratis terminó. Suscribite para seguir usando la caja.";
     case "unpaid":
-      return "La suscripción está impaga. Suscribite de nuevo para seguir usando la caja.";
+      if (!isAdmin) return "La suscripción está impaga.";
+      return canChangeCard
+        ? "La suscripción está impaga. Cambiá la tarjeta para seguir usando la caja."
+        : "La suscripción está impaga. Suscribite de nuevo para seguir usando la caja.";
     case "cancelled":
+      if (!isAdmin) return "La suscripción está cancelada.";
       return "La suscripción está cancelada. Suscribite de nuevo para seguir usando la caja.";
   }
 }
@@ -160,7 +169,7 @@ function Billing() {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 text-sm">
-        <p>{describe(access, data.nextChargeDate)}</p>
+        <p>{describe(access, data)}</p>
         {data.cardLast4 ? (
           <p className="text-muted-foreground">
             Tarjeta terminada en {data.cardLast4}.
