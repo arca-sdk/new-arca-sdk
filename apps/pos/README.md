@@ -833,7 +833,7 @@ negocio con eso lo decide `subscriptionAccess` (`src/lib/subscription.ts`):
 
 | Estado | Entra | Hasta |
 |---|---|---|
-| Prueba gratis (`TRIAL_DAYS`, 14 días desde la primera visita) | sí | fin de la prueba |
+| Prueba gratis (`TRIAL_DAYS`, 30 días desde la primera visita) | sí | fin de la prueba |
 | Al día | sí | |
 | Falló un cobro (Rebill reintenta, o se rindió y la pausó) | sí | `GRACE_DAYS` (10) después del último día pago |
 | Cancelada | sí | el último día que ya estaba pago |
@@ -876,6 +876,7 @@ En Rebill (una vez en la organización de sandbox y otra en la productiva, que
 no comparten ni ids ni webhooks):
 
 1. **Plans → Create Plan**: mensual, ARS 50000 (pesos enteros, no centavos).
+   Dejá el plan sin prueba en Rebill. El POS ya ofrece 30 días sin tarjeta desde la primera visita.
 2. **Developer Center → API Keys**: la `sk_` se muestra una sola vez.
 3. **Developer Center → Webhooks**: URL `https://<deployment>.convex.site/webhooks/rebill`,
    eventos `payment.created`, `subscription.created`, `subscription.updated` y

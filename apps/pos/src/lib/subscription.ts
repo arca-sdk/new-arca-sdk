@@ -9,7 +9,7 @@
 export const SUBSCRIPTION_PRICE_ARS = 50_000;
 
 /** How long a new business uses the POS before it has to subscribe. */
-export const TRIAL_DAYS = 14;
+export const TRIAL_DAYS = 30;
 
 /**
  * How long a business keeps selling after a charge fails. Rebill retries the

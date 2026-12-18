@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   GRACE_DAYS,
-  TRIAL_DAYS,
   isKnownRebillStatus,
   statusFromRebill,
   subscriptionAccess,
@@ -13,9 +12,9 @@ const START = Date.UTC(2026, 0, 1);
 const TRIAL_END = trialEndsAt(START);
 
 describe("subscriptionAccess", () => {
-  it("lets a new business in until its trial ends", () => {
+  it("gives a new business exactly 30 days from its first visit", () => {
     const state = { status: "trialing" as const, trialEndsAt: TRIAL_END };
-    expect(TRIAL_END).toBe(START + TRIAL_DAYS * DAY);
+    expect(TRIAL_END).toBe(START + 30 * DAY);
     expect(subscriptionAccess(state, TRIAL_END - 1)).toEqual({
       allowed: true,
       reason: "trial",
