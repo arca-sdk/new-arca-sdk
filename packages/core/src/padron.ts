@@ -3,7 +3,7 @@ import { resolveAuthTicketEffect, type ArcaAuthInput } from "./auth";
 import { ArcaConfigurationError } from "./errors";
 import { normalizeCuit, type ArcaCuit } from "./cuit";
 import { SoapTransport } from "./soap/transport";
-import { childElements, directTextContent, elementLocalName, findChildElement, type Element } from "./xml";
+import { childElements, directTextContent, elementLocalName, findChildElement, isNilElement, type Element } from "./xml";
 
 /**
  * WSAA service id for the Constancia de Inscripción web service. Note it is
@@ -45,8 +45,26 @@ export interface PadronCaracterizacion {
   periodo?: string;
 }
 
+export interface PadronJurisdiccion {
+  regimen: "general" | "monotributo";
+  id?: number;
+  descripcion?: string;
+  periodoDesde?: string;
+}
+
+export interface PadronActividadJurisdiccional {
+  regimen: "general" | "monotributo";
+  id?: number;
+  descripcion?: string;
+  nomenclador?: number;
+  orden?: number;
+  periodo?: string;
+}
+
 export interface PadronPersonaResult {
   found: boolean;
+  /** CUIT returned in datosGenerales or errorConstancia, including in batch results. */
+  idPersona?: number;
   /** `razonSocial` for juridical persons, "APELLIDO NOMBRE" for individuals. */
   razonSocial?: string;
   /** Fiscal address as "direccion, localidad" (CABA when provincia 0 reports no localidad). */
@@ -62,6 +80,8 @@ export interface PadronPersonaResult {
   regimenes?: PadronRegimen[];
   /** Registry attributes; ARCA's id catalog is not published. */
   caracterizaciones?: PadronCaracterizacion[];
+  jurisdicciones?: PadronJurisdiccion[];
+  actividadesJurisdiccionales?: PadronActividadJurisdiccional[];
   /** `errorConstancia` detail when the CUIT has no constancia. */
   error?: string;
 }
@@ -99,32 +119,46 @@ export class PadronClient {
     return this.transport.lastResponseXml;
   }
 
-  /** getPersona_v2: looks up a CUIT's registered data in the padrón. */
+  /** Looks up a CUIT's registered data with getPersona_v3. */
   getPersona(idPersona: ArcaCuit): Promise<PadronPersonaResult> {
     return Effect.runPromise(this.getPersonaEffect(idPersona));
   }
 
   getPersonaEffect(idPersona: ArcaCuit) {
+    return this.lookup("getPersona_v3", [idPersona]).pipe(Effect.map(parsePersonaReturn));
+  }
+
+  /** One getPersonaList_v3 request. Results follow ARCA's response order. */
+  getPersonaList(ids: readonly ArcaCuit[]): Promise<PadronPersonaResult[]> {
+    return Effect.runPromise(this.getPersonaListEffect(ids));
+  }
+
+  getPersonaListEffect(ids: readonly ArcaCuit[]) {
+    return this.lookup("getPersonaList_v3", ids).pipe(
+      Effect.map((list) => childElements(list)
+        .filter((child) => elementLocalName(child) === "persona" && !isNilElement(child))
+        .map(parsePersonaReturn)),
+    );
+  }
+
+  private lookup(operation: "getPersona_v3" | "getPersonaList_v3", ids: readonly ArcaCuit[]) {
     const { cuit, auth, transport } = this;
     return Effect.gen(function* () {
-      const ticket = yield* resolveAuthTicketEffect(auth);
-      const requestedCuit = yield* Effect.try({
-        try: () => normalizeCuit(idPersona),
+      if (!Array.isArray(ids) || ids.length < 1 || ids.length > 250) {
+        return yield* Effect.fail(new ArcaConfigurationError("Padrón requires 1 to 250 CUITs per request."));
+      }
+      const idPersona = yield* Effect.try({
+        try: () => Array.from(ids, normalizeCuit),
         catch: (cause) => cause instanceof ArcaConfigurationError
           ? cause
           : new ArcaConfigurationError("Invalid CUIT.", { cause }),
       });
-      const personaReturn = yield* transport.invoke(
-        "getPersona_v2",
-        {
-          token: ticket.token,
-          sign: ticket.sign,
-          cuitRepresentada: cuit,
-          idPersona: requestedCuit,
-        },
-        "personaReturn",
+      const ticket = yield* resolveAuthTicketEffect(auth);
+      return yield* transport.invoke(
+        operation,
+        { token: ticket.token, sign: ticket.sign, cuitRepresentada: cuit, idPersona },
+        operation === "getPersona_v3" ? "personaReturn" : "personaListReturn",
       );
-      return parsePersonaReturn(personaReturn);
     });
   }
 }
@@ -132,10 +166,14 @@ export class PadronClient {
 /** Maps a `personaReturn` element to the minimal typed result. */
 export function parsePersonaReturn(personaReturn: Element): PadronPersonaResult {
   const datosGenerales = findChildElement(personaReturn, "datosGenerales");
+  const errorConstancia = findChildElement(personaReturn, "errorConstancia");
+  const result: PadronPersonaResult = { found: Boolean(datosGenerales) };
+  const id = (datosGenerales && textOf(datosGenerales, "idPersona")) ??
+    (errorConstancia && textOf(errorConstancia, "idPersona"));
+  if (id !== undefined) result.idPersona = Number(id);
 
   // No datosGenerales means no constancia; errorConstancia carries the reason.
   if (!datosGenerales) {
-    const errorConstancia = findChildElement(personaReturn, "errorConstancia");
     const error = errorConstancia
       ? childElements(errorConstancia)
           .filter((child) => elementLocalName(child) === "error")
@@ -144,13 +182,9 @@ export function parsePersonaReturn(personaReturn: Element): PadronPersonaResult 
           .join("; ")
       : "";
 
-    return {
-      found: false,
-      error: error || "La constancia de inscripción no está disponible para ese CUIT.",
-    };
+    result.error = error || "La constancia de inscripción no está disponible para ese CUIT.";
+    return result;
   }
-
-  const result: PadronPersonaResult = { found: true };
 
   // Juridical persons carry razonSocial; individuals apellido + nombre.
   const razonSocial =
@@ -186,8 +220,9 @@ export function parsePersonaReturn(personaReturn: Element): PadronPersonaResult 
   }
 
   const datosRegimenGeneral = findChildElement(personaReturn, "datosRegimenGeneral");
+  const datosMonotributo = findChildElement(personaReturn, "datosMonotributo");
 
-  if (findChildElement(personaReturn, "datosMonotributo")) {
+  if (datosMonotributo) {
     result.ivaCondition = "monotributo";
   } else if (hasActiveIva(datosRegimenGeneral)) {
     result.ivaCondition = "responsable_inscripto";
@@ -232,6 +267,36 @@ export function parsePersonaReturn(personaReturn: Element): PadronPersonaResult 
 
   if (regimenes.length > 0) {
     result.regimenes = regimenes;
+  }
+
+  for (const [regimen, section] of [["general", datosRegimenGeneral], ["monotributo", datosMonotributo]] as const) {
+    if (!section) continue;
+    for (const child of childElements(section)) {
+      if (isNilElement(child)) continue;
+      if (elementLocalName(child) === "jurisdiccion") {
+        const entry: PadronJurisdiccion = { regimen };
+        const id = textOf(child, "idJurisdiccion");
+        const descripcion = textOf(child, "descripcionJurisdiccion");
+        const periodoDesde = textOf(child, "periodoDesde");
+        if (id !== undefined) entry.id = Number(id);
+        if (descripcion !== undefined) entry.descripcion = descripcion;
+        if (periodoDesde !== undefined) entry.periodoDesde = periodoDesde;
+        (result.jurisdicciones ??= []).push(entry);
+      } else if (elementLocalName(child) === "actividadJurisdiccional") {
+        const entry: PadronActividadJurisdiccional = { regimen };
+        const id = textOf(child, "idActividadJurisdiccional");
+        const descripcion = textOf(child, "descripcionActividad");
+        const nomenclador = textOf(child, "nomenclador");
+        const orden = textOf(child, "orden");
+        const periodo = textOf(child, "periodo");
+        if (id !== undefined) entry.id = Number(id);
+        if (descripcion !== undefined) entry.descripcion = descripcion;
+        if (nomenclador !== undefined) entry.nomenclador = Number(nomenclador);
+        if (orden !== undefined) entry.orden = Number(orden);
+        if (periodo !== undefined) entry.periodo = periodo;
+        (result.actividadesJurisdiccionales ??= []).push(entry);
+      }
+    }
   }
 
   return result;

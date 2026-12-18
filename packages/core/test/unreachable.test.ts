@@ -89,7 +89,7 @@ describe("arcaUnreachableMessage", () => {
       /^ARCA no responde \(autenticación, wsaahomo\.afip\.gov\.ar\)\./,
     );
     expect(arcaUnreachableMessage(ARCA_ENDPOINTS.production.padron)).toMatch(
-      /^ARCA no responde \(padrón, aws\.arca\.gov\.ar\)\./,
+      /^ARCA no responde \(padrón, aws\.arca\.gob\.ar\)\./,
     );
   });
 
