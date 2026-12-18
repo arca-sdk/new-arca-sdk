@@ -1,0 +1,6 @@
+{
+  "name": "@arca-sdk/pos-plan",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts"
+}

@@ -5,11 +5,8 @@
  * be tested without a clock.
  */
 
-/** What the subscription costs, for the pages that say so. */
-export const SUBSCRIPTION_PRICE_ARS = 50_000;
-
-/** How long a new business uses the POS before it has to subscribe. */
-export const TRIAL_DAYS = 30;
+import { TRIAL_DAYS } from "@arca-sdk/pos-plan";
+export { SUBSCRIPTION_PRICE_ARS, TRIAL_DAYS } from "@arca-sdk/pos-plan";
 
 /**
  * How long a paying business keeps selling after a renewal fails. Rebill retries the

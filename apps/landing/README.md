@@ -6,10 +6,14 @@ sin acceder al POS, a ARCA ni a Rebill. El enlace **Ingresar** lleva a
 `https://pos.sur.uno/` desde las tres páginas. Los botones de prueba gratuita
 llevan al registro del POS en `https://pos.sur.uno/sign-up`.
 
-Para probar la demo, abrí la búsqueda con **Ver demo** o F3, escribí
+Para probar la demo, abrí la búsqueda con **Probá la caja** o F3, escribí
 `cafe` o el código `1234` y presioná Enter. Cambiá las cantidades y el medio
 de pago. **Simular venta** genera un ticket de prueba con el detalle y el total.
 **Armar otro ticket** vuelve a la caja vacía.
+
+Las capturas en `public/capturas/` muestran componentes del POS con datos de
+ejemplo. Al actualizarlas, usá productos y ventas ficticios. La imagen para
+compartir en redes es `public/sur-uno.png` (1200 × 630).
 
 ## Desarrollo
 
@@ -37,7 +41,8 @@ Configurá las tres variables en producción, con las variables de sistema de
 Vercel habilitadas (`VERCEL_ENV`). Mantené `pos.sur.uno` en el proyecto del POS.
 
 Antes de publicar, revisá los textos legales, el domicilio del responsable y
-la atención de solicitudes de baja por correo. Verificá que el precio y la
-prueba de `vite.config.js` coincidan con la oferta del POS. La prueba sin tarjeta
-la controla el POS. Para evitar una segunda prueba, el plan mensual en Rebill
-debe cobrar al suscribirse, sin días de prueba adicionales.
+la atención de solicitudes de baja por correo. El sitio y el POS comparten
+el precio mensual en pesos y la duración de la prueba en `@arca-sdk/pos-plan`.
+Si cambia la oferta, volvé a publicar ambos y verificá el importe en Rebill.
+La prueba sin tarjeta la controla el POS. Para evitar una segunda prueba,
+el plan mensual en Rebill debe cobrar al suscribirse, sin días de prueba adicionales.

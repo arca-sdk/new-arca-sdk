@@ -12,36 +12,44 @@ const money = new Intl.NumberFormat("es-AR", {
   currency: "ARS",
   maximumFractionDigits: 0,
 });
-const demo = document.querySelector("#demo");
-const sale = document.querySelector("#sale");
-const items = document.querySelector("#items");
-const total = document.querySelector("#total");
-const method = document.querySelector("#method");
-const finish = document.querySelector("#finish");
-const result = document.querySelector("#result");
-const catalog = document.querySelector("#catalog");
-const search = document.querySelector("#search");
-const query = document.querySelector("#query");
-const matches = document.querySelector("#matches");
-const tryButton = document.querySelector("#try");
+
+function element<T extends HTMLElement = HTMLElement>(selector: string, root: ParentNode = document) {
+  const node = root.querySelector<T>(selector);
+  if (!node) throw new Error(`Missing demo element: ${selector}`);
+  return node;
+}
+
+const demo = element("#demo");
+const sale = element("#sale");
+const items = element("#items");
+const total = element<HTMLOutputElement>("#total");
+const method = element<HTMLSelectElement>("#method");
+const finish = element<HTMLButtonElement>("#finish");
+const result = element("#result");
+const catalog = element<HTMLDialogElement>("#catalog");
+const search = element("#search");
+const query = element<HTMLInputElement>("#query");
+const matches = element("#matches");
+const tryButton = element("#try");
+const guide = element("#guide");
 
 function updateTicket() {
   let amount = 0;
-  for (const [index, product] of products.entries()) {
-    const row = items.children[index];
+  for (const { product, row } of lines) {
     const subtotal = product.price * product.quantity;
     row.hidden = product.quantity === 0;
-    row.querySelector(".quantity").textContent = product.quantity;
-    row.querySelector(".amount").textContent = money.format(subtotal);
+    element(".quantity", row).textContent = String(product.quantity);
+    element(".amount", row).textContent = money.format(subtotal);
     amount += subtotal;
   }
   total.value = money.format(amount);
   finish.disabled = amount === 0;
-  document.querySelector("#empty").hidden = amount > 0;
+  element("#empty").hidden = amount > 0;
+  if (amount === 0) guide.hidden = true;
 }
 
 // Keep the same controls mounted as the cashier changes quantities.
-for (const product of products) {
+const lines = products.map((product) => {
   const row = document.createElement("li");
   row.className = "columns";
   row.innerHTML = `
@@ -70,25 +78,29 @@ for (const product of products) {
     <span>${product.name}<small>Código ${product.code}</small></span>
     <span>${money.format(product.price)} ＋</span>
   </button>`;
-  choice.querySelector("button").addEventListener("click", () => {
+  element("button", choice).addEventListener("click", () => {
     product.quantity += 1;
     updateTicket();
     catalog.close();
+    guide.hidden = false;
+    add.setAttribute("aria-describedby", "guide");
+    add.focus({ preventScroll: true });
     demo.scrollIntoView({ block: "nearest" });
   });
   matches.append(choice);
-}
+  return { product, row, choice };
+});
 
-function normalize(text) {
+function normalize(text: string) {
   return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
 function filterCatalog() {
   const term = normalize(query.value);
-  for (const [index, product] of products.entries()) {
-    matches.children[index].hidden = !normalize(product.name + " " + product.code).includes(term);
+  for (const { product, choice } of lines) {
+    choice.hidden = !normalize(product.name + " " + product.code).includes(term);
   }
-  document.querySelector("#no-match").hidden = !!matches.querySelector("li:not([hidden])");
+  element("#no-match").hidden = !!matches.querySelector("li:not([hidden])");
 }
 
 function openCatalog() {
@@ -102,18 +114,18 @@ query.addEventListener("input", filterCatalog);
 query.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.isComposing) {
     event.preventDefault();
-    matches.querySelector("li:not([hidden]) button")?.click();
+    matches.querySelector<HTMLButtonElement>("li:not([hidden]) button")?.click();
   }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "F3" && !sale.hidden && !catalog.open) {
+  if (event.key === "F3" && !sale.hidden && !document.querySelector("dialog[open]") && demo.getBoundingClientRect().bottom > 0) {
     event.preventDefault();
     openCatalog();
   }
 });
 
 finish.addEventListener("click", () => {
-  const sold = document.querySelector("#sold");
+  const sold = element("#sold");
   sold.replaceChildren();
   for (const { quantity, name, price } of products) {
     if (!quantity) continue;
@@ -121,11 +133,11 @@ finish.addEventListener("click", () => {
     row.innerHTML = `<span>${quantity} × ${name}</span><span>${money.format(price * quantity)}</span>`;
     sold.append(row);
   }
-  document.querySelector("#paid").textContent = total.value;
-  document.querySelector("#receipt").textContent = method.value;
+  element("#paid").textContent = total.value;
+  element("#receipt").textContent = method.value;
   sale.hidden = true;
   result.hidden = false;
-  result.querySelector("h2").focus({ preventScroll: true });
+  element("h2", result).focus({ preventScroll: true });
   demo.scrollIntoView({ block: "nearest" });
 });
 
@@ -137,7 +149,7 @@ function newSale() {
   sale.hidden = false;
 }
 
-document.querySelector("#restart").addEventListener("click", () => {
+element("#restart").addEventListener("click", () => {
   newSale();
   search.focus();
 });

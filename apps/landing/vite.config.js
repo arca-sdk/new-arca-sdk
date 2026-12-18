@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { SUBSCRIPTION_PRICE_ARS, TRIAL_DAYS } from "@arca-sdk/pos-plan";
 import { defineConfig, loadEnv } from "vite";
 
 function escapeHtml(value) {
@@ -22,8 +23,8 @@ export default defineConfig(({ mode }) => {
     cuit: configured ? cuit.replace(/^(\d{2})(\d{8})(\d)$/, "$1-$2-$3") : "XX-XXXXXXXX-X",
     email: contactEmail,
     emailUri: encodeURIComponent(contactEmail).replace("%40", "@"),
-    price: "$50.000",
-    trial: "30 días",
+    price: `$${SUBSCRIPTION_PRICE_ARS.toLocaleString("es-AR")}`,
+    trial: `${TRIAL_DAYS} días`,
   };
 
   return {
