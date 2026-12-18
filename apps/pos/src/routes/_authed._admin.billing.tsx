@@ -15,7 +15,11 @@ import {
 } from "@arca-sdk/ui/components/card";
 import { api } from "../../convex/_generated/api";
 import { requestErrorMessage } from "#/lib/connection.ts";
-import { SUBSCRIPTION_PRICE_ARS, type SubscriptionAccess } from "#/lib/subscription.ts";
+import {
+  SUBSCRIPTION_PRICE_ARS,
+  subscriptionAccess,
+  type SubscriptionAccess,
+} from "#/lib/subscription.ts";
 import { useSubscription } from "#/lib/use-subscription.ts";
 
 export const Route = createFileRoute("/_authed/_admin/billing")({
@@ -25,16 +29,16 @@ export const Route = createFileRoute("/_authed/_admin/billing")({
 const day = (timestamp: number) => formatIsoDate(toIsoDate(timestamp));
 
 /** What the owner reads first: where the business stands, in one sentence. */
-function describe(access: SubscriptionAccess): string {
+function describe(access: SubscriptionAccess, nextChargeDate?: number): string {
   switch (access.reason) {
     case "trial":
       return `Estás usando la prueba gratis, que termina el ${day(access.until)}.`;
     case "active":
-      return access.until === undefined
+      return nextChargeDate === undefined
         ? "La suscripción está al día."
-        : `La suscripción está al día. El próximo cobro es el ${day(access.until)}.`;
+        : `La suscripción está al día. El próximo cobro es el ${day(nextChargeDate)}.`;
     case "grace":
-      return `No pudimos cobrar la suscripción. La caja sigue funcionando hasta el ${day(access.until)}; después se bloquea hasta que entre el pago.`;
+      return `Todavía no se confirmó el pago. La caja sigue funcionando hasta el ${day(access.until)}; después se bloquea hasta que entre el pago.`;
     case "cancelled_paid":
       return `La suscripción está cancelada. La caja sigue funcionando hasta el ${day(access.until)}, que ya estaba pago.`;
     case "trial_ended":
@@ -156,7 +160,7 @@ function Billing() {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 text-sm">
-        <p>{describe(access)}</p>
+        <p>{describe(access, data.nextChargeDate)}</p>
         {data.cardLast4 ? (
           <p className="text-muted-foreground">
             Tarjeta terminada en {data.cardLast4}.
@@ -191,8 +195,11 @@ function Billing() {
               <Button
                 variant="ghost"
                 onClick={() => {
+                  const now = Date.now();
                   const losesGrace =
-                    access.reason === "grace" && (data.state?.paidThrough ?? 0) <= Date.now();
+                    data.state &&
+                    subscriptionAccess(data.state, now).reason === "grace" &&
+                    (data.state.paidThrough ?? 0) <= now;
                   const message = losesGrace
                     ? "¿Cancelar la suscripción? El período de gracia termina ahora y la caja deja de aceptar ventas de inmediato."
                     : "¿Cancelar la suscripción? Conservás los días de prueba y los días ya pagos. No se vuelve a cobrar.";
