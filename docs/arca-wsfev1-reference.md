@@ -1,7 +1,9 @@
 # ARCA (ex-AFIP) WSFEv1 — Technical Reference / Referencia Técnica
-Condensed from: "Manual para el desarrollador — ARCA-COMPG v4.0" (WSFEv1, Facturación
-Electrónica RG 4291 — régimen CAE y CAEA, comprobantes A/B/C/M y FCE MiPyMEs).
-[Source manual (PDF)](https://www.arca.gob.ar/ws/documentacion/manuales/manual-desarrollador-ARCA-COMPG-v4-0.pdf)
+This guide covers WSFEv1 under RG 4291. It follows
+[ARCA’s v4.8 manual](https://www.arca.gob.ar/ws/documentacion/manuales/manual-desarrollador-ARCA-COMPG.pdf)
+dated 1 December 2026.
+The SDK orders request fields by the WSDL sequence. ARCA also enforces
+business rules on fields the XML schema marks optional.
 
 ---
 
@@ -12,7 +14,7 @@ electronic invoices. Two emission modes:
 
 - **CAE** (Código de Autorización Electrónico): request authorization *per invoice
   (or batch)* via `FECAESolicitar` before delivering the invoice.
-- **CAEA** (CAE Anticipado): obtain a pre-authorized code per quincena
+- **CAEA** (CAE Anticipado): obtain a contingency code per quincena
   (`FECAEASolicitar`), stamp invoices offline, then report them with
   `FECAEARegInformativo`.
 
@@ -87,7 +89,7 @@ Request: `Auth` + `FeCAEReq { FeCabReq, FeDetReq: FECAEDetRequest[] }`
 | CbteTipo| Int(3) | Invoice type; all records same type |
 
 **FECAEDetRequest** (detail — identical shape for CAEA's FECAEADetRequest,
-which adds `CAEA` (S) and `CbteFchHsGen`):
+which adds mandatory `CAEA` and `CbteFchHsGen`):
 | Field | Type | Req | Detail |
 |---|---|---|---|
 | Concepto | Int(2) | S | 1=Productos, 2=Servicios, 3=Productos y Servicios |
@@ -107,12 +109,12 @@ which adds `CAEA` (S) and `CbteFchHsGen`):
 | FchVtoPago | String(8) | N* | Payment due date. Required iff Concepto ∈ {2,3} (and for FCE facturas); >= CbteFch |
 | MonId | String(3) | S | Currency id (FEParamGetTiposMonedas). `PES` = pesos |
 | MonCotiz | Double(4+6) | S* | FX rate. **Must be 1 for PES**; >0 otherwise. Optional only if CanMisMonExt=S, doc is a factura and the currency has Banco Nación quotation. Cannot exceed official quote +1 (obs 821) |
-| CanMisMonExt | String(1) | N | 'S'/'N' — settled in the same foreign currency. Must NOT be sent when MonId=PES (obs 822) |
-| CondicionIVAReceptorId | Int(2) | S (RG 5616) | Receiver's IVA condition (§3.6). Schema-optional but mandatory per RG 5616: missing → error 826/825; invalid value → CAE rejects (823), CAEA observes (824); nonexistent id → rejects in both |
+| CanMisMonExt | String(1) | N | 'S'/'N' — settled in the same foreign currency. Omit for PES or send N (10241/822) |
+| CondicionIVAReceptorId | Int(2) | S (RG 5616) | Receiver's IVA condition (§3.6). Every detail requires this field (10246 for CAE, 826 for CAEA). |
 | CbtesAsoc | CbteAsoc[] | N | Associated invoices: { Tipo:Int(3) S, PtoVta:Int(5) S, Nro:Long(8) S, Cuit:Long(11) N, CbteFch:String(8) N } |
 | Tributos | Tributo[] | N* | { Id:short S (FEParamGetTiposTributos; Desc required if Id=99), Desc:String(80) N, BaseImp:Double(13+2) S, Alic:Double(3+2) S, Importe:Double(13+2) S }. Required iff ImpTrib>0; forbidden if ImpTrib=0 (1423) |
 | Iva | AlicIva[] | N* | { Id:short S (FEParamGetTiposIva), BaseImp:Double(13+2) S, Importe:Double(13+2) S }. Required iff ImpIVA>0; if ImpIVA=0 only Id=3 (0%) may appear (715). **Forbidden for tipo C (1443)**. Id must not repeat — totalize per alícuota (1003) |
-| Opcionales | Opcional[] | N | { Id:String(4) S, Valor:String(250) S } — only if emitter is authorized/required by an RG (§3.7). Only one RG's ids per invoice (813). Only for CbteTipo 1,2,3,6,7,8 (1426) |
+| Opcionales | Opcional[] | N | { Id:String(4) S, Valor:String(250) S } — Check eligibility for each regime and voucher type (§3.8, 10068/1426) |
 | Compradores | Comprador[] | N | { DocTipo, DocNro, Porcentaje } — multiple buyers (not allowed in CAEA reg. informativo, 1432) |
 | PeriodoAsoc | Periodo | N | { FchDesde:String(8) S, FchHasta:String(8) S } — for débito/crédito notes without CbtesAsoc (1491/1492): required for ND/NC (either this or CbtesAsoc); forbidden for facturas |
 | Actividades | Actividad[] | N | { Id:Long(6) } per FEParamGetActividades (regímenes cárnico/harinero/tabaco) |
@@ -146,24 +148,30 @@ FECAESolicitar / FECAEARegInformativo (FCE: 1 per request regardless).
 No params (no Auth). Resp: `AppServer, DbServer, AuthServer : String(2)` ("OK").
 
 ### 2.6 CAEA methods
+RG 5782 restricts CAEA to contingencies. The point of sale must share its
+address with an active CAE or new-generation fiscal controller point of sale.
+ARCA checks that registration (15016, 15017).
+
 - **FECAEASolicitar**(Auth, Periodo:int(6) yyyymm, Orden:short 1|2) →
   `{ CAEA:String(14), Periodo, Orden, FchVigDesde, FchVigHasta,
   FchTopeInf (deadline to report linked invoices), FchProceso, Observaciones }`.
   Request window: from 5 calendar days before the quincena starts until its last
-  day (15006). Errors: 15001 CUIT must be registered Autoimpresor; 15003 needs an
-  active CAEA point of sale; 15004 Periodo format AAAAMM; 15005 Orden ∈ {1,2};
+  day (15006). The issuer needs an active CAEA point of sale (15003).
+  Supply Periodo as AAAAMM (15004) and Orden as 1 or 2 (15005).
   15008 CAEA already granted for same periodo/orden; 15009 domicilio issues;
   15010 CUIT must be inscripta in 20-MONOTRIBUTO, 30-IVA or 32-IVA EXENTO;
   15011 must have a declared economic activity; 15012 must be empadronado in the
-  electronic invoicing regime. Observations: 15014 (missing régimen filings 2
-  consecutive / 3 alternated periods in last 12 months), 15015 (domicilio fiscal
-  electrónico not adhered).
+  electronic invoicing regime. Observation 15014 covers missing reports for
+  two consecutive or four nonconsecutive periods. 15015 concerns registration
+  of the electronic fiscal address. 15018 reminds issuers to report the time
+  of generation.
 - **FECAEAConsultar**(Auth, Periodo, Orden) → same ResultGet as above.
   Errors 15004/15005.
 - **FECAEARegInformativo**(Auth, FeCAEARegInfReq{FeCabReq, FeDetReq:
   FECAEADetRequest[]}) — report invoices issued under a CAEA. Same detail as
   FECAEDetRequest + `CAEA:String(14)` (S) + `CbteFchHsGen:String(14)`
-  (yyyymmddhhmiss; required iff the PtoVta is a CONTINGENCIAS one, 1440/1442).
+  (required for every detail, 1440/1441). Use the original generation time
+  in `YYYYMMDDhhmmss` format, even when reporting later.
   Response mirrors FECAESolicitar (FeCabResp + FECAEADetResponse[] with
   Resultado + CAEA + Observaciones).
 - **FECAEASinMovimientoInformar**(Auth, PtoVta:int, CAEA:string) → declare a
@@ -245,6 +253,7 @@ Cárnico, 988/990/991/996/997 other remito/turismo docs.
 ### 3.3 Tipos de documento (DocTipo) — FEParamGetTiposDoc
 | Id | Descripción |
 |---|---|
+| 31 | Fondo Común de Inversiones CNV for financial institutions. Up to four digits, IVA condition 15 (10270–10272). |
 | 80 | CUIT |
 | 86 | CUIL |
 | 87 | CDI |
@@ -274,9 +283,9 @@ must be > 0 and, if provided, must not exceed the official (Banco Nación)
 quotation + 1 (obs 821). `FEParamGetCotizacion` gives the reference rate.
 
 ### 3.6 Condición frente al IVA del receptor (CondicionIVAReceptorId) — Anexo
-Valid ids and which invoice class each is allowed for (A/M, B, C,
+Valid ids and which invoice class each is allowed for (A/ALEY, B, C,
 49 = Comprobante de Compra de Bienes Usados):
-| Código | Descripción | A/M | B | C | 49 |
+| Código | Descripción | A/ALEY | B | C | 49 |
 |---|---|---|---|---|---|
 | 1 | IVA Responsable Inscripto | X | | X | |
 | 4 | IVA Sujeto Exento | | X | X | |
@@ -297,6 +306,7 @@ Valid ids and which invoice class each is allowed for (A/M, B, C,
 | 2 | Impuestos provinciales (e.g. IIBB) |
 | 3 | Impuestos municipales |
 | 4 | Impuestos internos |
+| 13 | Percepción de IVA No Categorizado |
 | 99 | Otro (Desc obligatoria, 908) |
 (2 and 99 appear in manual examples; fetch current list at runtime.)
 
@@ -313,6 +323,8 @@ Valid ids and which invoice class each is allowed for (A/M, B, C,
 | 27 | FCE: transferencia — "SCA" (Sistema de Circulación Abierta) or "ADC" (Agente de Depósito Colectivo) (1513/1514/1515) |
 | 2101 | FCE: CBU emisor, numeric 22 (1462); must be registered, current, and belong to the emitter (1471) |
 | 2102 | FCE: Alias, alfanum 6–20 (1463) |
+| 2901 / 2902 | Seguros de Caución policy / endorsement. Send matching pairs of nonempty alphanumeric values up to 30 characters each for eligible SEGWS points of sale (10273–10282). |
+
 Rules: only one RG's optional ids per invoice (813); non-FCE invoices must not
 send 2101/2102/22/27 (1466); RG 3668 (ids 5,61,62,7) only for class-A docs
 (CbteTipo 1,2,3,4,5,34,39,60,63) (1505).
@@ -351,12 +363,12 @@ every arithmetic check: relative error <= 0.01% OR absolute error <= 0.01
   format yyyymmdd (1413), FchServDesde <= FchServHasta (1412),
   FchVtoPago >= CbteFch (1411).
 - MonId must exist (1401); MonCotiz: =1 for PES, >0 otherwise (726);
-  CanMisMonExt ∈ {S,N} (820), forbidden with PES (822); reported MonCotiz must
+  CanMisMonExt ∈ {S,N} (820), omit for PES or send N (10241/822). MonCotiz must
   not exceed official quote +1 (821).
 - PtoVta 1..99998 (1300), must be enabled for the emission type & not blocked (701).
 
 ### 4.3 Receiver / document rules (A, ALEY, B — incl. RG 4444 & RG 5616)
-- Class A (and M): `CbteDesde == CbteHasta` (no ranges) (711); `DocTipo = 80`
+- Class A and ALEY require `CbteDesde == CbteHasta` (711) and `DocTipo = 80`
   (CUIT) (1403); DocNro must be a valid CUIT in 20000000000..60000000000 (1421);
   DocNro ≠ Auth.Cuit (788); receiver should be registered & ACTIVE in padrón
   (obs 708) and active in IVA or Monotributo (obs 1402).
@@ -369,12 +381,16 @@ every arithmetic check: relative error <= 0.01% OR absolute error <= 0.01
     must be < threshold, DocTipo=99, DocNro=0 (1415/1422).
   - Single B/C >= threshold: DocTipo ≠ 99 and DocNro > 0 (1417).
   - Single B/C < threshold: DocTipo=99 → DocNro=0 (1418); DocTipo≠99 → DocNro>0 (1419).
-- B with receiver "No Categorizado" (80 + 23000000000): ImpTrib (percepción)
-  must be informed (obs 1425).
-- **RG 5616 — CondicionIVAReceptorId**: mandatory (826 excl. / 825 obs);
-  value must exist and be valid for the invoice class per §3.6 (823 excl. CAE /
-  824 obs CAEA). In FECAESolicitar the equivalent checks use the 102xx code
-  series (e.g. 10244 = invalid Cmp_Clase in the param method).
+- For types 6, 7 and 8 with DocTipo 80, DocNro 23000000000 and
+  `ImpNeto + ImpIVA > 0`, include a positive amount for tax ID 13
+  (10067/10283 for CAE and 1425/1527 for CAEA). This is distinct from a
+  consumidor final without identification.
+- ARCA checks that the document number matches the CUIT type (10284/1528).
+- **RG 5616** requires `CondicionIVAReceptorId` on every detail. The SDK
+  checks for a positive integer of at most two digits. Get the IDs for the
+  voucher class through `FEParamGetCondicionIvaReceptor`. ARCA rejects
+  unknown IDs (10242/823). A class mismatch causes rejection for CAE
+  (10243) or an observation for CAEA (824).
 
 ### 4.4 Factura C / monotributistas (CbteTipo 11/12/13/15, 211/212/213)
 - `CbteHasta == CbteDesde` (1433).
@@ -389,9 +405,9 @@ every arithmetic check: relative error <= 0.01% OR absolute error <= 0.01
   the max Monotributo category cap → automatic exclusion, must register in the
   régimen general; 817 — total exceeds the emitter's current category (mind the
   next recategorización); 815 — at invoice date you were not enabled to issue
-  A/M, issue NC or annul; 814 — pending habilitación form for A/M invoices;
+  A/ALEY, issue NC or annul. 814 — pending habilitación form for A/ALEY invoices.
   1429 — not enabled to issue "A" at that date (observed); 1431 — must be
-  registered in the tax at emission date; 1516 — receiver of A/M active in
+  registered in the tax at emission date. 1516 — receiver of A/ALEY active in
   Monotributo: legend "El crédito fiscal discriminado ... sólo podrá ser
   computado a efectos del Procedimiento permanente de transición al Régimen
   General"; obs 1489 — receiver CUIT inactive for being in the apocryphal
@@ -400,7 +416,8 @@ every arithmetic check: relative error <= 0.01% OR absolute error <= 0.01
 ### 4.5 Associated invoices (CbtesAsoc)
 - Only for CbteTipo 1,2,3,6,7,8,12,13,51,52,53,201,202,203,206,207,208,211,212,213 (807).
 - CbteAsoc must be non-empty (800); PtoVta 1..99998 (802); Nro 1..99999999 (803);
-  no duplicates (804); Tipo > 0 (805); Cuit if sent = 11 numeric chars
+  no duplicates (804). CAE rule 10060 also forbids associating a voucher
+  with itself. Tipo > 0 (805). Cuit if sent = 11 numeric chars
   (mandatory for FCE ND/NC) (808).
 - Expected asoc types by class (obs 806): informing 2/3 (ND/NC A) → asoc 1,2,3,4,5,34,39,60,63,88,991…;
   7/8 (B) → 6,7,8,9,10,35,40,61,64,88/991; 12/13 (C) → 11,12,13,15;
@@ -430,7 +447,7 @@ every arithmetic check: relative error <= 0.01% OR absolute error <= 0.01
   as asoc or PES for FX-difference adjustments (1477); emitters/receivers must
   match (1478); asoc class must match A/B/C chain (1453/1454/1480/1481/1486);
   NC amount must not exceed the asoc balance (1479, obs 818: NC > asoc amount).
-- FCE receiver condition (1474): FCE A → receiver active in IVA or Monotributo;
+- FCE A requires an active IVA or Monotributo receiver (10177/1474).
   FCE B/C → active in IVA, Monotributo or Exento. No DocNro 23000000000 (1475).
   Receiver must be GRANDE or opted-in PYME (1476).
 
@@ -460,6 +477,7 @@ Auth & generic:
 | 10016 | CbteDesde/CbteHasta: number (or date) does not match next-to-authorize — must be last authorized + 1 (FECompUltimoAutorizado) |
 | 10018 | CbteFch out of allowed range (±5 days Concepto 1, ±10 days Concepto 2/3) |
 | 10244 | ClaseCmp must be A, ALEY, B, C or 49 (FEParamGetCondicionIvaReceptor) |
+| 10246 | Mandatory receiver IVA condition missing for CAE |
 
 Shared detail-level codes (FECAEARegInformativo numbering; FECAESolicitar has
 equivalent 10xxx codes with identical texts):
@@ -487,10 +505,10 @@ equivalent 10xxx codes with identical texts):
 | 784 | CbteDesde/CbteHasta 1..99999999 |
 | 788 | DocTipo 80: DocNro must differ from Auth.Cuit |
 | 800–813 | CbtesAsoc structural rules (§4.5) |
-| 814/815/816/817/818/819 (obs) | Habilitación A/M pending; not enabled for A/M; Monotributo cap exceeded (exclusión); category cap exceeded; NC exceeds asoc amount; receiver CUIT does not exist |
-| 820/821/822 | CanMisMonExt S/N; MonCotiz vs official quote; not with PES |
-| 823/824 | CondicionIVAReceptorId invalid (CAE reject / CAEA observe); invalid for the class |
-| 825/826 | CondicionIVAReceptorId mandatory per RG 5616 (obs / excl.) |
+| 814/815/816/817/818/819 (obs) | A/ALEY authorization pending or missing, Monotributo or category cap exceeded, credit note above associated amount, unknown receiver CUIT |
+| 820/821/822 | CanMisMonExt S/N, MonCotiz vs official quote, PES permits only N or omission |
+| 823/824 | Unknown receiver IVA condition or incompatible voucher class (§4.3) |
+| 826 | Mandatory receiver IVA condition missing for CAEA |
 | 900/905/906/907/908 | Tributo: Id required (FEParamGetTiposTributos); BaseImp req >=0; Alic req >=0; Importe >=0; Desc required if Id=99 |
 | 1000/1003/1008/1009 | AlicIva: Id valid (optional for 2,3,7,8); Id must not repeat; Importe req >=0; BaseImp req >0 |
 | 1006 (obs) | AlicIva.Importe inconsistent with alícuota percentage |
@@ -500,12 +518,12 @@ equivalent 10xxx codes with identical texts):
 | 1401–1443 | MonId/amount/date/C-invoice rules (see §4) |
 | 1444 | PtoVta type must match invoice class (A/ALEY/B ↔ RI-IVA; C ↔ Exento/Monotributo) |
 | 1445–1515 | FCE MiPyMEs rules (§4.6) + contingencia date range (obs 1445) |
-| 1516 (obs) | Receiver Monotributo on A/M: transitional-régimen legend |
+| 1516 (obs) | Transitional-régimen legend for a Monotributo receiver on A/ALEY |
 | 10100–10105 | FECAEASinMovimientoConsultar |
 | 10200–10202, 10104 | FECompConsultar |
 | 11000–11002 | FECompUltimoAutorizado |
 | 12000–12002 | FEParamGetCotizacion |
-| 15001–15015 | FECAEASolicitar / FECAEAConsultar |
+| 15000–15018 | FECAEASolicitar / FECAEAConsultar |
 | 16000–16014 | Actividades / remitos asociados |
 
 ---

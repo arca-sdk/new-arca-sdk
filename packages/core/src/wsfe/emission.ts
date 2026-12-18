@@ -7,6 +7,7 @@ import {
   unreachableArcaError,
 } from "../errors";
 import type { WsfeClient } from "./client";
+import { validReceiverIva } from "./request";
 import type * as WsfeTypes from "./types.generated";
 
 /** One `Errors.Err` / `Observaciones.Obs` entry of a WSFE response. */
@@ -158,7 +159,12 @@ export async function emitVoucher(
   request: EmitVoucherRequest,
   options: EmitVoucherOptions = {},
 ): Promise<VoucherEmission> {
-  const { pointOfSale, voucherType, detail } = request;
+  const { pointOfSale, voucherType } = request;
+  // Keep validation, submission and reconciliation consistent across awaits.
+  const detail = structuredClone(request.detail);
+  if (!validReceiverIva(detail?.CondicionIVAReceptorId)) {
+    throw new ArcaConfigurationError("Voucher detail requires a valid CondicionIVAReceptorId.");
+  }
   const prior = options.priorAttempt;
   const last = await lastAuthorizedVoucherNumber(wsfe, pointOfSale, voucherType);
 

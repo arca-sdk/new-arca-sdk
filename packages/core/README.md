@@ -1,12 +1,12 @@
 # @arca-sdk/core
 
-Type-safe TypeScript SDK for ARCA (ex AFIP, Argentina) electronic invoicing web services: WSAA (authentication) and WSFEv1 (invoicing).
+Type-safe TypeScript SDK for ARCA (ex AFIP, Argentina) with WSAA authentication, WSFEv1 invoicing and Padrón v3 taxpayer lookups.
 
 ## Runtime
 
 - Node.js 26+
 - ESM-only package
-- SOAP transport implemented locally on top of native `fetch` (no runtime WSDL parsing; response shapes come from static metadata generated from the WSDL)
+- SOAP transport using static WSDL metadata to order WSFE fields and decode responses
 - Runtime dependencies include `effect` for asynchronous operations, `node-forge` for CMS/PKCS#7 signing and `@xmldom/xmldom` for XML parsing.
 
 ## Basic usage
@@ -127,7 +127,8 @@ const check = client.wsfe.execute("FEDummy").pipe(
 const appServer = await Effect.runPromise(check);
 ```
 
-`resolveAuthTicketEffect(auth)` and `padron.getPersonaEffect(cuit)` also compose
+`resolveAuthTicketEffect(auth)`, `padron.getPersonaEffect(cuit)` and
+`padron.getPersonaListEffect(cuits)` also compose
 with `yield*`. SDK failures carry a `_tag` and keep their `Error` class. Custom
 Promise providers can reject with `ArcaAuthError` to signal an authentication
 failure. Other thrown values from application callbacks propagate as defects
@@ -222,11 +223,47 @@ environment, CUIT, certificate, key or passphrase starts a separate session.
 Overlapping calls for the same credentials share the first request's WSAA
 refresh. Each client has its own SOAP debugging fields.
 
+## Padrón v3
+
+The certificate needs a separate authorization for `ws_sr_constancia_inscripcion`.
+The SDK calls `getPersona_v3` and `getPersonaList_v3` exclusively. ARCA
+[schedules production support for February 2027](https://www.arca.gob.ar/ws/documentacion/catalogo.asp).
+Use homologación for v3 until then.
+
+```ts
+const padron = pool.padron(ownerId, credentials, cache);
+const persona = await padron.getPersona("30-00000000-7");
+const results = await padron.getPersonaList([30_000_000_007, 20_123_456_786]);
+for (const result of results) {
+  console.log(result.idPersona, result.found ? result.jurisdicciones : result.error);
+}
+```
+
+Pass 1 to 250 CUITs per list request. Match results by `idPersona` when
+present, since results follow ARCA's response order. Each result can include
+`jurisdicciones` and `actividadesJurisdiccionales`, with the originating
+`regimen` (`general` or `monotributo`). Periods stay as strings.
+See the [Padrón v4.2 manual](https://www.arca.gob.ar/ws/WSCI/Manual-Constancia-inscripcion.pdf).
+
 ## Implemented WSFEv1 operations
 
 All operations from the WSFEv1 WSDL, with official ARCA names: `FECAESolicitar`, `FECompTotXRequest`, `FEDummy`, `FECompUltimoAutorizado`, `FECompConsultar`, `FECAEARegInformativo`, `FECAEASolicitar`, `FECAEASinMovimientoConsultar`, `FECAEASinMovimientoInformar`, `FECAEAConsultar`, `FEParamGetCotizacion`, `FEParamGetTiposTributos`, `FEParamGetTiposMonedas`, `FEParamGetTiposIva`, `FEParamGetTiposOpcional`, `FEParamGetTiposConcepto`, `FEParamGetPtosVenta`, `FEParamGetTiposCbte`, `FEParamGetCondicionIvaReceptor`, `FEParamGetTiposDoc`, `FEParamGetTiposPaises`, `FEParamGetActividades`.
 
 Convenience aliases: `client.wsfe.dummy()`, `client.wsfe.requestCAE(...)`, `client.wsfe.getLastVoucher(...)`, `client.wsfe.consultVoucher(...)`.
+
+### Required voucher fields
+
+For [WSFEv1 manual v4.8](https://www.arca.gob.ar/ws/documentacion/manuales/manual-desarrollador-ARCA-COMPG.pdf),
+send at least one detail per CAE request or CAEA report. Each detail needs
+`CondicionIVAReceptorId`, a positive integer of up to two digits. Use
+`FEParamGetCondicionIvaReceptor({ ClaseCmp: "B" })` for the permitted IDs
+for that class. Historical `FECompConsultar` responses may omit the field.
+
+For contingency reporting with `FECAEARegInformativo`, also supply the
+actual generation date and time as `CbteFchHsGen` (14 digits in
+`YYYYMMDDhhmmss` format). The SDK checks these fields before authentication
+and raises `ArcaConfigurationError` on invalid input. ARCA checks class
+eligibility and point-of-sale registration.
 
 ## Emitting a voucher safely
 
@@ -238,7 +275,11 @@ import { ArcaAmbiguousEmissionError, emitVoucher } from "@arca-sdk/core";
 const emission = await emitVoucher(client.wsfe, {
   pointOfSale: 3,
   voucherType: 11,
-  detail: { Concepto: 1, DocTipo: 99, DocNro: 0, ImpTotal: 1210, /* … everything but CbteDesde/CbteHasta */ },
+  detail: {
+    Concepto: 1, DocTipo: 99, DocNro: 0, CondicionIVAReceptorId: 5,
+    ImpTotal: 1210, ImpTotConc: 0, ImpNeto: 1210, ImpOpEx: 0, ImpTrib: 0, ImpIVA: 0,
+    MonId: "PES", MonCotiz: 1,
+  },
 });
 // emission.status: "approved" | "rejected"; emission.voucher, cae, caeExpiration, errors, observations
 ```
