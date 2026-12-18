@@ -23,15 +23,16 @@ test("the published pages include the same public identity and plan without Java
     assert.match(html, /30-00000000-0/);
     assert.match(html, /mailto:contacto@example.org/);
     assert.match(html, /href="https:\/\/pos\.sur\.uno\/">Ingresar/);
+    assert.match(html, /<header>.*href="https:\/\/pos\.sur\.uno\/sign-up">Prueba gratis.*<\/header>/s);
     assert.doesNotMatch(html, /{{|noindex/);
   }
   assert.match(pages["index.html"], /Sistema de punto de venta/);
   const hero = pages["index.html"].match(/<section class="poster">.*?<\/section>/s);
-  assert.match(hero[0], /14 días gratis/);
+  assert.match(hero[0], /href="https:\/\/pos\.sur\.uno\/sign-up">Probá 30 días gratis/);
   assert.match(pages["index.html"], /Ticket de prueba · Sin valor fiscal/);
   for (const html of [pages["index.html"], pages["terminos/index.html"]]) {
     assert.match(html, /\$50\.000/);
-    assert.match(html, /14 días/);
+    assert.match(html, /30 días/);
     assert.match(html, /Rebill/);
   }
 });

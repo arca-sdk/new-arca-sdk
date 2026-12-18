@@ -56,11 +56,12 @@ header, .intro, footer { color: var(--poster-text); }
 .top { min-height: 94px; justify-content: space-between; border-bottom: 2px solid; }
 .brand, nav a, .button { text-decoration: none; }
 .brand { gap: 10px; font-size: 39px; letter-spacing: -.068em; font-weight: 860; line-height: 1.1; }
-nav { gap: clamp(24px, 3vw, 48px); font-weight: 570; padding-right: 4%; }
+nav { gap: clamp(20px, 2.6vw, 42px); font-weight: 570; }
 nav a:hover { text-decoration: underline; }
-.login { display: flex; align-items: center; gap: 8px; font-weight: 660; text-decoration: none; border-bottom: 2px solid; }
+.account { display: flex; gap: 10px; }
+.login { display: flex; align-items: center; border: 1px solid #bbb9b3; font-weight: 600; text-decoration: none; }
+.login:hover { background: var(--cream); }
 svg { width: 21px; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; fill: none; }
-.login svg { width: 18px; }
 .button {
   justify-content: space-between;
   gap: 1.5em;
@@ -75,6 +76,10 @@ svg { width: 21px; stroke: currentColor; stroke-width: 1.9; stroke-linecap: roun
 .button span { font: 450 1.5em/1 Inter, sans-serif; }
 .button:is(a, :enabled):hover { background: #40372d; }
 .button:focus-visible { outline-color: #194af1; }
+.signup { background: var(--accent); color: var(--accent-text); border-radius: 5px; }
+.signup.button:hover { background: #1739b9; }
+.account a { min-height: 44px; padding-inline: 16px; border-radius: 5px; font-size: 16px; gap: 10px; }
+.account .button span { font-size: 1.2em; }
 
 .hero {
   display: grid;
@@ -94,9 +99,11 @@ svg { width: 21px; stroke: currentColor; stroke-width: 1.9; stroke-linecap: roun
 .intro h1 { font-size: clamp(92px, 8.8vw, 133px); line-height: 1; margin: .31em 0 .2em; }
 .summary { max-width: 22em; font-size: clamp(19px, 1.62vw, 25px); font-weight: 510; letter-spacing: -.035em; line-height: 1.36; }
 .actions { gap: 30px; margin-top: 28px; font-weight: 620; }
-.actions .button { width: min(54%, 250px); background: var(--accent); color: var(--accent-text); }
-.actions a:hover, .login:hover { text-decoration-thickness: 2px; }
+.actions .signup { font-size: clamp(18px, 1.4vw, 21px); }
+#try { text-decoration: underline; text-underline-offset: .25em; min-height: 44px; }
+#try:hover, .trial a:hover { text-decoration-thickness: 2px; }
 .trial { margin-top: 12px; font-size: 16px; }
+.trial a { margin-left: .4em; }
 
 #demo { width: 100%; max-width: 635px; scroll-margin-block: 20px; justify-self: center; }
 .register, dialog {
@@ -246,11 +253,16 @@ address { font-style: normal; text-align: right; }
   .top { min-height: 82px; }
   .brand { font-size: 33px; }
   .brand::before { width: 36px; }
-  nav { padding: 0; font-size: 16px; }
+  nav { gap: 18px; font-size: 15px; }
+  .account a { font-size: 15px; padding-inline: 12px; gap: 8px; }
   .actions { gap: 18px; font-size: 16px; }
   .button { padding: 0 17px; gap: 12px; font-size: 16px; min-height: 54px; }
   .features li + li::before { width: 19px; height: 19px; }
   .paper { padding-inline: 1.2em; }
+}
+@media (max-width: 960px) {
+  .top { flex-wrap: wrap; padding-block: 16px; row-gap: 14px; }
+  nav { order: 1; width: 100%; justify-content: space-between; }
 }
 @media (max-width: 900px) {
   :root { font-size: 16px; }
@@ -262,7 +274,7 @@ address { font-style: normal; text-align: right; }
   .intro h1 { font-size: 10vw; }
   .summary { font-size: 18px; }
   .actions { font-size: 15px; gap: 14px; }
-  .actions .button { width: auto; }
+  .actions .signup { padding-inline: 12px; gap: 8px; font-size: 16px; }
   .title-bar span { font-size: 11px; }
   .title-bar { gap: 8px; }
   .checkout { padding: 18px; }
@@ -273,16 +285,15 @@ address { font-style: normal; text-align: right; }
 }
 @media (max-width: 760px) {
   .wrap { width: 89%; }
-  .top { flex-wrap: wrap; padding-block: 18px; row-gap: 18px; }
   .brand { font-size: 30px; gap: 7px; }
   .brand::before { width: 32px; }
-  nav { order: 1; width: 100%; gap: 0; justify-content: space-between; }
+  nav { gap: 0; }
   .hero, .split, #preguntas { grid-template-columns: minmax(0, 1fr); gap: 44px; }
   .hero { padding-block: 36px 48px; gap: 32px; }
   .intro h1 { font-size: clamp(76px, 18vw, 112px); }
   .summary { max-width: 24em; font-size: 20px; }
   .actions { margin-top: 20px; gap: 25px; font-size: 16px; }
-  .actions .button { width: 53%; max-width: 226px; }
+  .actions .signup { padding-inline: 18px; font-size: 18px; }
   .register { box-shadow: 5px 6px 0 var(--ink); }
   .features { display: grid; grid-template-columns: auto auto; gap: 16px 6px; padding-block: 22px; }
   .features li { display: flex; align-items: center; gap: 8px; }
@@ -296,6 +307,10 @@ address { font-style: normal; text-align: right; }
   dialog { padding: 18px; }
 }
 @media (max-width: 490px) {
+  .top .brand { font-size: 6.4vw; gap: 5px; }
+  .top .brand::before { width: 6.7vw; }
+  .account { gap: 6px; }
+  .account a { padding-inline: 2.4vw; font-size: clamp(13px, 3.5vw, 15px); gap: 5px; min-height: 40px; }
   nav { font-size: clamp(11px, 3.3vw, 14px); }
   .intro h1 { font-size: 21vw; }
   .summary { font-size: 18px; }
@@ -311,12 +326,13 @@ address { font-style: normal; text-align: right; }
   kbd { display: none; }
 }
 @media (max-width: 375px) {
+  .account .button span { display: none; }
   .checkout { padding: 12px 9px; }
   .title-bar svg { display: none; }
   .stepper, .headings span:nth-child(2) { width: 80px; }
   .stepper button { width: 29px; }
   .actions { gap: 16px; font-size: 14px; }
-  .actions .button { width: auto; }
+  .actions .signup { padding-inline: 12px; font-size: 16px; }
   .button { padding-inline: 12px; font-size: 15px; }
   .features li { gap: 5px; }
   .features li::before, .features li + li::before { width: 11px; height: 11px; }

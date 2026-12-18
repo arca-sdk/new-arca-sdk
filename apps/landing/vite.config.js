@@ -21,7 +21,7 @@ export default defineConfig(({ mode }) => {
     cuit: configured ? cuit.replace(/^(\d{2})(\d{8})(\d)$/, "$1-$2-$3") : "XX-XXXXXXXX-X",
     email: configured ? email : "demo@example.com",
     price: "$50.000",
-    trial: "14 días",
+    trial: "30 días",
   };
 
   return {
