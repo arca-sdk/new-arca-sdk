@@ -12,6 +12,37 @@ declare const process: { env: Record<string, string | undefined> };
 const http = httpRouter();
 
 /**
+ * The desktop checkout returns in a browser with no POS session. Queue a
+ * lookup before leaving this endpoint, even if the customer closes the tab
+ * immediately. Neither the redirect nor its parameters prove payment.
+ */
+http.route({
+  path: "/billing/return",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const appUrl = process.env.APP_URL;
+    if (!appUrl) return new Response(null, { status: 404 });
+    const token = new URL(request.url).searchParams.get("token");
+    if (token?.length === 36) {
+      try {
+        await ctx.runMutation(internal.billing.syncAfterCheckout, { token });
+      } catch {
+        // The webhook and daily pass remain independent of this redirect.
+        console.error("Rebill: no se pudo programar la consulta al volver del pago.");
+      }
+    }
+    return new Response(null, {
+      status: 303,
+      headers: {
+        Location: `${appUrl.replace(/\/$/, "")}/billing/return`,
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+      },
+    });
+  }),
+});
+
+/**
  * Rebill's notifications land here (URL: <CONVEX_SITE_URL>/webhooks/rebill).
  * The delivery is authenticated with the HMAC in x-rebill-signature against
  * REBILL_WEBHOOK_SECRET (set with `npx convex env set`), computed over the

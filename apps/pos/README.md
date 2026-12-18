@@ -858,19 +858,33 @@ deben coincidir el punto de venta, el tipo y el número del comprobante original
 El administrador abre **Suscripción** para pagar, cambiar la tarjeta o dar
 de baja el plan. El enlace de pago se abre en otra pestaña o, en la app de
 escritorio, en el navegador del sistema. La pantalla se actualiza cuando
-Convex recibe el aviso de Rebill.
+Convex verifica el pago con Rebill.
 
 1. Cuando un administrador llama a `billing.createCheckout`, Convex crea en
    Rebill un link de pago del plan y lo guarda para identificar al negocio
-   cuando llegue el aviso del primer pago.
-2. Rebill avisa a `POST <CONVEX_SITE_URL>/webhooks/rebill` (`convex/http.ts`).
+   antes de abrir el checkout.
+2. Si está definida `APP_URL`, los enlaces nuevos usan la
+   [redirección de Rebill](https://docs.rebill.com/api/reference/payment-links)
+   tanto al aprobar como al rechazar el pago. El navegador visita
+   `GET <CONVEX_SITE_URL>/billing/return` con un token aleatorio del enlace.
+   Convex programa la verificación y redirige a `<APP_URL>/billing/return`
+   sin incluir el token ni datos del negocio. Esa página no pide sesión.
+3. En paralelo, Rebill avisa a `POST <CONVEX_SITE_URL>/webhooks/rebill`.
    Se verifica la firma (`x-rebill-signature`, HMAC-SHA256 del cuerpo tal como
    llegó), se descarta el aviso repetido por su `logId` y se responde enseguida.
-3. `billing.syncSubscription` consulta a Rebill y compara `updatedAt` para
+   Esto también cubre las renovaciones y los pagos de quienes cierran la pestaña.
+4. En ambos casos, `billing.syncSubscription` consulta a Rebill y compara `updatedAt` para
    descartar respuestas viejas. Si dos consultas tienen la misma fecha,
    conserva el período pago más largo y respeta una cancelación definitiva.
-4. La consulta `billing.status` refleja el nuevo estado del negocio en cuanto
+5. La consulta `billing.status` refleja el nuevo estado del negocio en cuanto
    se actualiza la fila.
+
+El retorno solo permite pedir una consulta del checkout abierto. La URL no
+acredita el pago. Como Rebill no permite buscar por enlace, Convex revisa
+hasta tres páginas de 50 pagos recientes y procesa solo los que coinciden
+con la referencia guardada. Si el enlace sigue abierto, repite la búsqueda
+una vez a los diez segundos. Recargar la página en ese intervalo no inicia
+otra búsqueda. Cuando se confirma el pago, el token deja de funcionar.
 
 El cron diario recorre por separado los avisos pendientes y los negocios en
 páginas de 50. Programa cada consulta o limpieza con un segundo de separación
@@ -919,13 +933,13 @@ no comparten ni ids ni webhooks):
    `subscription.renewal_soon`. El secreto `whsec_` se muestra una sola vez.
 4. **Settings → Notifications**: los avisos al cliente por cobro rechazado.
 
-En Convex, configurá las variables de `.env.example`. Dejá `APP_URL` sin definir
-hasta publicar la página de retorno. Esa URL es adonde Rebill manda
-al navegador después de pagar (`/billing/return`, que no pide sesión porque
-en el escritorio es otro navegador); Rebill rechaza `localhost`, así que en
-desarrollo se deja sin definir y Rebill muestra su propia pantalla. Para
-probar el webhook hace falta un deployment de Convex en la nube: uno local no
-tiene URL pública. En el entorno local se puede probar la recuperación sin
+En Convex, configurá las variables de `.env.example`. Definí `APP_URL` con la
+URL pública del POS una vez publicados el backend y la página de retorno.
+Convex provee `CONVEX_SITE_URL` automáticamente. Los enlaces ya creados
+conservan su destino original. En desarrollo local dejá `APP_URL` sin definir
+porque Rebill rechaza `localhost` y Convex local no es público. En ese caso,
+Rebill muestra su propia pantalla. Para probar el webhook y la redirección
+usá un deployment público de Convex. En local se puede probar la recuperación sin
 webhook con `pnpm exec convex run billing:syncAll` desde `apps/pos` después de
 pagar en sandbox. El comando programa el mismo trabajo que el cron diario.
 

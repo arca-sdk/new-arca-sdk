@@ -36,11 +36,8 @@ declare const process: { env: Record<string, string | undefined> };
 /**
  * The subscription of each business to the POS, billed by Rebill.
  *
- * Rebill is the source of truth and this table its copy: a notification only
- * says which subscription changed, and syncSubscription then asks Rebill's
- * API for its state. That way a replayed or out-of-order delivery cannot
- * write anything stale, and the daily cron repairs a delivery that never
- * came.
+ * Checkout returns, notifications and the daily job all lead to
+ * syncSubscription. Only Rebill's API can confirm the state we store.
  */
 
 async function subscriptionOf(ctx: QueryCtx, orgId: string) {
@@ -141,7 +138,13 @@ const ALREADY_SUBSCRIBED = "El negocio ya tiene una suscripción activa.";
 
 /** Two admins can open checkout while an earlier payment is completing. */
 export const setPaymentLink = internalMutation({
-  args: { orgId: v.string(), id: v.string(), url: v.string(), reference: v.string() },
+  args: {
+    orgId: v.string(),
+    id: v.string(),
+    url: v.string(),
+    reference: v.string(),
+    returnToken: v.optional(v.string()),
+  },
   handler: async (ctx, args): Promise<string | null> => {
     const row = await ensureSubscription(ctx, args.orgId);
     const blocked = checkoutBlocked(row);
@@ -159,6 +162,8 @@ export const setPaymentLink = internalMutation({
       rebillPaymentLinkUrl: args.url,
       rebillCheckoutReference: args.reference,
       rebillCheckoutStartedAt: Date.now(),
+      rebillReturnToken: args.returnToken,
+      rebillReturnCheckedAt: undefined,
       rebillCheckoutCandidates: [],
       rebillUnknownCheckoutIds: undefined,
     });
@@ -181,13 +186,18 @@ export const createCheckout = action({
     if (checkoutBlocked(row)) throw new Error(ALREADY_SUBSCRIBED);
     if (row.rebillPaymentLinkUrl) return row.rebillPaymentLinkUrl;
 
-    const appUrl = process.env.APP_URL;
+    // The callback token is independent of the payment metadata. It can
+    // request a lookup, never prove payment or identify the business publicly.
+    const returnToken = process.env.APP_URL ? crypto.randomUUID() : undefined;
     const link = await createPaymentLink({
       planId: requireEnv("REBILL_PLAN_ID"),
-      returnUrl: appUrl ? `${appUrl.replace(/\/$/, "")}/billing/return` : undefined,
+      returnUrl: returnToken
+        ? `${requireEnv("CONVEX_SITE_URL")}/billing/return?token=${returnToken}`
+        : undefined,
     });
     const kept: string | null = await ctx.runMutation(internal.billing.setPaymentLink, {
       orgId,
+      returnToken,
       ...link,
     });
     if (!kept) throw new Error(ALREADY_SUBSCRIBED);
@@ -501,6 +511,8 @@ export const applySubscription = internalMutation({
             rebillPaymentLinkUrl: undefined,
             rebillCheckoutReference: undefined,
             rebillCheckoutStartedAt: undefined,
+            rebillReturnToken: undefined,
+            rebillReturnCheckedAt: undefined,
             rebillCheckoutCandidates: undefined,
             rebillUnknownCheckoutIds: undefined,
           }
@@ -777,7 +789,47 @@ export const syncAll = internalMutation({
   },
 });
 
-const paymentPage = { startDate: v.string(), endDate: v.string(), offset: v.number() };
+// Rebill can redirect before it indexes the charge. Coalesce reloads and
+// retry once if the webhook or the first pass hasn't closed the link yet.
+const RETURN_RECHECK_MS = 10_000;
+
+export const syncAfterCheckout = internalMutation({
+  args: { token: v.string(), retryOf: v.optional(v.number()) },
+  handler: async (ctx, { token, retryOf }): Promise<void> => {
+    const row = await ctx.db
+      .query("subscriptions")
+      .withIndex("by_rebill_return_token", (q) => q.eq("rebillReturnToken", token))
+      .unique();
+    if (!row?.rebillCheckoutReference || !row.rebillPaymentLinkId) return;
+    const now = Date.now();
+    if (retryOf === undefined) {
+      if (now - (row.rebillReturnCheckedAt ?? 0) < RETURN_RECHECK_MS) return;
+      await ctx.db.patch(row._id, { rebillReturnCheckedAt: now });
+      await ctx.scheduler.runAfter(RETURN_RECHECK_MS, internal.billing.syncAfterCheckout, {
+        token,
+        retryOf: now,
+      });
+    } else if (row.rebillReturnCheckedAt !== retryOf) {
+      return;
+    }
+    // Payment search has no link filter. Bound each public return to the
+    // newest three pages. The daily job still covers the whole checkout.
+    const opened = row.rebillCheckoutStartedAt ?? row._creationTime;
+    await ctx.scheduler.runAfter(0, internal.billing.discoverPayments, {
+      startDate: new Date(opened - 60_000).toISOString(),
+      endDate: new Date(now).toISOString(),
+      offset: 0,
+      target: { reference: row.rebillCheckoutReference, pagesLeft: 3 },
+    });
+  },
+});
+
+const paymentPage = {
+  startDate: v.string(),
+  endDate: v.string(),
+  offset: v.number(),
+  target: v.optional(v.object({ reference: v.string(), pagesLeft: v.number() })),
+};
 
 /** One fixed date range per pass so new payments cannot shift every offset. */
 export const discoverPayments = internalAction({
@@ -796,6 +848,7 @@ export const discoverPayments = internalAction({
       });
     } catch (error) {
       console.error("Rebill: no se pudo consultar la página de pagos.", error);
+      if (page.target) return; // The browser return has its own bounded retry.
       const wait = SYNC_RETRY_MS[attempt];
       if (wait !== undefined) {
         await ctx.scheduler.runAfter(wait, internal.billing.discoverPayments, {
@@ -807,35 +860,39 @@ export const discoverPayments = internalAction({
   },
 });
 
-/** Ignore unrelated payments and subscriptions already reconciled by the POS. */
+/** The daily job already schedules known subscriptions. A return may need
+ * to refresh the known first attempt, or clean up a late duplicate. */
 export const queueCheckouts = internalMutation({
   args: {
     ...paymentPage,
     checkouts: v.array(checkoutValidator),
     nextOffset: v.union(v.number(), v.null()),
   },
-  handler: async (ctx, { checkouts, startDate, endDate, nextOffset }): Promise<void> => {
+  handler: async (ctx, { checkouts, startDate, endDate, nextOffset, target }): Promise<void> => {
     let delay = PROVIDER_INTERVAL_MS;
     for (const recovered of checkouts) {
+      if (target && recovered.reference !== target.reference) continue;
       const row = await checkoutOwner(ctx, recovered.linkId, recovered);
+      const current = row?.rebillSubscriptionId === recovered.subscriptionId;
       if (
         !row ||
-        row.rebillSubscriptionId === recovered.subscriptionId ||
+        (current && (!target || row.rebillCheckoutReference !== target.reference)) ||
         (await retiredSubscription(ctx, recovered.subscriptionId))
       ) {
         continue;
       }
       await ctx.scheduler.runAfter(delay, internal.billing.syncSubscription, {
         rebillSubscriptionId: recovered.subscriptionId,
-        recovered,
+        recovered: current ? undefined : recovered,
       });
       delay += PROVIDER_INTERVAL_MS;
     }
-    if (nextOffset !== null) {
+    if (nextOffset !== null && (!target || target.pagesLeft > 1)) {
       await ctx.scheduler.runAfter(delay, internal.billing.discoverPayments, {
         startDate,
         endDate,
         offset: nextOffset,
+        target: target && { ...target, pagesLeft: target.pagesLeft - 1 },
       });
     }
   },
