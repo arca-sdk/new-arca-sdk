@@ -2,7 +2,13 @@
 
 Sitio público en español de `sur.uno`. Vite genera tres páginas estáticas
 (`/`, `/terminos/` y `/privacidad/`). La caja de ejemplo funciona en el navegador
-sin acceder al POS, a ARCA ni a Rebill.
+sin acceder al POS, a ARCA ni a Rebill. El enlace **Ingresar** lleva a
+`https://pos.sur.uno/` desde las tres páginas.
+
+Para probar la demo, abrí la búsqueda con **Probar la caja** o F3, escribí
+`cafe` o el código `1234` y presioná Enter. Cambiá las cantidades y el medio
+de pago. **Simular venta** genera un ticket de prueba con el detalle y el total.
+**Armar otro ticket** vuelve a la caja vacía.
 
 ## Desarrollo
 

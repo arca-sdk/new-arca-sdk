@@ -22,8 +22,11 @@ test("the published pages include the same public identity and plan without Java
     assert.match(html, /Prueba &amp; Equipo/);
     assert.match(html, /30-00000000-0/);
     assert.match(html, /mailto:contacto@example.org/);
+    assert.match(html, /href="https:\/\/pos\.sur\.uno\/">Ingresar/);
     assert.doesNotMatch(html, /{{|noindex/);
   }
+  assert.match(pages["index.html"], /Sistema de punto de venta/);
+  assert.match(pages["index.html"], /Ticket de prueba · Sin valor fiscal/);
   for (const html of [pages["index.html"], pages["terminos/index.html"]]) {
     assert.match(html, /\$50\.000/);
     assert.match(html, /14 días/);
