@@ -877,16 +877,19 @@ páginas de 50. Programa cada consulta o limpieza con un segundo de separación
 y retoma los reintentos agotados. Si hay links abiertos, hace una sola búsqueda
 paginada de [pagos del plan](https://docs.rebill.com/api/reference/payments#list-payments)
 desde el link abierto más antiguo. Avanza el `offset` por la cantidad de
-registros recibidos mientras `pagination.hasNextPage` sea verdadero.
+registros recibidos mientras `pagination.hasNextPage` sea verdadero. Filtra los
+estados al recibir cada página para que una devolución entre consultas no
+desplace los pagos siguientes.
 
 Si falta `payment.created`, tanto un aviso de suscripción como esa búsqueda
 pueden recuperar la asociación. El primer intento del checkout identifica el
 link y la suscripción. Los links nuevos llevan una [referencia aleatoria](https://docs.rebill.com/products/checkout-landing#custom-metadata)
 en `posCheckout` que debe coincidir con la guardada. Para links anteriores se
-requiere el `paymentLinkId` en los metadatos del pago. Se verifica el importe
-en ARS, el plan y un pago aprobado para esa suscripción, incluso si el primer
-intento falló. Sin coincidencia exacta, el POS no asigna el pago por nombre,
-correo ni datos de tarjeta.
+requiere el `paymentLinkId` en los metadatos del pago. El POS verifica el
+importe en ARS y el plan. Si el primer intento falla, conserva la asociación
+para reconocer los reintentos y las suscripciones duplicadas. Solo un pago
+aprobado acredita días de uso. Sin coincidencia exacta, el POS no asigna el
+pago por nombre, correo ni datos de tarjeta.
 
 Cada pago aprobado cubre un mes calendario desde la fecha del pago en Argentina.
 Mover el próximo débito en Rebill no cambia ese plazo. Al cancelar, Rebill corta
@@ -922,7 +925,9 @@ al navegador después de pagar (`/billing/return`, que no pide sesión porque
 en el escritorio es otro navegador); Rebill rechaza `localhost`, así que en
 desarrollo se deja sin definir y Rebill muestra su propia pantalla. Para
 probar el webhook hace falta un deployment de Convex en la nube: uno local no
-tiene URL pública.
+tiene URL pública. En el entorno local se puede probar la recuperación sin
+webhook con `pnpm exec convex run billing:syncAll` desde `apps/pos` después de
+pagar en sandbox. El comando programa el mismo trabajo que el cron diario.
 
 Tarjetas de prueba (vencimiento 01/2099, CVV 123): `4539 1488 0343 6467`
 aprueba, `5511 0194 3632 1948` rechaza.

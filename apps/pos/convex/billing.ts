@@ -160,6 +160,7 @@ export const setPaymentLink = internalMutation({
       rebillCheckoutReference: args.reference,
       rebillCheckoutStartedAt: Date.now(),
       rebillCheckoutCandidates: [],
+      rebillUnknownCheckoutIds: undefined,
     });
     return args.url;
   },
@@ -283,14 +284,15 @@ export const claimCancellation = internalMutation({
     }
     if (await rebillOwner(ctx, cancelId)) return false;
     if (!(await retiredSubscription(ctx, cancelId))) {
-      // Rebill has no conditional cancellation. While either retry can still
-      // be the checkout's first success, wait for a winner before committing.
+      // An unclaimed duplicate can still win. An existing claim, even
+      // after a timeout, must finish independently of the payment search.
+      const candidate = row.rebillCheckoutCandidates?.includes(cancelId);
       if (
         unsettled &&
         row.rebillPaymentLinkId &&
-        (row.rebillCheckoutCandidates?.includes(cancelId) ?? true)
+        (candidate !== false || row.rebillUnknownCheckoutIds?.includes(cancelId))
       ) {
-        throw new Error("El primer pago todavía puede confirmarse.");
+        return { verifyLink: candidate ? row.rebillPaymentLinkId : null };
       }
       await ctx.db.insert("rebillRetiredSubscriptions", { rebillId: cancelId });
     }
@@ -408,9 +410,8 @@ export const applySubscription = internalMutation({
     if (awaitingPayment) {
       throw new Error("Rebill todavía no confirmó el pago de la suscripción.");
     }
-    // A failed first attempt can lead us to a successful retry. On its own
-    // it is insufficient evidence for recovery.
-    if (recovered && subscription.paidThrough === undefined) return null;
+    // Keep verified failed attempts like signed deliveries. They can retry
+    // without link metadata even after another subscription pays first.
     const previous = row.rebillSubscriptionId;
     const cancelIds = new Set(row.rebillCancelIds ?? []);
     const deleteLinkIds = new Set(row.rebillDeleteLinkIds ?? []);
@@ -431,6 +432,15 @@ export const applySubscription = internalMutation({
           (stalePayment && status !== "cancelled"))) ||
       (!isCurrent && (await retiredSubscription(ctx, subscription.id)))
     ) {
+      // A cancellation may have won the race with a fuller payment search.
+      // Merge paid days only, leaving the terminal state and checkout intact.
+      if (
+        sameRevision &&
+        row.status === "cancelled" &&
+        (subscription.paidThrough ?? 0) > (row.paidThrough ?? 0)
+      ) {
+        await ctx.db.patch(row._id, { paidThrough: subscription.paidThrough });
+      }
       return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds: [...deleteLinkIds] };
     }
 
@@ -444,6 +454,13 @@ export const applySubscription = internalMutation({
         !rebillPaymentLinkId ||
         rebillPaymentLinkId !== row.rebillPaymentLinkId)
     ) {
+      // Adding a known candidate must not classify older, unverified IDs.
+      const unknown = new Set(
+        row.rebillCheckoutCandidates === undefined
+          ? row.rebillCancelIds
+          : row.rebillUnknownCheckoutIds,
+      );
+      unknown.delete(subscription.id);
       cancelIds.add(subscription.id);
       const candidates = new Set(row.rebillCheckoutCandidates);
       if (rebillPaymentLinkId && rebillPaymentLinkId === row.rebillPaymentLinkId) {
@@ -452,6 +469,7 @@ export const applySubscription = internalMutation({
       await ctx.db.patch(row._id, {
         rebillCancelIds: [...cancelIds],
         rebillCheckoutCandidates: [...candidates],
+        rebillUnknownCheckoutIds: unknown.size ? [...unknown] : undefined,
       });
       return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds: [...deleteLinkIds] };
     }
@@ -484,6 +502,7 @@ export const applySubscription = internalMutation({
             rebillCheckoutReference: undefined,
             rebillCheckoutStartedAt: undefined,
             rebillCheckoutCandidates: undefined,
+            rebillUnknownCheckoutIds: undefined,
           }
         : {}),
       rebillCancelIds: [...cancelIds],
@@ -507,6 +526,9 @@ export const cleanupDone = internalMutation({
     await ctx.db.patch(row._id, {
       rebillCancelIds: (row.rebillCancelIds ?? []).filter((id) => id !== args.cancelId),
       rebillCheckoutCandidates: row.rebillCheckoutCandidates?.filter(
+        (id) => id !== args.cancelId,
+      ),
+      rebillUnknownCheckoutIds: row.rebillUnknownCheckoutIds?.filter(
         (id) => id !== args.cancelId,
       ),
       rebillDeleteLinkIds: (row.rebillDeleteLinkIds ?? []).filter(
@@ -597,19 +619,17 @@ export const runCleanup = internalAction({
       await attemptOne(`cancelar ${cancelId}`, async () => {
         const target = { orgId: args.orgId, cancelId };
         const claimed = await endSubscription(cancelId, async (current) => {
-          if (
-            current?.status === "active" &&
-            row.rebillPaymentLinkId &&
-            (row.rebillCheckoutCandidates?.includes(cancelId) ?? true)
-          ) {
-            // B may have paid before its webhook arrived. Only use the open
-            // link if B was queued through it. Older rows need payment evidence.
-            const subscription = await withLatestPayment(current);
+          const claim = await ctx.runMutation(internal.billing.claimCancellation, {
+            ...target,
+            unsettled:
+              current !== null &&
+              !["paused", "defaulted", "cancelled", "finished"].includes(current.status),
+          });
+          if (typeof claim === "boolean") return claim;
+          if (current?.status === "active") {
             const cleanup = await ctx.runMutation(internal.billing.applySubscription, {
-              subscription,
-              rebillPaymentLinkId: row.rebillCheckoutCandidates?.includes(cancelId)
-                ? row.rebillPaymentLinkId
-                : undefined,
+              subscription: await withLatestPayment(current),
+              rebillPaymentLinkId: claim.verifyLink ?? undefined,
             });
             if (cleanup && !cleanup.cancelIds.includes(cancelId)) {
               await ctx.scheduler.runAfter(0, internal.billing.runCleanup, {
@@ -618,12 +638,7 @@ export const runCleanup = internalAction({
               return false;
             }
           }
-          return ctx.runMutation(internal.billing.claimCancellation, {
-            ...target,
-            unsettled:
-              current !== null &&
-              !["paused", "defaulted", "cancelled", "finished"].includes(current.status),
-          });
+          throw new Error("El primer pago todavía puede confirmarse.");
         });
         if (claimed) await ctx.runMutation(internal.billing.cleanupDone, target);
       });

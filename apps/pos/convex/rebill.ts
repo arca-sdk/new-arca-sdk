@@ -235,7 +235,7 @@ export async function checkoutPayments(startDate: string, endDate: string, offse
   const { records, hasNextPage } = await searchPayments(
     {
       paymentTypes: ["plan"],
-      status: ["approved", "rejected"],
+      // Filter mutable statuses locally so refunds cannot shift later offsets.
       createdAt: { startDate, endDate },
     },
     50,

@@ -134,8 +134,12 @@ it("keeps a cancellation claim through a lost response and a late approval", asy
   });
   await t.action(jobs.runCleanup, { orgId });
   expect(await row()).toMatchObject({ rebillSubscriptionId: "A", rebillCancelIds: ["B"] });
-  rebill(() => remote("B", "cancelled"));
+  const retry = rebill((_, method) => {
+    if (method === "POST") throw new Error("payment search unavailable");
+    return remote("B", method === "PATCH" ? "cancelled" : "active");
+  });
   await t.action(jobs.runCleanup, { orgId });
+  expect(retry.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "PATCH"]);
   await apply("B", "active", now + 2, monthEnd);
   expect(await row()).toMatchObject({ rebillSubscriptionId: "A", rebillCancelIds: [] });
 });
@@ -177,8 +181,10 @@ it("discovers a link-only checkout on a later payment page, including a retry wi
         pagination: { hasNextPage: true },
       };
     }
+    // X was refunded after page one. Filtering by status on the server
+    // would shift A before the requested offset and miss it altogether.
     return {
-      records: [{ ...payment("A"), status: "rejected" }],
+      records: filters.status ? [] : [{ ...payment("A"), status: "rejected" }],
       pagination: { hasNextPage: false },
     };
   });
@@ -377,4 +383,42 @@ it("deduplicates unmatched payments without provider calls or daily retries", as
   const event = await t.query((ctx) => ctx.db.query("rebillWebhookEvents").unique());
   expect(event?.logId).toBe("foreign");
   expect(event?.pending).toBeUndefined();
+});
+
+it("keeps an unpaid recovered duplicate queued after another subscription pays", async () => {
+  const { t, apply, row, sell } = await setup();
+  await apply("A", "retrying");
+  await t.mutation(jobs.applySubscription, {
+    subscription: { id: "B", status: "retrying", planId: "pos", updatedAt: now },
+    recovered: { subscriptionId: "B", linkId: "link" },
+  });
+  await expect(sell()).rejects.toThrow("vencida");
+  await apply("A", "active", now + 1, monthEnd);
+  expect((await row())?.rebillCancelIds).toEqual(["B"]);
+  const calls = rebill((_, method) => remote("B", method === "PATCH" ? "cancelled" : "active"));
+  await t.action(jobs.runCleanup, { orgId });
+  expect(calls.mock.calls.some(([, init]) => init.method === "PATCH")).toBe(true);
+  expect(await row()).toMatchObject({ rebillSubscriptionId: "A", rebillCancelIds: [] });
+});
+
+it("keeps a legacy duplicate protected when a new checkout candidate arrives", async () => {
+  const { t, row, apply } = await setup();
+  await apply("A", "retrying");
+  const before = (await row())!;
+  await t.run((ctx) => ctx.db.patch(before._id, { rebillCancelIds: ["B"] }));
+  await apply("C", "retrying");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const calls = rebill((path) => remote(path.split("/").at(-1)!, "processing"));
+  await t.action(jobs.runCleanup, { orgId });
+  expect(calls.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "GET"]);
+  expect((await row())?.rebillCancelIds).toEqual(["B", "C"]);
+});
+
+it("extends only the paid period when a tied renewal arrives after cancellation", async () => {
+  const { row, apply, sell } = await setup();
+  await apply("A", "cancelled", now, now - day);
+  const cancelled = await row();
+  await apply("A", "active", now, monthEnd);
+  expect(await row()).toEqual({ ...cancelled, paidThrough: monthEnd });
+  await sell();
 });

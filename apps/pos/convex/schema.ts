@@ -317,6 +317,8 @@ export default defineSchema({
     rebillCheckoutStartedAt: v.optional(v.number()),
     /** Queued duplicates from the still-open link that could yet be the first to pay. */
     rebillCheckoutCandidates: v.optional(v.array(v.string())),
+    /** Duplicates queued before we recorded which link they used. */
+    rebillUnknownCheckoutIds: v.optional(v.array(v.string())),
     rebillSubscriptionId: v.optional(v.string()),
     /** Rebill's own status and detail, kept to explain ours when debugging. */
     rebillStatus: v.optional(v.string()),
