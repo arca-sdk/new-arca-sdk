@@ -132,6 +132,24 @@ describe("emitVoucher", () => {
     expect(onAttempt).not.toHaveBeenCalled();
   });
 
+  it("submits and reconciles the original details if the caller edits them during numbering", async () => {
+    const invoice = { Tipo: 11, PtoVta: 3, Nro: 7 };
+    const original = { ...DETAIL, CbtesAsoc: { CbteAsoc: [{ ...invoice }] } };
+    const detail = { ...DETAIL, CbtesAsoc: { CbteAsoc: [invoice] } };
+    const { client } = fakeWsfe({
+      solicitar: async () => ({}),
+      consultar: async () => consulted({ ...original, CbteTipo: 13 }),
+    });
+
+    const pending = emitVoucher(client, { pointOfSale: 3, voucherType: 13, detail });
+    detail.CondicionIVAReceptorId = 0;
+    invoice.Nro = 8;
+
+    await expect(pending).resolves.toMatchObject({ status: "approved", reconciled: true });
+    const sent = vi.mocked(client.FECAESolicitar).mock.calls[0]?.[0].FeCAEReq?.FeDetReq.FECAEDetRequest;
+    expect(sent).toEqual([{ ...original, CbteDesde: 43, CbteHasta: 43 }]);
+  });
+
   it("numbers the voucher after the last authorized one and returns the CAE", async () => {
     const { wsfe, client } = fakeWsfe({});
     const onAttempt = vi.fn();
