@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   GRACE_DAYS,
   isKnownRebillStatus,
+  paidMonthEndsAt,
   statusFromRebill,
   subscriptionAccess,
   trialEndsAt,
@@ -10,6 +11,15 @@ import {
 const DAY = 24 * 60 * 60 * 1000;
 const START = Date.UTC(2026, 0, 1);
 const TRIAL_END = trialEndsAt(START);
+
+it.each([
+  ["2026-05-01T15:00:00Z", "2026-06-01T15:00:00Z"],
+  ["2026-01-31T15:00:00Z", "2026-02-28T15:00:00Z"],
+  // Still January 31 in Argentina, even though the UTC date is February 1.
+  ["2028-02-01T02:30:00Z", "2028-03-01T02:30:00Z"],
+])("credits one monthly payment on %s through %s", (paid, end) => {
+  expect(paidMonthEndsAt(Date.parse(paid))).toBe(Date.parse(end));
+});
 
 describe("subscriptionAccess", () => {
   it("gives a new business exactly 30 days from its first visit", () => {
@@ -36,16 +46,11 @@ describe("subscriptionAccess", () => {
     ).toEqual({ allowed: true, reason: "active", until: paidThrough });
   });
 
-  it("stays active when Rebill is late to charge", () => {
-    // The renewal notification has not arrived yet; closing the register on
-    // our own clock would punish the shop for Rebill's delay.
+  it("allows a delayed renewal only for the usual grace period", () => {
     const paidThrough = TRIAL_END + 30 * DAY;
-    expect(
-      subscriptionAccess(
-        { status: "active", trialEndsAt: TRIAL_END, paidThrough },
-        paidThrough + DAY,
-      ).allowed,
-    ).toBe(true);
+    const state = { status: "active" as const, trialEndsAt: TRIAL_END, paidThrough };
+    expect(subscriptionAccess(state, paidThrough + DAY).reason).toBe("grace");
+    expect(subscriptionAccess(state, paidThrough + GRACE_DAYS * DAY).allowed).toBe(false);
   });
 
   it("gives a failed charge a grace period counted from the last paid day", () => {
@@ -92,7 +97,7 @@ describe("subscriptionAccess", () => {
 describe("statusFromRebill", () => {
   it("reads Rebill's statuses", () => {
     expect(statusFromRebill("active")).toBe("active");
-    expect(statusFromRebill("processing")).toBe("active");
+    expect(statusFromRebill("processing")).toBeNull();
     expect(statusFromRebill("retrying")).toBe("past_due");
     expect(statusFromRebill("paused")).toBe("past_due");
     expect(statusFromRebill("defaulted")).toBe("past_due");

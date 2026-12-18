@@ -4,6 +4,8 @@
  * actions in billing.ts: nothing here is a Convex function.
  */
 
+import { paidMonthEndsAt } from "../src/lib/subscription";
+
 /** Convex exposes deployment env vars on `process.env`, without Node's types. */
 declare const process: { env: Record<string, string | undefined> };
 
@@ -150,34 +152,69 @@ export interface RebillSubscription {
   /** active | paused | retrying | defaulted | cancelled | finished | processing */
   status: string;
   statusDetail?: string;
+  updatedAt: number;
   /** When Rebill charges next (ms since epoch). Absent once cancelled or finished. */
   nextChargeDate?: number;
   cardLast4?: string;
 }
 
-function readSubscription(raw: unknown): RebillSubscription {
+function readSubscription(expectedId: string, raw: unknown): RebillSubscription {
   const root = asRecord(raw);
   // The reference documents the object both bare and under `subscription`.
   const body = "subscription" in root ? asRecord(root["subscription"]) : root;
   const id = asString(body["id"]);
   const status = asString(body["status"]);
-  if (!id || !status) {
-    throw new Error("Rebill devolvió una suscripción sin id o sin estado.");
+  const updatedAt = Date.parse(asString(body["updatedAt"]) ?? "");
+  if (id !== expectedId || !status || !Number.isFinite(updatedAt)) {
+    throw new Error("Rebill devolvió una suscripción inválida.");
   }
   const nextChargeDate = Date.parse(asString(body["nextChargeDate"]) ?? "");
   return {
     id,
     status,
     statusDetail: asString(body["statusDetail"]),
+    updatedAt,
     nextChargeDate: Number.isNaN(nextChargeDate) ? undefined : nextChargeDate,
     cardLast4: asString(asRecord(body["card"])["lastFourDigits"]),
   };
 }
 
-export async function getSubscription(id: string): Promise<RebillSubscription> {
+async function getSubscription(id: string): Promise<RebillSubscription> {
   return readSubscription(
+    id,
     await rebillFetch(`/subscriptions/${encodeURIComponent(id)}`, { method: "GET" }),
   );
+}
+
+/**
+ * A scheduled debit can be moved independently of the paid month. Look up
+ * the latest approved payment for this subscription, including on cancellation.
+ */
+export async function billingSnapshot(id: string) {
+  const subscription = await getSubscription(id);
+  if (subscription.status === "processing") return subscription;
+  const { records } = asRecord(
+    await rebillFetch("/payments/search", {
+      method: "POST",
+      body: {
+        filters: { subscriptionId: id, status: ["approved"] },
+        pagination: { limit: 1, offset: 0, sort: "created_at", order: "DESC" },
+      },
+    }),
+  );
+  if (!Array.isArray(records)) throw new Error("Rebill no devolvió los pagos.");
+  if (records.length === 0) return subscription;
+  const payment = asRecord(records[0]);
+  const paidAt = Date.parse(asString(payment["createdAt"]) ?? "");
+  if (
+    payment["subscriptionId"] !== id ||
+    payment["status"] !== "approved" ||
+    !Number.isFinite(paidAt)
+  ) {
+    throw new Error("Rebill devolvió un pago inválido para la suscripción.");
+  }
+
+  return { ...subscription, paidThrough: paidMonthEndsAt(paidAt) };
 }
 
 /**
@@ -187,6 +224,7 @@ export async function getSubscription(id: string): Promise<RebillSubscription> {
  */
 export async function cancelSubscription(id: string): Promise<RebillSubscription> {
   return readSubscription(
+    id,
     await rebillFetch(`/subscriptions/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: { status: "cancelled" },

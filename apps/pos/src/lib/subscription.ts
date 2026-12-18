@@ -42,7 +42,7 @@ export interface SubscriptionState {
 export type SubscriptionAccess =
   /** Using the free trial, which ends at `until`. */
   | { allowed: true; reason: "trial"; until: number }
-  /** Paid up; the next charge is at `until` when Rebill said when. */
+  /** Paid up through `until`. */
   | { allowed: true; reason: "active"; until?: number }
   /** A charge failed; the register closes at `until` unless it is paid. */
   | { allowed: true; reason: "grace"; until: number }
@@ -52,6 +52,16 @@ export type SubscriptionAccess =
 
 export function trialEndsAt(startedAt: number): number {
   return startedAt + TRIAL_DAYS * DAY_MS;
+}
+
+/** One calendar month in Argentina (UTC−3), clamping to the last day of a shorter month. */
+export function paidMonthEndsAt(paidAt: number): number {
+  const offset = 3 * 60 * 60 * 1000;
+  const end = new Date(paidAt - offset);
+  const day = end.getUTCDate();
+  end.setUTCMonth(end.getUTCMonth() + 2, 0);
+  end.setUTCDate(Math.min(day, end.getUTCDate()));
+  return end.getTime() + offset;
 }
 
 /**
@@ -64,7 +74,7 @@ export function subscriptionAccess(
   state: SubscriptionState,
   now: number,
 ): SubscriptionAccess {
-  if (state.status === "active") {
+  if (state.status === "active" && now < (state.paidThrough ?? 0)) {
     return { allowed: true, reason: "active", until: state.paidThrough };
   }
   if (now < state.trialEndsAt) {
@@ -73,7 +83,7 @@ export function subscriptionAccess(
   if (state.status === "trialing") {
     return { allowed: false, reason: "trial_ended" };
   }
-  if (state.status === "past_due") {
+  if (state.status === "past_due" || state.status === "active") {
     const graceEndsAt = (state.paidThrough ?? state.trialEndsAt) + GRACE_DAYS * DAY_MS;
     return now < graceEndsAt
       ? { allowed: true, reason: "grace", until: graceEndsAt }
@@ -101,12 +111,12 @@ export function isKnownRebillStatus(status: string): boolean {
 }
 
 /** What Rebill calls the state of a subscription, as its API returns it. */
-export function statusFromRebill(status: string): SubscriptionStatus {
+export function statusFromRebill(status: string): SubscriptionStatus | null {
   switch (status) {
     case "active":
-    // A charge in flight; the outcome arrives as its own notification.
-    case "processing":
       return "active";
+    case "processing":
+      return null; // Retry the read without changing access during an in-flight charge.
     case "cancelled":
     case "finished":
       return "cancelled";

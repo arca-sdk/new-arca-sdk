@@ -303,6 +303,9 @@ export default defineSchema({
     trialEndsAt: v.number(),
     /** End of the last period that was paid for (ms since epoch). */
     paidThrough: v.optional(v.number()),
+    /** Scheduled debit and provider revision, independent of the last approved payment. */
+    nextChargeDate: v.optional(v.number()),
+    rebillUpdatedAt: v.optional(v.number()),
     /**
      * The Rebill payment link the owner was last sent to. The first payment
      * names the link it came from, which is how it finds this row.
@@ -350,7 +353,16 @@ export default defineSchema({
   rebillWebhookEvents: defineTable({
     logId: v.string(),
     event: v.string(),
-  }).index("by_log", ["logId"]),
+    /** Keep the first payment attributable until sync finds the business. */
+    pending: v.optional(
+      v.object({
+        rebillSubscriptionId: v.string(),
+        rebillPaymentLinkId: v.string(),
+      }),
+    ),
+  })
+    .index("by_log", ["logId"])
+    .index("by_pending", ["pending"]),
 
 
   /**
