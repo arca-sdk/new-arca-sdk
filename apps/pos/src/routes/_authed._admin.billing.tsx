@@ -133,6 +133,8 @@ function Billing() {
       />
     );
   }
+  // TrialStart in the parent layout shows progress and retry until a row exists.
+  if (data?.state === null) return null;
   if (!data || !access) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
@@ -189,11 +191,12 @@ function Billing() {
               <Button
                 variant="ghost"
                 onClick={() => {
-                  if (
-                    window.confirm(
-                      "¿Cancelar la suscripción? La caja sigue funcionando hasta el último día pago y no se vuelve a cobrar.",
-                    )
-                  ) {
+                  const losesGrace =
+                    access.reason === "grace" && (data.state?.paidThrough ?? 0) <= Date.now();
+                  const message = losesGrace
+                    ? "¿Cancelar la suscripción? El período de gracia termina ahora y la caja deja de aceptar ventas de inmediato."
+                    : "¿Cancelar la suscripción? Conservás los días de prueba y los días ya pagos. No se vuelve a cobrar.";
+                  if (window.confirm(message)) {
                     clearActionState();
                     cancel.mutate();
                   }

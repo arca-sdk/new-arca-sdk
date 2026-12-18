@@ -1,8 +1,11 @@
 import { useEffect } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
 import { useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
+import { QueryError } from "@arca-sdk/reports/components/query-error";
 import { api } from "../../convex/_generated/api";
+import { requestErrorMessage } from "#/lib/connection.ts";
 import { useSubscription } from "#/lib/use-subscription.ts";
 import { getAuthState } from "#/server/functions";
 
@@ -28,10 +31,11 @@ export const Route = createFileRoute("/_authed")({
 });
 
 function AuthedLayout() {
+  const { orgId } = Route.useRouteContext();
   return (
     <>
       <Authenticated>
-        <TrialStart />
+        <TrialStart key={orgId} />
       </Authenticated>
       <Outlet />
     </>
@@ -46,9 +50,27 @@ function AuthedLayout() {
 function TrialStart() {
   const { data } = useSubscription();
   const start = useConvexMutation(api.billing.start);
-  const missing = data !== undefined && data.state === null;
+  // Convex creates the row only if absent. Retrying never resets a trial.
+  const { mutate, error } = useMutation({ mutationFn: () => start({}), retry: 2 });
+  const missing = data?.state === null;
   useEffect(() => {
-    if (missing) void start({});
-  }, [missing, start]);
-  return null;
+    if (missing) mutate();
+  }, [missing, mutate]);
+  if (!missing) return null;
+  return (
+    <div className="mx-auto max-w-4xl p-4 print:hidden">
+      {error ? (
+        <QueryError
+          message="No se pudo iniciar la prueba gratis"
+          error={error}
+          describe={requestErrorMessage}
+          onRetry={() => mutate()}
+        />
+      ) : (
+        <p role="status" className="text-sm text-muted-foreground">
+          Iniciando la prueba gratis…
+        </p>
+      )}
+    </div>
+  );
 }
