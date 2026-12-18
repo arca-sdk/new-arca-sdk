@@ -27,11 +27,11 @@ function useNow(): number | undefined {
  * in", never "blocked".
  */
 export function useSubscription() {
-  const { data } = useQuery(convexQuery(api.billing.status, {}));
+  const { data, error, refetch } = useQuery(convexQuery(api.billing.status, {}));
   const now = useNow();
   const access: SubscriptionAccess | undefined =
     data?.state && now !== undefined ? subscriptionAccess(data.state, now) : undefined;
-  return { data, access, now };
+  return { data, access, now, error, refetch };
 }
 
 /** Whole days from `now` until `until`, never negative: "quedan 3 días". */

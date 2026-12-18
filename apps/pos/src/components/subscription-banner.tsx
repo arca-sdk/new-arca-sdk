@@ -14,11 +14,13 @@ const WARN_DAYS = 5;
  * time, and for a blocked business, which sees the billing page instead.
  */
 export function SubscriptionBanner({ className }: { className?: string }) {
-  const { access, now } = useSubscription();
+  const { data, access, now } = useSubscription();
   if (!access?.allowed || now === undefined) return null;
 
   let message: string;
-  if (access.reason === "grace") {
+  if (access.reason === "trial" && data?.state?.status === "past_due") {
+    message = `No pudimos cobrar la suscripción. Tu prueba gratis sigue vigente hasta el ${formatIsoDate(toIsoDate(access.until))}.`;
+  } else if (access.reason === "grace") {
     message = `No pudimos cobrar la suscripción. La caja sigue funcionando hasta el ${formatIsoDate(toIsoDate(access.until))}.`;
   } else if (
     (access.reason === "trial" || access.reason === "cancelled_paid") &&

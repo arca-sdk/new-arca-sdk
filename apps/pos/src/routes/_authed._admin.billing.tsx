@@ -4,6 +4,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useConvexAction } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
 import { formatArs, formatIsoDate, toIsoDate } from "@arca-sdk/core/format";
+import { QueryError } from "@arca-sdk/reports/components/query-error";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
@@ -13,6 +14,7 @@ import {
   CardTitle,
 } from "@arca-sdk/ui/components/card";
 import { api } from "../../convex/_generated/api";
+import { requestErrorMessage } from "#/lib/connection.ts";
 import { SUBSCRIPTION_PRICE_ARS, type SubscriptionAccess } from "#/lib/subscription.ts";
 import { useSubscription } from "#/lib/use-subscription.ts";
 
@@ -84,7 +86,7 @@ function BillingPage() {
 }
 
 function Billing() {
-  const { data, access } = useSubscription();
+  const { data, access, error, refetch } = useSubscription();
 
   // The Rebill page last asked for, kept to offer it as a plain link.
   const [rebillUrl, setRebillUrl] = useState<string>();
@@ -121,6 +123,16 @@ function Billing() {
     cancel.reset();
   };
 
+  if (error) {
+    return (
+      <QueryError
+        message="No se pudo cargar la suscripción"
+        error={error}
+        describe={requestErrorMessage}
+        onRetry={() => void refetch()}
+      />
+    );
+  }
   if (!data || !access) {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
