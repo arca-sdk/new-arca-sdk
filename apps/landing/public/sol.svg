@@ -1,5 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" stroke="#1c1915" stroke-width="7">
-  <path id="cross" d="M24 0v48M0 24h48"/>
-  <use href="#cross" transform="rotate(30 24 24)"/>
-  <use href="#cross" transform="rotate(60 24 24)"/>
-</svg>
