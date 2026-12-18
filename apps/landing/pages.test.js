@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { SUBSCRIPTION_PRICE_ARS, TRIAL_DAYS } from "@arca-sdk/pos-plan";
 import { build } from "vite";
 
 async function renderPages() {
@@ -10,13 +12,17 @@ async function renderPages() {
   );
 }
 
-// These variables override any developer's .env.local in this test process.
-test("the published pages include the same public identity and plan without JavaScript", async () => {
+// Override any developer's .env.local in this test process.
+function publishedPages(email = "contacto@example.org") {
   process.env.VERCEL_ENV = "production";
   process.env.LANDING_NAME = "Prueba & Equipo";
   process.env.LANDING_CUIT = "30000000000";
-  process.env.LANDING_EMAIL = "contacto@example.org";
-  const pages = await renderPages();
+  process.env.LANDING_EMAIL = email;
+  return renderPages();
+}
+
+test("the published pages include the same public identity and plan without JavaScript", async () => {
+  const pages = await publishedPages();
   assert.deepEqual(Object.keys(pages).sort(), ["index.html", "privacidad/index.html", "terminos/index.html"]);
   for (const html of Object.values(pages)) {
     assert.match(html, /Prueba &amp; Equipo/);
@@ -28,21 +34,39 @@ test("the published pages include the same public identity and plan without Java
   }
   assert.match(pages["index.html"], /Sistema de punto de venta/);
   const hero = pages["index.html"].match(/<section class="poster">.*?<\/section>/s);
-  assert.match(hero[0], /href="https:\/\/pos\.sur\.uno\/sign-up">Probá 30 días gratis/);
-  assert.match(pages["index.html"], /Ticket de prueba · Sin valor fiscal/);
-  for (const html of [pages["index.html"], pages["terminos/index.html"]]) {
-    assert.match(html, /\$50\.000/);
-    assert.match(html, /30 días/);
+  const trial = `${TRIAL_DAYS} días`;
+  const price = `$${SUBSCRIPTION_PRICE_ARS.toLocaleString("es-AR")} ARS`;
+  assert.ok(hero[0].includes(`href="https://pos.sur.uno/sign-up">Probá ${trial} gratis`));
+  assert.match(hero[0], /Probá la caja/);
+  assert.match(hero[0], /Ticket de prueba · Sin valor fiscal/);
+  const offer = pages["index.html"].match(/<section id="precio">.*?class="button signup"/s)?.[0];
+  assert.ok(offer?.includes(`<strong>${price}</strong> por mes`), "show the monthly price before signup");
+  for (const html of [offer, pages["terminos/index.html"]]) {
+    assert.ok(html.includes(price));
+    assert.ok(html.includes(trial));
     assert.match(html, /Rebill/);
   }
 });
 
+test("public features and share previews include their images in static HTML", async () => {
+  const home = (await publishedPages())["index.html"];
+  assert.doesNotMatch(home, /tienda online|mercado pago/i);
+  assert.match(home, /property="og:title" content="Sur Uno/);
+  assert.match(home, /property="og:description" content="[^"]+"/);
+  assert.match(home, /property="og:image" content="https:\/\/sur\.uno\/sur-uno\.png"/);
+  const preview = readFileSync(new URL("public/sur-uno.png", import.meta.url));
+  // The width and height in the PNG header must match the social card.
+  assert.deepEqual([preview.readUInt32BE(16), preview.readUInt32BE(20)], [1200, 630]);
+  for (const name of ["ventas", "stock", "catalogo", "factura", "cierre"]) {
+    const path = `/capturas/${name}.png`;
+    assert.ok(home.includes(`href="${path}"`));
+    assert.ok(home.includes(`src="${path}"`));
+    assert.ok(readFileSync(new URL(`public${path}`, import.meta.url)).length > 0);
+  }
+});
+
 test("contact links encode the recipient separately from the subject and visible address", async () => {
-  process.env.VERCEL_ENV = "production";
-  process.env.LANDING_NAME = "Prueba";
-  process.env.LANDING_CUIT = "30000000000";
-  process.env.LANDING_EMAIL = "ventas#ar?info&cobros@example.org";
-  const pages = await renderPages();
+  const pages = await publishedPages("ventas#ar?info&cobros@example.org");
   for (const html of Object.values(pages)) {
     assert.match(html, />ventas#ar\?info&amp;cobros@example\.org<\/a>/);
     const links = [...html.matchAll(/href="mailto:([^"]+)"/g)];

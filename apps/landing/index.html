@@ -4,11 +4,23 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Sur Uno — Punto de venta para comercios en Argentina</title>
-    <meta name="description" content="Vendé en caja, facturá con ARCA y controlá el stock de tu comercio con Sur Uno. Probá la caja online y conocé el plan de {{price}} ARS por mes.">
+    <meta name="description" content="Vendé en caja, facturá con ARCA y controlá el stock de tu comercio con Sur Uno. Probá {{trial}} sin tarjeta. Plan de {{price}} ARS por mes.">
+    <meta property="og:type" content="website">
+    <meta property="og:locale" content="es_AR">
+    <meta property="og:site_name" content="Sur Uno">
+    <meta property="og:url" content="https://sur.uno/">
+    <meta property="og:title" content="Sur Uno — Punto de venta para comercios en Argentina">
+    <meta property="og:description" content="Vendé en caja, facturá con ARCA y controlá tu stock. Probá Sur Uno {{trial}} gratis, sin tarjeta.">
+    <meta property="og:image" content="https://sur.uno/sur-uno.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Sur Uno. Vendé. Facturá. Listo. Caja con un ticket de ejemplo.">
+    <meta name="twitter:card" content="summary_large_image">
     <link rel="canonical" href="https://sur.uno/">
     <link rel="icon" href="/horizonte.svg">
     <link rel="stylesheet" href="/style.css">
-    <script type="module" src="/demo.js"></script>
+    <script type="module" src="/demo.ts"></script>
+    <script type="module" src="/screenshots.ts"></script>
   </head>
   <body>
     <!-- header -->
@@ -21,7 +33,7 @@
             <p class="summary">La caja de tu comercio, con control de stock y facturación electrónica con ARCA.</p>
             <div class="actions">
               <a class="button signup" href="https://pos.sur.uno/sign-up">Probá {{trial}} gratis <span aria-hidden="true">→</span></a>
-              <button id="try" aria-haspopup="dialog" hidden>Ver demo</button>
+              <button id="try" aria-haspopup="dialog" hidden>Probá la caja</button>
             </div>
             <p class="trial">Sin tarjeta. <a href="#precio">Ver precio ↓</a></p>
           </div>
@@ -40,6 +52,7 @@
                   Buscar producto o código
                   <kbd>F3</kbd>
                 </button>
+                <p id="guide" hidden>Ajustá las cantidades, elegí el medio de pago y tocá «Simular venta» para ver el ticket.</p>
                 <div class="columns headings" aria-hidden="true">
                   <span>Producto</span><span>Cant.</span><span>Importe</span>
                 </div>
@@ -74,32 +87,81 @@
           </div>
         </div>
       </section>
-      <dialog id="catalog" aria-labelledby="catalog-title">
+      <dialog id="catalog" aria-labelledby="catalog-title" aria-describedby="catalog-help">
         <form method="dialog">
-          <h2 id="catalog-title">Agregar a la venta</h2>
+          <h2 id="catalog-title">Sumá un producto</h2>
           <button aria-label="Cerrar">×</button>
         </form>
-        <input type="text" inputmode="search" autocomplete="off" id="query" aria-label="Buscar por nombre o código" placeholder="Nombre o código de ejemplo" autofocus>
+        <p id="catalog-help">Elegí un producto para agregarlo al ticket de prueba. Después vas a poder simular el cobro.</p>
+        <input type="text" inputmode="search" autocomplete="off" id="query" aria-label="Buscar por nombre o código" placeholder="Probá con café o 1234" autofocus>
         <ul id="matches"></ul>
-        <p id="no-match" hidden>No encontramos ese producto en la demo.</p>
+        <p id="no-match" role="status" hidden>No encontramos ese producto en la demo.</p>
       </dialog>
 
-      <section id="funciones" aria-label="Funciones de Sur Uno">
-        <ul class="wrap features">
-          <li>Caja y ventas</li>
-          <li>Facturación ARCA</li>
-          <li>Control de stock</li>
-          <li>Reportes de ventas</li>
-        </ul>
+      <section id="funciones" aria-labelledby="features-title">
+        <div class="wrap section">
+          <h2 id="features-title">Más que una caja.</h2>
+          <div class="features" role="radiogroup" aria-label="Elegí una función para ver la captura">
+            <label>
+              <input type="radio" name="feature" checked>
+              <span><strong>Reportes de ventas</strong>Compará las ventas de cada día y detectá las horas de mayor movimiento.</span>
+            </label>
+            <a href="/capturas/ventas.png">
+              <img src="/capturas/ventas.png" width="1360" height="624" loading="lazy" alt="Gráfico de ventas diarias durante dos semanas">
+              Ampliar captura
+            </a>
+            <label>
+              <input type="radio" name="feature">
+              <span><strong>Control de stock</strong>Mirá para cuántos días te alcanza el stock de cada producto al ritmo de venta actual.</span>
+            </label>
+            <a href="/capturas/stock.png">
+              <img src="/capturas/stock.png" width="1684" height="1064" loading="lazy" alt="Productos más vendidos con unidades disponibles y días de stock estimados">
+              Ampliar captura
+            </a>
+            <label>
+              <input type="radio" name="feature">
+              <span><strong>Promociones</strong>Armá un 3×2 o aplicá un descuento a varios productos de tu catálogo.</span>
+            </label>
+            <a href="/capturas/catalogo.png">
+              <img src="/capturas/catalogo.png" width="1684" height="958" loading="lazy" alt="Catálogo con precios, stock y promociones por producto">
+              Ampliar captura
+            </a>
+            <label>
+              <input type="radio" name="feature">
+              <span><strong>Facturación con ARCA</strong>Emití la factura al cobrar o facturá un ticket después, sin volver a descontar el stock.</span>
+            </label>
+            <a href="/capturas/factura.png">
+              <img src="/capturas/factura.png" width="1024" height="488" loading="lazy" alt="Formulario para emitir una factura a partir de un ticket">
+              Ampliar captura
+            </a>
+            <label>
+              <input type="radio" name="feature">
+              <span><strong>Cierre de caja</strong>Revisá cuánto cobraste por cada medio de pago e imprimí el cierre del día.</span>
+            </label>
+            <a href="/capturas/cierre.png">
+              <img src="/capturas/cierre.png" width="1360" height="604" loading="lazy" alt="Detalle de tickets e importes por medio de pago">
+              Ampliar captura
+            </a>
+          </div>
+        </div>
       </section>
+      <dialog id="screenshot" aria-labelledby="screenshot-title">
+        <form method="dialog">
+          <h2 id="screenshot-title">Sur Uno · Datos de ejemplo</h2>
+          <button aria-label="Cerrar captura">×</button>
+        </form>
+        <div class="zoom" tabindex="0" role="region" aria-label="Captura ampliada"></div>
+        <p>Deslizá la captura para verla completa.</p>
+      </dialog>
 
       <section id="precio">
         <div class="wrap split section">
           <div>
             <p class="label">Precio por comercio</p>
             <h2>Un solo plan.</h2>
+            <p class="price"><strong>{{price}} ARS</strong> por mes</p>
             <p>Usá Sur Uno con tu equipo. Cada persona entra con su cuenta y vos decidís quién administra el negocio.</p>
-            <p>Tenés {{trial}} de prueba sin tarjeta. Si te suscribís, el primer pago se hace en ese momento a través de Rebill. El plan se renueva todos los meses hasta que lo canceles.</p>
+            <p>Probá {{trial}} sin tarjeta. Solo pagás si te suscribís. Rebill cobra el primer mes al confirmar la suscripción y la renueva cada mes hasta que canceles.</p>
             <a class="button signup" href="https://pos.sur.uno/sign-up">Probá {{trial}} gratis <span aria-hidden="true">→</span></a>
             <a class="terms" href="/terminos/">Ver términos y condiciones</a>
           </div>
@@ -111,7 +173,9 @@
                 <li>Caja y ventas</li>
                 <li>Facturación ARCA</li>
                 <li>Control de stock</li>
+                <li>Promociones</li>
                 <li>Reportes de ventas</li>
+                <li>Cierre de caja</li>
                 <li>Acceso para el equipo</li>
               </ol>
               <div class="total">Total <strong>{{price}} ARS</strong></div>
