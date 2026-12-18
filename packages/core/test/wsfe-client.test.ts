@@ -122,7 +122,7 @@ describe("WsfeClient", () => {
         "<CbteDesde>43</CbteDesde><CbteHasta>43</CbteHasta><CbteFch>20260814</CbteFch>" +
         "<Resultado>A</Resultado>" +
         "<Observaciones><Obs><Code>10217</Code><Msg>observacion</Msg></Obs></Observaciones>" +
-        "<CAE>75318079805502</CAE><CAEFchVto>20260824</CAEFchVto>" +
+        "<CAE>70000000000002</CAE><CAEFchVto>20260824</CAEFchVto>" +
         "</FECAEDetResponse>" +
         "</FeDetResp>" +
         "<Events><Evt><Code>1</Code><Msg>evento</Msg></Evt></Events>" +
@@ -175,7 +175,7 @@ describe("WsfeClient", () => {
     const detail = result.FeDetResp?.FECAEDetResponse?.[0];
 
     expect(result.FeDetResp?.FECAEDetResponse).toHaveLength(1);
-    expect(detail?.CAE).toBe("75318079805502");
+    expect(detail?.CAE).toBe("70000000000002");
     expect(detail?.CAEFchVto).toBe("20260824");
     expect(detail?.CbteFch).toBe("20260814");
     expect(detail?.CbteDesde).toBe(43);

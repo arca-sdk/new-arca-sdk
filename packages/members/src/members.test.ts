@@ -7,7 +7,7 @@ import {
   type MembersApi,
 } from "./members.ts";
 
-const email = "ana@gmail.com";
+const email = "ana@example.com";
 const organizationId = "org_1";
 const userId = "user_ana";
 const address = (emailAddress: string, status = "verified") => ({
@@ -18,7 +18,7 @@ const ana = {
   id: userId,
   firstName: "Ana",
   lastName: "Pérez",
-  emailAddresses: [address("Ana@Gmail.com")],
+  emailAddresses: [address("Ana@Example.com")],
 };
 
 function org(id: string, pendingMembers: Record<string, unknown> = {}) {
@@ -97,7 +97,7 @@ describe("adding staff", () => {
   it("normalizes the email and grants only the member role", async () => {
     const { clerk } = fakeClerk();
     await expect(
-      addMemberByEmail(clerk, { organizationId, email: " Ana@Gmail.com " }),
+      addMemberByEmail(clerk, { organizationId, email: " Ana@Example.com " }),
     ).resolves.toEqual({ status: "added", name: "Ana Pérez" });
     expect(clerk.users.getUserList).toHaveBeenCalledWith({
       emailAddress: [email],
@@ -153,13 +153,13 @@ describe("adding staff", () => {
     const { clerk } = fakeClerk([
       org(organizationId, {
         [email]: { addedAt: 1 },
-        "ana@work.com": { addedAt: 2 },
+        "ana@example.org": { addedAt: 2 },
         "other@example.com": { addedAt: 3 },
       }),
     ]);
     clerk.users.getUserList.mockResolvedValue({
       data: [
-        { ...ana, emailAddresses: [address(email), address("ana@work.com")] },
+        { ...ana, emailAddresses: [address(email), address("ana@example.org")] },
       ],
     });
     clerk.organizations.createOrganizationMembership.mockRejectedValue({
@@ -183,7 +183,7 @@ describe("checking memberships at sign-in", () => {
     ]);
     await removePendingMember(clerk, {
       organizationId: "revoked",
-      email: " Ana@Gmail.com ",
+      email: " Ana@Example.com ",
     });
     await expect(checkMemberships(clerk, userId)).resolves.toEqual({
       count: 1,

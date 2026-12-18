@@ -1,3 +1,4 @@
+import { clerkAuthorizedParties } from "@arca-sdk/config/clerk";
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 import {
   createCsrfMiddleware,
@@ -9,13 +10,6 @@ import { isPosHost } from "./lib/storefront-host";
 const csrfMiddleware = createCsrfMiddleware({
   filter: (ctx) => ctx.handlerType === "serverFn",
 });
-
-/**
- * Port the dev server listens on. `@arca-sdk/config/vite` exports it as
- * `PORT` (a worktree's .env.local overrides the default), and Clerk must
- * trust that exact localhost origin or it rejects every request.
- */
-const devPort = process.env.PORT ?? "4001";
 
 /**
  * Every rendered page (and every server route, `/version` included) is
@@ -47,11 +41,7 @@ const noStoreMiddleware = createMiddleware({ type: "request" }).server(
  * functions and route loaders.
  */
 const clerk = clerkMiddleware({
-  authorizedParties: [
-    "https://pos.sur.uno",
-    "https://new-arca-sdk-pos-git-dev-alejandros-projects-4a0394d3.vercel.app",
-    process.env.NODE_ENV === "development" ? `http://localhost:${devPort}` : "",
-  ],
+  authorizedParties: clerkAuthorizedParties({ port: 4001, defaultOrigin: "https://pos.sur.uno" }),
 });
 
 /**

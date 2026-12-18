@@ -133,7 +133,7 @@ describe("buildFacturaTicket", () => {
 
   it("prints Resp. Inscripto for a responsable inscripto emitter", () => {
     const text = ticketText(baseInvoice, {
-      name: "Los Sabios S.R.L.",
+      name: "Comercio de Ejemplo S.R.L.",
       ivaCondition: "responsable_inscripto",
     });
     expect(text).toContain("Resp. Inscripto");
@@ -145,10 +145,10 @@ describe("buildFacturaTicket", () => {
       ...baseInvoice,
       voucherType: 1,
       docTipo: 80,
-      docNro: 30719339448,
+      docNro: 30222222229,
       receptorCondicionIVAId: 1,
     });
-    expect(text).toContain("Cliente: CUIT 30-71933944-8");
+    expect(text).toContain("Cliente: CUIT 30-22222222-9");
     expect(text).toContain("Cond. Ante IVA: IVA Responsable Inscripto");
     expect(text).not.toContain("Consumidor Final");
   });
@@ -197,7 +197,7 @@ describe("buildFacturaTicket", () => {
       ...baseInvoice,
       voucherType: 51,
       docTipo: 80,
-      docNro: 30719339448,
+      docNro: 30222222229,
     });
     expect(text).toContain("FACTURA A");
     expect(text).toContain("Cod.: 51");

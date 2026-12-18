@@ -89,7 +89,7 @@ describe("decideNavigation", () => {
       decideNavigation({
         appOrigin,
         authHosts,
-        targetUrl: "https://clerk.lossabios.sur.uno/v1/client/handshake",
+        targetUrl: "https://clerk.other.sur.uno/v1/client/handshake",
       }),
     ).toBe("external");
   });

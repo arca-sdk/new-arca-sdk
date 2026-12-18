@@ -46,7 +46,7 @@ const APPROVED: FECAESolicitarResponse = {
         CbteDesde: 43,
         CbteHasta: 43,
         Resultado: "A",
-        CAE: "75318079805502",
+        CAE: "70000000000002",
         CAEFchVto: "20260928",
       },
     ],
@@ -80,7 +80,7 @@ function consulted(overrides: Partial<NonNullable<FECompConsultarResponse["Resul
       PtoVta: 3,
       CbteTipo: 11,
       Resultado: "A",
-      CodAutorizacion: "75318079805502",
+      CodAutorizacion: "70000000000002",
       FchVto: "20260928",
       ...overrides,
     },
@@ -112,7 +112,7 @@ describe("emitVoucher", () => {
     expect(emission).toEqual({
       voucher: VOUCHER_43,
       status: "approved",
-      cae: "75318079805502",
+      cae: "70000000000002",
       caeExpiration: "20260928",
       errors: [],
       observations: [],
@@ -174,7 +174,7 @@ describe("emitVoucher", () => {
     expect(emission).toMatchObject({
       voucher: VOUCHER_43,
       status: "approved",
-      cae: "75318079805502",
+      cae: "70000000000002",
       caeExpiration: "20260928",
       reconciled: true,
     });

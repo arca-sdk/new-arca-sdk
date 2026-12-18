@@ -36,7 +36,7 @@ describe("PadronClient", () => {
     const response = personaResponse("<datosGenerales><razonSocial>ACME SA</razonSocial></datosGenerales>");
     const fetchMock = fetchReturning(response);
 
-    await createClient(response, fetchMock).getPersona("30-50000173-5");
+    await createClient(response, fetchMock).getPersona("30-00000000-7");
 
     const [url, init] = vi.mocked(fetchMock).mock.calls[0] ?? [];
     const headers = init?.headers as Record<string, string>;
@@ -47,7 +47,7 @@ describe("PadronClient", () => {
       '<ns1:getPersona_v2 xmlns:ns1="http://a5.soap.ws.server.puc.sr/">' +
         "<token>tok</token><sign>sig</sign>" +
         "<cuitRepresentada>20111111112</cuitRepresentada>" +
-        "<idPersona>30500001735</idPersona>" +
+        "<idPersona>30000000007</idPersona>" +
         "</ns1:getPersona_v2>",
     );
   });
@@ -92,7 +92,7 @@ describe("PadronClient", () => {
           "<localidad>ROSARIO</localidad>" +
           "</domicilioFiscal>" +
           "<estadoClave>ACTIVO</estadoClave>" +
-          "<idPersona>30500001735</idPersona>" +
+          "<idPersona>30000000007</idPersona>" +
           "<tipoPersona>JURIDICA</tipoPersona>" +
           "</datosGenerales>" +
           "<datosRegimenGeneral>" +
@@ -103,7 +103,7 @@ describe("PadronClient", () => {
       ),
     );
 
-    await expect(client.getPersona(30_500_001_735)).resolves.toEqual({
+    await expect(client.getPersona(30_000_000_007)).resolves.toEqual({
       found: true,
       razonSocial: "ACME SA",
       address: "CALLE FALSA 123, ROSARIO",
@@ -137,7 +137,7 @@ describe("PadronClient", () => {
       ),
     );
 
-    await expect(client.getPersona(30_500_001_735)).resolves.toEqual({
+    await expect(client.getPersona(30_000_000_007)).resolves.toEqual({
       found: true,
       razonSocial: "ACME SA",
       ivaCondition: "responsable_inscripto",
@@ -167,7 +167,7 @@ describe("PadronClient", () => {
       ),
     );
 
-    const result = await client.getPersona(30_500_001_735);
+    const result = await client.getPersona(30_000_000_007);
 
     expect(result.found).toBe(true);
     expect(result.ivaCondition).toBeUndefined();

@@ -1,7 +1,7 @@
 # ARCA (ex-AFIP) WSFEv1 — Technical Reference / Referencia Técnica
 Condensed from: "Manual para el desarrollador — ARCA-COMPG v4.0" (WSFEv1, Facturación
 Electrónica RG 4291 — régimen CAE y CAEA, comprobantes A/B/C/M y FCE MiPyMEs).
-Source PDF: /home/alejandro/projects/arca-sdk-2/manual-desarrollador-ARCA-COMPG-v4-0.pdf
+[Source manual (PDF)](https://www.arca.gob.ar/ws/documentacion/manuales/manual-desarrollador-ARCA-COMPG-v4-0.pdf)
 
 ---
 

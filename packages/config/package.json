@@ -5,6 +5,7 @@
   "description": "Shared tsconfig presets, Vite/Vitest config and test helpers for the apps in this monorepo.",
   "exports": {
     "./tsconfig/*": "./tsconfig/*",
+    "./clerk": "./src/clerk.ts",
     "./convex-fake": "./src/convex-fake.ts",
     "./wsfe-fake": "./src/wsfe-fake.ts",
     "./vite": "./src/vite.ts",

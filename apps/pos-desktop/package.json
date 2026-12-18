@@ -6,7 +6,7 @@
   },
   "version": "0.1.0",
   "description": "Versión de escritorio del punto de venta.",
-  "author": "Alejandro Chen",
+  "author": "ARCA SDK contributors",
   "type": "module",
   "main": "dist/main.cjs",
   "scripts": {

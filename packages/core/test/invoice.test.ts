@@ -674,8 +674,8 @@ describe("classAAuthorizationHint", () => {
 
 describe("receptorDocLabel", () => {
   it("formats a CUIT with its dashes and a DNI as is", () => {
-    expect(receptorDocLabel(DOC_TIPO_CUIT, 30719339448)).toBe(
-      "CUIT 30-71933944-8",
+    expect(receptorDocLabel(DOC_TIPO_CUIT, 30222222229)).toBe(
+      "CUIT 30-22222222-9",
     );
     expect(receptorDocLabel(DOC_TIPO_DNI, 12345678)).toBe("DNI 12345678");
     expect(receptorDocLabel(1, 555)).toBe("Doc. 555");

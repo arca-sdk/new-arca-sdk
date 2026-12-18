@@ -227,14 +227,14 @@ describe("Reintentar factura", () => {
     arca.down = false;
     // The class sent is ignored: the retry repeats the pending factura.
     const invoice = await invoiceOrder({
-      data: { orderId, invoiceClass: "A", receptorCuit: "30-71933944-8" },
+      data: { orderId, invoiceClass: "A", receptorCuit: "30-22222222-9" },
     });
 
     expect(invoice).toMatchObject({
       status: "approved",
       invoiceClass: "B",
       voucherNumber: 1,
-      cae: "75318079800001",
+      cae: "70000000000001",
     });
     expect(arca.solicitudes).toBe(1);
     const [row] = convex.rows("invoices");
@@ -374,7 +374,7 @@ describe("review findings", () => {
         expectedTotalCents: 1_800_000,
         emitInvoice: true,
         invoiceClass: "A",
-        receptorCuit: "30-71933944-8",
+        receptorCuit: "30-22222222-9",
         operationId: "0b6f4c8e-1d2a-4f3b-8c9d-7e6a5b4c3d2e",
         acceptsPending: true,
       },
@@ -530,7 +530,7 @@ describe("Facturar a comanda settled without factura", () => {
     const orderId = onlyOrder()._id;
 
     const invoice = await invoiceOrder({
-      data: { orderId, invoiceClass: "A", receptorCuit: "30-71933944-8" },
+      data: { orderId, invoiceClass: "A", receptorCuit: "30-22222222-9" },
     });
 
     expect(invoice).toMatchObject({ status: "approved", invoiceClass: "A", voucherType: 1 });
@@ -594,7 +594,7 @@ describe("other ARCA failures", () => {
           }),
         ),
     };
-    await expect(lookupCuit({ data: { cuit: "30-71933944-8" } })).rejects.toThrow(
+    await expect(lookupCuit({ data: { cuit: "30-22222222-9" } })).rejects.toThrow(
       "Consulta al padrón: ARCA no responde (autenticación, wsaahomo.afip.gov.ar).",
     );
   });

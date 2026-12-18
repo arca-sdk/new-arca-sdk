@@ -40,8 +40,10 @@ WSFEv1 (electronic invoicing, CAE authorization).
   Base UI), multi-user with Clerk authentication. Convex stores each user's
   certificate and private key (encrypted at rest), CUIT/config, cached WSAA
   tickets, and invoice history. SOAP calls run in server functions only.
-- `docs/` — `core-api-contract.md` (the SDK's public API surface) and the
-  condensed WSFEv1 developer-manual reference.
+- `docs/` — [SDK API contract](docs/core-api-contract.md) and
+  [WSFEv1 reference](docs/arca-wsfev1-reference.md). ARCA publishes the
+  [WSFEv1 developer manual](https://www.arca.gob.ar/fe/ayuda/documentos/wsfev1-RG-4291.pdf)
+  and [invoice QR specification](https://arca.gob.ar/fe/qr/documentos/QRespecificaciones.pdf).
 
 ## Working with Effect
 
@@ -60,14 +62,27 @@ transports use scopes to release devices and writers on failure.
 
 ```sh
 pnpm install
-pnpm build          # builds @arca-sdk/core, then the web app
 pnpm test
 pnpm check
 pnpm lint           # Oxlint, with the shadcn design-system and React Compiler rules
+pnpm --filter @arca-sdk/core build
 ```
 
-Web app first run (Convex setup, Clerk setup, environment variables, ARCA
-certificates): see `apps/web/README.md`.
+The SDK build and tests work without credentials. For a full `pnpm build`,
+configure the apps first. See the setup guides for [web](apps/web/README.md),
+[POS](apps/pos/README.md), [restaurant](apps/restaurant/README.md) and
+[landing](apps/landing/README.md).
+
+Keep secrets in each app's ignored `.env.local` or your deployment's secret
+store. Use synthetic data in tests and bug reports. Omit certificates, private
+keys, WSAA tickets, raw SOAP messages, real invoices and personal tax IDs.
+
+Set `CLERK_APP_ORIGIN` per web or POS deployment to its exact HTTPS origin
+without a path or trailing slash. By default, the web app uses Vercel's
+production domain and the POS uses `https://pos.sur.uno`. Vercel previews
+of the `dev` branch also trust their branch URL unless you set an explicit
+origin. Local development adds the app's localhost port. For a custom POS
+domain, also update `POS_HOSTNAMES` in `apps/pos/src/lib/storefront-host.ts`.
 
 ### Working in a git worktree
 
@@ -139,4 +154,10 @@ a Convex team access token. The same script runs by hand with
 
 - Node.js 26.x, pnpm 12
 - An ARCA certificate + private key authorized for the `wsfe` service
-  (see apps/web/README.md for how to obtain one per environment)
+  for live requests (see [web setup](apps/web/README.md) for each environment)
+
+## License
+
+The project is available under the [MIT License](LICENSE).
+The WSDL files in `packages/core/wsdl` come from ARCA's web services
+and retain their original terms.

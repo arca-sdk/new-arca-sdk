@@ -81,7 +81,7 @@ export class FakeWsfe {
           Errors: { Err: [{ Code: 10016, Msg: "El número no es el próximo a autorizar." }] },
         };
       }
-      const CAE = `7531807980${String(number).padStart(4, "0")}`;
+      const CAE = `7000000000${String(number).padStart(4, "0")}`;
       this.last.set(series, number);
       this.authorized.set(`${series}-${number}`, { ...detail, CAE });
       if (this.loseNextAnswer) {

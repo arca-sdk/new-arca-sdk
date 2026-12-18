@@ -82,7 +82,7 @@ export function Team({ orgId }: { orgId: string }) {
                   required
                   maxLength={254}
                   autoComplete="off"
-                  placeholder="nombre@gmail.com"
+                  placeholder="nombre@example.com"
                   value={email}
                   disabled={add.isPending}
                   onChange={(event) => {

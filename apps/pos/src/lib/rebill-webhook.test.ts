@@ -6,7 +6,7 @@ import {
   readRebillNotification,
 } from "./rebill-webhook.ts";
 
-const SECRET = "whsec_7b3f9a1c0d5e82f46a9c3b7d1e0f5a8c2b6d4e9f1a3c7b5d8e0f2a4c6b9d1e3f";
+const SECRET = "whsec_" + "0".repeat(64);
 
 describe("isValidRebillSignature", () => {
   const body = '{"data":{"id":"sub_1"},"webhook":{"logId":"we_log_1"}}';

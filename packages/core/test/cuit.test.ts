@@ -10,8 +10,8 @@ describe("normalizeCuit", () => {
     expect(normalizeCuit("20-12345678-6")).toBe(20_123_456_786);
   });
 
-  it("accepts another known-valid CUIT", () => {
-    expect(normalizeCuit("20-40512954-0")).toBe(20_405_129_540);
+  it("accepts a CUIT with a zero check digit", () => {
+    expect(normalizeCuit("20-00000006-0")).toBe(20_000_000_060);
   });
 
   it("rejects values without exactly 11 digits", () => {
@@ -22,7 +22,7 @@ describe("normalizeCuit", () => {
   it("rejects CUITs with an invalid mod-11 check digit", () => {
     expect(() => normalizeCuit("20-12345678-5")).toThrow(ArcaConfigurationError);
     expect(() => normalizeCuit(20_123_456_780)).toThrow("check digit");
-    expect(() => normalizeCuit("20-40512954-1")).toThrow(ArcaConfigurationError);
+    expect(() => normalizeCuit("20-00000006-1")).toThrow(ArcaConfigurationError);
   });
 
   it("rejects non-integer numbers", () => {

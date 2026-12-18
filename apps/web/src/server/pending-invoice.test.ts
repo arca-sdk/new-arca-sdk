@@ -248,14 +248,14 @@ describe("Reintentar factura", () => {
     arca.down = false;
     // The class sent is ignored: the retry repeats the pending factura.
     const invoice = await invoiceSale({
-      data: { saleId: sale!._id, invoiceClass: "A", receptorCuit: "30-71933944-8", utcOffsetMinutes: -180 },
+      data: { saleId: sale!._id, invoiceClass: "A", receptorCuit: "30-22222222-9", utcOffsetMinutes: -180 },
     });
 
     expect(invoice).toMatchObject({
       status: "approved",
       invoiceClass: "B",
       voucherNumber: 1,
-      cae: "75318079800001",
+      cae: "70000000000001",
       totalCents: 1_250_000,
       docTipo: 96,
       docNro: 30111222,
@@ -359,7 +359,7 @@ describe("Reintentar factura", () => {
       amount: 12_500,
       currency: "PES",
       status: "approved",
-      cae: "75318079800001",
+      cae: "70000000000001",
       operationId: OPERATION,
       utcOffsetMinutes: -180,
     });
@@ -426,7 +426,7 @@ describe("Facturar a ticket recorded without invoice", () => {
   it("issues the factura the user asks for and moves the ticket's total to it", async () => {
     const sale = await ticket();
     const invoice = await invoiceSale({
-      data: { saleId: sale._id, invoiceClass: "A", receptorCuit: "30-71933944-8", utcOffsetMinutes: -180 },
+      data: { saleId: sale._id, invoiceClass: "A", receptorCuit: "30-22222222-9", utcOffsetMinutes: -180 },
     });
 
     expect(invoice).toMatchObject({ status: "approved", invoiceClass: "A", voucherType: 1, totalCents: 500_000 });
@@ -472,7 +472,7 @@ describe("other ARCA failures", () => {
       cause: new ArcaNetworkError("SOAP operation loginCms could not reach WSAA", { endpoint: wsaa }),
     });
     harness.padron = { getPersona: async () => Promise.reject(unreachable) };
-    await expect(lookupCuit({ data: { cuit: "30-71933944-8" } })).rejects.toThrow(
+    await expect(lookupCuit({ data: { cuit: "30-22222222-9" } })).rejects.toThrow(
       "Consulta al padrón: ARCA no responde (autenticación, wsaahomo.afip.gov.ar).",
     );
 
@@ -480,7 +480,7 @@ describe("other ARCA failures", () => {
       cause: new ArcaSoapFaultError("Computador no autorizado a acceder al servicio"),
     });
     harness.padron = { getPersona: async () => Promise.reject(refused) };
-    await expect(lookupCuit({ data: { cuit: "30-71933944-8" } })).rejects.toThrow(
+    await expect(lookupCuit({ data: { cuit: "30-22222222-9" } })).rejects.toThrow(
       /^Consulta al padrón: ARCA rechazó la autenticación para el padrón/,
     );
   });
