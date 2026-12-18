@@ -1,10 +1,11 @@
 import { defineTestApp } from "convex-test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as billing from "../../convex/billing";
+import * as http from "../../convex/http";
 import schema from "../../convex/schema";
 import { paidMonthEndsAt } from "./subscription";
 
-const { createTest, internal, api } = defineTestApp({ schema }).defineModules({ billing });
+const { createTest, internal, api } = defineTestApp({ schema }).defineModules({ billing, http });
 const jobs = internal.billing;
 const orgId = "shop";
 const now = Date.parse("2026-06-15T15:00:00Z");
@@ -33,6 +34,7 @@ beforeEach(() => {
   vi.setSystemTime(now);
   vi.stubEnv("REBILL_SECRET_KEY", "mock");
   vi.stubEnv("REBILL_PLAN_ID", "pos");
+  vi.stubEnv("APP_URL", undefined);
   vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Unexpected Rebill request")));
 });
 
@@ -197,8 +199,9 @@ it("discovers a link-only checkout on a later payment page, including a retry wi
 it("requires the issued checkout reference on new links and rejects another plan", async () => {
   const t = createTest();
   const admin = t.withIdentity({ org_id: orgId, org_role: "org:admin" });
-  rebill(() => ({ id: "link", url: "https://pay.rebill.com/shop/link" }));
+  const create = rebill(() => ({ id: "link", url: "https://pay.rebill.com/shop/link" }));
   const url = await admin.action(api.billing.createCheckout);
+  expect(JSON.parse(String(create.mock.calls[0]![1].body))).not.toHaveProperty("redirectUrls");
   const posCheckout = new URL(url).searchParams.get("posCheckout");
   expect(posCheckout).toBeTruthy();
   for (const [plan, reference] of [
@@ -217,6 +220,175 @@ it("requires the issued checkout reference on new links and rejects another plan
       plan === "pos" && reference === posCheckout ? "A" : undefined,
     );
   }
+});
+
+async function hostedCheckout() {
+  const t = createTest();
+  vi.stubEnv("APP_URL", "https://pos.example.com/");
+  vi.stubEnv("CONVEX_SITE_URL", "https://some.convex.site");
+  const create = rebill(() => ({ id: "link", url: "https://pay.rebill.com/shop/link" }));
+  const admin = t.withIdentity({ org_id: orgId, org_role: "org:admin" });
+  const checkout = new URL(await admin.action(api.billing.createCheckout));
+  const { redirectUrls } = JSON.parse(String(create.mock.calls[0]![1].body));
+  expect(redirectUrls.approved).toEqual(redirectUrls.rejected);
+  const callback = new URL(redirectUrls.approved);
+  expect(callback.origin).toBe("https://some.convex.site");
+  expect(callback.searchParams.get("token")).toBeTruthy();
+  const posCheckout = checkout.searchParams.get("posCheckout");
+  const charge = { ...payment("A"), metadata: { posCheckout } };
+  const visit = () => t.fetch(callback.pathname + callback.search);
+  const row = () => t.query(jobs.rowOf, { orgId });
+  // Let each paced lookup finish before the delayed recheck becomes due.
+  const drain = () => t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(500));
+  return { t, charge, visit, row, drain };
+}
+
+it("verifies a signed-out checkout return without a webhook and ignores replays", async () => {
+  const { t, charge, visit, row, drain } = await hostedCheckout();
+  await t.run((ctx) =>
+    ctx.db.insert("subscriptions", {
+      orgId: "other",
+      status: "trialing",
+      trialEndsAt: 0,
+      rebillPaymentLinkId: "other",
+    }),
+  );
+  const calls = rebill((path, method, body) => {
+    if (method === "DELETE") return {};
+    if (method === "GET") return remote(path.split("/").at(-1)!, "active");
+    const { filters, pagination } = JSON.parse(body);
+    if (filters.subscriptionId) return { records: [charge] };
+    if (!pagination.offset) {
+      return { records: [payment("B", "other")], pagination: { hasNextPage: true } };
+    }
+    return { records: [charge], pagination: { hasNextPage: false } };
+  });
+  const response = await visit();
+  expect(response.status).toBe(303);
+  expect(response.headers.get("location")).toBe("https://pos.example.com/billing/return");
+  expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+  await visit();
+  await drain();
+  expect(await row()).toMatchObject({
+    status: "active",
+    rebillSubscriptionId: "A",
+    paidThrough: monthEnd,
+  });
+  expect((await t.query(jobs.rowOf, { orgId: "other" }))?.status).toBe("trialing");
+  expect(calls.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    "/v3/payments/search",
+    "/v3/payments/search",
+    "/v3/subscriptions/A",
+    "/v3/payments/search",
+    "/v3/payment-links/link",
+  ]);
+  await visit();
+  await drain();
+  expect(calls).toHaveBeenCalledTimes(5);
+});
+
+it("gives forged returns the same destination without scheduling provider work", async () => {
+  const { t, row, drain } = await hostedCheckout();
+  const before = await row();
+  const calls = rebill(() => ({}));
+  const response = await t.fetch(
+    "/billing/return?token=00000000-0000-4000-8000-000000000000&status=approved&next=https://other.example",
+  );
+  expect(response.status).toBe(303);
+  expect(response.headers.get("location")).toBe("https://pos.example.com/billing/return");
+  await drain();
+  expect(await row()).toEqual(before);
+  expect(calls).not.toHaveBeenCalled();
+});
+
+it("rechecks an open checkout when the payment is indexed after the redirect", async () => {
+  const { charge, visit, row, drain } = await hostedCheckout();
+  let searches = 0;
+  rebill((_, method, body) => {
+    if (method === "GET") return remote("A", "active");
+    if (method === "DELETE") return {};
+    if (JSON.parse(body).filters.subscriptionId) return { records: [charge] };
+    return { records: ++searches === 1 ? [] : [charge], pagination: { hasNextPage: false } };
+  });
+  await visit();
+  await drain();
+  expect(searches).toBe(2);
+  expect((await row())?.status).toBe("active");
+});
+
+it("keeps a rejected checkout unpaid and can verify a later success on the same link", async () => {
+  const { charge, visit, row, drain } = await hostedCheckout();
+  let approved = false;
+  rebill((_, method, body) => {
+    if (method === "GET") return remote("A", approved ? "active" : "retrying");
+    if (method === "DELETE") return {};
+    if (JSON.parse(body).filters.subscriptionId) return { records: approved ? [charge] : [] };
+    return {
+      records: [{ ...charge, status: "rejected" }],
+      pagination: { hasNextPage: false },
+    };
+  });
+  await visit();
+  await drain();
+  expect(await row()).toMatchObject({ status: "past_due", rebillSubscriptionId: "A" });
+  expect((await row())?.paidThrough).toBeUndefined();
+  approved = true;
+  await visit();
+  await drain();
+  expect(await row()).toMatchObject({ status: "active", paidThrough: monthEnd });
+});
+
+it("accepts a webhook while the browser lookup is in flight without applying twice", async () => {
+  const { t, charge, visit, row, drain } = await hostedCheckout();
+  const calls = rebill(async (_, method, body) => {
+    if (method === "GET") return remote("A", "active");
+    if (method === "DELETE") return {};
+    if (JSON.parse(body).filters.subscriptionId) return { records: [charge] };
+    await t.action(jobs.syncSubscription, { rebillSubscriptionId: "A" });
+    return { records: [charge], pagination: { hasNextPage: false } };
+  });
+  await visit();
+  await drain();
+  expect((await row())?.status).toBe("active");
+  expect(calls.mock.calls.map(([, init]) => init.method)).toEqual(["POST", "GET", "POST", "DELETE"]);
+});
+
+it("applies a paid return when a late webhook claims the subscription during sync", async () => {
+  const { t, charge, visit, row, drain } = await hostedCheckout();
+  const unpaidWebhook = () =>
+    t.mutation(jobs.applySubscription, {
+      rebillPaymentLinkId: "link",
+      subscription: { id: "A", status: "retrying", updatedAt: now },
+    });
+  let searches = 0;
+  rebill(async (_, method, body) => {
+    if (method === "DELETE") return {};
+    if (method === "GET") {
+      // The final return pass queued A before this older webhook landed.
+      await unpaidWebhook();
+      return remote("A", "active", now + 1);
+    }
+    if (JSON.parse(body).filters.subscriptionId) return { records: [charge] };
+    return { records: ++searches === 1 ? [] : [charge], pagination: { hasNextPage: false } };
+  });
+  await visit();
+  await drain();
+  expect(await row()).toMatchObject({ status: "active", paidThrough: monthEnd });
+  await unpaidWebhook();
+  expect(await row()).toMatchObject({ status: "active", paidThrough: monthEnd });
+});
+
+it("bounds both searches for a valid return with no matching payment", async () => {
+  const { visit, row, drain } = await hostedCheckout();
+  const calls = rebill(() => ({
+    records: [payment("A")], // Missing the checkout reference issued for this link.
+    pagination: { hasNextPage: true },
+  }));
+  await visit();
+  await visit();
+  await drain();
+  expect(calls).toHaveBeenCalledTimes(6);
+  expect((await row())?.rebillSubscriptionId).toBeUndefined();
 });
 
 it.each([now - 1, now])(
