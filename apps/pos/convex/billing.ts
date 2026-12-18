@@ -255,6 +255,45 @@ export const claimCancellation = internalMutation({
   },
 });
 
+/** A first payment identifies the business by its checkout link, even after that link is spent. */
+async function rebillOwner(ctx: QueryCtx, subscriptionId: string, linkId?: string) {
+  const existing = await ctx.db
+    .query("subscriptions")
+    .withIndex("by_rebill_subscription", (q) => q.eq("rebillSubscriptionId", subscriptionId))
+    .unique();
+  if (existing || !linkId) return existing;
+
+  const checkout = await ctx.db
+    .query("subscriptions")
+    .withIndex("by_rebill_payment_link", (q) => q.eq("rebillPaymentLinkId", linkId))
+    .unique();
+  if (checkout) return checkout;
+
+  const used = await ctx.db
+    .query("rebillUsedLinks")
+    .withIndex("by_link", (q) => q.eq("linkId", linkId))
+    .unique();
+  return used ? await ctx.db.get(used.subscriptionId) : null;
+}
+
+/**
+ * Checkout saves the link before showing it to the owner. A delivery with
+ * no local match can belong to another plan in the same Rebill account.
+ * Keep its logId for deduplication, even when Rebill is unreachable.
+ */
+export const checkPendingPayment = internalMutation({
+  args: { eventId: v.id("rebillWebhookEvents") },
+  handler: async (ctx, { eventId }) => {
+    const pending = (await ctx.db.get(eventId))?.pending;
+    if (!pending) return false;
+    if (await rebillOwner(ctx, pending.rebillSubscriptionId, pending.rebillPaymentLinkId)) {
+      return true;
+    }
+    await ctx.db.patch(eventId, { pending: undefined });
+    return false;
+  },
+});
+
 /** Apply the provider revision and record any cleanup in the same transaction. */
 export const applySubscription = internalMutation({
   args: {
@@ -266,29 +305,9 @@ export const applySubscription = internalMutation({
     ctx,
     { subscription, rebillPaymentLinkId, eventId },
   ): Promise<RebillCleanup | null> => {
-    let row = await ctx.db
-      .query("subscriptions")
-      .withIndex("by_rebill_subscription", (q) =>
-        q.eq("rebillSubscriptionId", subscription.id),
-      )
-      .unique();
-    if (!row && rebillPaymentLinkId) {
-      row = await ctx.db
-        .query("subscriptions")
-        .withIndex("by_rebill_payment_link", (q) =>
-          q.eq("rebillPaymentLinkId", rebillPaymentLinkId),
-        )
-        .unique();
-      if (!row) {
-        const used = await ctx.db
-          .query("rebillUsedLinks")
-          .withIndex("by_link", (q) => q.eq("linkId", rebillPaymentLinkId))
-          .unique();
-        if (used) row = await ctx.db.get(used.subscriptionId);
-      }
-    }
-    if (!row) return null;
+    const row = await rebillOwner(ctx, subscription.id, rebillPaymentLinkId);
     if (eventId) await ctx.db.patch(eventId, { pending: undefined });
+    if (!row) return null;
 
     if (!isKnownRebillStatus(subscription.status)) {
       console.warn(
@@ -396,6 +415,12 @@ export const syncSubscription = internalAction({
   handler: async (ctx, args) => {
     const attempt = args.attempt ?? 0;
     try {
+      if (args.eventId) {
+        const pending = await ctx.runMutation(internal.billing.checkPendingPayment, {
+          eventId: args.eventId,
+        });
+        if (!pending) return;
+      }
       const subscription = await billingSnapshot(args.rebillSubscriptionId);
       const cleanup = await ctx.runMutation(internal.billing.applySubscription, {
         subscription,
