@@ -37,6 +37,23 @@ test("the published pages include the same public identity and plan without Java
   }
 });
 
+test("contact links encode the recipient separately from the subject and visible address", async () => {
+  process.env.VERCEL_ENV = "production";
+  process.env.LANDING_NAME = "Prueba";
+  process.env.LANDING_CUIT = "30000000000";
+  process.env.LANDING_EMAIL = "ventas#ar?info&cobros@example.org";
+  const pages = await renderPages();
+  for (const html of Object.values(pages)) {
+    assert.match(html, />ventas#ar\?info&amp;cobros@example\.org<\/a>/);
+    const links = [...html.matchAll(/href="mailto:([^"]+)"/g)];
+    assert.ok(links.length > 0);
+    for (const [, link] of links) {
+      assert.equal(link.split("?")[0], "ventas%23ar%3Finfo%26cobros@example.org");
+    }
+  }
+  assert.match(pages["index.html"], /@example\.org\?subject=Baja%20de%20Sur%20Uno/);
+});
+
 test("incomplete contact details only allow a clearly marked preview", async () => {
   process.env.LANDING_EMAIL = "";
   process.env.VERCEL_ENV = "preview";

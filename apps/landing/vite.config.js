@@ -16,10 +16,12 @@ export default defineConfig(({ mode }) => {
     throw new Error("Configurá LANDING_NAME, LANDING_CUIT y LANDING_EMAIL antes de publicar sur.uno.");
   }
 
+  const contactEmail = configured ? email : "demo@example.com";
   const fields = {
     name: configured ? name : "Comercio de ejemplo",
     cuit: configured ? cuit.replace(/^(\d{2})(\d{8})(\d)$/, "$1-$2-$3") : "XX-XXXXXXXX-X",
-    email: configured ? email : "demo@example.com",
+    email: contactEmail,
+    emailUri: encodeURIComponent(contactEmail).replace("%40", "@"),
     price: "$50.000",
     trial: "30 días",
   };
