@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="es-AR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sur Uno — Punto de venta para comercios en Argentina</title>
+    <meta name="description" content="Vendé en caja, facturá con ARCA y controlá el stock de tu comercio con Sur Uno. Probá la caja online y conocé el plan de {{price}} ARS por mes.">
+    <link rel="canonical" href="https://sur.uno/">
+    <link rel="icon" href="/horizonte.svg">
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/demo.js"></script>
+  </head>
+  <body>
+    <!-- header -->
+    <main id="contenido">
+      <section class="poster">
+        <div class="wrap hero">
+          <div class="intro">
+            <p class="label"><span class="barcode" aria-hidden="true"></span>Sistema de punto de venta</p>
+            <h1>Vendé<span>.</span><br>Facturá<span>.</span><br>Listo<span>.</span></h1>
+            <p class="summary">La caja de tu comercio, con control de stock y facturación electrónica con ARCA.</p>
+            <div class="actions">
+              <a class="button signup" href="https://pos.sur.uno/sign-up">Probá {{trial}} gratis <span aria-hidden="true">→</span></a>
+              <button id="try" aria-haspopup="dialog" hidden>Ver demo</button>
+            </div>
+            <p class="trial">Sin tarjeta. <a href="#precio">Ver precio ↓</a></p>
+          </div>
+
+          <div id="demo">
+            <noscript>Activá JavaScript para probar la caja con productos de ejemplo.</noscript>
+            <div class="register" id="sale" hidden>
+              <div class="title-bar">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 3h20v13H2zM8 21h8m-4-5v5"/></svg>
+                <h2>Caja</h2>
+                <span>Demo interactiva</span>
+              </div>
+              <div class="checkout">
+                <button id="search" aria-haspopup="dialog">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                  Buscar producto o código
+                  <kbd>F3</kbd>
+                </button>
+                <div class="columns headings" aria-hidden="true">
+                  <span>Producto</span><span>Cant.</span><span>Importe</span>
+                </div>
+                <ul id="items" aria-label="Productos del ticket"></ul>
+                <p id="empty" hidden>Buscá un producto para empezar.</p>
+                <div class="total">Total <output id="total" aria-label="Total de la venta"></output></div>
+                <div class="payment">
+                  <label for="method">Medio de pago</label>
+                  <select id="method">
+                    <option>Efectivo</option>
+                    <option>Tarjeta</option>
+                    <option>Transferencia</option>
+                  </select>
+                </div>
+                <button class="button" id="finish">Simular venta
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 22V2l4 2 4-2 4 2 4-2v20l-4-2-4 2-4-2zM8 9h8M8 14h6"/></svg>
+                </button>
+                <p class="note">La demo no cobra ni emite facturas.</p>
+              </div>
+            </div>
+            <div class="receipt" id="result" hidden>
+              <div class="paper">
+                <h2 tabindex="-1">Venta simulada</h2>
+                <p>Ticket de prueba · Sin valor fiscal</p>
+                <ul id="sold"></ul>
+                <div class="total">Total <strong id="paid"></strong></div>
+                <p id="receipt"></p>
+                <span class="barcode" aria-hidden="true"></span>
+                <button class="button" id="restart">Armar otro ticket <span aria-hidden="true">↻</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <dialog id="catalog" aria-labelledby="catalog-title">
+        <form method="dialog">
+          <h2 id="catalog-title">Agregar a la venta</h2>
+          <button aria-label="Cerrar">×</button>
+        </form>
+        <input type="text" inputmode="search" autocomplete="off" id="query" aria-label="Buscar por nombre o código" placeholder="Nombre o código de ejemplo" autofocus>
+        <ul id="matches"></ul>
+        <p id="no-match" hidden>No encontramos ese producto en la demo.</p>
+      </dialog>
+
+      <section id="funciones" aria-label="Funciones de Sur Uno">
+        <ul class="wrap features">
+          <li>Caja y ventas</li>
+          <li>Facturación ARCA</li>
+          <li>Control de stock</li>
+          <li>Reportes de ventas</li>
+        </ul>
+      </section>
+
+      <section id="precio">
+        <div class="wrap split section">
+          <div>
+            <p class="label">Precio por comercio</p>
+            <h2>Un solo plan.</h2>
+            <p>Usá Sur Uno con tu equipo. Cada persona entra con su cuenta y vos decidís quién administra el negocio.</p>
+            <p>Tenés {{trial}} de prueba sin tarjeta. Si te suscribís, el primer pago se hace en ese momento a través de Rebill. El plan se renueva todos los meses hasta que lo canceles.</p>
+            <a class="button signup" href="https://pos.sur.uno/sign-up">Probá {{trial}} gratis <span aria-hidden="true">→</span></a>
+            <a class="terms" href="/terminos/">Ver términos y condiciones</a>
+          </div>
+          <div class="receipt plan">
+            <div class="paper">
+              <h3 class="brand">Sur Uno</h3>
+              <p>Plan mensual por comercio</p>
+              <ol>
+                <li>Caja y ventas</li>
+                <li>Facturación ARCA</li>
+                <li>Control de stock</li>
+                <li>Reportes de ventas</li>
+                <li>Acceso para el equipo</li>
+              </ol>
+              <div class="total">Total <strong>{{price}} ARS</strong></div>
+              <p>Prueba sin tarjeta</p>
+              <span class="barcode" aria-hidden="true"></span>
+              <p>S U R . U N O</p>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section id="preguntas" class="wrap section">
+        <h2>Preguntas frecuentes</h2>
+        <div>
+          <details>
+            <summary>¿Qué necesito para empezar?</summary>
+            <p>Una computadora con acceso a internet y tu catálogo de productos. Podés usar el teclado o conectar un lector de códigos de barras. Si necesitás ayuda para empezar, <a href="mailto:{{emailUri}}?subject=Empezar%20con%20Sur%20Uno">escribinos</a>.</p>
+          </details>
+          <details>
+            <summary>¿Puedo emitir facturas electrónicas?</summary>
+            <p>Sí. Para facturar con ARCA necesitás configurar tu CUIT, punto de venta, certificado y clave privada. También podés registrar una venta con un ticket interno y emitir la factura después. El ticket por sí solo no es una factura.</p>
+          </details>
+          <details>
+            <summary>¿Cómo controlo el stock y las ventas?</summary>
+            <p>Desde el catálogo podés consultar existencias y registrar movimientos de mercadería. En los reportes podés ver cuánto vendiste por día y por medio de pago.</p>
+          </details>
+          <details>
+            <summary>¿Cuándo empieza el cobro?</summary>
+            <p>La prueba de {{trial}} empieza la primera vez que tu equipo entra al negocio. El primer cobro se hace cuando confirmás la suscripción en Rebill, incluso si todavía te quedan días de prueba. Si no te suscribís, no se te cobra.</p>
+          </details>
+          <details>
+            <summary>¿Cómo cancelo mi suscripción?</summary>
+            <p>Podés <a href="mailto:{{emailUri}}?subject=Baja%20de%20Sur%20Uno">pedir la baja por correo</a> desde la cuenta administradora de tu negocio. Al cancelar se detienen las renovaciones y conservás el acceso hasta que termine el período abonado.</p>
+          </details>
+        </div>
+      </section>
+    </main>
+    <!-- footer -->
+  </body>
+</html>
