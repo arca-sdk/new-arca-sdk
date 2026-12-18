@@ -27,7 +27,7 @@ import {
 import type { Doc, Id } from "./_generated/dataModel";
 
 /** The invoiceOperations row for one (business, operationId), if any. */
-function operationByKey(ctx: MutationCtx, orgId: string, operationId: string) {
+export function operationByKey(ctx: MutationCtx, orgId: string, operationId: string) {
   return ctx.db
     .query("invoiceOperations")
     .withIndex("by_org_operation", (q) =>
@@ -541,9 +541,6 @@ export const claimOperation = mutation({
     const orgId = await requireOrgId(ctx);
     const existing = await operationByKey(ctx, orgId, args.operationId);
     if (!existing) {
-      // Only a new operation is stopped: one already claimed is on its way
-      // to ARCA (or back), and must reach recordInvoice whatever happens.
-      await requireSubscription(ctx, orgId);
       const token = Date.now();
       await ctx.db.insert("invoiceOperations", {
         orgId,
@@ -572,9 +569,7 @@ export const claimOperation = mutation({
     if (invoice && invoice.status === "approved") {
       return { state: "recorded" as const, invoice };
     }
-    // The recorded attempt was rejected: re-claim so the retry is fresh,
-    // which makes it a new trip to ARCA like the first branch.
-    await requireSubscription(ctx, orgId);
+    // The recorded attempt was rejected: re-claim so the retry is fresh.
     const token = nextClaimToken(existing.claimedAt);
     await ctx.db.patch(existing._id, {
       status: "pending",
@@ -647,6 +642,13 @@ export const noteOperationAttempt = mutation({
       existing.claimedAt !== args.token
     ) {
       throw new Error("La operación ya no está en curso.");
+    }
+    // Claims are shared by sales and returns. Here we know the voucher
+    // type, and the request for authorization has not left for ARCA yet.
+    // A rejected voucher gets a fresh claim without a prior attempt.
+    const { voucherType } = args.attempt;
+    if (!isCreditNoteType(voucherType) && existing.attempt?.voucherType !== voucherType) {
+      await requireSubscription(ctx, orgId);
     }
     await ctx.db.patch(existing._id, { attempt: args.attempt });
   },

@@ -28,9 +28,7 @@ function useNow(): number | undefined {
  * in", never "blocked".
  */
 export function useSubscription() {
-  // Skipped until Convex has the Clerk token: the layout that walls off an
-  // unpaid business renders before that, and the query would fail as a
-  // stranger's.
+  // The register can render before Convex has the Clerk token.
   const { isAuthenticated } = useConvexAuth();
   const { data, error, refetch } = useQuery(
     convexQuery(api.billing.status, isAuthenticated ? {} : "skip"),
