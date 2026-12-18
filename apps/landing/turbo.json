@@ -1,0 +1,9 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "env": ["LANDING_NAME", "LANDING_CUIT", "LANDING_EMAIL", "VERCEL_ENV"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*"]
+    }
+  }
+}
