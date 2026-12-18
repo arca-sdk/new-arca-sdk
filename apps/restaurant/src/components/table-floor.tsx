@@ -16,6 +16,7 @@ import type { api } from "../../convex/_generated/api";
 import { describe, TileContent, placementProps } from "./table-tile";
 import type { Floor, FloorTable, Section } from "#/lib/table-layout";
 import { COLUMNS } from "#/lib/table-grid";
+import { SectionAction } from "./section-action";
 import { LayoutEditor } from "./layout-editor";
 
 export type FloorProps = {
@@ -28,10 +29,10 @@ export type FloorProps = {
   saveLayout: (args: FunctionArgs<typeof api.tables.saveLayout>) => Promise<unknown>;
 };
 
-function revealSection(link: HTMLAnchorElement | null) {
-  const nav = link?.parentElement;
-  if (link && nav && link.offsetLeft + link.offsetWidth > nav.clientWidth) {
-    nav.scrollLeft = link.offsetLeft;
+function revealSection(tab: HTMLDivElement | null) {
+  const nav = tab?.parentElement;
+  if (tab && nav && tab.offsetLeft + tab.offsetWidth > nav.clientWidth) {
+    nav.scrollLeft = tab.offsetLeft;
   }
 }
 
@@ -60,24 +61,41 @@ export function TableFloor(props: FloorProps) {
         <>
           <div className="floor-header">
             <nav className="floor-sections" aria-label="Secciones">
-              {floor.sections.map((area) => (
-                <Link
-                  key={area._id}
-                  to="/"
-                  search={{ section: area._id }}
-                  replace
-                  resetScroll={false}
-                  data-current={area._id === section._id}
-                  ref={area._id === section._id ? revealSection : undefined}
-                >
-                  {area.name}
-                  <span>{area.tables.length}</span>
-                </Link>
-              ))}
+              {floor.sections.map((area) => {
+                const active = area._id === section._id;
+                return (
+                  <div
+                    key={area._id}
+                    className="floor-section"
+                    data-current={active}
+                    ref={active ? revealSection : undefined}
+                  >
+                    <Link
+                      to="/"
+                      search={{ section: area._id }}
+                      replace
+                      resetScroll={false}
+                    >
+                      <span className="truncate" title={area.name}>{area.name}</span>
+                      <span className="floor-section-count">{area.tables.length}</span>
+                    </Link>
+                    {active && cashier && <SectionAction floor={floor} section={area} />}
+                  </div>
+                );
+              })}
             </nav>
+            {cashier && <SectionAction floor={floor} />}
             {cashier && (
-              <Button variant="secondary" size="lg" onClick={() => setEditing(true)}>
-                <Pencil /> {section.draft ? "Retomar borrador" : "Editar"}
+              <Button
+                className="ml-auto"
+                variant="secondary"
+                size="lg"
+                onClick={() => setEditing(true)}
+              >
+                <Pencil />
+                {section.draft ? (
+                  <span>Retomar<span className="floor-draft-label"> borrador</span></span>
+                ) : "Editar"}
               </Button>
             )}
           </div>
@@ -95,12 +113,17 @@ export function TableFloor(props: FloorProps) {
           </div>
           {section.tables.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">
-              Sin mesas en esta sección.{cashier && " Tocá Editar para agregar una."}
+              Sin mesas en esta sección.
+              {cashier && (section.draft
+                ? " Tocá Retomar borrador para seguir editando."
+                : " Tocá Editar para agregar una.")}
             </p>
           ) : (
-            <TableGrid section={section} now={now} openTable={props.openTable} />
+            <>
+              <TableGrid section={section} now={now} openTable={props.openTable} />
+              <p className="floor-hint">Tocá una mesa para abrirla o ver la comanda.</p>
+            </>
           )}
-          <p className="floor-hint">Tocá una mesa para abrirla o ver la comanda.</p>
         </>
       )}
     </section>
