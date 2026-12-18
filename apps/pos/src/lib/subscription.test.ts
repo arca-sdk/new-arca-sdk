@@ -68,15 +68,16 @@ describe("subscriptionAccess", () => {
     });
   });
 
-  it("does not take trial days away when the first payment is rejected", () => {
+  it("keeps exactly the trial when the first payment is rejected", () => {
     const state = { status: "past_due" as const, trialEndsAt: TRIAL_END };
     expect(subscriptionAccess(state, START + DAY)).toEqual({
       allowed: true,
       reason: "trial",
       until: TRIAL_END,
     });
-    // Never paid: the grace period hangs from the end of the trial.
-    expect(subscriptionAccess(state, TRIAL_END + GRACE_DAYS * DAY).allowed).toBe(false);
+    expect(subscriptionAccess(state, TRIAL_END - 1).allowed).toBe(true);
+    expect(subscriptionAccess(state, TRIAL_END)).toEqual({ allowed: false, reason: "unpaid" });
+    expect(subscriptionAccess({ ...state, status: "active" }, TRIAL_END).allowed).toBe(false);
   });
 
   it("honors the days a cancelled subscription had already paid for", () => {
@@ -105,7 +106,7 @@ describe("statusFromRebill", () => {
     expect(statusFromRebill("finished")).toBe("cancelled");
   });
 
-  it("starts the grace period on a status it does not know, and can tell it is unknown", () => {
+  it("treats an unknown status as past due", () => {
     expect(statusFromRebill("something_new")).toBe("past_due");
     expect(isKnownRebillStatus("something_new")).toBe(false);
     expect(isKnownRebillStatus("retrying")).toBe(true);

@@ -4,7 +4,7 @@
  * actions in billing.ts: nothing here is a Convex function.
  */
 
-import { paidMonthEndsAt } from "../src/lib/subscription";
+import { paidMonthEndsAt, SUBSCRIPTION_PRICE_ARS } from "../src/lib/subscription";
 
 /** Convex exposes deployment env vars on `process.env`, without Node's types. */
 declare const process: { env: Record<string, string | undefined> };
@@ -91,9 +91,7 @@ async function rebillFetch(
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
-    : {};
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
 function asString(value: unknown): string | undefined {
@@ -103,6 +101,7 @@ function asString(value: unknown): string | undefined {
 export interface RebillPaymentLink {
   id: string;
   url: string;
+  reference: string;
 }
 
 /**
@@ -135,7 +134,12 @@ export async function createPaymentLink(input: {
   if (!id || !url) {
     throw new Error("Rebill no devolvió el link de pago.");
   }
-  return { id, url };
+  // Hosted checkout copies custom URL parameters into payment metadata.
+  // Bind recovery to the exact checkout we issued, without sending an org ID.
+  const checkout = new URL(url);
+  const reference = `${id}.${crypto.randomUUID()}`;
+  checkout.searchParams.set("posCheckout", reference);
+  return { id, url: checkout.toString(), reference };
 }
 
 /** Best effort: a link that is already gone is what was wanted. */
@@ -149,6 +153,7 @@ export async function deletePaymentLink(id: string): Promise<void> {
 
 export interface RebillSubscription {
   id: string;
+  planId?: string;
   /** active | paused | retrying | defaulted | cancelled | finished | processing */
   status: string;
   statusDetail?: string;
@@ -171,6 +176,7 @@ function readSubscription(expectedId: string, raw: unknown): RebillSubscription 
   const nextChargeDate = Date.parse(asString(body["nextChargeDate"]) ?? "");
   return {
     id,
+    planId: asString(asRecord(body["plan"])["id"]),
     status,
     statusDetail: asString(body["statusDetail"]),
     updatedAt,
@@ -186,23 +192,78 @@ async function getSubscription(id: string): Promise<RebillSubscription> {
   );
 }
 
+async function searchPayments(filters: Record<string, unknown>, limit: number, offset: number) {
+  const { records, pagination } = asRecord(
+    await rebillFetch("/payments/search", {
+      method: "POST",
+      body: {
+        filters,
+        pagination: { limit, offset, sort: "created_at", order: "DESC" },
+      },
+    }),
+  );
+  if (!Array.isArray(records) || records.length > limit) {
+    throw new Error("Rebill no devolvió los pagos.");
+  }
+  return { records, hasNextPage: asRecord(pagination)["hasNextPage"] };
+}
+
+/** Only a hosted first charge can identify a checkout. Never match on customer data. */
+function checkoutOf(payment: Record<string, unknown>) {
+  const metadata = asRecord(payment["metadata"]);
+  const reference = asString(metadata["posCheckout"]);
+  const linkId = asString(metadata["paymentLinkId"]) ?? reference?.split(".")[0];
+  const subscriptionId = asString(payment["subscriptionId"]);
+  if (
+    !linkId ||
+    !subscriptionId ||
+    payment["type"] !== "first_subscription_payment" ||
+    payment["origin"] !== "checkout_landing" ||
+    payment["currency"] !== "ARS" ||
+    payment["amount"] !== SUBSCRIPTION_PRICE_ARS ||
+    !Number.isFinite(Date.parse(asString(payment["createdAt"]) ?? ""))
+  ) {
+    return;
+  }
+  return { subscriptionId, linkId, reference };
+}
+
+// /payments/search has no link filter. Scan once across all outstanding
+// checkouts, returning only IDs. A rejected first attempt can identify a
+// subscription whose subsequent automatic retry was approved without a link.
+export async function checkoutPayments(startDate: string, endDate: string, offset: number) {
+  const { records, hasNextPage } = await searchPayments(
+    {
+      paymentTypes: ["plan"],
+      // Filter mutable statuses locally so refunds cannot shift later offsets.
+      createdAt: { startDate, endDate },
+    },
+    50,
+    offset,
+  );
+  if (typeof hasNextPage !== "boolean" || (hasNextPage && records.length === 0)) {
+    throw new Error("Rebill devolvió una página de pagos inválida.");
+  }
+  const checkouts = records.flatMap((raw) => {
+    const payment = asRecord(raw);
+    if (payment["status"] !== "approved" && payment["status"] !== "rejected") return [];
+    return checkoutOf(payment) ?? [];
+  });
+  return { checkouts, nextOffset: hasNextPage ? offset + records.length : null };
+}
+
 /**
  * A scheduled debit can be moved independently of the paid month. Look up
  * the latest approved payment for this subscription, including on cancellation.
  */
 export async function billingSnapshot(id: string) {
-  const subscription = await getSubscription(id);
+  return withLatestPayment(await getSubscription(id));
+}
+
+export async function withLatestPayment(subscription: RebillSubscription) {
   if (subscription.status === "processing") return subscription;
-  const { records } = asRecord(
-    await rebillFetch("/payments/search", {
-      method: "POST",
-      body: {
-        filters: { subscriptionId: id, status: ["approved"] },
-        pagination: { limit: 1, offset: 0, sort: "created_at", order: "DESC" },
-      },
-    }),
-  );
-  if (!Array.isArray(records)) throw new Error("Rebill no devolvió los pagos.");
+  const { id } = subscription;
+  const { records } = await searchPayments({ subscriptionId: id, status: ["approved"] }, 1, 0);
   if (records.length === 0) return subscription;
   const payment = asRecord(records[0]);
   const paidAt = Date.parse(asString(payment["createdAt"]) ?? "");
@@ -214,7 +275,11 @@ export async function billingSnapshot(id: string) {
     throw new Error("Rebill devolvió un pago inválido para la suscripción.");
   }
 
-  return { ...subscription, paidThrough: paidMonthEndsAt(paidAt) };
+  return {
+    ...subscription,
+    paidThrough: paidMonthEndsAt(paidAt),
+    checkout: checkoutOf(payment),
+  };
 }
 
 /**
@@ -238,15 +303,21 @@ export async function cancelSubscription(id: string): Promise<RebillSubscription
  * cancelled or finished, and a retried cleanup would hit that refusal
  * forever, so the state is read first; one that no longer exists is done too.
  */
-export async function endSubscription(id: string, claim: () => Promise<boolean>): Promise<boolean> {
+export async function endSubscription(
+  id: string,
+  claim: (current: RebillSubscription | null) => Promise<boolean>,
+): Promise<boolean> {
   function missing(error: unknown) {
     if (!(error instanceof RebillError) || error.status !== 404) throw error;
     return null;
   }
   const current = await getSubscription(id).catch(missing);
-  if (!(await claim())) return false;
+  if (!(await claim(current))) return false;
   if (current && current.status !== "cancelled" && current.status !== "finished") {
-    await cancelSubscription(id).catch(missing);
+    const result = await cancelSubscription(id).catch(missing);
+    if (result && result.status !== "cancelled" && result.status !== "finished") {
+      throw new Error("Rebill todavía no confirmó la cancelación.");
+    }
   }
   return true;
 }

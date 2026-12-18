@@ -51,6 +51,7 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "concurrently": "catalog:",
+    "convex-test": "^0.0.76",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:"

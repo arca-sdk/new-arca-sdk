@@ -828,21 +828,19 @@ informativo, el dueño de la fila sigue siendo el negocio.
 
 Cada negocio paga una suscripción mensual (ARS 50.000, `SUBSCRIPTION_PRICE_ARS`)
 que cobra [Rebill](https://docs.rebill.com) con tarjeta. La fila del negocio
-en `subscriptions` es una copia de lo que dice Rebill; qué puede hacer el
-negocio con eso lo decide `subscriptionAccess` (`src/lib/subscription.ts`):
+en `subscriptions` guarda el estado que informa Rebill. El acceso lo decide `subscriptionAccess` (`src/lib/subscription.ts`):
 
 | Estado | Puede vender | Hasta |
 |---|---|---|
-| Prueba gratis (`TRIAL_DAYS`, 30 días desde la primera visita) | sí | fin de la prueba |
+| Prueba gratis sin tarjeta (`TRIAL_DAYS`, 30 días desde la primera visita) | sí | fin de la prueba |
 | Al día | sí | fin del mes pago, más la gracia si se demora la renovación |
-| Falló un cobro (Rebill reintenta, o se rindió y la pausó) | sí | `GRACE_DAYS` (10) después del último día pago |
+| Falló una renovación | sí | `GRACE_DAYS` (10) después del último día pago |
 | Cancelada | sí | el último día que ya estaba pago |
 | Prueba terminada, gracia vencida o cancelada sin días pagos | no | |
 
-Un estado de Rebill que este código no conoce cuenta como cobro fallido (y
-queda en el log): cerrarle la caja a un comercio que quizás está al día,
-porque Rebill le puso nombre a algo nuevo, le cuesta ventas; la gracia cuesta
-como mucho `GRACE_DAYS`.
+Si falla el primer cobro, el negocio conserva los días de prueba que le quedan.
+La gracia de 10 días solo corre desde el fin de un período pago. Un estado
+desconocido de Rebill queda en el log y se trata como un cobro fallido.
 
 Cuando vence la suscripción, la caja ofrece renovar el plan o ir a
 **Comprobantes**. Las devoluciones, las notas de crédito, los informes y el
@@ -869,20 +867,42 @@ Convex recibe el aviso de Rebill.
    Se verifica la firma (`x-rebill-signature`, HMAC-SHA256 del cuerpo tal como
    llegó), se descarta el aviso repetido por su `logId` y se responde enseguida.
 3. `billing.syncSubscription` consulta a Rebill y compara `updatedAt` para
-   descartar respuestas viejas. Conserva los identificadores de la suscripción
-   y del link del primer pago hasta asociarlo al negocio. Si se agotan los
-   reintentos, el cron diario retoma los pagos pendientes y revisa las
-   suscripciones vigentes.
+   descartar respuestas viejas. Si dos consultas tienen la misma fecha,
+   conserva el período pago más largo y respeta una cancelación definitiva.
 4. La consulta `billing.status` refleja el nuevo estado del negocio en cuanto
    se actualiza la fila.
+
+El cron diario recorre por separado los avisos pendientes y los negocios en
+páginas de 50. Programa cada consulta o limpieza con un segundo de separación
+y retoma los reintentos agotados. Si hay links abiertos, hace una sola búsqueda
+paginada de [pagos del plan](https://docs.rebill.com/api/reference/payments#list-payments)
+desde el link abierto más antiguo. Avanza el `offset` por la cantidad de
+registros recibidos mientras `pagination.hasNextPage` sea verdadero. Filtra los
+estados al recibir cada página para que una devolución entre consultas no
+desplace los pagos siguientes.
+
+Si falta `payment.created`, tanto un aviso de suscripción como esa búsqueda
+pueden recuperar la asociación. El primer intento del checkout identifica el
+link y la suscripción. Los links nuevos llevan una [referencia aleatoria](https://docs.rebill.com/products/checkout-landing#custom-metadata)
+en `posCheckout` que debe coincidir con la guardada. Para links anteriores se
+requiere el `paymentLinkId` en los metadatos del pago. El POS verifica el
+importe en ARS y el plan. Si el primer intento falla, conserva la asociación
+para reconocer los reintentos y las suscripciones duplicadas. Solo un pago
+aprobado acredita días de uso. Sin coincidencia exacta, el POS no asigna el
+pago por nombre, correo ni datos de tarjeta.
 
 Cada pago aprobado cubre un mes calendario desde la fecha del pago en Argentina.
 Mover el próximo débito en Rebill no cambia ese plazo. Al cancelar, Rebill corta
 los cobros en el acto y el POS respeta los días pagos (`paidThrough`).
 
 Si Rebill informa una segunda suscripción, solo un pago confirmado por el link
-vigente puede reemplazar la anterior impaga. El POS pide cancelar la duplicada
-y borrar el link usado. Si Rebill ya aprobó dos cobros, el POS no devuelve el
+vigente puede reemplazar la anterior impaga. Antes de cancelar una duplicada
+del mismo link, el POS revisa si ya se cobró y vuelve a intentar la limpieza
+si el pago sigue en curso. Una vez elegida la suscripción paga, cancela la
+otra y borra el link. Una cancelación ya iniciada impide volver a elegir esa
+suscripción aunque se pierda la respuesta de Rebill.
+
+Si Rebill ya aprobó dos cobros, el POS no devuelve el
 segundo automáticamente. Revisá ambos pagos en Rebill y gestioná la devolución
 que corresponda.
 
@@ -905,7 +925,9 @@ al navegador después de pagar (`/billing/return`, que no pide sesión porque
 en el escritorio es otro navegador); Rebill rechaza `localhost`, así que en
 desarrollo se deja sin definir y Rebill muestra su propia pantalla. Para
 probar el webhook hace falta un deployment de Convex en la nube: uno local no
-tiene URL pública.
+tiene URL pública. En el entorno local se puede probar la recuperación sin
+webhook con `pnpm exec convex run billing:syncAll` desde `apps/pos` después de
+pagar en sandbox. El comando programa el mismo trabajo que el cron diario.
 
 Tarjetas de prueba (vencimiento 01/2099, CVV 123): `4539 1488 0343 6467`
 aprueba, `5511 0194 3632 1948` rechaza.

@@ -33,17 +33,20 @@ const day = (timestamp: number) => formatIsoDate(toIsoDate(timestamp));
 /** Show the subscription status and only suggest actions the viewer can take. */
 function describe(
   access: SubscriptionAccess,
-  { isAdmin, canChangeCard, nextChargeDate }: FunctionReturnType<typeof api.billing.status>,
+  { isAdmin, canChangeCard, nextChargeDate, state }: FunctionReturnType<typeof api.billing.status>,
 ): string {
   switch (access.reason) {
     case "trial":
+      if (state?.status === "past_due" && state.paidThrough === undefined) {
+        return `No pudimos cobrar el primer pago. Tu prueba gratis termina el ${day(access.until)}. Para seguir vendiendo después de esa fecha, necesitás completar el pago.`;
+      }
       return `Estás usando la prueba gratis, que termina el ${day(access.until)}.`;
     case "active":
       return nextChargeDate === undefined
         ? "La suscripción está al día."
         : `La suscripción está al día. El próximo cobro es el ${day(nextChargeDate)}.`;
     case "grace":
-      return `Todavía no se confirmó el pago. La caja sigue funcionando hasta el ${day(access.until)}; después se bloquea hasta que entre el pago.`;
+      return `Todavía no se confirmó la renovación. La caja sigue funcionando hasta el ${day(access.until)}. Después se bloquea hasta que entre el pago.`;
     case "cancelled_paid":
       return `La suscripción está cancelada. La caja sigue funcionando hasta el ${day(access.until)}, que ya estaba pago.`;
     case "trial_ended":

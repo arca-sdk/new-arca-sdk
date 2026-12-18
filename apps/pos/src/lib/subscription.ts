@@ -12,7 +12,7 @@ export const SUBSCRIPTION_PRICE_ARS = 50_000;
 export const TRIAL_DAYS = 30;
 
 /**
- * How long a business keeps selling after a charge fails. Rebill retries the
+ * How long a paying business keeps selling after a renewal fails. Rebill retries the
  * card for about ten days before it gives up; a shop must not lose its
  * register over an expired card in the meantime.
  */
@@ -84,7 +84,8 @@ export function subscriptionAccess(
     return { allowed: false, reason: "trial_ended" };
   }
   if (state.status === "past_due" || state.status === "active") {
-    const graceEndsAt = (state.paidThrough ?? state.trialEndsAt) + GRACE_DAYS * DAY_MS;
+    if (state.paidThrough === undefined) return { allowed: false, reason: "unpaid" };
+    const graceEndsAt = state.paidThrough + GRACE_DAYS * DAY_MS;
     return now < graceEndsAt
       ? { allowed: true, reason: "grace", until: graceEndsAt }
       : { allowed: false, reason: "unpaid" };
@@ -120,11 +121,8 @@ export function statusFromRebill(status: string): SubscriptionStatus | null {
     case "cancelled":
     case "finished":
       return "cancelled";
-    // retrying, paused, defaulted, and anything Rebill adds later. An
-    // unknown status starts the grace period on purpose: closing the register
-    // of a shop that may well be paid up, because Rebill named something new,
-    // costs it sales, while the grace period costs at most GRACE_DAYS and
-    // billing.applySubscription logs the status so it gets mapped.
+    // Treat unknown statuses like retrying or paused. Only a previously
+    // paid business gets grace, and billing.applySubscription logs the status.
     default:
       return "past_due";
   }
