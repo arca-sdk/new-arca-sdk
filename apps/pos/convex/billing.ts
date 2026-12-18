@@ -240,21 +240,27 @@ export const applySubscription = internalMutation({
     ctx,
     { subscription, rebillPaymentLinkId },
   ): Promise<RebillCleanup | null> => {
-    const byLink = rebillPaymentLinkId
-      ? await ctx.db
-          .query("subscriptions")
-          .withIndex("by_rebill_payment_link", (q) =>
-            q.eq("rebillPaymentLinkId", rebillPaymentLinkId),
-          )
-          .unique()
-      : null;
-    const row =
-      (await ctx.db
+    let row = await ctx.db
+      .query("subscriptions")
+      .withIndex("by_rebill_subscription", (q) =>
+        q.eq("rebillSubscriptionId", subscription.id),
+      )
+      .unique();
+    if (!row && rebillPaymentLinkId) {
+      row = await ctx.db
         .query("subscriptions")
-        .withIndex("by_rebill_subscription", (q) =>
-          q.eq("rebillSubscriptionId", subscription.id),
+        .withIndex("by_rebill_payment_link", (q) =>
+          q.eq("rebillPaymentLinkId", rebillPaymentLinkId),
         )
-        .unique()) ?? byLink;
+        .unique();
+      if (!row) {
+        const used = await ctx.db
+          .query("rebillUsedLinks")
+          .withIndex("by_link", (q) => q.eq("linkId", rebillPaymentLinkId))
+          .unique();
+        if (used) row = await ctx.db.get(used.subscriptionId);
+      }
+    }
     if (!row) return null;
 
     if (!isKnownRebillStatus(subscription.status)) {
@@ -267,17 +273,30 @@ export const applySubscription = internalMutation({
     const cancelIds = new Set(row.rebillCancelIds ?? []);
     const deleteLinkIds = new Set(row.rebillDeleteLinkIds ?? []);
 
-    // A second subscription of the same business: only one may live. One
-    // that is not charging never displaces one that is.
+    // Cancellation is final for this ID. A sync that read Rebill before
+    // the cancellation may finish after it, even after another checkout.
+    if (previous === subscription.id && row.status === "cancelled") {
+      return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds: [...deleteLinkIds] };
+    }
+
+    // Only the current checkout can replace an unpaid subscription. A late
+    // payment through an already spent link must never displace its winner.
     const isSecond = previous !== undefined && previous !== subscription.id;
-    if (isSecond && status !== "active" && row.status === "active") {
+    if (
+      isSecond &&
+      (row.status === "active" || rebillPaymentLinkId !== row.rebillPaymentLinkId)
+    ) {
       cancelIds.add(subscription.id);
       await ctx.db.patch(row._id, { rebillCancelIds: [...cancelIds] });
       return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds: [...deleteLinkIds] };
     }
     if (isSecond) cancelIds.add(previous);
-    // A paid link must not be paid twice.
+    cancelIds.delete(subscription.id);
     if (status === "active" && row.rebillPaymentLinkId) {
+      await ctx.db.insert("rebillUsedLinks", {
+        linkId: row.rebillPaymentLinkId,
+        subscriptionId: row._id,
+      });
       deleteLinkIds.add(row.rebillPaymentLinkId);
     }
 
@@ -394,7 +413,14 @@ export const runCleanup = internalAction({
     };
     for (const cancelId of row.rebillCancelIds ?? []) {
       await attemptOne(`cancelar ${cancelId}`, async () => {
-        await endSubscription(cancelId);
+        // Another sync may have selected this ID while Rebill was answering.
+        await endSubscription(cancelId, async () => {
+          const latest: Doc<"subscriptions"> | null = await ctx.runQuery(internal.billing.rowOf, {
+            orgId: args.orgId,
+          });
+          return latest?.rebillSubscriptionId !== cancelId &&
+            latest?.rebillCancelIds?.includes(cancelId) === true;
+        });
         await ctx.runMutation(internal.billing.cleanupDone, { orgId: args.orgId, cancelId });
       });
     }

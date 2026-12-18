@@ -331,6 +331,12 @@ export default defineSchema({
     .index("by_rebill_payment_link", ["rebillPaymentLinkId"])
     .index("by_rebill_subscription", ["rebillSubscriptionId"]),
 
+  /** Keep the owner of a spent link for late payments, even after a new checkout. */
+  rebillUsedLinks: defineTable({
+    linkId: v.string(),
+    subscriptionId: v.id("subscriptions"),
+  }).index("by_link", ["linkId"]),
+
   /**
    * Rebill notifications already handled, by their delivery id. Rebill
    * delivers at least once and does not timestamp what it signs, so this is

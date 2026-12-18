@@ -200,11 +200,11 @@ export async function cancelSubscription(id: string): Promise<RebillSubscription
  * cancelled or finished, and a retried cleanup would hit that refusal
  * forever, so the state is read first; one that no longer exists is done too.
  */
-export async function endSubscription(id: string): Promise<void> {
+export async function endSubscription(id: string, stillPending: () => Promise<boolean>): Promise<void> {
   try {
     const current = await getSubscription(id);
     if (current.status === "cancelled" || current.status === "finished") return;
-    await cancelSubscription(id);
+    if (await stillPending()) await cancelSubscription(id);
   } catch (error) {
     if (!(error instanceof RebillError) || error.status !== 404) throw error;
   }
