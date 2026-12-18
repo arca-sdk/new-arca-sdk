@@ -643,13 +643,17 @@ export const noteOperationAttempt = mutation({
     ) {
       throw new Error("La operación ya no está en curso.");
     }
-    // Claims are shared by sales and returns. Here we know the voucher
-    // type, and the request for authorization has not left for ARCA yet.
-    // A rejected voucher gets a fresh claim without a prior attempt.
-    const { voucherType } = args.attempt;
-    if (!isCreditNoteType(voucherType) && existing.attempt?.voucherType !== voucherType) {
-      await requireSubscription(ctx, orgId);
+    // Recovery can reuse the original voucher. If another register took
+    // its number, requesting the next one is a new emission.
+    const { pointOfSale, voucherType, voucherNumber } = args.attempt;
+    if (
+      existing.attempt?.pointOfSale === pointOfSale &&
+      existing.attempt.voucherType === voucherType &&
+      existing.attempt.voucherNumber === voucherNumber
+    ) {
+      return;
     }
+    if (!isCreditNoteType(voucherType)) await requireSubscription(ctx, orgId);
     await ctx.db.patch(existing._id, { attempt: args.attempt });
   },
 });

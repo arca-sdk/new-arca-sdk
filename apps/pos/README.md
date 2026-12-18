@@ -853,7 +853,9 @@ autorización nueva a ARCA, en `invoices.noteOperationAttempt`. Facturar un
 ticket anterior o reintentar una factura rechazada requiere una suscripción
 vigente. Se puede recuperar una venta ya registrada, consultar una factura
 aprobada y terminar de guardar una operación enviada a ARCA aunque el plan
-haya vencido. `invoices.recordInvoice` siempre puede registrar la respuesta.
+haya vencido. Para reintentar una factura sin respuesta con el plan vencido,
+deben coincidir el punto de venta, el tipo y el número del comprobante original.
+`invoices.recordInvoice` siempre puede registrar la respuesta.
 
 El administrador abre **Suscripción** para pagar, cambiar la tarjeta o dar
 de baja el plan. El enlace de pago se abre en otra pestaña o, en la app de
