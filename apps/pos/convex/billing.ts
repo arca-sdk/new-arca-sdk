@@ -374,12 +374,12 @@ export const applySubscription = internalMutation({
   ): Promise<RebillCleanup | null> => {
     let row = await rebillOwner(ctx, subscription.id, rebillPaymentLinkId);
     if (eventId) await ctx.db.patch(eventId, { pending: undefined });
-    // A subscription-only notification can carry the same evidence as the
-    // daily search. Recheck ownership in this transaction, after the API calls.
-    const checkout = recovered ?? subscription.checkout;
-    if (recovered && row) return null; // Another sync already claimed this subscription.
-    if (!row && checkout && !rebillPaymentLinkId) {
+    // A subscription-only notification can carry the same evidence as a
+    // payment search. Always revalidate search results after the API calls.
+    const checkout = recovered ?? (row ? undefined : subscription.checkout);
+    if (checkout) {
       if (
+        rebillPaymentLinkId ||
         checkout.subscriptionId !== subscription.id ||
         subscription.planId !== requireEnv("REBILL_PLAN_ID")
       ) {
@@ -392,7 +392,11 @@ export const applySubscription = internalMutation({
       ) {
         return null;
       }
-      row = await checkoutOwner(ctx, checkout.linkId, checkout);
+      // A webhook may have linked this subscription while the search was
+      // in flight. For the same owner, let the revision checks below decide.
+      const owner = await checkoutOwner(ctx, checkout.linkId, checkout);
+      if (row && row._id !== owner?._id) return null;
+      row = owner;
       rebillPaymentLinkId = checkout.linkId;
     }
     const status = statusFromRebill(subscription.status);
@@ -883,7 +887,7 @@ export const queueCheckouts = internalMutation({
       }
       await ctx.scheduler.runAfter(delay, internal.billing.syncSubscription, {
         rebillSubscriptionId: recovered.subscriptionId,
-        recovered: current ? undefined : recovered,
+        recovered,
       });
       delay += PROVIDER_INTERVAL_MS;
     }

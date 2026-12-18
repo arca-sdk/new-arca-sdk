@@ -353,6 +353,31 @@ it("accepts a webhook while the browser lookup is in flight without applying twi
   expect(calls.mock.calls.map(([, init]) => init.method)).toEqual(["POST", "GET", "POST", "DELETE"]);
 });
 
+it("applies a paid return when a late webhook claims the subscription during sync", async () => {
+  const { t, charge, visit, row, drain } = await hostedCheckout();
+  const unpaidWebhook = () =>
+    t.mutation(jobs.applySubscription, {
+      rebillPaymentLinkId: "link",
+      subscription: { id: "A", status: "retrying", updatedAt: now },
+    });
+  let searches = 0;
+  rebill(async (_, method, body) => {
+    if (method === "DELETE") return {};
+    if (method === "GET") {
+      // The final return pass queued A before this older webhook landed.
+      await unpaidWebhook();
+      return remote("A", "active", now + 1);
+    }
+    if (JSON.parse(body).filters.subscriptionId) return { records: [charge] };
+    return { records: ++searches === 1 ? [] : [charge], pagination: { hasNextPage: false } };
+  });
+  await visit();
+  await drain();
+  expect(await row()).toMatchObject({ status: "active", paidThrough: monthEnd });
+  await unpaidWebhook();
+  expect(await row()).toMatchObject({ status: "active", paidThrough: monthEnd });
+});
+
 it("bounds both searches for a valid return with no matching payment", async () => {
   const { visit, row, drain } = await hostedCheckout();
   const calls = rebill(() => ({
