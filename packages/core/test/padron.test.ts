@@ -33,10 +33,33 @@ function createClient(response: string, fetchMock = fetchReturning(response)): P
 }
 
 describe("PadronClient", () => {
-  it("uses ARCA's production host for Constancia de Inscripción", () => {
-    expect(resolveArcaEndpoints("production").padron).toBe(
-      "https://aws.arca.gob.ar/sr-padron/webservices/personaServiceA5",
-    );
+  it("uses getPersonaList_v2 in production even for a one-CUIT batch", async () => {
+    const fetch = fetchReturning(soapEnvelope(
+      '<ns2:getPersonaList_v2Response xmlns:ns2="http://a5.soap.ws.server.puc.sr/">' +
+      "<personaListReturn><persona><datosGenerales><idPersona>30000000007</idPersona>" +
+      "<razonSocial>ACME SA</razonSocial></datosGenerales></persona></personaListReturn>" +
+      "</ns2:getPersonaList_v2Response>",
+    ));
+    const client = new PadronClient({
+      cuit: 20_111_111_112, auth: { token: "tok", sign: "sig" },
+      endpoint: resolveArcaEndpoints("production").padron, fetch,
+    });
+
+    await expect(Effect.runPromise(client.getPersonaListEffect(["30-00000000-7"]))).resolves.toEqual([
+      { found: true, idPersona: 30_000_000_007, razonSocial: "ACME SA" },
+    ]);
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe("https://aws.arca.gob.ar/sr-padron/webservices/personaServiceA5");
+    expect(client.lastRequestXml).toContain("<ns1:getPersonaList_v2 ");
+  });
+
+  it("uses the configured environment for a custom endpoint", async () => {
+    const client = new PadronClient({
+      cuit: 20_111_111_112, auth: { token: "tok", sign: "sig" },
+      endpoint: "https://proxy.example/padron", environment: "production",
+      fetch: fetchReturning(soapEnvelope("<getPersona_v2Response><personaReturn/></getPersona_v2Response>")),
+    });
+    await client.getPersona(30_000_000_007);
+    expect(client.lastRequestXml).toContain("<ns1:getPersona_v2 ");
   });
 
   it("sends an rpc/literal getPersona_v3 with token/sign as plain parameters", async () => {

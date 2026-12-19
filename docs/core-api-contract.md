@@ -132,10 +132,14 @@ The IVA field remains optional in historical voucher responses.
 
 ### Padrón
 
-`PadronClient.getPersona(cuit)` and `getPersonaList(cuits)` use v3 exclusively.
-The latter accepts 1–250 CUITs and returns `PadronPersonaResult[]` in ARCA's
-response order. The optional `idPersona` identifies both successful lookups
-and registry errors. Results may include `jurisdicciones` and
+`PadronClient.getPersona(cuit)` and `getPersonaList(cuits)` use v2 in production
+and v3 in homologación. The pool uses `credentials.environment`. Direct clients
+can set `PadronClientOptions.environment` for custom endpoints. If omitted,
+the SDK uses v2 for the built-in production endpoint and v3 elsewhere.
+
+`getPersonaList` accepts 1–250 CUITs and returns `PadronPersonaResult[]` in
+ARCA's response order. The optional `idPersona` identifies both successful
+lookups and registry errors. Only v3 results can include `jurisdicciones` and
 `actividadesJurisdiccionales` from either tax regime.
 
 ### Effect APIs

@@ -93,6 +93,7 @@ export function createArcaClientPool(options: PoolOptions = {}) {
     },
     padron(ownerId: string, config: ArcaCredentials, cache: WsaaTicketCache): PadronClient {
       return new PadronClient({
+        environment: config.environment,
         endpoint: resolveArcaEndpoints(config.environment).padron,
         cuit: config.cuit,
         ...(options.fetch ? { fetch: options.fetch } : {}),

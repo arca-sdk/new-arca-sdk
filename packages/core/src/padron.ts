@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import { resolveAuthTicketEffect, type ArcaAuthInput } from "./auth";
+import { ARCA_ENDPOINTS, type ArcaEnvironment } from "./environments";
 import { ArcaConfigurationError } from "./errors";
 import { normalizeCuit, type ArcaCuit } from "./cuit";
 import { SoapTransport } from "./soap/transport";
@@ -22,6 +23,8 @@ export interface PadronClientOptions {
   cuit: ArcaCuit;
   auth: ArcaAuthInput;
   endpoint: string;
+  /** Selects the SOAP version for custom endpoints. Defaults to v2 on ARCA's production endpoint and v3 elsewhere. */
+  environment?: ArcaEnvironment;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -96,10 +99,16 @@ export class PadronClient {
   private readonly cuit: number;
   private readonly auth: ArcaAuthInput;
   private readonly transport: SoapTransport;
+  private readonly version: "v2" | "v3";
 
   constructor(options: PadronClientOptions) {
     this.cuit = normalizeCuit(options.cuit);
     this.auth = options.auth;
+    // Endpoint-only callers predate the environment option.
+    const production = options.environment === undefined
+      ? options.endpoint === ARCA_ENDPOINTS.production.padron
+      : options.environment === "production";
+    this.version = production ? "v2" : "v3";
     this.transport = new SoapTransport({
       endpoint: options.endpoint,
       namespace: PADRON_NAMESPACE,
@@ -119,30 +128,30 @@ export class PadronClient {
     return this.transport.lastResponseXml;
   }
 
-  /** Looks up a CUIT's registered data with getPersona_v3. */
+  /** Looks up a CUIT's registered data. */
   getPersona(idPersona: ArcaCuit): Promise<PadronPersonaResult> {
     return Effect.runPromise(this.getPersonaEffect(idPersona));
   }
 
   getPersonaEffect(idPersona: ArcaCuit) {
-    return this.lookup("getPersona_v3", [idPersona]).pipe(Effect.map(parsePersonaReturn));
+    return this.lookup("getPersona", [idPersona]).pipe(Effect.map(parsePersonaReturn));
   }
 
-  /** One getPersonaList_v3 request. Results follow ARCA's response order. */
+  /** One batch request. Results follow ARCA's response order. */
   getPersonaList(ids: readonly ArcaCuit[]): Promise<PadronPersonaResult[]> {
     return Effect.runPromise(this.getPersonaListEffect(ids));
   }
 
   getPersonaListEffect(ids: readonly ArcaCuit[]) {
-    return this.lookup("getPersonaList_v3", ids).pipe(
+    return this.lookup("getPersonaList", ids).pipe(
       Effect.map((list) => childElements(list)
         .filter((child) => elementLocalName(child) === "persona" && !isNilElement(child))
         .map(parsePersonaReturn)),
     );
   }
 
-  private lookup(operation: "getPersona_v3" | "getPersonaList_v3", ids: readonly ArcaCuit[]) {
-    const { cuit, auth, transport } = this;
+  private lookup(operation: "getPersona" | "getPersonaList", ids: readonly ArcaCuit[]) {
+    const { cuit, auth, transport, version } = this;
     return Effect.gen(function* () {
       if (!Array.isArray(ids) || ids.length < 1 || ids.length > 250) {
         return yield* Effect.fail(new ArcaConfigurationError("Padrón requires 1 to 250 CUITs per request."));
@@ -155,9 +164,9 @@ export class PadronClient {
       });
       const ticket = yield* resolveAuthTicketEffect(auth);
       return yield* transport.invoke(
-        operation,
+        `${operation}_${version}`,
         { token: ticket.token, sign: ticket.sign, cuitRepresentada: cuit, idPersona },
-        operation === "getPersona_v3" ? "personaReturn" : "personaListReturn",
+        operation === "getPersona" ? "personaReturn" : "personaListReturn",
       );
     });
   }

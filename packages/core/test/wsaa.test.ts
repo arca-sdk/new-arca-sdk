@@ -12,6 +12,7 @@ import {
   createLoginTicketRequestXml,
   createWsaaAuthProvider,
   parseLoginTicketResponse,
+  resolveArcaEndpoints,
   signCms,
   type CachedWsaaTicket,
   type WsaaTicketCache,
@@ -471,6 +472,26 @@ describe("createArcaClientPool", () => {
     };
   }
   const soap = "<Envelope><Body><FECompTotXRequestResult/></Body></Envelope>";
+
+  it.each([["production", "v2"], ["homologacion", "v3"]] as const)(
+    "routes %s CUIT autofill to Padrón %s",
+    async (environment, version) => {
+      const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(
+        `<Envelope><Body><getPersona_${version}Response><personaReturn>` +
+        "<datosGenerales><razonSocial>ACME SA</razonSocial></datosGenerales>" +
+        `</personaReturn></getPersona_${version}Response></Body></Envelope>`,
+      ));
+      const pool = createArcaClientPool({ fetch });
+      const client = pool.padron("shop", { ...credentials, environment }, store("ticket"));
+
+      await expect(client.getPersona(credentials.cuit)).resolves.toMatchObject({ found: true, razonSocial: "ACME SA" });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledWith(
+        resolveArcaEndpoints(environment).padron,
+        expect.objectContaining({ body: expect.stringContaining(`<ns1:getPersona_${version} `) }),
+      );
+    },
+  );
 
   it("shares a ticket without rebinding the first request's store or SOAP diagnostics", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(soap));
