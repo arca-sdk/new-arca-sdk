@@ -38,7 +38,7 @@ export function SalesCharts({
 }) {
   const monthly = days.length > MONTHLY_CHART_FROM_DAYS;
   const dailyAverageCents = days.length
-    ? Math.round(summary.revenueCents / days.length)
+    ? Math.round(summary.revenueCents / days.length) || 0
     : 0;
   const salesChartTitle = monthly ? "Ventas por mes" : "Ventas por día";
   return (
