@@ -779,7 +779,9 @@ export default defineSchema({
     ),
     /** The invoices row of the recorded outcome (approved or rejected). */
     invoiceId: v.optional(v.id("invoices")),
-  }).index("by_org_operation", ["orgId", "operationId"]),
+  })
+    .index("by_org_operation", ["orgId", "operationId"])
+    .index("by_status_claimedAt", ["status", "claimedAt"]),
 
   /**
    * Sales recorded without an ARCA invoice (e.g. while WSFE is down) and

@@ -1,3 +1,4 @@
+import { track } from "@arca-sdk/telemetry/posthog";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -735,6 +736,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       { invoice, returned },
       { print, operationId, exchange: pending },
     ) => {
+      track(`invoice_${invoice.status}`);
       setPrintRequested(print);
       if (invoice.status === "rejected") noteChargeAnswered(operationId);
       if (invoice.status === "pending") {
@@ -805,6 +807,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       return { sale, returned };
     },
     onSuccess: ({ sale, returned }, { print, exchange: pending }) => {
+      track("ticket_created");
       setSaleResult(sale);
       setInvoicePending(false);
       setPrintRequested(print);

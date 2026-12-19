@@ -1,0 +1,38 @@
+{
+  "name": "@arca-sdk/telemetry",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./monitoring": "./src/monitoring.ts",
+    "./posthog": "./src/posthog.ts",
+    "./convex": "./src/convex.ts",
+    "./instrument-server": "./src/instrument-server.ts",
+    "./client": "./src/client.tsx",
+    "./server": "./src/server.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@arca-sdk/ui": "workspace:*",
+    "@sentry/tanstackstart-react": "catalog:",
+    "@tanstack/react-router": "catalog:",
+    "@tanstack/react-start": "catalog:",
+    "convex": "catalog:",
+    "posthog-js": "^1.462.0"
+  },
+  "peerDependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@arca-sdk/config": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "vite": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

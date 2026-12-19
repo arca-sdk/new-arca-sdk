@@ -1,3 +1,4 @@
+import { track } from "@arca-sdk/telemetry/posthog";
 import { useState } from "react";
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
@@ -115,6 +116,7 @@ function ProductPage() {
               size="lg"
               onClick={() => {
                 cart.add(product._id, Math.min(quantity, max));
+                track("store_product_added");
                 setQuantity(1);
                 setAdded(true);
               }}

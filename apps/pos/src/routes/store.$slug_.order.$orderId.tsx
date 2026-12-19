@@ -1,3 +1,4 @@
+import { track } from "@arca-sdk/telemetry/posthog";
 import { useEffect, useRef } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -116,7 +117,11 @@ function OrderPage() {
         {(order.status === "pending" || order.status === "expired") && (
           <div className="flex flex-wrap gap-2">
             {order.checkoutUrl && (
-              <a href={order.checkoutUrl} className={buttonVariants({ size: "lg" })}>
+              <a
+                href={order.checkoutUrl}
+                onClick={() => track("store_checkout_opened")}
+                className={buttonVariants({ size: "lg" })}
+              >
                 {order.paymentStatus === "rejected" || order.paymentStatus === "cancelled"
                   ? "Reintentar el pago"
                   : "Pagar con Mercado Pago"}

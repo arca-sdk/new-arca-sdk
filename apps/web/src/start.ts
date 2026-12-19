@@ -1,4 +1,8 @@
 import { clerkAuthorizedParties } from "@arca-sdk/config/clerk";
+import {
+  sentryGlobalFunctionMiddleware,
+  sentryGlobalRequestMiddleware,
+} from "@sentry/tanstackstart-react";
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 import { createStart, createCsrfMiddleware } from "@tanstack/react-start";
 
@@ -12,7 +16,9 @@ const csrfMiddleware = createCsrfMiddleware({
  * (see src/server/auth.ts) work inside server functions and route loaders.
  */
 export const startInstance = createStart(() => ({
+  functionMiddleware: [sentryGlobalFunctionMiddleware],
   requestMiddleware: [
+    sentryGlobalRequestMiddleware,
     csrfMiddleware,
     clerkMiddleware({
       authorizedParties: clerkAuthorizedParties({ port: 4000 }),

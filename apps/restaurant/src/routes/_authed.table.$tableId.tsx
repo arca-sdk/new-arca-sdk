@@ -1,3 +1,4 @@
+import { track } from "@arca-sdk/telemetry/posthog";
 import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -776,6 +777,9 @@ function SettleCard({
     // The comanda that was sent, not the one on screen by now: the table
     // may already show the next visit when the answer arrives.
     onSuccess: (result, { paymentMethod, orderId }) => {
+      track("table_settled");
+      if (result.invoicePending) track("invoice_pending");
+      else if (result.invoice) track(`invoice_${result.invoice.status}`);
       invoiceOperation.clear();
       onSettled({
         orderId: (orderId ?? order._id) as Id<"orders">,

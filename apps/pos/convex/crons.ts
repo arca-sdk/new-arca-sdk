@@ -1,3 +1,4 @@
+import { HEALTH_CHECK_MINUTES } from "@arca-sdk/telemetry/convex";
 import { cronJobs } from "convex/server";
 import { internal } from "./_generated/api";
 
@@ -17,6 +18,13 @@ crons.daily(
   "sync subscriptions with Rebill",
   { hourUTC: 9, minuteUTC: 0 },
   internal.billing.syncAll,
+  {},
+);
+
+crons.interval(
+  "check invoice health",
+  { minutes: HEALTH_CHECK_MINUTES },
+  internal.monitoring.checkHealth,
   {},
 );
 

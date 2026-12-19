@@ -1,3 +1,4 @@
+import { track } from "@arca-sdk/telemetry/posthog";
 import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -160,6 +161,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
       receiver: Receiver;
     }) => createInvoice({ data }),
     onSuccess: (data, { print, receiver: sent }) => {
+      track(`invoice_${data.status}`);
       setPrintRequested(print);
       // The factura went out (or was left pending as a ticket), so the next
       // sale starts from the default class (Factura B for a Responsable
@@ -195,6 +197,7 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
       utcOffsetMinutes: number;
     }) => createSale({ data }),
     onSuccess: (sale) => {
+      track("ticket_created");
       setSaleResult(sale);
       setInvoicePending(false);
       saleOperation.clear();

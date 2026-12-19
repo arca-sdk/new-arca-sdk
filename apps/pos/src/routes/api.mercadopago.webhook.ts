@@ -1,3 +1,4 @@
+import { reportUnexpected } from "@arca-sdk/telemetry/monitoring";
 import { createFileRoute } from "@tanstack/react-router";
 import { api } from "../../convex/_generated/api";
 import { env } from "#/env";
@@ -73,6 +74,7 @@ export const Route = createFileRoute("/api/mercadopago/webhook")({
           });
           return new Response("ok", { status: 200 });
         } catch (error) {
+          reportUnexpected(error);
           console.error("[Webhook de Mercado Pago]", error);
           return new Response("error", { status: 500 });
         }

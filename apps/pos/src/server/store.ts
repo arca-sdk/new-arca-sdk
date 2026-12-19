@@ -1,3 +1,4 @@
+import { UserFacingError } from "@arca-sdk/telemetry/monitoring";
 import { randomBytes } from "node:crypto";
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestIP, getRequestUrl } from "@tanstack/react-start/server";
@@ -62,8 +63,8 @@ async function buyerFacing<T>(fallback: string, run: () => Promise<T>): Promise<
   try {
     return await run();
   } catch (error) {
-    if (error instanceof ConvexError) throw new Error(String(error.data));
-    if (error instanceof BuyerError) throw new Error(error.message);
+    if (error instanceof ConvexError) throw new UserFacingError(String(error.data));
+    if (error instanceof BuyerError) throw new UserFacingError(error.message);
     console.error(`[${fallback}]`, error);
     throw new Error(fallback, { cause: error });
   }
@@ -78,7 +79,7 @@ async function sellerFacing<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if (error instanceof ConvexError) throw new Error(String(error.data));
+    if (error instanceof ConvexError) throw new UserFacingError(String(error.data));
     throw error;
   }
 }
