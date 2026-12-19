@@ -122,9 +122,9 @@ in Convex. Endpoints:
 | WSFEv1 | `https://wswhomo.afip.gov.ar/wsfev1/service.asmx` | `https://servicios1.afip.gov.ar/wsfev1/service.asmx` |
 | Padrón | `https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5` | `https://aws.arca.gob.ar/sr-padron/webservices/personaServiceA5` |
 
-CUIT autofill uses Padrón v3 exclusively. [ARCA's rollout schedule](https://www.arca.gob.ar/ws/documentacion/catalogo.asp)
-lists production availability from February 2027. Until then, production users
-can enter their details manually. WSFE authorization works independently.
+CUIT autofill uses the saved ARCA environment. Production calls Padrón v2
+and homologación calls v3. [ARCA schedules v3 for production in February 2027](https://www.arca.gob.ar/ws/documentacion/catalogo.asp).
+WSFE authorization works independently.
 
 ## CI
 

@@ -1,6 +1,6 @@
 # @arca-sdk/core
 
-Type-safe TypeScript SDK for ARCA (ex AFIP, Argentina) with WSAA authentication, WSFEv1 invoicing and Padrón v3 taxpayer lookups.
+Type-safe TypeScript SDK for ARCA (ex AFIP, Argentina) with WSAA authentication, WSFEv1 invoicing and Padrón taxpayer lookups.
 
 ## Runtime
 
@@ -223,24 +223,29 @@ environment, CUIT, certificate, key or passphrase starts a separate session.
 Overlapping calls for the same credentials share the first request's WSAA
 refresh. Each client has its own SOAP debugging fields.
 
-## Padrón v3
+## Padrón
 
 The certificate needs a separate authorization for `ws_sr_constancia_inscripcion`.
-The SDK calls `getPersona_v3` and `getPersonaList_v3` exclusively. ARCA
-[schedules production support for February 2027](https://www.arca.gob.ar/ws/documentacion/catalogo.asp).
-Use homologación for v3 until then.
+The pool selects the SOAP operations from `credentials.environment`.
+Production uses `getPersona_v2` and `getPersonaList_v2`. Homologación uses
+`getPersona_v3` and `getPersonaList_v3`. [ARCA plans to introduce v3 in production in February 2027](https://www.arca.gob.ar/ws/documentacion/catalogo.asp).
+The SDK does not switch versions automatically on that date.
 
 ```ts
 const padron = pool.padron(ownerId, credentials, cache);
 const persona = await padron.getPersona("30-00000000-7");
 const results = await padron.getPersonaList([30_000_000_007, 20_123_456_786]);
 for (const result of results) {
-  console.log(result.idPersona, result.found ? result.jurisdicciones : result.error);
+  console.log(result.idPersona, result.found ? result.razonSocial : result.error);
 }
 ```
 
+When constructing `PadronClient` directly, pass `environment` for a custom
+endpoint. Without it, the SDK uses v2 for the built-in production endpoint
+and v3 elsewhere.
+
 Pass 1 to 250 CUITs per list request. Match results by `idPersona` when
-present, since results follow ARCA's response order. Each result can include
+present, since results follow ARCA's response order. A v3 result can include
 `jurisdicciones` and `actividadesJurisdiccionales`, with the originating
 `regimen` (`general` or `monotributo`). Periods stay as strings.
 See the [Padrón v4.2 manual](https://www.arca.gob.ar/ws/WSCI/Manual-Constancia-inscripcion.pdf).
