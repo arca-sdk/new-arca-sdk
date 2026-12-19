@@ -37,16 +37,27 @@ export function SalesCharts({
   summary: PeriodSummary;
 }) {
   const monthly = days.length > MONTHLY_CHART_FROM_DAYS;
+  const dailyAverageCents = days.length
+    ? Math.round(summary.revenueCents / days.length) || 0
+    : 0;
   const salesChartTitle = monthly ? "Ventas por mes" : "Ventas por día";
   return (
     <>
       <Card>
-        <CardHeader>
-          <CardTitle>{salesChartTitle}</CardTitle>
-          <CardDescription>
-            Lo cobrado en el período, con y sin factura
-            {monthly ? ", agrupado por mes." : ", día por día."}
-          </CardDescription>
+        <CardHeader className="flex flex-wrap justify-between gap-3">
+          <div className="grid gap-1">
+            <CardTitle>{salesChartTitle}</CardTitle>
+            <CardDescription>
+              Lo cobrado en el período, con y sin factura
+              {monthly ? ", agrupado por mes." : ", día por día."}
+            </CardDescription>
+          </div>
+          <div className="sm:text-right">
+            <CardDescription>Promedio diario de ventas</CardDescription>
+            <p className="text-xl font-medium tabular-nums">
+              {formatCents(dailyAverageCents)}
+            </p>
+          </div>
         </CardHeader>
         <CardContent>
           <BarChart
