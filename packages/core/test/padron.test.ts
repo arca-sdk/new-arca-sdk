@@ -1,5 +1,6 @@
+import * as Effect from "effect/Effect";
 import { describe, expect, it, vi } from "vitest";
-import { PadronClient } from "../src";
+import { ArcaConfigurationError, PadronClient, resolveArcaEndpoints } from "../src";
 
 function soapEnvelope(inner: string): string {
   return (
@@ -12,9 +13,9 @@ function soapEnvelope(inner: string): string {
 
 function personaResponse(personaReturn: string): string {
   return soapEnvelope(
-    '<ns2:getPersona_v2Response xmlns:ns2="http://a5.soap.ws.server.puc.sr/">' +
+    '<ns2:getPersona_v3Response xmlns:ns2="http://a5.soap.ws.server.puc.sr/">' +
       `<personaReturn>${personaReturn}</personaReturn>` +
-      "</ns2:getPersona_v2Response>",
+      "</ns2:getPersona_v3Response>",
   );
 }
 
@@ -26,13 +27,19 @@ function createClient(response: string, fetchMock = fetchReturning(response)): P
   return new PadronClient({
     cuit: 20_111_111_112,
     auth: { token: "tok", sign: "sig" },
-    endpoint: "https://awshomo.arca.gov.ar/sr-padron/webservices/personaServiceA5",
+    endpoint: resolveArcaEndpoints("homologacion").padron,
     fetch: fetchMock,
   });
 }
 
 describe("PadronClient", () => {
-  it("sends an rpc/literal getPersona_v2 with token/sign as plain parameters", async () => {
+  it("uses ARCA's production host for Constancia de Inscripción", () => {
+    expect(resolveArcaEndpoints("production").padron).toBe(
+      "https://aws.arca.gob.ar/sr-padron/webservices/personaServiceA5",
+    );
+  });
+
+  it("sends an rpc/literal getPersona_v3 with token/sign as plain parameters", async () => {
     const response = personaResponse("<datosGenerales><razonSocial>ACME SA</razonSocial></datosGenerales>");
     const fetchMock = fetchReturning(response);
 
@@ -41,14 +48,14 @@ describe("PadronClient", () => {
     const [url, init] = vi.mocked(fetchMock).mock.calls[0] ?? [];
     const headers = init?.headers as Record<string, string>;
 
-    expect(url).toBe("https://awshomo.arca.gov.ar/sr-padron/webservices/personaServiceA5");
+    expect(url).toBe("https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5");
     expect(headers.SOAPAction).toBe('""');
     expect(String(init?.body ?? "")).toContain(
-      '<ns1:getPersona_v2 xmlns:ns1="http://a5.soap.ws.server.puc.sr/">' +
+      '<ns1:getPersona_v3 xmlns:ns1="http://a5.soap.ws.server.puc.sr/">' +
         "<token>tok</token><sign>sig</sign>" +
         "<cuitRepresentada>20111111112</cuitRepresentada>" +
         "<idPersona>30000000007</idPersona>" +
-        "</ns1:getPersona_v2>",
+        "</ns1:getPersona_v3>",
     );
   });
 
@@ -73,11 +80,74 @@ describe("PadronClient", () => {
 
     await expect(client.getPersona(20_123_456_786)).resolves.toEqual({
       found: true,
+      idPersona: 20_123_456_786,
       razonSocial: "PEREZ JUAN",
       address: "AV DE MAYO 1234, CABA",
       ivaCondition: "monotributo",
       estadoClave: "ACTIVO",
     });
+  });
+
+  it("keeps v3 jurisdictions and provincial activities separate from national activities", async () => {
+    const client = createClient(personaResponse(
+      "<datosGenerales><nombre>JUAN</nombre></datosGenerales>" +
+      "<datosMonotributo>" +
+        "<actividad><idActividad>222</idActividad></actividad>" +
+        "<actividadJurisdiccional><descripcionActividad>VENTAS</descripcionActividad>" +
+        "<idActividadJurisdiccional>461099</idActividadJurisdiccional>" +
+        "<nomenclador>900</nomenclador><orden>1</orden><periodo>20250101</periodo></actividadJurisdiccional>" +
+        "<jurisdiccion><descripcionJurisdiccion>CAPITAL FEDERAL</descripcionJurisdiccion>" +
+        "<idJurisdiccion>0</idJurisdiccion><periodoDesde>19980814</periodoDesde></jurisdiccion>" +
+        '<jurisdiccion xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true"/>' +
+      "</datosMonotributo>",
+    ));
+    await expect(Effect.runPromise(client.getPersonaEffect(20_123_456_786))).resolves.toEqual({
+      found: true, razonSocial: "JUAN", ivaCondition: "monotributo",
+      jurisdicciones: [{ regimen: "monotributo", id: 0, descripcion: "CAPITAL FEDERAL", periodoDesde: "19980814" }],
+      actividadesJurisdiccionales: [
+        { regimen: "monotributo", id: 461099, descripcion: "VENTAS", nomenclador: 900, orden: 1, periodo: "20250101" },
+      ],
+    });
+  });
+
+  it("sends repeated idPersona elements and preserves the CUIT for each v3 result, including errors", async () => {
+    const body = soapEnvelope(
+      '<ns2:getPersonaList_v3Response xmlns:ns2="http://a5.soap.ws.server.puc.sr/">' +
+      "<personaListReturn><metadata><servidor>test</servidor></metadata>" +
+      "<persona><errorConstancia><error>Sin constancia</error><idPersona>20111111112</idPersona></errorConstancia></persona>" +
+      "<persona><datosGenerales><idPersona>30000000007</idPersona><razonSocial>ACME</razonSocial></datosGenerales>" +
+      "<datosRegimenGeneral>" +
+      "<actividadJurisdiccional><idActividadJurisdiccional>262000</idActividadJurisdiccional></actividadJurisdiccional>" +
+      "<jurisdiccion><idJurisdiccion>1</idJurisdiccion></jurisdiccion>" +
+      "<jurisdiccion><idJurisdiccion>2</idJurisdiccion></jurisdiccion>" +
+      "</datosRegimenGeneral></persona></personaListReturn></ns2:getPersonaList_v3Response>",
+    );
+    const client = createClient(body);
+    const results = await client.getPersonaList(["30-00000000-7", 20_111_111_112]);
+    expect(client.lastRequestXml).toContain(
+      '<ns1:getPersonaList_v3 xmlns:ns1="http://a5.soap.ws.server.puc.sr/">' +
+      "<token>tok</token><sign>sig</sign><cuitRepresentada>20111111112</cuitRepresentada>" +
+      "<idPersona>30000000007</idPersona><idPersona>20111111112</idPersona></ns1:getPersonaList_v3>",
+    );
+    expect(results).toEqual([
+      { found: false, idPersona: 20_111_111_112, error: "Sin constancia" },
+      {
+        found: true, idPersona: 30_000_000_007, razonSocial: "ACME",
+        actividadesJurisdiccionales: [{ regimen: "general", id: 262000 }],
+        jurisdicciones: [{ regimen: "general", id: 1 }, { regimen: "general", id: 2 }],
+      },
+    ]);
+  });
+
+  it("checks the list limit and all CUITs before fetching a ticket", async () => {
+    const auth = vi.fn(async () => ({ token: "t", sign: "s" }));
+    const client = new PadronClient({
+      cuit: 20_111_111_112, auth, endpoint: resolveArcaEndpoints("homologacion").padron, fetch: fetchReturning("unused"),
+    });
+    for (const ids of [[], Array(251).fill(20_111_111_112), [20_111_111_112, "20-12345678-0"]]) {
+      await expect(client.getPersonaList(ids)).rejects.toBeInstanceOf(ArcaConfigurationError);
+    }
+    expect(auth).not.toHaveBeenCalled();
   });
 
   it("parses a juridical person with active IVA as responsable inscripto", async () => {
@@ -105,6 +175,7 @@ describe("PadronClient", () => {
 
     await expect(client.getPersona(30_000_000_007)).resolves.toEqual({
       found: true,
+      idPersona: 30_000_000_007,
       razonSocial: "ACME SA",
       address: "CALLE FALSA 123, ROSARIO",
       ivaCondition: "responsable_inscripto",
@@ -185,6 +256,7 @@ describe("PadronClient", () => {
 
     await expect(client.getPersona(20_111_111_112)).resolves.toEqual({
       found: false,
+      idPersona: 20_111_111_112,
       error: "No existe persona con ese Id",
     });
   });

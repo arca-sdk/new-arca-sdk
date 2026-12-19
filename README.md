@@ -1,12 +1,12 @@
 # arca-sdk
 
 Monorepo for creating legal electronic invoices in Argentina against the ARCA
-(ex AFIP) web services: WSAA (authentication, 12-hour access tickets) and
-WSFEv1 (electronic invoicing, CAE authorization).
+(ex AFIP) web services. The SDK uses WSAA for authentication, WSFEv1 for
+electronic invoicing and Padrón for taxpayer details.
 
 ## Layout
 
-- `packages/core` — `@arca-sdk/core`: type-safe SDK for WSAA + WSFEv1. SOAP
+- `packages/core` — `@arca-sdk/core` supports WSAA, WSFEv1 and Padrón. SOAP
   transport implemented with native `fetch` (no `soap` dependency), CMS signing
   for WSAA login, typed request/response for all 22 WSFEv1 operations, and a
   pluggable `WsaaTicketCache` for persisting the 12-hour access ticket. Two
@@ -120,6 +120,11 @@ in Convex. Endpoints:
 | --- | --- | --- |
 | WSAA | `https://wsaahomo.afip.gov.ar/ws/services/LoginCms` | `https://wsaa.afip.gov.ar/ws/services/LoginCms` |
 | WSFEv1 | `https://wswhomo.afip.gov.ar/wsfev1/service.asmx` | `https://servicios1.afip.gov.ar/wsfev1/service.asmx` |
+| Padrón | `https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5` | `https://aws.arca.gob.ar/sr-padron/webservices/personaServiceA5` |
+
+CUIT autofill uses Padrón v3 exclusively. [ARCA's rollout schedule](https://www.arca.gob.ar/ws/documentacion/catalogo.asp)
+lists production availability from February 2027. Until then, production users
+can enter their details manually. WSFE authorization works independently.
 
 ## CI
 

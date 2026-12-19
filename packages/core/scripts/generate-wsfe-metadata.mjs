@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 /**
  * One-off generator: parses wsdl/wsfev1.homo.wsdl and emits
- * src/wsfe/metadata.generated.ts with the static response metadata the runtime
- * decoder needs (array fields, numeric/boolean coercion, complex-type nesting,
- * and the <Op>Result type per operation).
+ * src/wsfe/metadata.generated.ts with the field order for requests and
+ * the metadata needed to decode each operation's result.
  *
  * Run from packages/core: node scripts/generate-wsfe-metadata.mjs
  */
@@ -54,12 +53,14 @@ for (const child of elementChildren(schema)) {
   if (child.localName !== "element") continue;
   const name = child.getAttribute("name");
   if (!name) continue;
+  const inline = firstChild(child, "complexType");
   if (!name.endsWith("Response")) {
+    if (!inline || complexTypes.has(name)) throw new Error(`Expected a unique inline request type for ${name}`);
+    complexTypes.set(name, parseComplexType(inline));
     requestElements.add(name);
     continue;
   }
   const operation = name.slice(0, -"Response".length);
-  const inline = firstChild(child, "complexType");
   const sequence = inline ? firstChild(inline, "sequence") : undefined;
   const resultElement = sequence
     ? elementChildren(sequence).find((el) => el.getAttribute("name") === `${operation}Result`)
@@ -175,7 +176,7 @@ const typeEntries = sortedTypeNames
     const fields = flattenFields(typeName)
       .map(({ name, meta }) => `    ${JSON.stringify(name)}: ${renderFieldMeta(meta)},`)
       .join("\n");
-    return `  ${JSON.stringify(typeName)}: {\n${fields}\n  },`;
+    return fields ? `  ${JSON.stringify(typeName)}: {\n${fields}\n  },` : `  ${JSON.stringify(typeName)}: {},`;
   })
   .join("\n");
 
@@ -188,10 +189,9 @@ const output = `/*
  * GENERATED FILE - do not edit by hand.
  * Produced by scripts/generate-wsfe-metadata.mjs from wsdl/wsfev1.homo.wsdl.
  *
- * Static metadata for decoding WSFEv1 document/literal responses:
- * which fields are arrays, which are numeric/boolean, and how complex types
- * nest. Dates (e.g. CbteFch, CAEFchVto) are xs:string in the WSDL and are
- * kept as the yyyymmdd strings ARCA returns.
+ * Field maps preserve xs:sequence order for WSFEv1 requests, including
+ * inline operation types. The response decoder uses the same maps for
+ * repeated fields, nested types and numeric/boolean coercion.
  */
 
 export type WsfePrimitiveKind = "string" | "number" | "boolean";

@@ -1,6 +1,7 @@
 /*
  * TypeScript DTOs derived from wsdl/wsfev1.homo.wsdl (ported from the previous arca-sdk implementation; verified against ARCA in production).
- * Keep names aligned with ARCA/AFIP's WSFEv1 WSDL for easy lookup in official docs.
+ * Keep names aligned with ARCA/AFIP's WSFEv1 WSDL. Issuance requires the
+ * detail, receiver IVA condition and CAEA timestamp per the v4.8 manual.
  */
 
 export type ArcaDateString = string;
@@ -18,7 +19,7 @@ export interface FEAuthRequest {
 
 export interface FECAERequest {
   FeCabReq?: FECAECabRequest;
-  FeDetReq?: ArrayOfFECAEDetRequest;
+  FeDetReq: ArrayOfFECAEDetRequest;
 }
 
 export interface FECAECabRequest extends FECabRequest {}
@@ -30,7 +31,7 @@ export interface FECabRequest {
 }
 
 export interface ArrayOfFECAEDetRequest {
-  FECAEDetRequest?: FECAEDetRequest[];
+  FECAEDetRequest: FECAEDetRequest[];
 }
 
 export interface FECAEDetRequest extends FEDetRequest {}
@@ -54,7 +55,7 @@ export interface FEDetRequest {
   MonId?: string;
   MonCotiz?: ArcaDouble;
   CanMisMonExt?: string;
-  CondicionIVAReceptorId?: ArcaInt;
+  CondicionIVAReceptorId: ArcaInt;
   CbtesAsoc?: ArrayOfCbteAsoc;
   Tributos?: ArrayOfTributo;
   Iva?: ArrayOfAlicIva;
@@ -228,7 +229,9 @@ export interface FECompConsultaResponse {
   Events?: ArrayOfEvt;
 }
 
-export interface FECompConsResponse extends FECAEDetRequest {
+export interface FECompConsResponse extends Omit<FECAEDetRequest, "CondicionIVAReceptorId"> {
+  /** Historical vouchers can predate RG 5616. */
+  CondicionIVAReceptorId?: ArcaInt;
   Resultado?: string;
   CodAutorizacion?: string;
   EmisionTipo?: string;
@@ -241,18 +244,18 @@ export interface FECompConsResponse extends FECAEDetRequest {
 
 export interface FECAEARequest {
   FeCabReq?: FECAEACabRequest;
-  FeDetReq?: ArrayOfFECAEADetRequest;
+  FeDetReq: ArrayOfFECAEADetRequest;
 }
 
 export interface FECAEACabRequest extends FECabRequest {}
 
 export interface ArrayOfFECAEADetRequest {
-  FECAEADetRequest?: FECAEADetRequest[];
+  FECAEADetRequest: FECAEADetRequest[];
 }
 
 export interface FECAEADetRequest extends FEDetRequest {
   CAEA?: string;
-  CbteFchHsGen?: ArcaDateTimeString;
+  CbteFchHsGen: ArcaDateTimeString;
 }
 
 export interface FECAEAResponse {
@@ -508,7 +511,7 @@ export interface ActividadesTipo {
 
 export interface FECAESolicitarSoapRequest {
   Auth?: FEAuthRequest;
-  FeCAEReq?: FECAERequest;
+  FeCAEReq: FECAERequest;
 }
 
 export interface FECAESolicitarSoapResponseEnvelope {
@@ -561,7 +564,7 @@ export type FECompConsultarResponse = FECompConsultaResponse;
 
 export interface FECAEARegInformativoSoapRequest {
   Auth?: FEAuthRequest;
-  FeCAEARegInfReq?: FECAEARequest;
+  FeCAEARegInfReq: FECAEARequest;
 }
 
 export interface FECAEARegInformativoSoapResponseEnvelope {

@@ -1,10 +1,11 @@
 import * as Effect from "effect/Effect";
-import type { ArcaAuthError } from "../errors";
+import type { ArcaAuthError, ArcaConfigurationError } from "../errors";
 import { resolveAuthTicketEffect, type ArcaAuthInput } from "../auth";
 import { normalizeCuit, type ArcaCuit } from "../cuit";
 import { SoapTransport, type SoapError } from "../soap/transport";
 import { decodeWsfeResult } from "./decode";
 import { WSFE_NAMESPACE, WSFE_OPERATION_RESULT_TYPES } from "./metadata.generated";
+import { orderWsfeFields, voucherRequestError } from "./request";
 import type * as WsfeTypes from "./types.generated";
 
 export interface WsfeClientOptions {
@@ -173,13 +174,21 @@ export class WsfeClient {
   execute<Op extends WsfeTypes.WsfeOperationName>(
     operation: Op,
     ...args: Parameters<WsfeClient[Op]>
-  ): Effect.Effect<Awaited<ReturnType<WsfeClient[Op]>>, ArcaAuthError | SoapError> {
+  ): Effect.Effect<Awaited<ReturnType<WsfeClient[Op]>>, ArcaAuthError | ArcaConfigurationError | SoapError> {
     const { cuit, auth, transport } = this;
     return Effect.gen(function* () {
-      const ticket = operation === "FEDummy" ? undefined : yield* resolveAuthTicketEffect(auth);
-      const body = ticket
-        ? { Auth: { Token: ticket.token, Sign: ticket.sign, Cuit: cuit }, ...args[0] }
-        : {};
+      // Snapshot the fields we validate before yielding to a ticket provider.
+      // Reserve Auth's place in the sequence and only fill it from our ticket.
+      const body = orderWsfeFields(
+        operation === "FEDummy" ? {} : { ...args[0], Auth: undefined },
+        operation,
+      ) as Record<string, unknown>;
+      const error = voucherRequestError(operation, body);
+      if (error) return yield* Effect.fail(error);
+      if (operation !== "FEDummy") {
+        const ticket = yield* resolveAuthTicketEffect(auth);
+        body.Auth = { Token: ticket.token, Sign: ticket.sign, Cuit: cuit };
+      }
       const result = yield* transport.invoke(operation, body, `${operation}Result`);
       const resultType = WSFE_OPERATION_RESULT_TYPES[operation] ?? "";
       return decodeWsfeResult(result, resultType) as Awaited<ReturnType<WsfeClient[Op]>>;

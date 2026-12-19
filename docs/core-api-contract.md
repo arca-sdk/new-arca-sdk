@@ -13,6 +13,8 @@ export type ArcaEnvironment = "production" | "homologacion";
 // WSAA production:   https://wsaa.afip.gov.ar/ws/services/LoginCms
 // WSFE homologacion: https://wswhomo.afip.gov.ar/wsfev1/service.asmx
 // WSFE production:   https://servicios1.afip.gov.ar/wsfev1/service.asmx
+// Padrón homologacion: https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5
+// Padrón production:   https://aws.arca.gob.ar/sr-padron/webservices/personaServiceA5
 ```
 
 ## Auth
@@ -122,13 +124,28 @@ export type FECompUltimoAutorizadoRequest = { PtoVta: number; CbteTipo: number }
 export type FECompUltimoAutorizadoResponse = ... // includes CbteNro
 ```
 
+WSFE requests follow the WSDL sequence regardless of object insertion order.
+CAE and CAEA submissions require a nonempty list of details with
+`CondicionIVAReceptorId`. CAEA reports also require `CbteFchHsGen` in
+`YYYYMMDDhhmmss` format. Invalid input fails with `ArcaConfigurationError`.
+The IVA field remains optional in historical voucher responses.
+
+### Padrón
+
+`PadronClient.getPersona(cuit)` and `getPersonaList(cuits)` use v3 exclusively.
+The latter accepts 1–250 CUITs and returns `PadronPersonaResult[]` in ARCA's
+response order. The optional `idPersona` identifies both successful lookups
+and registry errors. Results may include `jurisdicciones` and
+`actividadesJurisdiccionales` from either tax regime.
+
 ### Effect APIs
 
 `wsfe.execute(operation, ...args)` returns a lazy Effect with the matching
 WSFE method's response type. It can fail with `ArcaAuthError`,
 `ArcaNetworkError`, `ArcaSoapFaultError` or `ArcaUnexpectedResponseError`.
-`PadronClient.getPersonaEffect(cuit)` can also fail with
-`ArcaConfigurationError` for an invalid CUIT. `resolveAuthTicketEffect(auth)`
+Voucher submissions, `PadronClient.getPersonaEffect(cuit)` and
+`getPersonaListEffect(cuits)` can also fail with `ArcaConfigurationError`
+for invalid input. `resolveAuthTicketEffect(auth)`
 returns an Effect with an `ArcaAuthTicket` success and `ArcaAuthError` failure.
 The corresponding Promise methods remain available.
 Application-specific errors from custom providers or ticket stores propagate
