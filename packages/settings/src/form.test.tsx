@@ -21,6 +21,10 @@ describe("ARCA settings form", () => {
     expect(html).toContain("Completar a mano");
     expect(html).toContain('id="certificate"');
     expect(html).toContain('id="privateKey"');
+    for (const label of ["Certificado", "Clave privada"]) {
+      expect(html).toContain(`aria-label="Elegir archivo — ${label}"`);
+      expect(html).toContain(`aria-label="Pegar PEM — ${label}"`);
+    }
     expect(html).not.toContain("Guardar configuración");
   });
 

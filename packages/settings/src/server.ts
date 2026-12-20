@@ -52,8 +52,10 @@ export function activePoints(rows: PtoVenta[]): number[] {
   return [...numbers].sort((a, b) => a - b);
 }
 
+type CredentialInput = Omit<LookupInput, "cuit"> & { cuit: string | number };
+
 async function resolveCredentials(
-  draft: LookupInput,
+  draft: CredentialInput,
   loadSaved: () => Promise<ArcaCredentials>,
 ): Promise<ArcaCredentials> {
   let cuit: number;
@@ -66,23 +68,11 @@ async function resolveCredentials(
   const certificatePem = draft.certificatePem ?? saved?.certificatePem;
   const privateKeyPem = draft.privateKeyPem ?? saved?.privateKeyPem;
   const privateKeyPassphrase =
-    draft.privateKeyPassphrase ?? (draft.privateKeyPem ? undefined : saved?.privateKeyPassphrase);
+    draft.privateKeyPassphrase || (draft.privateKeyPem ? undefined : saved?.privateKeyPassphrase);
   if (!certificatePem || !privateKeyPem) {
     throw new Error("Cargá el certificado y la clave privada.");
   }
 
-  // A cached WSAA ticket is keyed by certificate alone. Verify a replacement
-  // key before consulting the cache, even if the ticket is still valid.
-  if (draft.certificatePem || draft.privateKeyPem || draft.privateKeyPassphrase) {
-    let matches: boolean;
-    try {
-      const key = createPrivateKey({ key: privateKeyPem, passphrase: privateKeyPassphrase });
-      matches = new X509Certificate(certificatePem).checkPrivateKey(key);
-    } catch {
-      throw new Error("Revisá el certificado, la clave privada en formato PEM y su contraseña.");
-    }
-    if (!matches) throw new Error("La clave privada no corresponde al certificado.");
-  }
   return {
     cuit,
     environment: draft.environment,
@@ -90,6 +80,25 @@ async function resolveCredentials(
     privateKeyPem,
     privateKeyPassphrase,
   };
+}
+
+function validateKeyPair({ certificatePem, privateKeyPem, privateKeyPassphrase }: ArcaCredentials) {
+  let matches: boolean;
+  try {
+    const key = createPrivateKey({ key: privateKeyPem, passphrase: privateKeyPassphrase });
+    matches = new X509Certificate(certificatePem).checkPrivateKey(key);
+  } catch {
+    throw new Error("Revisá el certificado, la clave privada en formato PEM y su contraseña.");
+  }
+  if (!matches) throw new Error("La clave privada no corresponde al certificado.");
+}
+
+/** Manual setup skips ARCA. Validate the complete pair locally before any write. */
+export async function validateCredentialsForSave(
+  draft: CredentialInput,
+  loadSaved: () => Promise<ArcaCredentials>,
+): Promise<void> {
+  validateKeyPair(await resolveCredentials(draft, loadSaved));
 }
 
 function serviceError(service: "padron" | "wsfe", cause: Cause.Cause<unknown>): string {
@@ -119,6 +128,11 @@ export async function lookupIssuer(
   clientsFor: (credentials: ArcaCredentials) => { padron: PadronClient; wsfe: WsfeClient },
 ): Promise<LookupResult> {
   const credentials = await resolveCredentials(draft, loadSaved);
+  // A cached WSAA ticket is keyed by certificate alone. Verify a replacement
+  // key before consulting the cache, even if the ticket is still valid.
+  if (draft.certificatePem || draft.privateKeyPem || draft.privateKeyPassphrase) {
+    validateKeyPair(credentials);
+  }
   const { padron, wsfe } = clientsFor(credentials);
   const { registry, sales } = await Effect.runPromise(
     Effect.all(

@@ -80,7 +80,7 @@ vi.mock("./arca", () => ({
   }),
 }));
 
-const { checkService, createCreditNote, createInvoice, createSale, invoiceSale, lookupSettings } =
+const { checkService, createCreditNote, createInvoice, createSale, invoiceSale, lookupSettings, saveSettings } =
   await import("./functions");
 
 const WSFE = ARCA_ENDPOINTS.homologacion.wsfe;
@@ -476,6 +476,21 @@ describe("other ARCA failures", () => {
     await expect(checkService()).rejects.toThrow(
       "Prueba de conexión: ARCA no responde (facturación electrónica, wswhomo.afip.gov.ar).",
     );
+  });
+
+  it("rejects incomplete PEMs before manual setup can overwrite the saved credentials", async () => {
+    const write = vi.spyOn(convex.client, "mutation");
+    await expect(saveSettings({
+      data: {
+        cuit: 20_123_456_786,
+        environment: "homologacion",
+        pointOfSale: 3,
+        issuerIvaCondition: "responsable_inscripto",
+        certificatePem: "-----BEGIN CERTIFICATE-----",
+        privateKeyPem: "-----BEGIN PRIVATE KEY-----",
+      },
+    })).rejects.toThrow("formato PEM");
+    expect(write).not.toHaveBeenCalled();
   });
 
   it("tells an unreachable WSAA apart from a certificate not linked to the padrón", async () => {

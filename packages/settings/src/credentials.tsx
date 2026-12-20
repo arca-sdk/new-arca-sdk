@@ -37,6 +37,8 @@ function PemField({
   const [error, setError] = useState("");
   const cert = id === "certificate";
   const label = cert ? "Certificado" : "Clave privada";
+  const uploadAction = saved ? "Reemplazar archivo" : "Elegir archivo";
+  const alternateAction = value ? "Quitar" : paste ? "Usar archivo" : "Pegar PEM";
 
   async function read(file: File) {
     setError("");
@@ -63,8 +65,10 @@ function PemField({
   }
 
   return (
-    <Field>
-      <FieldLabel htmlFor={id}>{label} (PEM)</FieldLabel>
+    <Field aria-labelledby={`${id}-label`}>
+      <FieldLabel id={`${id}-label`} htmlFor={id}>
+        {label} (PEM)
+      </FieldLabel>
       <input
         ref={fileInput}
         hidden
@@ -92,14 +96,20 @@ function PemField({
         {value && !paste ? (
           <span className="min-w-0 flex-1 truncate text-sm">{filename || "PEM cargado"}</span>
         ) : !paste ? (
-          <Button type="button" variant="outline" onClick={() => fileInput.current?.click()}>
-            {saved ? "Reemplazar archivo" : "Elegir archivo"}
+          <Button
+            type="button"
+            variant="outline"
+            aria-label={`${uploadAction} — ${label}`}
+            onClick={() => fileInput.current?.click()}
+          >
+            {uploadAction}
           </Button>
         ) : null}
         <Button
           type="button"
           variant="ghost"
           size="sm"
+          aria-label={`${alternateAction} — ${label}`}
           onClick={() => {
             setError("");
             setFilename("");
@@ -107,7 +117,7 @@ function PemField({
             onChange(undefined);
           }}
         >
-          {value ? "Quitar" : paste ? "Usar archivo" : "Pegar PEM"}
+          {alternateAction}
         </Button>
       </div>
       {saved && !value ? (

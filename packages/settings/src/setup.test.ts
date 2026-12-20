@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import forge from "node-forge";
 import { ARCA_ENDPOINTS, PadronClient, WsfeClient, type ArcaCredentials } from "@arca-sdk/core";
-import { activePoints, lookupIssuer, lookupSchema } from "./server";
+import { activePoints, lookupIssuer, lookupSchema, validateCredentialsForSave } from "./server";
 import { reviewFields, selectPoint, type Settings } from "./model";
 
 const draft = { cuit: "30-22222222-9", environment: "production" as const };
@@ -40,7 +40,7 @@ function clients(credentials: ArcaCredentials, wsfeBody = "<ResultGet/>") {
   };
 }
 
-describe("ARCA settings preview", () => {
+describe("ARCA credentials and preview", () => {
   let certificatePem: string;
   let privateKeyPem: string;
   let encryptedKey: string;
@@ -54,6 +54,60 @@ describe("ARCA settings preview", () => {
     certificatePem = forge.pki.certificateToPem(cert);
     privateKeyPem = forge.pki.privateKeyToPem(pair.privateKey);
     encryptedKey = forge.pki.encryptRsaPrivateKey(pair.privateKey, "test");
+  });
+
+  it("accepts a complete manual setup locally without loading a saved configuration", async () => {
+    const load = vi.fn(async () => saved);
+    await validateCredentialsForSave(
+      {
+        ...draft,
+        cuit: saved.cuit,
+        certificatePem,
+        privateKeyPem: encryptedKey,
+        privateKeyPassphrase: "test",
+      },
+      load,
+    );
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("checks each manual replacement against the stored half and passphrase", async () => {
+    const load = async () => ({
+      ...saved,
+      certificatePem,
+      privateKeyPem: encryptedKey,
+      privateKeyPassphrase: "test",
+    });
+    await validateCredentialsForSave({ ...draft, certificatePem }, load);
+    await validateCredentialsForSave({ ...draft, privateKeyPem }, load);
+    await expect(
+      validateCredentialsForSave({ ...draft, privateKeyPassphrase: "wrong" }, load),
+    ).rejects.toThrow("contraseña");
+    const other = forge.pki.rsa.generateKeyPair({ bits: 1024, workers: 0 });
+    await expect(
+      validateCredentialsForSave(
+        {
+          ...draft,
+          privateKeyPem: forge.pki.privateKeyToPem(other.privateKey),
+        },
+        load,
+      ),
+    ).rejects.toThrow("no corresponde al certificado");
+  });
+
+  it("rejects truncated PEMs even when the other credential is valid", async () => {
+    const load = async () => ({
+      ...saved,
+      certificatePem,
+      privateKeyPem,
+      privateKeyPassphrase: undefined,
+    });
+    await expect(
+      validateCredentialsForSave({ ...draft, certificatePem: "-----BEGIN CERTIFICATE-----" }, load),
+    ).rejects.toThrow("formato PEM");
+    await expect(
+      validateCredentialsForSave({ ...draft, privateKeyPem: "-----BEGIN PRIVATE KEY-----" }, load),
+    ).rejects.toThrow("formato PEM");
   });
 
   it("uses the unsaved credentials and selected environment, returning only the two lookup results", async () => {

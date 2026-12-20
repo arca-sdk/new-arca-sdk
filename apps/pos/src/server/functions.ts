@@ -41,7 +41,11 @@ import {
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
 import { auth } from "@clerk/tanstack-react-start/server";
-import { lookupIssuer, lookupSchema } from "@arca-sdk/settings/server";
+import {
+  lookupIssuer,
+  lookupSchema,
+  validateCredentialsForSave,
+} from "@arca-sdk/settings/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
@@ -192,6 +196,14 @@ export const getSettings = createServerFn({ method: "GET" }).handler(() =>
   }),
 );
 
+async function requireSettingsAdmin() {
+  const session = await requireSession();
+  if ((await auth()).orgRole !== "org:admin") {
+    throw new Error("Solo un administrador puede configurar ARCA.");
+  }
+  return session;
+}
+
 const saveSettingsSchema = z.object({
   cuit: z
     .number()
@@ -218,7 +230,8 @@ export const saveSettings = createServerFn({ method: "POST" })
   .validator(saveSettingsSchema)
   .handler(({ data }) =>
     withErrorDetail("Guardado de configuración", async () => {
-      const session = await requireSession();
+      const session = await requireSettingsAdmin();
+      await validateCredentialsForSave(data, () => loadArcaConfig(session));
       await callConvex(session.convex, (client) =>
         client.mutation(api.config.saveConfig, {
           cuit: data.cuit,
@@ -266,10 +279,7 @@ export const checkService = createServerFn({ method: "POST" }).handler(() =>
 export const lookupSettings = createServerFn({ method: "POST" })
   .validator(lookupSchema)
   .handler(async ({ data }) => {
-    const session = await requireSession();
-    if ((await auth()).orgRole !== "org:admin") {
-      throw new Error("Solo un administrador puede configurar ARCA.");
-    }
+    const session = await requireSettingsAdmin();
     return lookupIssuer(
       data,
       () => loadArcaConfig(session),

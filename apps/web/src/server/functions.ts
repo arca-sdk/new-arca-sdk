@@ -26,7 +26,11 @@ import {
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
 import { auth } from "@clerk/tanstack-react-start/server";
-import { lookupIssuer, lookupSchema } from "@arca-sdk/settings/server";
+import {
+  lookupIssuer,
+  lookupSchema,
+  validateCredentialsForSave,
+} from "@arca-sdk/settings/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
@@ -149,6 +153,7 @@ export const saveSettings = createServerFn({ method: "POST" })
   .handler(({ data }) =>
     withErrorDetail("Guardado de configuración", async () => {
       const session = await requireSession();
+      await validateCredentialsForSave(data, () => loadArcaConfig(session));
       await callConvex(session.convex, (client) =>
         client.mutation(api.config.saveConfig, {
           cuit: data.cuit,
