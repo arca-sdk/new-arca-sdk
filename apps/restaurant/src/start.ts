@@ -1,3 +1,8 @@
+import { userFacingErrorAdapter } from "@arca-sdk/telemetry/monitoring";
+import {
+  sentryGlobalFunctionMiddleware,
+  sentryGlobalRequestMiddleware,
+} from "@sentry/tanstackstart-react";
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 import { createStart, createCsrfMiddleware } from "@tanstack/react-start";
 
@@ -13,5 +18,11 @@ const csrfMiddleware = createCsrfMiddleware({
  * (see src/server/auth.ts) work inside server functions and route loaders.
  */
 export const startInstance = createStart(() => ({
-  requestMiddleware: [csrfMiddleware, clerkMiddleware()],
+  serializationAdapters: [userFacingErrorAdapter],
+  functionMiddleware: [sentryGlobalFunctionMiddleware],
+  requestMiddleware: [
+    sentryGlobalRequestMiddleware,
+    csrfMiddleware,
+    clerkMiddleware(),
+  ],
 }));

@@ -1,3 +1,5 @@
+import { ExpectedActionError, reportFailure } from "@arca-sdk/telemetry/convex";
+import { reportedAction, reportedInternalAction } from "./reportedActions";
 import { v, type Infer } from "convex/values";
 import {
   isKnownRebillStatus,
@@ -8,8 +10,6 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import {
-  action,
-  internalAction,
   internalMutation,
   internalQuery,
   mutation,
@@ -176,14 +176,14 @@ export const setPaymentLink = internalMutation({
  * the business's own and is kept until it is paid, because the first payment
  * only says which link it came through: that is how it finds this business.
  */
-export const createCheckout = action({
+export const createCheckout = reportedAction("billing.createCheckout", {
   args: {},
   handler: async (ctx): Promise<string> => {
     const orgId = await requireAdminOrgId(ctx);
     const row: Doc<"subscriptions"> = await ctx.runMutation(internal.billing.ensureRow, {
       orgId,
     });
-    if (checkoutBlocked(row)) throw new Error(ALREADY_SUBSCRIBED);
+    if (checkoutBlocked(row)) throw new ExpectedActionError(ALREADY_SUBSCRIBED);
     if (row.rebillPaymentLinkUrl) return row.rebillPaymentLinkUrl;
 
     // The callback token is independent of the payment metadata. It can
@@ -200,13 +200,13 @@ export const createCheckout = action({
       returnToken,
       ...link,
     });
-    if (!kept) throw new Error(ALREADY_SUBSCRIBED);
+    if (!kept) throw new ExpectedActionError(ALREADY_SUBSCRIBED);
     return kept;
   },
 });
 
 /** A Rebill page where the owner replaces the card the subscription charges. */
-export const createCardChange = action({
+export const createCardChange = reportedAction("billing.createCardChange", {
   args: {},
   handler: async (ctx): Promise<string> => {
     const orgId = await requireAdminOrgId(ctx);
@@ -214,14 +214,14 @@ export const createCardChange = action({
       orgId,
     });
     if (!row?.rebillSubscriptionId) {
-      throw new Error("El negocio todavía no tiene una suscripción.");
+      throw new ExpectedActionError("El negocio todavía no tiene una suscripción.");
     }
     return await createCardUpdateLink(row.rebillSubscriptionId);
   },
 });
 
 /** Cancel only the selected subscription. A concurrent replacement needs fresh consent. */
-export const cancel = action({
+export const cancel = reportedAction("billing.cancel", {
   args: {},
   handler: async (ctx): Promise<null> => {
     const orgId = await requireAdminOrgId(ctx);
@@ -229,7 +229,7 @@ export const cancel = action({
       ctx.runQuery(internal.billing.rowOf, { orgId });
     const row = await current();
     const id = row?.rebillSubscriptionId;
-    if (!id) throw new Error("El negocio no tiene una suscripción para cancelar.");
+    if (!id) throw new ExpectedActionError("El negocio no tiene una suscripción para cancelar.");
     if (row.status === "cancelled") return null;
 
     const before = await billingSnapshot(id);
@@ -240,7 +240,7 @@ export const cancel = action({
     }
     const latest = await current();
     if (latest?.rebillSubscriptionId !== id || latest.status !== "cancelled") {
-      throw new Error(
+      throw new ExpectedActionError(
         "La suscripción cambió. Revisá el estado actual antes de volver a cancelar.",
       );
     }
@@ -562,7 +562,7 @@ const SYNC_RETRY_MS = [30_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000];
  * that triggered it was already acknowledged (Rebill gives 9 seconds), so a
  * failure here is retried from this side, and the daily cron is the last net.
  */
-export const syncSubscription = internalAction({
+export const syncSubscription = reportedInternalAction("billing.syncSubscription", {
   args: {
     rebillSubscriptionId: v.string(),
     rebillPaymentLinkId: v.optional(v.string()),
@@ -596,7 +596,7 @@ export const syncSubscription = internalAction({
         `Rebill: no se pudo sincronizar ${args.rebillSubscriptionId} (intento ${attempt + 1}).`,
         error,
       );
-      if (wait === undefined) return;
+      if (wait === undefined) return reportFailure("pos", "billing.syncSubscription.retries");
       await ctx.scheduler.runAfter(wait, internal.billing.syncSubscription, {
         ...args,
         attempt: attempt + 1,
@@ -612,7 +612,7 @@ export const syncSubscription = internalAction({
  * going well, because a subscription waiting here to be cancelled keeps
  * charging for as long as that sync keeps failing.
  */
-export const runCleanup = internalAction({
+export const runCleanup = reportedInternalAction("billing.runCleanup", {
   args: { orgId: v.string(), attempt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const attempt = args.attempt ?? 0;
@@ -671,6 +671,7 @@ export const runCleanup = internalAction({
     if (pending.length === 0) return;
     const wait = SYNC_RETRY_MS[attempt];
     if (wait === undefined) {
+      await reportFailure("pos", "billing.runCleanup.retries");
       console.error(
         `Rebill: limpieza pendiente del negocio ${args.orgId} sin más reintentos; la retoma el cron diario.`,
       );
@@ -823,7 +824,7 @@ export const syncAfterCheckout = internalMutation({
       startDate: new Date(opened - 60_000).toISOString(),
       endDate: new Date(now).toISOString(),
       offset: 0,
-      target: { reference: row.rebillCheckoutReference, pagesLeft: 3 },
+      target: { reference: row.rebillCheckoutReference, pagesLeft: 3, finalPass: retryOf !== undefined },
     });
   },
 });
@@ -832,11 +833,15 @@ const paymentPage = {
   startDate: v.string(),
   endDate: v.string(),
   offset: v.number(),
-  target: v.optional(v.object({ reference: v.string(), pagesLeft: v.number() })),
+  target: v.optional(v.object({
+    reference: v.string(),
+    pagesLeft: v.number(),
+    finalPass: v.optional(v.boolean()), // Older scheduled pages omit this.
+  })),
 };
 
 /** One fixed date range per pass so new payments cannot shift every offset. */
-export const discoverPayments = internalAction({
+export const discoverPayments = reportedInternalAction("billing.discoverPayments", {
   args: { ...paymentPage, attempt: v.optional(v.number()) },
   handler: async (ctx, { attempt = 0, ...page }): Promise<void> => {
     try {
@@ -852,13 +857,16 @@ export const discoverPayments = internalAction({
       });
     } catch (error) {
       console.error("Rebill: no se pudo consultar la página de pagos.", error);
-      if (page.target) return; // The browser return has its own bounded retry.
-      const wait = SYNC_RETRY_MS[attempt];
+      // Browser returns have their own bounded retry in syncAfterCheckout.
+      if (page.target && !page.target.finalPass) return;
+      const wait = page.target ? undefined : SYNC_RETRY_MS[attempt];
       if (wait !== undefined) {
         await ctx.scheduler.runAfter(wait, internal.billing.discoverPayments, {
           ...page,
           attempt: attempt + 1,
         });
+      } else {
+        await reportFailure("pos", "billing.discoverPayments.retries");
       }
     }
   },

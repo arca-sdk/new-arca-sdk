@@ -222,6 +222,22 @@ it("requires the issued checkout reference on new links and rejects another plan
   }
 });
 
+it("keeps expected billing and permission rejections out of Sentry", async () => {
+  vi.stubEnv("SENTRY_DSN", "https://public@example.org/42");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const t = createTest();
+  const member = t.withIdentity({ org_id: orgId, org_role: "org:member" });
+  const admin = t.withIdentity({ org_id: orgId, org_role: "org:admin" });
+  await expect(member.action(api.billing.createCheckout)).rejects.toThrow("administrador");
+  await expect(admin.action(api.billing.createCardChange)).rejects.toThrow("todavía no tiene");
+  await expect(admin.action(api.billing.cancel)).rejects.toThrow("para cancelar");
+  await t.run((ctx) =>
+    ctx.db.insert("subscriptions", { orgId, trialEndsAt: now, status: "active" }),
+  );
+  await expect(admin.action(api.billing.createCheckout)).rejects.toThrow("ya tiene");
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 async function hostedCheckout() {
   const t = createTest();
   vi.stubEnv("APP_URL", "https://pos.example.com/");
@@ -242,6 +258,29 @@ async function hostedCheckout() {
   const drain = () => t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(500));
   return { t, charge, visit, row, drain };
 }
+
+it("reports a failed return lookup only on the final pass, including later pages", async () => {
+  const { visit, drain } = await hostedCheckout();
+  vi.stubEnv("SENTRY_DSN", "https://public@example.org/42");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const reports: string[] = [];
+  let searches = 0;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (new URL(url).hostname === "example.org") {
+      reports.push(String(init.body));
+      return new Response("ok");
+    }
+    if (++searches === 2) {
+      return Response.json({ records: [payment("B", "other")], pagination: { hasNextPage: true } });
+    }
+    throw new Error("Provider unavailable");
+  });
+  await visit();
+  await drain();
+  expect(searches).toBe(3);
+  expect(reports).toHaveLength(1);
+  expect(reports[0]).toContain("billing.discoverPayments.retries");
+});
 
 it("verifies a signed-out checkout return without a webhook and ignores replays", async () => {
   const { t, charge, visit, row, drain } = await hostedCheckout();

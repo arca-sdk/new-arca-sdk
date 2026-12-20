@@ -1,3 +1,4 @@
+import { reportFailure, reportingErrors } from "@arca-sdk/telemetry/convex";
 import { httpRouter } from "convex/server";
 import {
   isValidRebillSignature,
@@ -19,7 +20,7 @@ const http = httpRouter();
 http.route({
   path: "/billing/return",
   method: "GET",
-  handler: httpAction(async (ctx, request) => {
+  handler: httpAction(reportingErrors("pos", "rebill.return", async (ctx, request) => {
     const appUrl = process.env.APP_URL;
     if (!appUrl) return new Response(null, { status: 404 });
     const token = new URL(request.url).searchParams.get("token");
@@ -28,7 +29,7 @@ http.route({
         await ctx.runMutation(internal.billing.syncAfterCheckout, { token });
       } catch {
         // The webhook and daily pass remain independent of this redirect.
-        console.error("Rebill: no se pudo programar la consulta al volver del pago.");
+        await reportFailure("pos", "rebill.syncAfterCheckout");
       }
     }
     return new Response(null, {
@@ -39,7 +40,7 @@ http.route({
         "Referrer-Policy": "no-referrer",
       },
     });
-  }),
+  })),
 });
 
 /**
@@ -54,12 +55,13 @@ http.route({
 http.route({
   path: "/webhooks/rebill",
   method: "POST",
-  handler: httpAction(async (ctx, request) => {
+  handler: httpAction(reportingErrors("pos", "rebill.webhook", async (ctx, request) => {
     const secret = process.env.REBILL_WEBHOOK_SECRET;
     if (!secret) {
       console.error(
         "REBILL_WEBHOOK_SECRET no está configurada en Convex; notificación descartada.",
       );
+      await reportFailure("pos", "rebill.configureWebhook");
       return new Response("Webhook secret not configured", { status: 500 });
     }
     const rawBody = await request.text();
@@ -81,7 +83,7 @@ http.route({
     }
     await ctx.runMutation(internal.billing.receiveNotification, notification);
     return new Response(null, { status: 200 });
-  }),
+  })),
 });
 
 export default http;

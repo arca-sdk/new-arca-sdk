@@ -10,8 +10,10 @@
 
 import type * as auth from "../auth.js";
 import type * as config from "../config.js";
+import type * as crons from "../crons.js";
 import type * as invoices from "../invoices.js";
 import type * as menu from "../menu.js";
+import type * as monitoring from "../monitoring.js";
 import type * as orders from "../orders.js";
 import type * as sections from "../sections.js";
 import type * as tables from "../tables.js";
@@ -27,8 +29,10 @@ import type {
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   config: typeof config;
+  crons: typeof crons;
   invoices: typeof invoices;
   menu: typeof menu;
+  monitoring: typeof monitoring;
   orders: typeof orders;
   sections: typeof sections;
   tables: typeof tables;

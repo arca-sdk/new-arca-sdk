@@ -1,3 +1,4 @@
+import { track } from "@arca-sdk/telemetry/posthog";
 import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
@@ -118,7 +119,10 @@ function ProductGrid({
           inCart={
             cart.lines.find((line) => line.productId === product._id)?.quantity ?? 0
           }
-          onAdd={() => cart.add(product._id)}
+          onAdd={() => {
+            cart.add(product._id);
+            track("store_product_added");
+          }}
         />
       ))}
     </div>

@@ -1,3 +1,4 @@
+import { track } from "@arca-sdk/telemetry/posthog";
 import { useId, useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
@@ -265,6 +266,7 @@ function CheckoutForm({
         },
       }),
     onSuccess: (result) => {
+      track("store_order_placed");
       // The cart empties once this order is paid (see the order page).
       try {
         window.localStorage.setItem(pendingCheckoutKey(slug), result.orderId);
@@ -272,6 +274,7 @@ function CheckoutForm({
         // Without storage the cart simply stays.
       }
       if (result.checkoutUrl) {
+        track("store_checkout_opened");
         window.location.assign(result.checkoutUrl);
         return;
       }

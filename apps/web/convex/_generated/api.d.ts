@@ -11,7 +11,9 @@
 import type * as analytics from "../analytics.js";
 import type * as auth from "../auth.js";
 import type * as config from "../config.js";
+import type * as crons from "../crons.js";
 import type * as invoices from "../invoices.js";
+import type * as monitoring from "../monitoring.js";
 import type * as sales from "../sales.js";
 import type * as tickets from "../tickets.js";
 
@@ -25,7 +27,9 @@ declare const fullApi: ApiFromModules<{
   analytics: typeof analytics;
   auth: typeof auth;
   config: typeof config;
+  crons: typeof crons;
   invoices: typeof invoices;
+  monitoring: typeof monitoring;
   sales: typeof sales;
   tickets: typeof tickets;
 }>;
