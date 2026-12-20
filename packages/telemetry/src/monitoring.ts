@@ -1,14 +1,22 @@
 import type * as Sentry from "@sentry/tanstackstart-react";
-import { isNotFound, isRedirect } from "@tanstack/react-router";
+import { createSerializationAdapter, isNotFound, isRedirect } from "@tanstack/react-router";
 import { ConvexError } from "convex/values";
 import type { App } from "./app";
 import { redactDeep, redactPrivate } from "./privacy";
 
-/** Preserve the distinction when a server function converts a ConvexError
- * to a plain message for the UI. The name survives a server round trip. */
+/** An expected rejection that a server function can show to the caller. */
 export class UserFacingError extends Error {
   override name = "UserFacingError";
 }
+
+// Start's default error serializer loses the subclass. Preserve only its
+// message and type, leaving stacks, causes and all other errors alone.
+export const userFacingErrorAdapter = createSerializationAdapter({
+  key: "arca/UserFacingError",
+  test: (value): value is UserFacingError => value instanceof UserFacingError,
+  toSerializable: (error) => error.message,
+  fromSerializable: (message: string) => new UserFacingError(message),
+});
 
 function isExpected(error: unknown) {
   return (

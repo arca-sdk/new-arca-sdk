@@ -38,6 +38,8 @@ function setup(app: "web" | "pos" | "restaurant", key = "phc_test", isServer = f
   const idle: (() => Promise<void>)[] = [];
   vi.stubGlobal("window", {
     location: new URL("https://example.org/order/secret?token=private"),
+    document: { cookie: "" },
+    localStorage: { getItem: vi.fn(() => null) },
     requestIdleCallback: (cb: () => Promise<void>) => idle.push(cb),
   });
   const handlers: Record<string, (event: { toLocation: { pathname: string } }) => void> = {};
@@ -165,6 +167,51 @@ it("masks store clicks and replay, and blocks the old recorder when staff pages 
   await idle[2]();
   expect(clients[2].config.disable_session_recording).toBe(false);
   expect(filter(store.config, "$snapshot")).toBeNull();
+});
+
+it.each(["/store/$slug/cart", "/store/$slug/order/$orderId"])(
+  "sends checkout before leaving %s even when the SDK is still loading",
+  async (route) => {
+    const { idle, visit } = setup("pos");
+    const send = vi.fn().mockRejectedValue(new Error("Blocked"));
+    vi.stubGlobal("fetch", send);
+    visit(route, "/order/secret");
+    if (route.endsWith("/cart")) track("store_order_placed");
+    track("store_checkout_opened");
+    expect(send).toHaveBeenCalledOnce();
+    const [url, request] = send.mock.calls[0];
+    expect(url).toBe("https://us.i.posthog.com/batch/");
+    expect(request).toMatchObject({
+      keepalive: true,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+    });
+    expect(request.body).not.toMatch(/private|secret/);
+    const { batch } = JSON.parse(request.body);
+    expect(batch.at(-1)).toMatchObject({
+      event: "store_checkout_opened",
+      properties: { route, $process_person_profile: false },
+    });
+    await idle[0]();
+    expect(clients[0].capture).not.toHaveBeenCalled();
+    track("store_checkout_opened");
+    expect(clients[0].capture).toHaveBeenCalledWith(
+      "store_checkout_opened",
+      { route },
+      { send_instantly: true, transport: "sendBeacon" },
+    );
+  },
+);
+
+it("respects a stored PostHog opt-out during early checkout", async () => {
+  const { idle, visit } = setup("pos");
+  vi.stubGlobal("fetch", vi.fn());
+  vi.mocked(window.localStorage.getItem).mockReturnValue("0");
+  visit("/store/$slug/cart");
+  track("store_checkout_opened");
+  expect(fetch).not.toHaveBeenCalled();
+  await idle[0]();
+  expect(clients[0].capture).not.toHaveBeenCalled();
 });
 
 it("cancels queued store setup if navigation beats the idle callback", async () => {

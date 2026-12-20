@@ -55,6 +55,10 @@ export function reportFailure(app: App, operation: string) {
   });
 }
 
+/** Local marker for normal rejections. Keep the standard Error name and
+ * Convex's existing client-visible error format. */
+export class ExpectedActionError extends Error {}
+
 export function reportingErrors<Args extends unknown[], Result>(
   app: App,
   operation: string,
@@ -64,7 +68,9 @@ export function reportingErrors<Args extends unknown[], Result>(
     try {
       return await handler(...args);
     } catch (error) {
-      if (!(error instanceof ConvexError)) await reportFailure(app, operation);
+      if (!(error instanceof ConvexError) && !(error instanceof ExpectedActionError)) {
+        await reportFailure(app, operation);
+      }
       throw error;
     }
   };

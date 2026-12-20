@@ -1,5 +1,7 @@
 import { notFound, redirect } from "@tanstack/react-router";
+import { defaultSerovalPlugins, makeSerovalPlugin } from "@tanstack/router-core/ssr/client";
 import { ConvexError } from "convex/values";
+import { fromCrossJSON, toCrossJSONAsync } from "seroval";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   connectSentry,
@@ -7,6 +9,7 @@ import {
   reportUnexpected,
   sentryOptions,
   UserFacingError,
+  userFacingErrorAdapter,
 } from "./monitoring";
 
 const options = sentryOptions("web");
@@ -26,6 +29,23 @@ it("ignores navigation, expected answers and connection timeouts", () => {
   ]) {
     expect(options.beforeSend({ type: undefined }, { originalException: error })).toBeNull();
   }
+});
+
+it("preserves expected errors across Start's server function transport", async () => {
+  const plugins = [makeSerovalPlugin(userFacingErrorAdapter), ...defaultSerovalPlugins];
+  const expected = new UserFacingError("Sold out", { cause: new Error("private") });
+  const payload = await toCrossJSONAsync([expected, new Error("Sold out")], { plugins });
+  const wire = JSON.stringify(payload);
+  expect(wire).not.toContain("private");
+  const [rejection, failure] = fromCrossJSON<Error[]>(JSON.parse(wire), { plugins });
+  expect(rejection).toBeInstanceOf(UserFacingError);
+  expect(rejection.message).toBe("Sold out");
+  const send = vi.fn(() => "id");
+  connectSentry(send);
+  reportUnexpected(rejection);
+  reportUnexpected(failure);
+  expect(send).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledWith(failure, undefined);
 });
 
 it("keeps debugging IDs while removing request, customer and credential data", () => {

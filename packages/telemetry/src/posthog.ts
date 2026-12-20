@@ -56,6 +56,17 @@ const allowedProperties = new Set([
   "$snapshot_host",
 ]);
 
+function pageProperties(app: App, route: string) {
+  return {
+    app,
+    version: APP_VERSION,
+    environment: import.meta.env.VITE_SENTRY_ENVIRONMENT ?? import.meta.env.MODE,
+    route,
+    $current_url: window.location.origin + route,
+    $pathname: route,
+  };
+}
+
 function options(app: App, store: boolean, currentRoute: () => string): Partial<PostHogConfig> {
   return {
     defaults: "2026-08-30",
@@ -108,12 +119,7 @@ function options(app: App, store: boolean, currentRoute: () => string): Partial<
       for (const key of Object.keys(props)) {
         if (!allowedProperties.has(key)) delete props[key];
       }
-      props.app = app;
-      props.version = APP_VERSION;
-      props.environment = import.meta.env.VITE_SENTRY_ENVIRONMENT ?? import.meta.env.MODE;
-      props.route = path;
-      props.$current_url = window.location.origin + path;
-      props.$pathname = path;
+      Object.assign(props, pageProperties(app, path));
       return event;
     },
   };
@@ -123,6 +129,8 @@ function options(app: App, store: boolean, currentRoute: () => string): Partial<
 export function startPostHog(router: AnyRouter, app: App, env: AnalyticsEnv) {
   const key = env.VITE_POSTHOG_KEY;
   if (!key || router.isServer) return;
+  const host = (env.VITE_POSTHOG_HOST || "https://us.i.posthog.com").replace(/\/$/, "");
+  const consentKey = `__ph_opt_in_out_${key}`;
 
   let route = "";
   let lastPath: string | undefined;
@@ -130,14 +138,46 @@ export function startPostHog(router: AnyRouter, app: App, env: AnalyticsEnv) {
   let client: PostHog | undefined;
   const waiting: [EventName, string][] = [];
 
+  // Both checkout links and cart redirects can unload the page before idle.
+  // Give just this batch a fresh anonymous ID. Never wait on it to navigate.
+  function sendBeforeCheckout() {
+    const events = waiting.splice(0);
+    // The SDK also migrates legacy cookie preferences on first load.
+    const consent = window.localStorage.getItem(consentKey);
+    const legacyConsent = window.document.cookie
+      .split(";")
+      .some((cookie) => cookie.trim().startsWith(`${consentKey}=`));
+    if (consent !== "1" && (consent !== null || legacyConsent)) return;
+    const distinct_id = crypto.randomUUID();
+    const batch = events.map(([event, path]) => ({
+      event,
+      properties: { ...pageProperties(app, path), distinct_id, $process_person_profile: false },
+    }));
+    void fetch(`${host}/batch/`, {
+      method: "POST",
+      keepalive: true,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ api_key: key, batch }),
+    }).catch(() => {});
+  }
+
   function send(event: EventName, path: string) {
-    if (!client) {
-      if (waiting.length < 10) waiting.push([event, path]);
-      return;
-    }
-    // A checkout can leave for Mercado Pago in this same turn.
     try {
-      client.capture(event, { route: path }, { send_instantly: event !== "$pageview" });
+      const checkout = store && event === "store_checkout_opened";
+      if (!client) {
+        if (checkout || waiting.length < 10) waiting.push([event, path]);
+        if (checkout) sendBeforeCheckout();
+        return;
+      }
+      client.capture(
+        event,
+        { route: path },
+        checkout
+          ? { send_instantly: true, transport: "sendBeacon" }
+          : { send_instantly: event !== "$pageview" },
+      );
     } catch {
       // A failed capture must never interrupt checkout or printing.
     }
@@ -165,7 +205,8 @@ export function startPostHog(router: AnyRouter, app: App, env: AnalyticsEnv) {
         if (record !== owner) return;
         client = new PostHog().init(key, {
           ...options(app, publicStore, () => (record === owner ? route : "")),
-          api_host: env.VITE_POSTHOG_HOST || "https://us.i.posthog.com",
+          api_host: host,
+          consent_persistence_name: consentKey,
           extensionClasses,
         });
         for (const [event, path] of waiting.splice(0)) send(event, path);

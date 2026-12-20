@@ -1,3 +1,4 @@
+import { ExpectedActionError } from "@arca-sdk/telemetry/convex";
 import type { Auth } from "convex/server";
 
 /** What queries, mutations and actions share: the verified caller. */
@@ -44,11 +45,11 @@ function activeOrg(
 export async function requireOrg(ctx: AuthCtx): Promise<OrgSession> {
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) {
-    throw new Error("No autenticado.");
+    throw new ExpectedActionError("No autenticado.");
   }
   const org = activeOrg(identity);
   if (!org) {
-    throw new Error("Sin negocio activo. Elegí o creá tu negocio para continuar.");
+    throw new ExpectedActionError("Sin negocio activo. Elegí o creá tu negocio para continuar.");
   }
   return { ...org, userId: identity.subject };
 }
@@ -65,7 +66,7 @@ export async function requireOrgId(ctx: AuthCtx): Promise<string> {
 export async function requireAdminOrgId(ctx: AuthCtx): Promise<string> {
   const session = await requireOrg(ctx);
   if (session.role !== "admin") {
-    throw new Error("Solo un administrador del negocio puede cambiar esto.");
+    throw new ExpectedActionError("Solo un administrador del negocio puede cambiar esto.");
   }
   return session.orgId;
 }

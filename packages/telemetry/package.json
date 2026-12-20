@@ -28,11 +28,13 @@
   },
   "devDependencies": {
     "@arca-sdk/config": "workspace:*",
+    "@tanstack/router-core": "1.172.0",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "vite": "catalog:",
+    "seroval": "1.9.4",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }

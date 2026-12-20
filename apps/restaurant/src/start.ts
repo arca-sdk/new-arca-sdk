@@ -1,3 +1,4 @@
+import { userFacingErrorAdapter } from "@arca-sdk/telemetry/monitoring";
 import {
   sentryGlobalFunctionMiddleware,
   sentryGlobalRequestMiddleware,
@@ -17,6 +18,7 @@ const csrfMiddleware = createCsrfMiddleware({
  * (see src/server/auth.ts) work inside server functions and route loaders.
  */
 export const startInstance = createStart(() => ({
+  serializationAdapters: [userFacingErrorAdapter],
   functionMiddleware: [sentryGlobalFunctionMiddleware],
   requestMiddleware: [
     sentryGlobalRequestMiddleware,

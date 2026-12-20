@@ -12,7 +12,11 @@ export function getRouter() {
   const convexQueryClient = new ConvexQueryClient(env.VITE_CONVEX_URL);
   const queryClient = new QueryClient({
     queryCache: new QueryCache({ onError: (error) => reportUnexpected(error) }),
-    mutationCache: new MutationCache({ onError: (error) => reportUnexpected(error) }),
+    mutationCache: new MutationCache({
+      onError: (error, _variables, _result, mutation) => {
+        if (!mutation.meta?.reportedByConvex) reportUnexpected(error);
+      },
+    }),
     defaultOptions: {
       queries: {
         queryKeyHashFn: convexQueryClient.hashFn(),

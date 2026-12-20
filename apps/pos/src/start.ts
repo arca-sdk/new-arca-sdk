@@ -1,4 +1,5 @@
 import { clerkAuthorizedParties } from "@arca-sdk/config/clerk";
+import { userFacingErrorAdapter } from "@arca-sdk/telemetry/monitoring";
 import {
   sentryGlobalFunctionMiddleware,
   sentryGlobalRequestMiddleware,
@@ -61,6 +62,7 @@ const clerkOnPosHosts = createMiddleware({ type: "request" }).server((ctx) => {
 
 /** Global request middleware, in order. */
 export const startInstance = createStart(() => ({
+  serializationAdapters: [userFacingErrorAdapter],
   functionMiddleware: [sentryGlobalFunctionMiddleware],
   requestMiddleware: [
     sentryGlobalRequestMiddleware,
