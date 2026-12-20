@@ -10,7 +10,8 @@ import {
   ARCA_ENDPOINTS,
   ArcaAuthError,
   ArcaNetworkError,
-  type WsfeClient,
+  WsfeClient,
+  PadronClient,
 } from "@arca-sdk/core";
 import { createFakeConvex, type FakeConvex } from "@arca-sdk/config/convex-fake";
 import { FakeWsfe } from "@arca-sdk/config/wsfe-fake";
@@ -68,15 +69,27 @@ vi.mock("./arca", () => ({
     pointOfSale: 3,
     issuerIvaCondition: "responsable_inscripto",
     facturaALeyenda: false,
-    certificatePem: "",
-    privateKeyPem: "",
+    certificatePem: "test-cert",
+    privateKeyPem: "test-key",
   }),
   getArcaClient: () => ({ wsfe: harness.wsfe }),
-  getPadronClient: () => harness.padron,
+  getSetupClients: () => ({
+    padron: harness.padron,
+    wsfe: new WsfeClient({
+      cuit: 20_123_456_786,
+      endpoint: ARCA_ENDPOINTS.homologacion.wsfe,
+      auth: { token: "test", sign: "test" },
+      fetch: async () => new Response(
+        '<Envelope><Body><FEParamGetPtosVentaResponse><FEParamGetPtosVentaResult>' +
+        '<ResultGet><PtoVenta><Nro>3</Nro><EmisionTipo>CAE</EmisionTipo><Bloqueado>N</Bloqueado></PtoVenta></ResultGet>' +
+        '</FEParamGetPtosVentaResult></FEParamGetPtosVentaResponse></Body></Envelope>',
+      ),
+    }),
+  }),
 }));
 
 const { invoiceOrder, settleTable } = await import("./settle");
-const { checkService, lookupCuit } = await import("./settings");
+const { checkService, lookupSettings } = await import("./settings");
 
 const WSFE = ARCA_ENDPOINTS.homologacion.wsfe;
 
@@ -586,16 +599,19 @@ describe("other ARCA failures", () => {
       "Prueba de conexión: ARCA no responde (facturación electrónica, wswhomo.afip.gov.ar).",
     );
     const wsaa = ARCA_ENDPOINTS.homologacion.wsaa;
-    harness.padron = {
-      getPersona: async () =>
-        Promise.reject(
-          new ArcaAuthError("WSAA loginCms failed: fetch failed", {
-            cause: new ArcaNetworkError("SOAP operation loginCms could not reach WSAA", { endpoint: wsaa }),
-          }),
-        ),
-    };
-    await expect(lookupCuit({ data: { cuit: "30-22222222-9" } })).rejects.toThrow(
-      "Consulta al padrón: ARCA no responde (autenticación, wsaahomo.afip.gov.ar).",
-    );
+    harness.padron = new PadronClient({
+      cuit: 20_123_456_786,
+      endpoint: ARCA_ENDPOINTS.homologacion.padron,
+      auth: async () => {
+        throw new ArcaAuthError("WSAA loginCms failed: fetch failed", {
+          cause: new ArcaNetworkError("SOAP operation loginCms could not reach WSAA", { endpoint: wsaa }),
+        });
+      },
+    });
+    const data = { cuit: "30-22222222-9", environment: "homologacion" as const };
+    await expect(lookupSettings({ data })).resolves.toEqual({
+      points: [3],
+      padronError: expect.stringContaining("ARCA no responde (autenticación, wsaahomo.afip.gov.ar)."),
+    });
   });
 });

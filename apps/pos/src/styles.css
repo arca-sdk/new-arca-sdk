@@ -7,6 +7,7 @@
 /* Workspace packages live behind node_modules symlinks, which Tailwind's
    automatic source detection skips — point it at the shared UI sources. */
 @source "../../../packages/ui/src";
+@source "../../../packages/settings/src";
 @source "../../../packages/members/src";
 @source "../../../packages/reports/src";
 

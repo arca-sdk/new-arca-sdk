@@ -51,6 +51,13 @@ export function getArcaClient(session: StaffSession, config: ArcaConfig) {
   return clients.arca(session.orgId, config, new ConvexWsaaTicketCache(session.convex));
 }
 
-export function getPadronClient(session: StaffSession, config: ArcaConfig) {
-  return clients.padron(session.orgId, config, new ConvexWsaaTicketCache(session.convex));
+// A draft must not keep the PEMs alive in the long-lived pool. Reuse only
+// the tenant's WSAA tickets so the first invoice doesn't need a second login.
+export function getSetupClients(session: StaffSession, credentials: ArcaCredentials) {
+  const preview = createArcaClientPool();
+  const cache = new ConvexWsaaTicketCache(session.convex);
+  return {
+    padron: preview.padron(session.orgId, credentials, cache),
+    wsfe: preview.arca(session.orgId, credentials, cache).wsfe,
+  };
 }

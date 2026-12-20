@@ -1,0 +1,34 @@
+{
+  "name": "@arca-sdk/settings",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./form": "./src/form.tsx",
+    "./server": "./src/server.ts"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@arca-sdk/core": "workspace:*",
+    "@arca-sdk/ui": "workspace:*",
+    "@tanstack/react-query": "catalog:",
+    "effect": "catalog:",
+    "zod": "catalog:"
+  },
+  "peerDependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@arca-sdk/config": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/node-forge": "^1.3.14",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "node-forge": "^1.4.5",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

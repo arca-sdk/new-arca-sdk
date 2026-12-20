@@ -8,8 +8,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getFunctionName } from "convex/server";
-import { ARCA_ENDPOINTS, ArcaAuthError, ArcaNetworkError, ArcaSoapFaultError } from "@arca-sdk/core";
-import type { WsfeClient } from "@arca-sdk/core";
+import { ARCA_ENDPOINTS, ArcaAuthError, ArcaNetworkError, ArcaSoapFaultError, PadronClient } from "@arca-sdk/core";
+import { WsfeClient } from "@arca-sdk/core";
 import { createFakeConvex, type FakeConvex } from "@arca-sdk/config/convex-fake";
 import { FakeWsfe } from "@arca-sdk/config/wsfe-fake";
 import { api } from "../../convex/_generated/api";
@@ -61,14 +61,26 @@ vi.mock("./arca", () => ({
     pointOfSale: 3,
     issuerIvaCondition: "responsable_inscripto",
     facturaALeyenda: false,
-    certificatePem: "",
-    privateKeyPem: "",
+    certificatePem: "test-cert",
+    privateKeyPem: "test-key",
   }),
   getArcaClient: () => ({ wsfe: harness.wsfe }),
-  getPadronClient: () => harness.padron,
+  getSetupClients: () => ({
+    padron: harness.padron,
+    wsfe: new WsfeClient({
+      cuit: 20_123_456_786,
+      endpoint: ARCA_ENDPOINTS.homologacion.wsfe,
+      auth: { token: "test", sign: "test" },
+      fetch: async () => new Response(
+        '<Envelope><Body><FEParamGetPtosVentaResponse><FEParamGetPtosVentaResult>' +
+        '<ResultGet><PtoVenta><Nro>3</Nro><EmisionTipo>CAE</EmisionTipo><Bloqueado>N</Bloqueado></PtoVenta></ResultGet>' +
+        '</FEParamGetPtosVentaResult></FEParamGetPtosVentaResponse></Body></Envelope>',
+      ),
+    }),
+  }),
 }));
 
-const { checkService, createCreditNote, createInvoice, createSale, invoiceSale, lookupCuit } =
+const { checkService, createCreditNote, createInvoice, createSale, invoiceSale, lookupSettings } =
   await import("./functions");
 
 const WSFE = ARCA_ENDPOINTS.homologacion.wsfe;
@@ -467,22 +479,39 @@ describe("other ARCA failures", () => {
   });
 
   it("tells an unreachable WSAA apart from a certificate not linked to the padrón", async () => {
+    const clientWithFailedLogin = (error: ArcaAuthError) =>
+      new PadronClient({
+        cuit: 20_123_456_786,
+        endpoint: ARCA_ENDPOINTS.homologacion.padron,
+        auth: async () => Promise.reject(error),
+      });
     const wsaa = ARCA_ENDPOINTS.homologacion.wsaa;
     const unreachable = new ArcaAuthError("WSAA loginCms failed: fetch failed", {
       cause: new ArcaNetworkError("SOAP operation loginCms could not reach WSAA", { endpoint: wsaa }),
     });
-    harness.padron = { getPersona: async () => Promise.reject(unreachable) };
-    await expect(lookupCuit({ data: { cuit: "30-22222222-9" } })).rejects.toThrow(
-      "Consulta al padrón: ARCA no responde (autenticación, wsaahomo.afip.gov.ar).",
-    );
-
-    const refused = new ArcaAuthError("WSAA loginCms failed: Computador no autorizado", {
-      cause: new ArcaSoapFaultError("Computador no autorizado a acceder al servicio"),
+    harness.padron = clientWithFailedLogin(unreachable);
+    const data = { cuit: "30-22222222-9", environment: "homologacion" as const };
+    await expect(lookupSettings({ data })).resolves.toEqual({
+      points: [3],
+      padronError: expect.stringContaining("ARCA no responde (autenticación, wsaahomo.afip.gov.ar)."),
     });
-    harness.padron = { getPersona: async () => Promise.reject(refused) };
-    await expect(lookupCuit({ data: { cuit: "30-22222222-9" } })).rejects.toThrow(
-      /^Consulta al padrón: ARCA rechazó la autenticación para el padrón/,
-    );
+
+    const faultString = "Computador no autorizado a acceder al servicio";
+    const faultCode = "ns1:coe.notAuthorized";
+    const refused = new ArcaAuthError(`WSAA loginCms failed: ${faultString}`, {
+      cause: new ArcaSoapFaultError(`SOAP operation loginCms failed: ${faultCode}: ${faultString}`, {
+        faultCode,
+        faultString,
+      }),
+    });
+    harness.padron = clientWithFailedLogin(refused);
+    await expect(lookupSettings({ data })).resolves.toEqual({
+      points: [3],
+      padronError:
+        "Falta autorizar tu certificado. " +
+        "En el Administrador de Relaciones de Clave Fiscal de ARCA, " +
+        "vinculalo a «Consulta a Padrón — Constancia de Inscripción» y volvé a intentar.",
+    });
   });
 
   it("reads in Spanish on a nota de crédito", async () => {

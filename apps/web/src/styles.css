@@ -5,6 +5,7 @@
 @import "@arca-sdk/ui/globals.css";
 
 @source "../../../packages/ui/src";
+@source "../../../packages/settings/src";
 @source "../../../packages/reports/src";
 
 * {

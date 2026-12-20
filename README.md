@@ -16,6 +16,10 @@ electronic invoicing and Padrón for taxpayer details.
   Buenos Aires date formatting, price-input parsing).
 - `packages/ui` — `@arca-sdk/ui`: shadcn-style primitives on Base UI plus the
   receipt-domain form pieces (invoice class selector, receptor fields).
+- `packages/settings` — `@arca-sdk/settings` shares the ARCA setup form and
+  its server-side lookup across web, POS and restaurant. The lookup uses
+  draft or saved credentials to query Padrón and WSFE independently. Only
+  the final confirmation saves the configuration.
 - `packages/print` — `@arca-sdk/print`: ESC/POS thermal ticket rendering, the
   ARCA QR and the WebUSB print button.
 - `packages/reports` — `@arca-sdk/reports`: what the POS and the web app's

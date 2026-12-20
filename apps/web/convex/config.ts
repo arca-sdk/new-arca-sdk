@@ -100,7 +100,8 @@ export const saveConfig = mutation({
         ...(args.privateKeyPem !== undefined
           ? { privateKeyPem: args.privateKeyPem }
           : {}),
-        ...(args.privateKeyPassphrase !== undefined
+        // Replacing a protected key with an unencrypted one clears its old passphrase.
+        ...(args.privateKeyPem !== undefined || args.privateKeyPassphrase !== undefined
           ? { privateKeyPassphrase: args.privateKeyPassphrase }
           : {}),
       });
