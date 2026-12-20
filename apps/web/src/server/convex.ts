@@ -1,3 +1,4 @@
+import { UserFacingError } from "@arca-sdk/telemetry/monitoring";
 import { describeErrorChain } from "@arca-sdk/core";
 import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
@@ -70,7 +71,7 @@ export async function callConvex<T>(
   try {
     return await run(client);
   } catch (error) {
-    if (error instanceof ConvexError) throw new Error(String(error.data));
+    if (error instanceof ConvexError) throw new UserFacingError(String(error.data));
     throw new Error(
       `Convex (${deploymentUrl()}): ${describeErrorChain(error)}. Verificá que VITE_CONVEX_URL apunte a tu deployment y que \`npx convex dev\` esté corriendo.`,
       { cause: error },

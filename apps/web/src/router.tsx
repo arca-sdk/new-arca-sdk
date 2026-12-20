@@ -1,13 +1,17 @@
 import { createRouter } from "@tanstack/react-router";
 import { ConvexQueryClient } from "@convex-dev/react-query";
-import { QueryClient } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 import { routeTree } from "./routeTree.gen";
 import { env } from "./env";
+import { reportUnexpected } from "@arca-sdk/telemetry/monitoring";
+import { startPostHog } from "@arca-sdk/telemetry/posthog";
 
 export function getRouter() {
   const convexQueryClient = new ConvexQueryClient(env.VITE_CONVEX_URL);
   const queryClient = new QueryClient({
+    queryCache: new QueryCache({ onError: (error) => reportUnexpected(error) }),
+    mutationCache: new MutationCache({ onError: (error) => reportUnexpected(error) }),
     defaultOptions: {
       queries: {
         queryKeyHashFn: convexQueryClient.hashFn(),
@@ -40,6 +44,7 @@ export function getRouter() {
   });
 
   setupRouterSsrQueryIntegration({ router, queryClient });
+  if (!import.meta.env.SSR) startPostHog(router, "web", env);
 
   return router;
 }

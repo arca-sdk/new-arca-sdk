@@ -1,4 +1,9 @@
 import { clerkAuthorizedParties } from "@arca-sdk/config/clerk";
+import { userFacingErrorAdapter } from "@arca-sdk/telemetry/monitoring";
+import {
+  sentryGlobalFunctionMiddleware,
+  sentryGlobalRequestMiddleware,
+} from "@sentry/tanstackstart-react";
 import { clerkMiddleware } from "@clerk/tanstack-react-start/server";
 import {
   createCsrfMiddleware,
@@ -57,7 +62,10 @@ const clerkOnPosHosts = createMiddleware({ type: "request" }).server((ctx) => {
 
 /** Global request middleware, in order. */
 export const startInstance = createStart(() => ({
+  serializationAdapters: [userFacingErrorAdapter],
+  functionMiddleware: [sentryGlobalFunctionMiddleware],
   requestMiddleware: [
+    sentryGlobalRequestMiddleware,
     noStoreMiddleware,
     csrfMiddleware,
     clerkOnPosHosts,

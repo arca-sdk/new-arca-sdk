@@ -30,6 +30,8 @@ electronic invoicing and Padrón for taxpayer details.
   each app keeps its own Convex queries and what only it records.
 - `packages/config` — `@arca-sdk/config`: the tsconfig presets and the
   Vite/Vitest config the apps extend, so build settings exist once.
+- `packages/telemetry` — `@arca-sdk/telemetry` shares PostHog analytics and
+  Sentry error reporting across the three apps and their Convex deployments.
 - `apps/pos` — point of sale (barcode catalog, stock, ticket printing, and
   an online store at `/store/<slug>` that sells the catalog with Mercado
   Pago Checkout Pro) and
@@ -87,6 +89,43 @@ production domain and the POS uses `https://pos.sur.uno`. Vercel previews
 of the `dev` branch also trust their branch URL unless you set an explicit
 origin. Local development adds the app's localhost port. For a custom POS
 domain, also update `POS_HOSTNAMES` in `apps/pos/src/lib/storefront-host.ts`.
+
+### Optional telemetry
+
+Configure each app independently. Restart Vite or rebuild after changing browser
+settings. Without a PostHog key or Sentry DSN the corresponding browser SDK
+stays unloaded. Both load when the browser is idle.
+
+| Variable | Where to set it | Purpose |
+| --- | --- | --- |
+| `VITE_POSTHOG_KEY` | Build or local development | PostHog project token (`phc_…`) |
+| `VITE_POSTHOG_HOST` | Build or local development | Ingestion host, default `https://us.i.posthog.com`. EU projects use `https://eu.i.posthog.com`. |
+| `SENTRY_DSN` | Build and server runtime | Public project DSN for browser and server errors |
+| `VITE_SENTRY_DSN` | Build or local development | Optional override for the browser. Also used as a fallback if set at server runtime. |
+| `VITE_SENTRY_ENVIRONMENT` | Build or local development | Optional browser environment label, defaulting to `VERCEL_ENV` or Vite mode |
+| `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_AUTH_TOKEN` | Build only | Set all three to upload hidden source maps. Keep the token secret. |
+
+**PostHog** uses `posthog-js` slim. All three apps send anonymous pageviews
+with route templates and fixed events for invoice outcomes, tickets, table
+settlement and store checkout. Events include the app, build and environment.
+They omit order IDs, search strings, customer details, amounts and cart contents.
+Only the public POS store loads click capture and session replay, including on
+custom domains. Enable replay in the PostHog project to record sessions.
+Text, inputs and links are masked. Entering a staff page stops the recorder.
+
+**Sentry** reports browser, React and unexpected React Query errors. The
+production server also reports request and server function failures. Navigation,
+expected application errors and timeouts are filtered. Request data, console
+output and DOM interactions are excluded. Keep customer data and credentials
+out of exception messages.
+
+**Convex** sends its own reports. Set `SENTRY_DSN` and optionally
+`SENTRY_ENVIRONMENT` (default `production`) on each Convex deployment.
+Every 15 minutes a read-only check looks for pending or ambiguous invoice
+requests between 15 minutes and one day old. It reports each affected state
+once per run and checks in to `arca-<app>-convex-health`. POS also reports
+Rebill action and webhook failures and exhausted retries. Without a Convex
+DSN, failures only reach the logs.
 
 ### Working in a git worktree
 

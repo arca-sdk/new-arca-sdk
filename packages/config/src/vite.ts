@@ -1,6 +1,7 @@
 import { execSync } from "node:child_process";
 import { defineConfig, loadEnv, type UserConfigExport } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import { sentryTanstackStart } from "@sentry/tanstackstart-react/vite";
 import viteReact from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import tailwindcss from "@tailwindcss/vite";
@@ -42,18 +43,44 @@ export interface AppConfigOptions {
 export function defineAppConfig({ port }: AppConfigOptions): UserConfigExport {
   return defineConfig(({ mode }) => {
     const resolvedPort = resolveDevPort(mode, port);
+    const env = loadEnv(mode, process.cwd(), "");
+    const version = resolveAppVersion();
+    const upload = Boolean(env.SENTRY_AUTH_TOKEN && env.SENTRY_ORG && env.SENTRY_PROJECT);
+    // Vercel's integration sets SENTRY_DSN. Only the public DSN and environment
+    // belong in the client bundle. A preview also runs a production Vite build.
+    process.env.VITE_SENTRY_DSN = env.VITE_SENTRY_DSN ?? env.SENTRY_DSN ?? "";
+    process.env.VITE_SENTRY_ENVIRONMENT = env.VITE_SENTRY_ENVIRONMENT ?? env.VERCEL_ENV ?? mode;
     // Server code (see each app's src/start.ts) derives the origin Clerk must
     // trust from the same variable, so keep it visible in this process.
     process.env.PORT = String(resolvedPort);
     return {
       resolve: { tsconfigPaths: true },
-      define: { __APP_VERSION__: JSON.stringify(resolveAppVersion()) },
+      define: { __APP_VERSION__: JSON.stringify(version) },
       plugins: [
         tanstackStart(),
         nitro(),
         viteReact(),
         babel({ presets: [appReactCompilerPreset()] }),
         tailwindcss(),
+        // Last so Sentry sees the final chunks and loads instrument.server.ts
+        // in Nitro. Only produce source maps when they can be uploaded.
+        sentryTanstackStart({
+          org: env.SENTRY_ORG,
+          project: env.SENTRY_PROJECT,
+          authToken: env.SENTRY_AUTH_TOKEN,
+          sourcemaps: { upload, injectDebugIds: upload },
+          release: { name: version, create: upload, finalize: upload },
+          silent: !upload,
+          autoInstrument: false,
+          bundleSizeOptimizations: {
+            excludeDebugStatements: true,
+            excludeTracing: true,
+            excludeReplayIframe: true,
+            excludeReplayShadowDom: true,
+            excludeReplayWorker: true,
+          },
+          telemetry: false,
+        }),
       ],
       server: {
         port: resolvedPort,

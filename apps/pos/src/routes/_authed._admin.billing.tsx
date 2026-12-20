@@ -106,13 +106,16 @@ function BillingPage() {
 function Billing() {
   const { data, access, error, refetch } = useSubscription();
 
+  // The action can distinguish a business rejection from a provider failure
+  // before Convex turns both into the same client-side error.
+  const meta = { reportedByConvex: true };
   const createCheckout = useConvexAction(api.billing.createCheckout);
-  const subscribe = useMutation({ mutationFn: () => createCheckout({}) });
+  const subscribe = useMutation({ meta, mutationFn: () => createCheckout({}) });
   const createCardChange = useConvexAction(api.billing.createCardChange);
-  const changeCard = useMutation({ mutationFn: () => createCardChange({}) });
+  const changeCard = useMutation({ meta, mutationFn: () => createCardChange({}) });
   const rebillUrl = subscribe.data ?? changeCard.data;
   const cancelSubscription = useConvexAction(api.billing.cancel);
-  const cancel = useMutation({ mutationFn: () => cancelSubscription({}) });
+  const cancel = useMutation({ meta, mutationFn: () => cancelSubscription({}) });
   // One at a time: they act on the same subscription, and a card-change
   // page for one that was cancelled meanwhile leads nowhere.
   const busy = subscribe.isPending || changeCard.isPending || cancel.isPending;
