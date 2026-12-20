@@ -10,7 +10,7 @@ import {
   isUnansweredEmission,
   unreachableArcaError,
 } from "../src";
-import { arcaUnreachableMessage, describeErrorForUser } from "../src/invoice";
+import { arcaUnreachableMessage, describeErrorForUser, describePadronErrorForUser } from "../src/invoice";
 
 /** What the SDK threw on 2026-11-26, when servicios1.afip.gov.ar reset every TLS handshake. */
 function wsfeReset(operation = "FECompUltimoAutorizado"): ArcaNetworkError {
@@ -130,5 +130,32 @@ describe("describeErrorForUser", () => {
     expect(describeErrorForUser(new Error("El importe debe ser mayor a cero"))).toBe(
       "El importe debe ser mayor a cero",
     );
+  });
+});
+
+describe("describePadronErrorForUser", () => {
+  it.each([
+    new ArcaSoapFaultError("Denied", { faultCode: "coe.notAuthorized" }),
+    new ArcaSoapFaultError("Denied", { faultCode: "ns2:coe.notAuthorized" }),
+    new ArcaSoapFaultError("Computador no autorizado a acceder al servicio"),
+  ])("identifies a missing service authorization (%s)", (cause) => {
+    const login = new ArcaAuthError("WSAA loginCms failed", { cause });
+    expect(describePadronErrorForUser(login)).toContain("Falta autorizar tu certificado.");
+  });
+
+  it("does not suggest linking the service for other authentication failures", () => {
+    const login = new ArcaAuthError("WSAA loginCms failed", {
+      cause: new ArcaSoapFaultError("Untrusted certificate", { faultCode: "cms.cert.untrusted" }),
+    });
+    expect(describePadronErrorForUser(login)).toBe(
+      "No se pudo iniciar sesión en ARCA. Revisá el certificado y la clave privada y volvé a intentar.",
+    );
+  });
+
+  it("keeps the usual messages for connectivity and validation errors", () => {
+    const login = wsaaUnreachable();
+    expect(describePadronErrorForUser(login)).toBe(describeErrorForUser(login));
+    const invalid = new Error("El CUIT ingresado no es válido.");
+    expect(describePadronErrorForUser(invalid)).toBe(invalid.message);
   });
 });

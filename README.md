@@ -16,6 +16,10 @@ electronic invoicing and Padrón for taxpayer details.
   Buenos Aires date formatting, price-input parsing).
 - `packages/ui` — `@arca-sdk/ui`: shadcn-style primitives on Base UI plus the
   receipt-domain form pieces (invoice class selector, receptor fields).
+- `packages/settings` — `@arca-sdk/settings` shares the ARCA setup form and
+  its server-side lookup across web, POS and restaurant. The lookup uses
+  draft or saved credentials to query Padrón and WSFE independently. Only
+  the final confirmation saves the configuration.
 - `packages/print` — `@arca-sdk/print`: ESC/POS thermal ticket rendering, the
   ARCA QR and the WebUSB print button.
 - `packages/reports` — `@arca-sdk/reports`: what the POS and the web app's
@@ -161,7 +165,7 @@ in Convex. Endpoints:
 | WSFEv1 | `https://wswhomo.afip.gov.ar/wsfev1/service.asmx` | `https://servicios1.afip.gov.ar/wsfev1/service.asmx` |
 | Padrón | `https://awshomo.afip.gov.ar/sr-padron/webservices/personaServiceA5` | `https://aws.arca.gob.ar/sr-padron/webservices/personaServiceA5` |
 
-CUIT autofill uses the saved ARCA environment. Production calls Padrón v2
+CUIT autofill uses the environment selected in the form. Production calls Padrón v2
 and homologación calls v3. [ARCA schedules v3 for production in February 2027](https://www.arca.gob.ar/ws/documentacion/catalogo.asp).
 WSFE authorization works independently.
 

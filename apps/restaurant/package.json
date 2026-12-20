@@ -22,6 +22,7 @@
     "@arca-sdk/core": "workspace:*",
     "@arca-sdk/members": "workspace:*",
     "@arca-sdk/reports": "workspace:*",
+    "@arca-sdk/settings": "workspace:*",
     "@arca-sdk/telemetry": "workspace:*",
     "@arca-sdk/ui": "workspace:*",
     "@base-ui/react": "catalog:",

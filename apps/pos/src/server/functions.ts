@@ -1,13 +1,9 @@
 import {
-  ArcaAuthError,
   isUnansweredEmission,
-  normalizeCuit,
   underEmissionClaim,
-  unreachableArcaError,
   type ArcaClient,
   type ClaimedEmit,
   type EmissionClaimStore,
-  type PadronPersonaResult,
   type VoucherEmission,
 } from "@arca-sdk/core";
 import {
@@ -45,11 +41,16 @@ import {
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
 import { auth } from "@clerk/tanstack-react-start/server";
+import {
+  lookupIssuer,
+  lookupSchema,
+  validateCredentialsForSave,
+} from "@arca-sdk/settings/server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
-import { getArcaClient, getPadronClient, loadArcaConfig } from "./arca";
+import { getArcaClient, getSetupClients, loadArcaConfig } from "./arca";
 import { requireSession } from "./auth";
 import { callConvex } from "./convex";
 import { encrypt } from "./crypto";
@@ -195,6 +196,14 @@ export const getSettings = createServerFn({ method: "GET" }).handler(() =>
   }),
 );
 
+async function requireSettingsAdmin() {
+  const session = await requireSession();
+  if ((await auth()).orgRole !== "org:admin") {
+    throw new Error("Solo un administrador puede configurar ARCA.");
+  }
+  return session;
+}
+
 const saveSettingsSchema = z.object({
   cuit: z
     .number()
@@ -221,7 +230,8 @@ export const saveSettings = createServerFn({ method: "POST" })
   .validator(saveSettingsSchema)
   .handler(({ data }) =>
     withErrorDetail("Guardado de configuración", async () => {
-      const session = await requireSession();
+      const session = await requireSettingsAdmin();
+      await validateCredentialsForSave(data, () => loadArcaConfig(session));
       await callConvex(session.convex, (client) =>
         client.mutation(api.config.saveConfig, {
           cuit: data.cuit,
@@ -265,53 +275,17 @@ export const checkService = createServerFn({ method: "POST" }).handler(() =>
   }),
 );
 
-const lookupCuitSchema = z.object({
-  cuit: z.string().trim().min(1, "Ingresá un CUIT"),
-});
-
-/**
- * Looks up a CUIT in ARCA's padrón (Constancia de Inscripción) to autofill the
- * settings form. Uses the SAVED certificate/key, so it only works once the
- * credentials are configured — and the certificate must have the
- * `ws_sr_constancia_inscripcion` service linked in ARCA's portal.
- */
-export const lookupCuit = createServerFn({ method: "POST" })
-  .validator(lookupCuitSchema)
-  .handler(({ data }): Promise<PadronPersonaResult> =>
-    withErrorDetail("Consulta al padrón", async () => {
-      const session = await requireSession();
-
-      let cuit: number;
-      try {
-        cuit = normalizeCuit(data.cuit);
-      } catch {
-        throw new Error(
-          "El CUIT ingresado no es válido (revisá el dígito verificador).",
-        );
-      }
-
-      const config = await loadArcaConfig(session);
-      const client = getPadronClient(session, config);
-
-      try {
-        return await client.getPersona(cuit);
-      } catch (error) {
-        // A WSAA login ARCA turned down here almost always means the
-        // certificate is not linked to the padrón service in ARCA's portal
-        // (one that never reached ARCA says so on its own).
-        if (error instanceof ArcaAuthError && !unreachableArcaError(error)) {
-          throw new Error(
-            "ARCA rechazó la autenticación para el padrón. Vinculá el " +
-              'servicio "Consulta a Padrón — Constancia de Inscripción" ' +
-              "(ws_sr_constancia_inscripcion) a tu certificado en el " +
-              "Administrador de Relaciones de Clave Fiscal y reintentá.",
-            { cause: error },
-          );
-        }
-        throw error;
-      }
-    }),
-  );
+/** Preview the draft using the same issuer and environment the form will save. */
+export const lookupSettings = createServerFn({ method: "POST" })
+  .validator(lookupSchema)
+  .handler(async ({ data }) => {
+    const session = await requireSettingsAdmin();
+    return lookupIssuer(
+      data,
+      () => loadArcaConfig(session),
+      (credentials) => getSetupClients(session, credentials),
+    );
+  });
 
 /** Product row as stored in Convex (see convex/schema.ts). */
 interface ProductRow {

@@ -24,6 +24,7 @@
     "@arca-sdk/pos-plan": "workspace:*",
     "@arca-sdk/print": "workspace:*",
     "@arca-sdk/reports": "workspace:*",
+    "@arca-sdk/settings": "workspace:*",
     "@arca-sdk/telemetry": "workspace:*",
     "@arca-sdk/ui": "workspace:*",
     "@base-ui/react": "catalog:",

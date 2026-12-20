@@ -12,7 +12,9 @@
 import { normalizeCuit } from "./cuit";
 import {
   ArcaAmbiguousEmissionError,
+  ArcaAuthError,
   ArcaEmissionPendingError,
+  ArcaSoapFaultError,
   describeErrorChain,
   unreachableArcaError,
 } from "./errors";
@@ -1161,6 +1163,28 @@ export function describeErrorForUser(error: unknown): string {
     return "No se pudo confirmar si ARCA autorizó el comprobante: su respuesta no llegó.";
   }
   return describeErrorChain(error, { stopAt: explainedAbove });
+}
+
+/** Only a service authorization fault calls for linking the padrón service. */
+export function describePadronErrorForUser(error: unknown): string {
+  if (!(error instanceof ArcaAuthError) || unreachableArcaError(error)) {
+    return describeErrorForUser(error);
+  }
+
+  const fault = error.cause;
+  if (
+    fault instanceof ArcaSoapFaultError &&
+    (fault.faultCode
+      ? /(?:^|:)coe\.notAuthorized$/.test(fault.faultCode)
+      : (fault.faultString ?? fault.message) === "Computador no autorizado a acceder al servicio")
+  ) {
+    return (
+      "Falta autorizar tu certificado. " +
+      "En el Administrador de Relaciones de Clave Fiscal de ARCA, " +
+      "vinculalo a «Consulta a Padrón — Constancia de Inscripción» y volvé a intentar."
+    );
+  }
+  return "No se pudo iniciar sesión en ARCA. Revisá el certificado y la clave privada y volvé a intentar.";
 }
 
 /* -------------------------------------------------------------------------

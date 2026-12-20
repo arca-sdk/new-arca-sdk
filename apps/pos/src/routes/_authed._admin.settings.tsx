@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
 import { Trash2, Undo2 } from "lucide-react";
@@ -46,7 +46,6 @@ import {
 } from "@arca-sdk/ui/components/dialog";
 import {
   Field,
-  FieldDescription,
   FieldGroup,
   FieldLabel,
 } from "@arca-sdk/ui/components/field";
@@ -58,28 +57,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@arca-sdk/ui/components/select";
-import { Textarea } from "@arca-sdk/ui/components/textarea";
-import type { PadronPersonaResult } from "@arca-sdk/core";
+import { ArcaSettingsForm } from "@arca-sdk/settings/form";
 import { PrinterSettingsCard } from "@arca-sdk/print/components/printer-settings";
 import { settingsQueryOptions } from "#/lib/queries";
-import { checkService, lookupCuit, saveSettings } from "#/server/functions";
+import { checkService, lookupSettings, saveSettings } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/_admin/settings")({
   component: SettingsPage,
 });
-
-const environmentItems = [
-  { label: "Homologación (pruebas)", value: "homologacion" },
-  { label: "Producción", value: "production" },
-];
-
-const issuerConditionItems = [
-  { label: "Monotributo", value: "monotributo" },
-  {
-    label: "Responsable Inscripto / Sociedad",
-    value: "responsable_inscripto",
-  },
-];
 
 function SettingsPage() {
   const { isAdmin } = Route.useRouteContext();
@@ -95,9 +80,12 @@ function SettingsPage() {
           credentials every receipt is issued with are the owner's (saveConfig
           enforces it). */}
       {isAdmin ? (
-        <SettingsForm
+        <ArcaSettingsForm
           key={settings.configured ? "configured" : "empty"}
           initial={settings}
+          lookup={lookupSettings}
+          save={saveSettings}
+          ticketHeader
         />
       ) : (
         <p className="text-sm text-muted-foreground">
@@ -118,417 +106,6 @@ function SettingsPage() {
         <ScaleTemplatesCard />
       </Authenticated>
     </div>
-  );
-}
-
-type SettingsData =
-  | { configured: false }
-  | {
-      configured: true;
-      cuit: number;
-      environment: "production" | "homologacion";
-      pointOfSale: number;
-      issuerIvaCondition: "monotributo" | "responsable_inscripto";
-      facturaALeyenda: boolean;
-      hasCertificate: boolean;
-      hasPrivateKey: boolean;
-      businessName?: string;
-      businessAddress?: string;
-      grossIncome?: string;
-      activityStart?: string;
-    };
-
-/**
- * Raw régimen/caracterización entries from the padrón lookup. ARCA does not
- * publish these id catalogs, so they are surfaced verbatim to let the emitter
- * spot the RG 5477 (A con leyenda "operación sujeta a retención") markers.
- */
-function padronDiagnostics(data: PadronPersonaResult): string | undefined {
-  const parts: string[] = [];
-  if (data.regimenes && data.regimenes.length > 0) {
-    const items = data.regimenes.map((r) =>
-      [r.id, r.descripcion, r.tipoRegimen === "1" ? "(retención)" : undefined]
-        .filter((part) => part !== undefined)
-        .join(" "),
-    );
-    parts.push(`Regímenes: ${items.join("; ")}`);
-  }
-  if (data.caracterizaciones && data.caracterizaciones.length > 0) {
-    const items = data.caracterizaciones.map((c) =>
-      [c.id, c.descripcion].filter((part) => part !== undefined).join(" "),
-    );
-    parts.push(`Caracterizaciones: ${items.join("; ")}`);
-  }
-  return parts.length > 0 ? parts.join(". ") : undefined;
-}
-
-function SettingsForm({ initial }: { initial: SettingsData }) {
-  const queryClient = useQueryClient();
-  const configured = initial.configured;
-
-  const [cuit, setCuit] = useState(
-    configured ? String(initial.cuit) : "",
-  );
-  const [environment, setEnvironment] = useState<"production" | "homologacion">(
-    configured ? initial.environment : "homologacion",
-  );
-  const [pointOfSale, setPointOfSale] = useState(
-    configured ? String(initial.pointOfSale) : "1",
-  );
-  const [issuerIvaCondition, setIssuerIvaCondition] = useState<
-    "monotributo" | "responsable_inscripto"
-  >(configured ? initial.issuerIvaCondition : "monotributo");
-  const [facturaALeyenda, setFacturaALeyenda] = useState(
-    configured ? initial.facturaALeyenda : false,
-  );
-  const [certificatePem, setCertificatePem] = useState("");
-  const [privateKeyPem, setPrivateKeyPem] = useState("");
-  const [privateKeyPassphrase, setPrivateKeyPassphrase] = useState("");
-  const [businessName, setBusinessName] = useState(
-    configured ? (initial.businessName ?? "") : "",
-  );
-  const [businessAddress, setBusinessAddress] = useState(
-    configured ? (initial.businessAddress ?? "") : "",
-  );
-  const [grossIncome, setGrossIncome] = useState(
-    configured ? (initial.grossIncome ?? "") : "",
-  );
-  const [activityStart, setActivityStart] = useState(
-    configured ? (initial.activityStart ?? "") : "",
-  );
-
-  const mutation = useMutation({
-    mutationFn: () =>
-      saveSettings({
-        data: {
-          cuit: Number(cuit.replace(/\D/g, "")),
-          environment,
-          pointOfSale: Number(pointOfSale),
-          issuerIvaCondition,
-          // Only meaningful for a responsable inscripto; cleared otherwise.
-          facturaALeyenda:
-            issuerIvaCondition === "responsable_inscripto" && facturaALeyenda
-              ? true
-              : undefined,
-          businessName: businessName.trim() || undefined,
-          businessAddress: businessAddress.trim() || undefined,
-          grossIncome: grossIncome.trim() || undefined,
-          activityStart: activityStart.trim() || undefined,
-          certificatePem: certificatePem.trim() || undefined,
-          privateKeyPem: privateKeyPem.trim() || undefined,
-          privateKeyPassphrase: privateKeyPassphrase || undefined,
-        },
-      }),
-    onSuccess: () => {
-      setCertificatePem("");
-      setPrivateKeyPem("");
-      setPrivateKeyPassphrase("");
-      void queryClient.invalidateQueries({ queryKey: ["settings"] });
-    },
-  });
-
-  // The padrón lookup runs with the SAVED certificate/key on the server, so
-  // it is only offered once the credentials are stored.
-  const canLookup =
-    configured && initial.hasCertificate && initial.hasPrivateKey;
-  const lookup = useMutation({
-    mutationFn: () => lookupCuit({ data: { cuit } }),
-    onSuccess: (persona) => {
-      if (!persona.found) return;
-      if (persona.razonSocial) setBusinessName(persona.razonSocial);
-      if (persona.address) setBusinessAddress(persona.address);
-      if (persona.ivaCondition) setIssuerIvaCondition(persona.ivaCondition);
-    },
-  });
-
-  const lookupDiagnostics =
-    lookup.data?.found === true ? padronDiagnostics(lookup.data) : undefined;
-
-  const cuitDigits = cuit.replace(/\D/g, "");
-  const canSave =
-    cuitDigits.length === 11 &&
-    Number(pointOfSale) > 0 &&
-    (configured || (certificatePem.trim() !== "" && privateKeyPem.trim() !== ""));
-
-  function onSubmit(event: React.FormEvent) {
-    event.preventDefault();
-    if (!canSave || mutation.isPending) return;
-    mutation.mutate();
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Configuración de ARCA</CardTitle>
-        <CardDescription>
-          Credenciales y parámetros de emisión. La clave privada nunca se
-          vuelve a mostrar una vez guardada.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form onSubmit={onSubmit}>
-          <FieldGroup>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <Field>
-                <FieldLabel htmlFor="cuit">CUIT</FieldLabel>
-                <Input
-                  id="cuit"
-                  inputMode="numeric"
-                  placeholder="20123456789"
-                  value={cuit}
-                  onChange={(event) => {
-                    setCuit(event.target.value);
-                    // The lookup result describes the previous CUIT.
-                    lookup.reset();
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => lookup.mutate()}
-                  disabled={
-                    !canLookup || cuitDigits.length !== 11 || lookup.isPending
-                  }
-                >
-                  {lookup.isPending
-                    ? "Consultando…"
-                    : "Autocompletar desde ARCA"}
-                </Button>
-                {!canLookup ? (
-                  <FieldDescription>
-                    Autocompletar requiere el certificado y la clave ya
-                    guardados.
-                  </FieldDescription>
-                ) : null}
-                {lookup.isError ? (
-                  <p className="text-sm text-destructive">
-                    {(lookup.error as Error).message}
-                  </p>
-                ) : null}
-                {lookup.data && !lookup.data.found ? (
-                  <p className="text-sm text-destructive">
-                    {lookup.data.error ??
-                      "No se encontró constancia para ese CUIT."}
-                  </p>
-                ) : null}
-                {lookup.data?.found ? (
-                  <FieldDescription>
-                    Datos de {lookup.data.razonSocial ?? "ARCA"} cargados
-                    desde el padrón
-                    {lookup.data.estadoClave
-                      ? ` (clave ${lookup.data.estadoClave})`
-                      : ""}
-                    .
-                  </FieldDescription>
-                ) : null}
-                {lookupDiagnostics ? (
-                  <FieldDescription>{lookupDiagnostics}</FieldDescription>
-                ) : null}
-              </Field>
-              <Field>
-                <FieldLabel>Entorno</FieldLabel>
-                <Select
-                  items={environmentItems}
-                  value={environment}
-                  onValueChange={(value) =>
-                    setEnvironment(value as "production" | "homologacion")
-                  }
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {environmentItems.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="pointOfSale">Punto de venta</FieldLabel>
-                <Input
-                  id="pointOfSale"
-                  inputMode="numeric"
-                  placeholder="1"
-                  value={pointOfSale}
-                  onChange={(event) => setPointOfSale(event.target.value)}
-                />
-              </Field>
-            </div>
-
-            <Field>
-              <FieldLabel>Condición frente al IVA</FieldLabel>
-              <Select
-                items={issuerConditionItems}
-                value={issuerIvaCondition}
-                onValueChange={(value) =>
-                  setIssuerIvaCondition(
-                    value as "monotributo" | "responsable_inscripto",
-                  )
-                }
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {issuerConditionItems.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <FieldDescription>
-                Monotributo emite Factura C; Responsable Inscripto / Sociedad
-                emite Factura B y, a pedido, Factura A.
-              </FieldDescription>
-            </Field>
-
-            {issuerIvaCondition === "responsable_inscripto" ? (
-              <Field>
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={facturaALeyenda}
-                    onChange={(event) =>
-                      setFacturaALeyenda(event.target.checked)
-                    }
-                  />
-                  Factura A con leyenda "Operación sujeta a retención"
-                </label>
-                <FieldDescription>
-                  Marcar solo si ARCA autorizó a emitir Factura A únicamente
-                  bajo el régimen de retención (RG 1575/5477); se emiten
-                  comprobantes tipo 51 con la leyenda impresa.
-                </FieldDescription>
-              </Field>
-            ) : null}
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="businessName">Razón social</FieldLabel>
-                <Input
-                  id="businessName"
-                  placeholder="Su Empresa S.A."
-                  value={businessName}
-                  onChange={(event) => setBusinessName(event.target.value)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="businessAddress">Domicilio</FieldLabel>
-                <Input
-                  id="businessAddress"
-                  placeholder="Dirección 1234, Localidad - Provincia"
-                  value={businessAddress}
-                  onChange={(event) => setBusinessAddress(event.target.value)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="grossIncome">
-                  Ingresos Brutos (opcional)
-                </FieldLabel>
-                <Input
-                  id="grossIncome"
-                  placeholder="27111111112"
-                  value={grossIncome}
-                  onChange={(event) => setGrossIncome(event.target.value)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="activityStart">
-                  Inicio de actividades (opcional)
-                </FieldLabel>
-                <Input
-                  id="activityStart"
-                  placeholder="15/03/2005"
-                  value={activityStart}
-                  onChange={(event) => setActivityStart(event.target.value)}
-                />
-                <FieldDescription>
-                  Estos datos se imprimen en el encabezado del ticket térmico.
-                </FieldDescription>
-              </Field>
-            </div>
-
-            <Field>
-              <FieldLabel htmlFor="certificate">
-                Certificado (PEM)
-                {configured && initial.hasCertificate ? " — configurado" : ""}
-              </FieldLabel>
-              <Textarea
-                id="certificate"
-                rows={6}
-                spellCheck={false}
-                placeholder={
-                  configured && initial.hasCertificate
-                    ? "Dejar vacío para conservar el certificado guardado"
-                    : "-----BEGIN CERTIFICATE-----"
-                }
-                value={certificatePem}
-                onChange={(event) => setCertificatePem(event.target.value)}
-                className="font-mono text-xs"
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="privateKey">
-                Clave privada (PEM)
-                {configured && initial.hasPrivateKey ? " — configurada" : ""}
-              </FieldLabel>
-              <Textarea
-                id="privateKey"
-                rows={6}
-                spellCheck={false}
-                placeholder={
-                  configured && initial.hasPrivateKey
-                    ? "Dejar vacío para conservar la clave guardada"
-                    : "-----BEGIN PRIVATE KEY-----"
-                }
-                value={privateKeyPem}
-                onChange={(event) => setPrivateKeyPem(event.target.value)}
-                className="font-mono text-xs"
-              />
-              <FieldDescription>
-                Solo escritura: se guarda pero nunca se vuelve a mostrar.
-              </FieldDescription>
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="passphrase">
-                Passphrase de la clave (opcional)
-              </FieldLabel>
-              <Input
-                id="passphrase"
-                type="password"
-                autoComplete="off"
-                value={privateKeyPassphrase}
-                onChange={(event) =>
-                  setPrivateKeyPassphrase(event.target.value)
-                }
-              />
-            </Field>
-
-            <div className="flex items-center gap-3">
-              <Button type="submit" disabled={!canSave || mutation.isPending}>
-                {mutation.isPending ? "Guardando…" : "Guardar"}
-              </Button>
-              {mutation.isSuccess ? (
-                <span className="text-sm text-emerald-600 dark:text-emerald-400">
-                  Configuración guardada.
-                </span>
-              ) : null}
-              {mutation.isError ? (
-                <span className="text-sm text-destructive">
-                  {(mutation.error as Error).message}
-                </span>
-              ) : null}
-            </div>
-          </FieldGroup>
-        </form>
-      </CardContent>
-    </Card>
   );
 }
 
