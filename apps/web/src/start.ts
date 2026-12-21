@@ -19,11 +19,14 @@ const csrfMiddleware = createCsrfMiddleware({
 export const startInstance = createStart(() => ({
   serializationAdapters: [userFacingErrorAdapter],
   functionMiddleware: [sentryGlobalFunctionMiddleware],
-  requestMiddleware: [
-    sentryGlobalRequestMiddleware,
-    csrfMiddleware,
-    clerkMiddleware({
-      authorizedParties: clerkAuthorizedParties({ port: 4000 }),
-    }),
-  ],
+  // Hydration also reads these options, but only the server has Clerk's trusted origins.
+  requestMiddleware: import.meta.env.SSR
+    ? [
+        sentryGlobalRequestMiddleware,
+        csrfMiddleware,
+        clerkMiddleware({
+          authorizedParties: clerkAuthorizedParties({ port: 4000 }),
+        }),
+      ]
+    : [],
 }));
