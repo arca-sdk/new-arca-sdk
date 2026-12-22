@@ -264,16 +264,7 @@ function Home() {
   return (
     /* The catalog query needs the Clerk identity on the Convex socket. */
     <Authenticated>
-      {/* Keyed so the class state resets when the issuer settings change
-          (e.g. plain A → A con leyenda). */}
-      <PosTicket
-        key={
-          settings.configured
-            ? `${settings.issuerIvaCondition}:${settings.facturaALeyenda}`
-            : "tickets"
-        }
-        settings={settings}
-      />
+      <PosTicket settings={settings} />
     </Authenticated>
   );
 }
@@ -442,6 +433,15 @@ function PosTicket({ settings }: { settings: SettingsView }) {
     setReceptorCondicionIVAId(String(RECEPTOR_CONDITIONS_A[0].id));
     setReceptorDoc("");
   }
+  // Setup can finish on another device. Reset just the fiscal fields so an
+  // open cart and its sale operation ID survive a settings refresh.
+  const classKey = classes.join(",");
+  const [previousClassKey, setPreviousClassKey] = useState(classKey);
+  if (classKey !== previousClassKey) {
+    setPreviousClassKey(classKey);
+    resetReceiver();
+  }
+
   /** Whole-ticket discount (e.g. cash payment) as typed, e.g. "10". */
   const [globalDiscount, setGlobalDiscount] = useState("");
   /**

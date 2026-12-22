@@ -77,16 +77,7 @@ function Home() {
 
   return (
     <div className="flex flex-col gap-8">
-      {/* Keyed by issuer condition + leyenda flag so the class state resets
-          to the new default when the settings change (e.g. A → ALEY). */}
-      <InvoiceForm
-        key={
-          settings.configured
-            ? `${settings.issuerIvaCondition}:${settings.facturaALeyenda}`
-            : "tickets"
-        }
-        settings={settings}
-      />
+      <InvoiceForm settings={settings} />
       {/* `listInvoices` requires an identity, so wait until the Convex client
           has the Clerk token rather than firing an unauthenticated query. */}
       <Authenticated>
@@ -97,6 +88,7 @@ function Home() {
 }
 
 function InvoiceForm({ settings }: { settings: SettingsView }) {
+  const [rawAmount, setRawAmount] = useState("");
   const classes = settings.configured
     ? availableInvoiceClasses(settings.issuerIvaCondition, settings.facturaALeyenda)
     : [];
@@ -106,10 +98,18 @@ function InvoiceForm({ settings }: { settings: SettingsView }) {
   const [receiver, setReceiver] = useState(() =>
     settings.configured ? defaultReceiver(classes) : undefined,
   );
+  // A settings refresh must keep a failed ticket's retry and operation ID.
+  // If the cashier has started typing a ticket, keep Enter on that ticket
+  // until they submit or clear it, even if setup finishes elsewhere.
+  const classKey = classes.join(",");
+  const [previousClassKey, setPreviousClassKey] = useState(classKey);
+  if (classKey !== previousClassKey && (receiver || rawAmount === "")) {
+    setPreviousClassKey(classKey);
+    setReceiver(settings.configured ? defaultReceiver(classes) : undefined);
+  }
   function editReceiver(change: Partial<Receiver>) {
     setReceiver((current) => current && { ...current, ...change });
   }
-  const [rawAmount, setRawAmount] = useState("");
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
   const [printable, setPrintable] = useState<PrintableInvoice | undefined>();
   /** Whether the approved invoice should go straight to the printer. */
@@ -259,7 +259,7 @@ function InvoiceForm({ settings }: { settings: SettingsView }) {
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (settings.configured) issueInvoice(false);
+    if (receiver) issueInvoice(false);
     else sell();
   }
 
@@ -294,11 +294,16 @@ function InvoiceForm({ settings }: { settings: SettingsView }) {
             <CardTitle>Nuevo ticket</CardTitle>
             <CardDescription>
               Ingresá el importe y presioná Enter para registrar la venta e
-              imprimir un ticket no fiscal. Para emitir facturas,{" "}
-              <Link to="/settings" className="underline underline-offset-4">
-                configurá ARCA
-              </Link>
-              .
+              imprimir un ticket no fiscal.{" "}
+              {!settings.configured && (
+                <>
+                  Para emitir facturas,{" "}
+                  <Link to="/settings" className="underline underline-offset-4">
+                    configurá ARCA
+                  </Link>
+                  .
+                </>
+              )}
             </CardDescription>
           </>
         )}
@@ -350,7 +355,7 @@ function InvoiceForm({ settings }: { settings: SettingsView }) {
               />
             </div>
             <div className="flex flex-wrap gap-2">
-              {settings.configured && (
+              {receiver && (
                 <>
                   <Button
                     type="submit"
@@ -378,12 +383,12 @@ function InvoiceForm({ settings }: { settings: SettingsView }) {
                 </>
               )}
               <Button
-                type={settings.configured ? "button" : "submit"}
-                variant={settings.configured ? "secondary" : "default"}
+                type={receiver ? "button" : "submit"}
+                variant={receiver ? "secondary" : "default"}
                 size="lg"
                 className="h-12 flex-1 px-4 sm:flex-none"
                 disabled={!canSell}
-                onClick={settings.configured ? sell : undefined}
+                onClick={receiver ? sell : undefined}
               >
                 {saleMutation.isPending
                   ? `Registrando… ${formatCents(saleMutation.variables.amountCents)}`
