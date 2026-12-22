@@ -1,5 +1,9 @@
 import { useState } from "react";
-import { OrganizationProfile } from "@clerk/tanstack-react-start";
+import { ArrowLeftRight } from "lucide-react";
+import {
+  OrganizationList,
+  OrganizationProfile,
+} from "@clerk/tanstack-react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -16,6 +20,7 @@ import {
   listPendingMembers,
   removePendingMember,
 } from "./functions.ts";
+import { switchOptions } from "./organization-switcher.tsx";
 import type { AddMemberResult } from "./members.ts";
 
 const addedDate = new Intl.DateTimeFormat("es-AR", {
@@ -24,7 +29,13 @@ const addedDate = new Intl.DateTimeFormat("es-AR", {
   timeZone: "America/Argentina/Buenos_Aires",
 });
 
-export function Team({ orgId }: { orgId: string }) {
+export function Team({
+  orgId,
+  pickerUrl,
+}: {
+  orgId: string;
+  pickerUrl: string;
+}) {
   const queryClient = useQueryClient();
   const queryKey = ["pending-members", orgId];
   const pending = useQuery({ queryKey, queryFn: () => listPendingMembers() });
@@ -159,7 +170,17 @@ export function Team({ orgId }: { orgId: string }) {
           appearance={{
             elements: { membersPageInviteButton: { display: "none" } },
           }}
-        />
+        >
+          <OrganizationProfile.Page label="general" />
+          <OrganizationProfile.Page label="members" />
+          <OrganizationProfile.Page
+            label="Cambiar de organización"
+            labelIcon={<ArrowLeftRight size={16} />}
+            url="switch-organization"
+          >
+            <OrganizationList {...switchOptions(pickerUrl)} />
+          </OrganizationProfile.Page>
+        </OrganizationProfile>
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 import { Link, Outlet, createFileRoute } from "@tanstack/react-router";
 import { UserButton } from "@clerk/tanstack-react-start";
 import { Authenticated } from "convex/react";
+import { OrganizationSwitcher } from "@arca-sdk/members/organization-switcher";
 import {
   MobileNav,
   MobileNavGroup,
@@ -48,7 +49,7 @@ function AdminShell() {
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-4xl flex-col px-4 print:min-h-0 print:max-w-none print:px-0">
-      <header className="flex items-center justify-between gap-4 border-b py-4 print:hidden">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b py-4 print:hidden">
         <div className="flex items-center gap-3">
           <MobileNav className="lg:hidden">
             <MobileNavGroup label="Menú">
@@ -67,16 +68,17 @@ function AdminShell() {
           </Link>
           <EnvironmentBadge />
         </div>
-        <div className="flex items-center gap-3 text-sm">
-          <nav className="hidden flex-wrap items-center justify-end gap-1 lg:flex">
-            {links.map((link) => (
-              <Link key={link.to} to={link.to} className={navLinkClass}>
-                {link.label}
-              </Link>
-            ))}
-          </nav>
+        <div className="flex items-center gap-1 text-sm sm:gap-3">
+          <OrganizationSwitcher pickerUrl="/business" />
           <UserButton />
         </div>
+        <nav className="hidden w-full flex-wrap items-center justify-between gap-1 text-sm lg:flex">
+          {links.map((link) => (
+            <Link key={link.to} to={link.to} className={navLinkClass}>
+              {link.label}
+            </Link>
+          ))}
+        </nav>
       </header>
       <main className="flex flex-1 flex-col gap-6 py-8 print:py-0">
         <UpdateBanner className="print:hidden" />

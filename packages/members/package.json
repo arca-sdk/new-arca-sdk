@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./team": "./src/team.tsx",
+    "./organization-switcher": "./src/organization-switcher.tsx",
     "./organization-picker": "./src/organization-picker.tsx"
   },
   "scripts": {
@@ -15,7 +16,8 @@
     "@clerk/tanstack-react-start": "catalog:",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
-    "@tanstack/react-start": "catalog:"
+    "@tanstack/react-start": "catalog:",
+    "lucide-react": "catalog:"
   },
   "peerDependencies": {
     "react": "catalog:",

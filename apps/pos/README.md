@@ -790,8 +790,13 @@ En el dashboard de Clerk:
 - **Organizations** activado, con membresía opcional (la aplicación es la que
   exige un negocio: `_authed` manda a `/business` a la sesión que no tiene
   uno activo).
-- Límite de organizaciones que puede crear un usuario: **1**. La aplicación
-  no tiene selector de negocio una vez adentro.
+- Límite de organizaciones que puede crear un usuario: **1**. Puede
+  pertenecer a varios equipos con la misma cuenta.
+
+Para cambiar de negocio, usá el selector junto a tu foto de perfil en
+las pantallas de administración.
+También podés hacerlo desde **Equipo → Cambiar de organización** si
+administrás el equipo actual.
 
 `/business` revisa los ingresos pendientes al iniciar sesión sin un
 negocio activo. Si la persona pertenece a un solo negocio, entra

@@ -14,7 +14,8 @@ export const Route = createFileRoute("/business")({
       throw redirect({ href: "/sign-in" });
     }
     if (orgId) {
-      throw redirect({ to: "/" });
+      // Switching organizations must also reset cached settings and Convex data.
+      throw redirect({ href: "/", reloadDocument: true });
     }
   },
   component: () => <OrganizationPicker kind="negocio" />,
