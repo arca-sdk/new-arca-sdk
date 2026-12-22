@@ -3,62 +3,58 @@ name: Release to production
 on:
   workflow_dispatch:
 
-permissions: {}
-
 concurrency:
   group: release-main
   cancel-in-progress: false
 
+permissions: {}
+
 jobs:
-  # The main ruleset requires both this check and a successful deployment
-  # to release-main. GitHub only allows the dev branch into that environment.
-  production-source:
+  release:
+    if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: release-main
     permissions:
       actions: read
-      contents: read
     steps:
-      - name: Verify the selected dev commit passed push CI
+      - name: Verify the selected dev commit passed CI
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          repo="repos/$GITHUB_REPOSITORY"
-          if [[ "$GITHUB_REF" != refs/heads/dev || "$(gh api "$repo/git/ref/heads/dev" --jq '.object.sha')" != "$GITHUB_SHA" ]]; then
-            echo "::error::Select the current tip of dev to release."
-            exit 1
-          fi
-          result=$(gh api "$repo/actions/workflows/ci.yml/runs?branch=dev&event=push&head_sha=$GITHUB_SHA&per_page=1" \
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          result=$(gh api "$runs?branch=dev&event=push&head_sha=$GITHUB_SHA&per_page=1" \
             --jq '.workflow_runs[0].conclusion')
           if [[ "$result" != success ]]; then
-            echo "::error::Wait for push CI to pass on dev at $GITHUB_SHA before releasing."
+            echo "::error::The dev push CI run for $GITHUB_SHA must succeed before release."
             exit 1
           fi
 
-  release:
-    needs: production-source
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Fast-forward main to the verified commit
+      - name: Create a repository-scoped release token for protected main
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Fast-forward main to the selected commit
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           set -euo pipefail
           git_api="repos/$GITHUB_REPOSITORY/git"
-          main=$(gh api "$git_api/ref/heads/main" --jq '.object.sha')
           dev=$(gh api "$git_api/ref/heads/dev" --jq '.object.sha')
           if [[ "$dev" != "$GITHUB_SHA" ]]; then
-            echo "::error::dev moved. Review the new commit and start a fresh release."
+            echo "::error::dev moved since dispatch. Review the new commit and start a new release."
             exit 1
           fi
+          main=$(gh api "$git_api/ref/heads/main" --jq '.object.sha')
           if [[ "$main" == "$GITHUB_SHA" ]]; then
             echo "main is already at $GITHUB_SHA."
             exit 0
           fi
+          # GitHub enforces ancestry at write time, even if another push races us.
           gh api --method PATCH "$git_api/refs/heads/main" \
             -f sha="$GITHUB_SHA" -F force=false --jq '.object.sha'

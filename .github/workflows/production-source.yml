@@ -3,21 +3,20 @@ name: Production branch protection
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, edited]
 
 permissions: {}
 
 jobs:
-  check-pr-target:
+  production-source:
     runs-on: ubuntu-latest
     steps:
-      - name: Explain how to release
+      - name: Verify the source branch and repository
         env:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
-          if [[ "$HEAD_REPO" == "$GITHUB_REPOSITORY" && "$GITHUB_HEAD_REF" == dev ]]; then
-            echo "::error::Close this PR and run Release to production from dev. Merging a PR would create different history on main."
-          else
-            echo "::error::Feature and fix PRs must target dev. Change the base branch to dev."
+          if [[ "$HEAD_REPO" != "$GITHUB_REPOSITORY" || "$GITHUB_HEAD_REF" != dev ]]; then
+            echo "::error::Only this repository's dev branch can target main. Retarget your PR to dev."
+            exit 1
           fi
-          exit 1
+          echo "Source verified. Use Release to production from dev to fast-forward main."

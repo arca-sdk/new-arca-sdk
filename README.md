@@ -182,16 +182,20 @@ The workflow verifies the selected commit, then fast-forwards `main` without
 creating a merge commit. If `dev` moves, review the new tip and run it again.
 If the branches diverge, reconcile the changes through a PR to `dev`.
 
-GitHub restricts the `release-main` environment to the `dev` branch. The
-`main` ruleset requires a successful deployment to that environment and the
-`production-source` check from GitHub Actions. Keep the environment and check
-names in sync with the ruleset. Force pushes and deletions are blocked.
+Only the release GitHub App can update `main`. The `production-source` check
+flags PRs targeting `main` from any source except this repository's `dev`.
+Even when that check passes, use the release workflow. A separate ruleset
+blocks force pushes and deletions of `main` for everyone, including the app.
+
+GitHub restricts the `release-main` environment to `dev`. The workflow uses
+its `RELEASE_APP_CLIENT_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret to
+request a short-lived token scoped to this repository. The app is shared with
+`lossabios`, so check which key each repository uses before revoking a key.
 
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request and on pushes to `dev`
-and `main` from outside GitHub Actions. A release uses the built-in token, so
-it relies on the CI run for the identical `dev` commit. CI runs
+and `main`, including releases made by the app. CI runs
 `pnpm install --frozen-lockfile`, then `pnpm lint` (Oxlint), `pnpm check`
 (`tsc --noEmit` in every package, after building `@arca-sdk/core`) and
 `pnpm test` (Vitest). It needs no secrets or env vars because the apps'
