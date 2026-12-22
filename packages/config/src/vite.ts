@@ -45,7 +45,8 @@ export function defineAppConfig({ port }: AppConfigOptions): UserConfigExport {
     const resolvedPort = resolveDevPort(mode, port);
     const env = loadEnv(mode, process.cwd(), "");
     const version = resolveAppVersion();
-    const upload = Boolean(env.SENTRY_AUTH_TOKEN && env.SENTRY_ORG && env.SENTRY_PROJECT);
+    // Sentry infers the organization from an org token and checks the slug for other tokens.
+    const upload = Boolean(env.SENTRY_AUTH_TOKEN && env.SENTRY_PROJECT);
     // Vercel's integration sets SENTRY_DSN. Only the public DSN and environment
     // belong in the client bundle. A preview also runs a production Vite build.
     process.env.VITE_SENTRY_DSN = env.VITE_SENTRY_DSN ?? env.SENTRY_DSN ?? "";

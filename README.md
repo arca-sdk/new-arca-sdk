@@ -103,7 +103,8 @@ stays unloaded. Both load when the browser is idle.
 | `SENTRY_DSN` | Build and server runtime | Public project DSN for browser and server errors |
 | `VITE_SENTRY_DSN` | Build or local development | Optional override for the browser. Also used as a fallback if set at server runtime. |
 | `VITE_SENTRY_ENVIRONMENT` | Build or local development | Optional browser environment label, defaulting to `VERCEL_ENV` or Vite mode |
-| `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_AUTH_TOKEN` | Build only | Set all three to upload hidden source maps. Keep the token secret. |
+| `SENTRY_PROJECT`, `SENTRY_AUTH_TOKEN` | Build only | Project slug and secret auth token for uploading hidden source maps. |
+| `SENTRY_ORG` | Build only | Organization slug. Omit it when using an organization auth token (`sntrys_…`). |
 
 **PostHog** uses `posthog-js` slim. All three apps send anonymous pageviews
 with route templates and fixed events for invoice outcomes, tickets, table
