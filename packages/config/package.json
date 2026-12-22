@@ -16,14 +16,14 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@babel/core": "^7.29.20",
+    "@babel/core": "^7.29.21",
     "@rolldown/plugin-babel": "^0.3.2",
     "@tailwindcss/vite": "^4.3.5",
     "@sentry/tanstackstart-react": "catalog:",
     "@tanstack/react-start": "catalog:",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "babel-plugin-react-compiler": "^1.0.0",
-    "nitro": "3.0.261211-rc",
+    "nitro": "3.0.261221-rc",
     "vite": "catalog:",
     "vitest": "catalog:"
   },
