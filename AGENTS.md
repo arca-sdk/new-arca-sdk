@@ -1,5 +1,12 @@
 # ARCA SDK
 
+## Branches and releases
+
+- Start feature and fix branches from `origin/dev`. Open PRs against `dev`
+  and verify the base is still `dev` before merging.
+- Only release when explicitly requested. Run **Release to production** from
+  `dev`. Never push or merge a PR directly into `main`.
+
 ## Terminology
 
 - ARCA, formerly AFIP, is Argentina's tax authority.

@@ -170,9 +170,28 @@ CUIT autofill uses the environment selected in the form. Production calls Padró
 and homologación calls v3. [ARCA schedules v3 for production in February 2027](https://www.arca.gob.ar/ws/documentacion/catalogo.asp).
 WSFE authorization works independently.
 
+## Branches and releases
+
+Start work from `origin/dev` and target `dev` for every pull request.
+`main` is production. To release, wait for push CI to pass on the current
+`dev` commit, then open [Release to production](https://github.com/arca-sdk/new-arca-sdk/actions/workflows/release.yml)
+and choose **Run workflow** on `dev`. Check the resulting production deployments
+in Vercel.
+
+The workflow verifies the selected commit, then fast-forwards `main` without
+creating a merge commit. If `dev` moves, review the new tip and run it again.
+If the branches diverge, reconcile the changes through a PR to `dev`.
+
+GitHub restricts the `release-main` environment to the `dev` branch. The
+`main` ruleset requires a successful deployment to that environment and the
+`production-source` check from GitHub Actions. Keep the environment and check
+names in sync with the ruleset. Force pushes and deletions are blocked.
+
 ## CI
 
-`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`:
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `dev`
+and `main` from outside GitHub Actions. A release uses the built-in token, so
+it relies on the CI run for the identical `dev` commit. CI runs
 `pnpm install --frozen-lockfile`, then `pnpm lint` (Oxlint), `pnpm check`
 (`tsc --noEmit` in every package, after building `@arca-sdk/core`) and
 `pnpm test` (Vitest). It needs no secrets or env vars because the apps'
