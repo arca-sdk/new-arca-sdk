@@ -207,6 +207,7 @@ describe("summarizeDays", () => {
     expect(summary.discountCents).toBe(150);
     expect(summary.units).toBe(11);
     expect(summary.averageTicketCents).toBe(460);
+    expect(summary.averageDailySalesCents).toBe(767);
     expect(summary.unitsPerTicket).toBeCloseTo(2.2);
     expect(summary.hours[10]).toEqual({ tickets: 2, cents: 1_000 });
     expect(summary.weekdays[0]).toEqual({ tickets: 4, cents: 2_000 });
@@ -215,6 +216,15 @@ describe("summarizeDays", () => {
       { method: "cash", tickets: 4, cents: 2_000 },
       { method: "debit", tickets: 2, cents: 1_000 },
     ]);
+  });
+
+  it("averages revenue over only the days with at least one ticket", () => {
+    const summary = summarizeDays([
+      day("2026-09-01", { tickets: 3, revenueCents: 1_000 }),
+      day("2026-09-02", { tickets: 0, revenueCents: 0 }),
+      day("2026-12-21", { tickets: 1, revenueCents: 0 }),
+    ]);
+    expect(summary.averageDailySalesCents).toBe(500);
   });
 
   it("adds up the costs, taking a day from before they were recorded as none", () => {
@@ -231,6 +241,7 @@ describe("summarizeDays", () => {
     const summary = summarizeDays([]);
     expect(summary.tickets).toBe(0);
     expect(summary.averageTicketCents).toBe(0);
+    expect(summary.averageDailySalesCents).toBe(0);
     expect(summary.unitsPerTicket).toBe(0);
     expect(summary.payments).toEqual([]);
   });
