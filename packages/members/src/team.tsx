@@ -3,6 +3,7 @@ import { ArrowLeftRight } from "lucide-react";
 import {
   OrganizationList,
   OrganizationProfile,
+  useAuth,
 } from "@clerk/tanstack-react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -20,6 +21,7 @@ import {
   listPendingMembers,
   removePendingMember,
 } from "./functions.ts";
+import { teamHeaders } from "./team-auth.ts";
 import { switchOptions } from "./organization-switcher.tsx";
 import type { AddMemberResult } from "./members.ts";
 
@@ -36,14 +38,24 @@ export function Team({
   orgId: string;
   pickerUrl: string;
 }) {
+  const auth = useAuth();
   const queryClient = useQueryClient();
   const queryKey = ["pending-members", orgId];
-  const pending = useQuery({ queryKey, queryFn: () => listPendingMembers() });
+  const pending = useQuery({
+    queryKey,
+    enabled: typeof window !== "undefined" && auth.orgId === orgId,
+    queryFn: async () =>
+      listPendingMembers({ headers: await teamHeaders(orgId, auth) }),
+  });
   const [email, setEmail] = useState("");
   // Refresh Clerk's list even if the membership write lost its response.
   const [profileKey, setProfileKey] = useState(0);
   const add = useMutation({
-    mutationFn: () => addMemberByEmail({ data: { email } }),
+    mutationFn: async () =>
+      addMemberByEmail({
+        headers: await teamHeaders(orgId, auth),
+        data: { email },
+      }),
     onSuccess: (result) => {
       if (result.status === "added" || result.status === "pending")
         setEmail("");
@@ -60,8 +72,11 @@ export function Team({
     },
   });
   const remove = useMutation({
-    mutationFn: (address: string) =>
-      removePendingMember({ data: { email: address } }),
+    mutationFn: async (address: string) =>
+      removePendingMember({
+        headers: await teamHeaders(orgId, auth),
+        data: { email: address },
+      }),
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
 

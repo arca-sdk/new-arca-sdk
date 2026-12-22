@@ -1,11 +1,22 @@
 import { auth, clerkClient } from "@clerk/tanstack-react-start/server";
 import { createServerFn } from "@tanstack/react-start";
+import { getRequestHeaders } from "@tanstack/react-start/server";
 import * as members from "./members.ts";
+import { expectedOrgHeader } from "./team-auth.ts";
 
 async function requireAdminOrgId() {
   const { userId, orgId, orgRole } = await auth();
   if (!userId || !orgId || orgRole !== "org:admin") {
     throw new Error("Solo un administrador puede gestionar el equipo.");
+  }
+  // Clerk middleware verifies the bearer token. The tab's organization
+  // is only a consistency check. Never use it to select the team.
+  const headers = getRequestHeaders();
+  if (
+    !headers.get("Authorization")?.startsWith("Bearer ") ||
+    headers.get(expectedOrgHeader) !== orgId
+  ) {
+    throw new Error("No se pudo confirmar la organización. Recargá la página.");
   }
   return orgId;
 }
