@@ -105,8 +105,12 @@ En el dashboard de Clerk:
 - **Organizations** activado, con membresía opcional (la aplicación es la que
   exige un restaurante: `_authed` manda a `/select-org` a la sesión que no
   tiene uno activo).
-- Límite de organizaciones que puede crear un usuario: **1**. La aplicación
-  no tiene selector de restaurante una vez adentro.
+- Límite de organizaciones que puede crear un usuario: **1**. Puede
+  pertenecer a varios equipos con la misma cuenta.
+
+Para cambiar de restaurante, usá el selector junto a tu foto de perfil.
+También podés hacerlo desde **Equipo → Cambiar de organización** si
+administrás el equipo actual.
 
 `/select-org` revisa los ingresos pendientes al iniciar sesión sin un
 restaurante activo. Si la persona pertenece a un solo restaurante, entra

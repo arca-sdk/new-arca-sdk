@@ -17,5 +17,5 @@ export const Route = createFileRoute("/_authed/members/$")({
 
 function MembersPage() {
   const { orgId } = Route.useRouteContext();
-  return <Team key={orgId} orgId={orgId} />;
+  return <Team key={orgId} orgId={orgId} pickerUrl="/select-org" />;
 }

@@ -16,6 +16,7 @@ import { ConvexProviderWithClerk } from "convex/react-clerk";
 import type { ConvexReactClient } from "convex/react";
 import { withTokenRetry } from "@arca-sdk/ui/lib/outage-auth";
 import { Badge } from "@arca-sdk/ui/components/badge";
+import { OrganizationSwitcher } from "@arca-sdk/members/organization-switcher";
 import {
   MobileNav,
   MobileNavGroup,
@@ -148,13 +149,14 @@ function AppShell() {
         </div>
         <Show when="signed-in">
           <div className="flex items-center gap-3 text-sm">
-            <nav className="hidden items-center gap-1 lg:flex">
+            <nav className="hidden flex-wrap items-center justify-end gap-1 lg:flex">
               {navLinks.map((link) => (
                 <Link key={link.to} to={link.to} className={navLinkClass}>
                   {link.label}
                 </Link>
               ))}
             </nav>
+            <OrganizationSwitcher pickerUrl="/select-org" />
             <UserButton />
           </div>
         </Show>
