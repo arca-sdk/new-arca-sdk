@@ -14,6 +14,7 @@ import {
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
 import {
+  availableInvoiceClasses,
   discountBreakdown,
   invoiceClassLabel,
   type InvoiceClass,
@@ -37,6 +38,27 @@ import {
   type ScaleTemplate,
 } from "./barcodes.ts";
 import { ticketLookupCode } from "./ticket-code.ts";
+import type { SettingsView } from "#/server/functions";
+
+/** Issuer details for invoicing tickets and printing fiscal receipts. */
+export interface Issuer {
+  environment: "production" | "homologacion";
+  cuit: number;
+  /** The factura classes the issuer may emit (see availableInvoiceClasses). */
+  invoiceClasses: InvoiceClass[];
+}
+
+export function issuerFromSettings(settings: SettingsView): Issuer | undefined {
+  if (!settings.configured) return undefined;
+  return {
+    environment: settings.environment,
+    cuit: settings.cuit,
+    invoiceClasses: availableInvoiceClasses(
+      settings.issuerIvaCondition,
+      settings.facturaALeyenda,
+    ),
+  };
+}
 
 /**
  * A stored ticket as the screens list it, whether it came from `invoices`

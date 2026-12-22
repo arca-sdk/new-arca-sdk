@@ -68,8 +68,6 @@ import {
 
 export const Route = createFileRoute("/_authed/")({ component: Home });
 
-type ConfiguredSettings = Extract<SettingsView, { configured: true }>;
-
 function Home() {
   const { data: settings } = useQuery(settingsQueryOptions);
 
@@ -77,29 +75,16 @@ function Home() {
     return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
 
-  if (!settings.configured) {
-    return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Falta configurar ARCA</CardTitle>
-          <CardDescription>
-            Antes de emitir facturas hay que cargar el CUIT, el punto de venta,
-            el certificado y la clave privada.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Button render={<Link to="/settings" />}>Ir a Configuración</Button>
-        </CardContent>
-      </Card>
-    );
-  }
-
   return (
     <div className="flex flex-col gap-8">
       {/* Keyed by issuer condition + leyenda flag so the class state resets
           to the new default when the settings change (e.g. A → ALEY). */}
       <InvoiceForm
-        key={`${settings.issuerIvaCondition}:${settings.facturaALeyenda}`}
+        key={
+          settings.configured
+            ? `${settings.issuerIvaCondition}:${settings.facturaALeyenda}`
+            : "tickets"
+        }
         settings={settings}
       />
       {/* `listInvoices` requires an identity, so wait until the Convex client
@@ -111,20 +96,18 @@ function Home() {
   );
 }
 
-function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
-  const pointOfSale = settings.pointOfSale;
-  const classes = availableInvoiceClasses(
-    settings.issuerIvaCondition,
-    settings.facturaALeyenda,
-  );
+function InvoiceForm({ settings }: { settings: SettingsView }) {
+  const classes = settings.configured
+    ? availableInvoiceClasses(settings.issuerIvaCondition, settings.facturaALeyenda)
+    : [];
   // One state for the class and the receiver, so an answered factura can
   // reset them only if all of them still hold what it was sent with (see
   // receiverAfterInvoice).
-  const [receiver, setReceiver] = useState(() => defaultReceiver(classes));
-  const { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc } =
-    receiver;
+  const [receiver, setReceiver] = useState(() =>
+    settings.configured ? defaultReceiver(classes) : undefined,
+  );
   function editReceiver(change: Partial<Receiver>) {
-    setReceiver((current) => ({ ...current, ...change }));
+    setReceiver((current) => current && { ...current, ...change });
   }
   const [rawAmount, setRawAmount] = useState("");
   const [result, setResult] = useState<CreateInvoiceResult | undefined>();
@@ -139,10 +122,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
   // a factura recorded for other fiscal data.
   const invoiceOperation = useOperationId([
     rawAmount,
-    invoiceClass,
-    receptorCuit,
-    receptorCondicionIVAId,
-    receptorDoc,
+    receiver?.invoiceClass,
+    receiver?.receptorCuit,
+    receiver?.receptorCondicionIVAId,
+    receiver?.receptorDoc,
   ]);
   const saleOperation = useOperationId([rawAmount]);
   const printHotkeyLabel = useHotkeyLabel(INVOICE_HOTKEYS.createAndPrint);
@@ -169,7 +152,9 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
       // after a Factura A issues every sale after it as an A. A rejected
       // one keeps the form, for the operator to fix and resend.
       if (data.status !== "rejected") {
-        setReceiver((current) => receiverAfterInvoice(current, sent, classes));
+        setReceiver((current) =>
+          current && receiverAfterInvoice(current, sent, classes),
+        );
       }
       if (data.status === "pending") {
         // ARCA's answer never came (or ARCA could not be reached): the sale
@@ -212,16 +197,20 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
       : undefined;
   // The A family cannot be issued without an 11-digit receiver CUIT.
   const receptorReady =
-    !isFacturaAFamily(invoiceClass) ||
-    receptorCuit.replaceAll(/\D/g, "").length === 11;
+    !receiver ||
+    !isFacturaAFamily(receiver.invoiceClass) ||
+    receiver.receptorCuit.replaceAll(/\D/g, "").length === 11;
 
   const busy = mutation.isPending || saleMutation.isPending;
-  const canSubmit = amountCents !== undefined && receptorReady && !busy;
   // A sale without invoice needs no receiver, only an amount.
   const canSell = amountCents !== undefined && !busy;
+  const canInvoice =
+    settings.configured && receiver !== undefined && receptorReady && canSell;
 
-  function submit(print: boolean) {
-    if (!canSubmit) return;
+  function issueInvoice(print: boolean) {
+    if (!canInvoice) return;
+    const { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc } =
+      receiver;
     setResult(undefined);
     setPrintable(undefined);
     setSaleResult(undefined);
@@ -270,55 +259,81 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
 
   function onSubmit(event: React.FormEvent) {
     event.preventDefault();
-    submit(false);
+    if (settings.configured) issueInvoice(false);
+    else sell();
   }
 
-  // Plain Enter submits the form; the chord also prints the ticket.
-  useHotkey(INVOICE_HOTKEYS.createAndPrint, () => submit(true), canSubmit);
+  // Plain Enter runs the primary action. The ticket shortcut works in both modes.
+  useHotkey(
+    INVOICE_HOTKEYS.createAndPrint,
+    () => issueInvoice(true),
+    canInvoice,
+  );
   useHotkey(INVOICE_HOTKEYS.saleAndPrint, sell, canSell);
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>
-          {invoiceClass
-            ? `Nueva ${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])}`
-            : "Nueva Factura"}
-        </CardTitle>
-        <CardDescription>
-          {isFacturaAFamily(invoiceClass)
-            ? "Cliente identificado"
-            : "Consumidor final"}
-          ,
-          punto de venta {String(pointOfSale).padStart(4, "0")}. Ingresá el
-          importe y presioná Enter, o {printHotkeyLabel} para crear e
-          imprimir. {saleHotkeyLabel} registra la venta sin factura e imprime
-          un ticket no fiscal.
-        </CardDescription>
+        {settings.configured && receiver ? (
+          <>
+            <CardTitle>
+              Nueva {invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[receiver.invoiceClass])}
+            </CardTitle>
+            <CardDescription>
+              {isFacturaAFamily(receiver.invoiceClass)
+                ? "Cliente identificado"
+                : "Consumidor final"}
+              , punto de venta {String(settings.pointOfSale).padStart(4, "0")}.
+              Ingresá el importe y presioná Enter, o {printHotkeyLabel} para crear
+              e imprimir. {saleHotkeyLabel} registra la venta sin factura e
+              imprime un ticket no fiscal.
+            </CardDescription>
+          </>
+        ) : (
+          <>
+            <CardTitle>Nuevo ticket</CardTitle>
+            <CardDescription>
+              Ingresá el importe y presioná Enter para registrar la venta e
+              imprimir un ticket no fiscal. Para emitir facturas,{" "}
+              <Link to="/settings" className="underline underline-offset-4">
+                configurá ARCA
+              </Link>
+              .
+            </CardDescription>
+          </>
+        )}
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <form onSubmit={onSubmit} className="flex flex-col gap-3">
-          <InvoiceClassSelector
-            classes={classes}
-            value={invoiceClass}
-            onChange={(value) => editReceiver({ invoiceClass: value })}
-            labels={{ ALEY: "Factura A (Operación sujeta a retención)" }}
-          />
-          <ReceptorFields
-            invoiceClass={invoiceClass}
-            receptorCuit={receptorCuit}
-            onReceptorCuitChange={(value) =>
-              editReceiver({ receptorCuit: value })
-            }
-            receptorCuitInvalid={receptorCuit !== "" && !receptorReady}
-            receptorConditions={RECEPTOR_CONDITIONS_A}
-            receptorCondicionIVAId={receptorCondicionIVAId}
-            onReceptorCondicionIVAIdChange={(value) =>
-              editReceiver({ receptorCondicionIVAId: value })
-            }
-            receptorDoc={receptorDoc}
-            onReceptorDocChange={(value) => editReceiver({ receptorDoc: value })}
-          />
+          {receiver && (
+            <>
+              <InvoiceClassSelector
+                classes={classes}
+                value={receiver.invoiceClass}
+                onChange={(value) => editReceiver({ invoiceClass: value })}
+                labels={{ ALEY: "Factura A (Operación sujeta a retención)" }}
+              />
+              <ReceptorFields
+                invoiceClass={receiver.invoiceClass}
+                receptorCuit={receiver.receptorCuit}
+                onReceptorCuitChange={(value) =>
+                  editReceiver({ receptorCuit: value })
+                }
+                receptorCuitInvalid={
+                  receiver.receptorCuit !== "" && !receptorReady
+                }
+                receptorConditions={RECEPTOR_CONDITIONS_A}
+                receptorCondicionIVAId={receiver.receptorCondicionIVAId}
+                onReceptorCondicionIVAIdChange={(value) =>
+                  editReceiver({ receptorCondicionIVAId: value })
+                }
+                receptorDoc={receiver.receptorDoc}
+                onReceptorDocChange={(value) =>
+                  editReceiver({ receptorDoc: value })
+                }
+              />
+            </>
+          )}
           <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
             <div className="flex flex-1 flex-col gap-2 sm:min-w-64">
               <Label htmlFor="amount">Importe (ARS)</Label>
@@ -335,36 +350,40 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
               />
             </div>
             <div className="flex flex-wrap gap-2">
+              {settings.configured && (
+                <>
+                  <Button
+                    type="submit"
+                    size="lg"
+                    className="h-12 flex-1 px-6 sm:flex-none"
+                    disabled={!canInvoice}
+                  >
+                    {mutation.isPending
+                      ? `Solicitando CAE… ${formatCents(
+                          mutation.variables.data.amountCents,
+                        )}`
+                      : "Crear factura"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="lg"
+                    className="h-12 flex-1 px-4 sm:flex-none"
+                    disabled={!canInvoice}
+                    onClick={() => issueInvoice(true)}
+                  >
+                    Crear e imprimir
+                    <Kbd>{printHotkeyLabel}</Kbd>
+                  </Button>
+                </>
+              )}
               <Button
-                type="submit"
-                size="lg"
-                className="h-12 flex-1 px-6 sm:flex-none"
-                disabled={!canSubmit}
-              >
-                {mutation.isPending
-                  ? `Solicitando CAE… ${formatCents(
-                      mutation.variables.data.amountCents,
-                    )}`
-                  : "Crear factura"}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="lg"
-                className="h-12 flex-1 px-4 sm:flex-none"
-                disabled={!canSubmit}
-                onClick={() => submit(true)}
-              >
-                Crear e imprimir
-                <Kbd>{printHotkeyLabel}</Kbd>
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
+                type={settings.configured ? "button" : "submit"}
+                variant={settings.configured ? "secondary" : "default"}
                 size="lg"
                 className="h-12 flex-1 px-4 sm:flex-none"
                 disabled={!canSell}
-                onClick={sell}
+                onClick={settings.configured ? sell : undefined}
               >
                 {saleMutation.isPending
                   ? `Registrando… ${formatCents(saleMutation.variables.amountCents)}`
@@ -394,10 +413,10 @@ function InvoiceForm({ settings }: { settings: ConfiguredSettings }) {
           />
         ) : null}
 
-        {result ? (
+        {result && settings.configured ? (
           <InvoiceResult
             result={result}
-            pointOfSale={pointOfSale}
+            pointOfSale={settings.pointOfSale}
             printable={printable}
             printOnMount={printRequested}
             business={businessInfo(settings)}
@@ -515,7 +534,7 @@ function SaleResult({
   );
 }
 
-function InvoiceHistory({ settings }: { settings: ConfiguredSettings }) {
+function InvoiceHistory({ settings }: { settings: SettingsView }) {
   const { data: invoices } = useQuery(convexQuery(api.invoices.listInvoices, {}));
   const { data: sales } = useQuery(convexQuery(api.sales.listSales, {}));
   // Both queries return their own latest 20, so the merged top 20 is exact.

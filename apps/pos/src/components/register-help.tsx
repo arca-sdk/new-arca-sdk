@@ -25,11 +25,13 @@ import type { Department } from "#/lib/departments.ts";
 export function RegisterHelpDialog({
   open,
   onOpenChange,
+  invoicingEnabled,
   departments,
   returnFocusTo,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  invoicingEnabled: boolean;
   departments: readonly Department[];
   returnFocusTo: React.RefObject<HTMLElement | null>;
 }) {
@@ -81,12 +83,16 @@ export function RegisterHelpDialog({
           </HelpSection>
 
           <HelpSection title="Cobrar">
-            <HelpRow hotkeys={[INVOICE_HOTKEYS.createAndPrint]}>
-              Facturar e imprimir
-            </HelpRow>
-            <HelpRow hotkeys={[INVOICE_HOTKEYS.create]}>
-              Facturar sin imprimir
-            </HelpRow>
+            {invoicingEnabled && (
+              <>
+                <HelpRow hotkeys={[INVOICE_HOTKEYS.createAndPrint]}>
+                  Facturar e imprimir
+                </HelpRow>
+                <HelpRow hotkeys={[INVOICE_HOTKEYS.create]}>
+                  Facturar sin imprimir
+                </HelpRow>
+              </>
+            )}
             <HelpRow hotkeys={[INVOICE_HOTKEYS.saleAndPrint]}>
               Ticket e imprimir
             </HelpRow>

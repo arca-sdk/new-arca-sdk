@@ -23,7 +23,6 @@ import {
   TableRow,
 } from "@arca-sdk/ui/components/table";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
-import { availableInvoiceClasses } from "@arca-sdk/core/invoice";
 import { businessInfo, type BusinessInfo } from "@arca-sdk/print/lib/receipt";
 import { formatTime, localDayRange } from "@arca-sdk/core/format";
 import { DayPage } from "@arca-sdk/reports/components/day-page";
@@ -35,8 +34,10 @@ import {
 } from "@arca-sdk/reports/lib/search";
 import { settingsQueryOptions } from "#/lib/queries";
 import {
+  issuerFromSettings,
   mergeReceipts,
   receiptsWithProduct,
+  type Issuer,
   type Receipt,
 } from "#/lib/receipts.ts";
 import {
@@ -45,7 +46,7 @@ import {
 } from "@arca-sdk/reports/components/receipt-status";
 import { ReceiptDetail } from "#/components/receipt-detail.tsx";
 import { InvoiceSaleDialog } from "#/components/invoice-sale-dialog.tsx";
-import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
+import { ReturnDialog } from "#/components/return-dialog.tsx";
 import { saveExchange, useExchange } from "#/lib/returns.ts";
 
 /**
@@ -181,16 +182,7 @@ function DayReceipts({ day, filter }: { day: string; filter: ProductFilter }) {
     filter.product === undefined
       ? receipts.map((receipt) => ({ receipt }))
       : receiptsWithProduct(receipts, filter.product, scaleTemplates);
-  const issuer: Issuer | undefined = settings.configured
-    ? {
-        environment: settings.environment,
-        cuit: settings.cuit,
-        invoiceClasses: availableInvoiceClasses(
-          settings.issuerIvaCondition,
-          settings.facturaALeyenda,
-        ),
-      }
-    : undefined;
+  const issuer = issuerFromSettings(settings);
 
   return (
     <>
@@ -337,7 +329,7 @@ function ReceiptList({
               open={openKey === receipt.key}
               onToggle={() => toggle(receipt.key)}
               onReturn={() => setReturning(receipt)}
-              onInvoice={() => setInvoicing(receipt)}
+              onInvoice={issuer ? () => setInvoicing(receipt) : undefined}
             />
             {openKey === receipt.key && (
               <ReceiptDetail receipt={receipt} highlight={lines} />
@@ -369,7 +361,7 @@ function ReceiptList({
                   open={open}
                   onToggle={() => toggle(receipt.key)}
                   onReturn={() => setReturning(receipt)}
-                  onInvoice={() => setInvoicing(receipt)}
+                  onInvoice={issuer ? () => setInvoicing(receipt) : undefined}
                 />
               );
             })}
@@ -394,7 +386,7 @@ function ReceiptRows({
   open: boolean;
   onToggle: () => void;
   onReturn: () => void;
-  onInvoice: () => void;
+  onInvoice?: () => void;
 }) {
   const units = receipt.items.reduce((sum, item) => sum + item.quantity, 0);
   return (
@@ -470,7 +462,7 @@ function ReceiptActions({
   open: boolean;
   onToggle: () => void;
   onReturn: () => void;
-  onInvoice: () => void;
+  onInvoice?: () => void;
   className?: string;
 }) {
   return (
@@ -487,7 +479,7 @@ function ReceiptActions({
       {receipt.buildTicket && (
         <PrintTicketButton buildTicket={receipt.buildTicket} size="sm" />
       )}
-      {receipt.invoiceable && (
+      {onInvoice && receipt.invoiceable && (
         <Button
           variant={receipt.pendingInvoice ? "default" : "outline"}
           size="sm"

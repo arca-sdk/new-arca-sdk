@@ -20,7 +20,6 @@ import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@arca-sdk/ui/components/card";
@@ -77,7 +76,6 @@ import {
 } from "#/lib/cart.ts";
 import {
   applyPromotions,
-  availableInvoiceClasses,
   cartTotals,
   classAAuthorizationHint,
   DEFAULT_IVA_RATE_ID,
@@ -91,7 +89,6 @@ import {
   VOUCHER_TYPE_BY_CLASS,
   type InvoiceClass,
   type Promotion,
-  type IssuerIvaCondition,
   type PaymentMethod,
 } from "@arca-sdk/core/invoice";
 import { settingsQueryOptions } from "#/lib/queries";
@@ -131,7 +128,7 @@ import {
 } from "#/lib/scan-route.ts";
 import type { Department } from "#/lib/departments.ts";
 import { parseScanEntry } from "#/lib/entry.ts";
-import { printableLines } from "#/lib/receipts.ts";
+import { issuerFromSettings, printableLines } from "#/lib/receipts.ts";
 import { ticketLookupCode } from "#/lib/ticket-code.ts";
 import { UNLINKED_CREDIT_NOTE_ENABLED } from "#/lib/unlinked-return.ts";
 import {
@@ -264,36 +261,17 @@ function Home() {
     );
   }
 
-  if (!settings.configured) {
-    return (
-      <RegisterScreen>
-        <div className="p-4">
-          <Card>
-            <CardHeader>
-              <CardTitle>Falta configurar ARCA</CardTitle>
-              <CardDescription>
-                Antes de facturar hay que cargar el CUIT, el punto de venta,
-                el certificado y la clave privada.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <Button render={<Link to="/settings" />}>
-                Ir a Configuración
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
-      </RegisterScreen>
-    );
-  }
-
   return (
     /* The catalog query needs the Clerk identity on the Convex socket. */
     <Authenticated>
       {/* Keyed so the class state resets when the issuer settings change
           (e.g. plain A → A con leyenda). */}
       <PosTicket
-        key={`${settings.issuerIvaCondition}:${settings.facturaALeyenda}`}
+        key={
+          settings.configured
+            ? `${settings.issuerIvaCondition}:${settings.facturaALeyenda}`
+            : "tickets"
+        }
         settings={settings}
       />
     </Authenticated>
@@ -322,21 +300,12 @@ function RegisterScreen({
   );
 }
 
-function PosTicket({ settings }: { settings: ConfiguredSettings }) {
-  const issuerCondition: IssuerIvaCondition = settings.issuerIvaCondition;
-  // The rate only reaches ARCA on A/B; a Monotributista's C has no IVA
-  // breakdown, so a manual line carries one only for a Responsable Inscripto.
-  const withIvaRate = issuerCondition === "responsable_inscripto";
-  const classes = availableInvoiceClasses(
-    issuerCondition,
-    settings.facturaALeyenda,
-  );
-  /** The issuer as a nota de crédito's ticket prints it. */
-  const issuer = {
-    environment: settings.environment,
-    cuit: settings.cuit,
-    invoiceClasses: classes,
-  };
+function PosTicket({ settings }: { settings: SettingsView }) {
+  const issuer = issuerFromSettings(settings);
+  const classes = issuer?.invoiceClasses ?? [];
+  // Only A/B invoices send the manual line's IVA rate to ARCA.
+  const withIvaRate =
+    settings.configured && settings.issuerIvaCondition === "responsable_inscripto";
   const convex = useConvex();
   const { data: hasProducts } = useQuery(
     convexQuery(api.products.hasProducts, {}),
@@ -453,7 +422,9 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   /** Whether the approved invoice or recorded sale goes straight to print. */
   const [printRequested, setPrintRequested] = useState(false);
   /* classes[0] is the issuer's default: C for Monotributo, B for RI. */
-  const [invoiceClass, setInvoiceClass] = useState<InvoiceClass>(classes[0]!);
+  const [invoiceClass, setInvoiceClass] = useState<InvoiceClass | undefined>(
+    classes[0],
+  );
   const [receptorCuit, setReceptorCuit] = useState("");
   const [receptorCondicionIVAId, setReceptorCondicionIVAId] = useState(
     String(RECEPTOR_CONDITIONS_A[0].id),
@@ -466,7 +437,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
    * as an A for the same CUIT.
    */
   function resetReceiver() {
-    setInvoiceClass(classes[0]!);
+    setInvoiceClass(classes[0]);
     setReceptorCuit("");
     setReceptorCondicionIVAId(String(RECEPTOR_CONDITIONS_A[0].id));
     setReceptorDoc("");
@@ -691,10 +662,12 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   const mutation = useMutation({
     mutationFn: async ({
+      invoiceClass,
       items,
       operationId,
       exchange: pending,
     }: {
+      invoiceClass: InvoiceClass;
       items: CartRequestItem[];
       print: boolean;
       operationId: string;
@@ -877,6 +850,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
 
   /** The A family needs an identified receiver before the button enables. */
   const receptorReady =
+    !invoiceClass ||
     !isFacturaAFamily(invoiceClass) ||
     receptorCuit.replaceAll(/\D/g, "").length === 11;
 
@@ -1310,13 +1284,6 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
   // Nothing is billed while the server is unreachable: the request could
   // only fail, and the cashier is better told before pressing than after.
   // Scanning is not held back by it, only by `busy`.
-  const canInvoice =
-    lines.length > 0 &&
-    receptorReady &&
-    !globalDiscountInvalid &&
-    exchangeReady &&
-    !busy &&
-    !offline;
   // A sale without invoice needs no receiver, only a non-empty cart.
   const canSell =
     lines.length > 0 &&
@@ -1324,6 +1291,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     exchangeReady &&
     !busy &&
     !offline;
+  const canInvoice = canSell && invoiceClass !== undefined && receptorReady;
 
   // Catalog lines travel as code + count (the server prices them); custom
   // lines travel with the name and price the cashier typed.
@@ -1351,6 +1319,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
     // Same key on a retry, so a factura already authorized for this cart is
     // returned rather than emitted twice.
     mutation.mutate({
+      invoiceClass,
       items: cartItems(),
       print,
       operationId,
@@ -1879,7 +1848,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
                 diferencia queda en él.
               </p>
             )}
-            {classes.length > 1 && (
+            {invoiceClass && classes.length > 1 && (
               <>
                 <InvoiceClassSelector
                   classes={classes}
@@ -1903,32 +1872,36 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
           </div>
 
           <div className="grid grid-cols-2 gap-2">
+            {invoiceClass && (
+              <>
+                <Button
+                  size="lg"
+                  className="h-auto min-h-11 min-w-0 flex-col gap-1 py-1.5 text-center whitespace-normal"
+                  disabled={!canInvoice}
+                  onClick={() => handleInvoice(false)}
+                  title={createHotkeyLabel}
+                >
+                  {mutation.isPending
+                    ? "Facturando…"
+                    : `Facturar (${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])})`}
+                  <Kbd>{createHotkeyLabel}</Kbd>
+                </Button>
+                <Button
+                  size="lg"
+                  variant="outline"
+                  className="h-auto min-h-11 min-w-0 flex-col gap-1 py-1.5 text-center whitespace-normal"
+                  disabled={!canInvoice}
+                  onClick={() => handleInvoice(true)}
+                  title={printHotkeyLabel}
+                >
+                  Facturar e imprimir
+                  <Kbd>{printHotkeyLabel}</Kbd>
+                </Button>
+              </>
+            )}
             <Button
               size="lg"
-              className="h-auto min-h-11 min-w-0 flex-col gap-1 py-1.5 text-center whitespace-normal"
-              disabled={!canInvoice}
-              onClick={() => handleInvoice(false)}
-              title={createHotkeyLabel}
-            >
-              {mutation.isPending
-                ? "Facturando…"
-                : `Facturar (${invoiceClassLabel(VOUCHER_TYPE_BY_CLASS[invoiceClass])})`}
-              <Kbd>{createHotkeyLabel}</Kbd>
-            </Button>
-            <Button
-              size="lg"
-              variant="outline"
-              className="h-auto min-h-11 min-w-0 flex-col gap-1 py-1.5 text-center whitespace-normal"
-              disabled={!canInvoice}
-              onClick={() => handleInvoice(true)}
-              title={printHotkeyLabel}
-            >
-              Facturar e imprimir
-              <Kbd>{printHotkeyLabel}</Kbd>
-            </Button>
-            <Button
-              size="lg"
-              variant="secondary"
+              variant={issuer ? "secondary" : "default"}
               className="h-auto min-h-11 min-w-0 flex-col gap-1 py-1.5 text-center whitespace-normal"
               disabled={!canSell}
               onClick={() => handleSale(false)}
@@ -1950,6 +1923,21 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             </Button>
           </div>
 
+          {!issuer && (
+            <p className="text-sm text-muted-foreground">
+              {isAdmin ? (
+                <>
+                  Para emitir facturas,{" "}
+                  <Link to="/settings" className="underline underline-offset-4">
+                    configurá ARCA
+                  </Link>
+                  .
+                </>
+              ) : (
+                "Para emitir facturas, pedile a un administrador que configure ARCA."
+              )}
+            </p>
+          )}
           {offline && lines.length > 0 && (
             <p className="text-sm text-muted-foreground">
               Sin conexión: facturar y registrar la venta se habilitan cuando
@@ -1976,7 +1964,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
             />
           )}
 
-          {result && (
+          {result && settings.configured && (
             <InvoiceResult
               result={result}
               settings={settings}
@@ -2033,6 +2021,7 @@ function PosTicket({ settings }: { settings: ConfiguredSettings }) {
       <RegisterHelpDialog
         open={helpOpen}
         onOpenChange={setHelpOpen}
+        invoicingEnabled={!!issuer}
         departments={departments}
         returnFocusTo={inputRef}
       />
