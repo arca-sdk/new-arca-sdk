@@ -37,7 +37,8 @@ import {
   parsePriceToCents,
 } from "@arca-sdk/core/format";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
-import { ReturnResult, type Issuer } from "#/components/return-dialog.tsx";
+import { ReturnResult } from "#/components/return-dialog.tsx";
+import type { Issuer } from "#/lib/receipts.ts";
 import { resolveScan, scanLookup, scannedLine } from "#/lib/barcodes";
 import type { CatalogIndexState } from "#/lib/catalog-index.ts";
 import {
@@ -91,7 +92,7 @@ export function UnlinkedReturnDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   business: BusinessInfo;
-  issuer: Issuer;
+  issuer: Issuer | undefined;
   catalog: CatalogIndexState;
   /** A product's code the return starts with one unit of: the one searched. */
   initialCode?: string;
@@ -156,7 +157,7 @@ function UnlinkedReturnForm({
   onExchange,
 }: {
   business: BusinessInfo;
-  issuer: Issuer;
+  issuer: Issuer | undefined;
   catalog: CatalogIndexState;
   initialCode?: string;
   onClose: () => void;
@@ -184,7 +185,7 @@ function UnlinkedReturnForm({
   const priceRef = useRef<HTMLInputElement>(null);
 
   /** The issuer's own class (C for a Monotributista, B for a Responsable Inscripto), to a consumidor final. */
-  const invoiceClass = issuer.invoiceClasses[0]!;
+  const invoiceClass = issuer?.invoiceClasses[0];
 
   const priced = lines.map((line) => {
     const cents = parsePriceToCents(line.price);
@@ -232,7 +233,7 @@ function UnlinkedReturnForm({
               })),
               restock,
               paymentMethod,
-              creditNote: fiscal ? { invoiceClass } : undefined,
+              creditNote: fiscal && invoiceClass ? { invoiceClass } : undefined,
               operationId,
               utcOffsetMinutes: localUtcOffsetMinutes(),
             },
@@ -359,7 +360,10 @@ function UnlinkedReturnForm({
 
   const canSubmit =
     ready && lookups === 0 && !mutation.isPending && !locked && !offline;
-  const creditNoteLabel = invoiceClassLabel(CREDIT_NOTE_TYPE_BY_CLASS[invoiceClass]);
+  const creditNoteLabel =
+    UNLINKED_CREDIT_NOTE_ENABLED && invoiceClass
+      ? invoiceClassLabel(CREDIT_NOTE_TYPE_BY_CLASS[invoiceClass])
+      : undefined;
 
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -530,7 +534,7 @@ function UnlinkedReturnForm({
               ))}
             </div>
           </div>
-          {UNLINKED_CREDIT_NOTE_ENABLED ? (
+          {creditNoteLabel ? (
             <>
               <div className="grid grid-cols-2 gap-2">
                 <Button

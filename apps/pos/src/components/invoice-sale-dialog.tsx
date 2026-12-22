@@ -38,9 +38,8 @@ import {
   requestErrorMessage,
   useServerRequest,
 } from "#/lib/connection.ts";
-import { printableLines, type Receipt } from "#/lib/receipts.ts";
+import { printableLines, type Issuer, type Receipt } from "#/lib/receipts.ts";
 import { ticketLookupCode } from "#/lib/ticket-code.ts";
-import type { Issuer } from "#/components/return-dialog.tsx";
 import { invoiceSale, type CreateInvoiceResult } from "#/server/functions";
 
 /**

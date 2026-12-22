@@ -26,11 +26,11 @@ import {
   ReceiptStatusBadge,
 } from "@arca-sdk/reports/components/receipt-status";
 import { ProductSearchPalette } from "#/components/product-search-palette.tsx";
-import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
+import { ReturnDialog } from "#/components/return-dialog.tsx";
 import { UnlinkedReturnDialog } from "#/components/unlinked-return-dialog.tsx";
 import { resolveScan, scanLookup } from "#/lib/barcodes";
 import type { CatalogIndexState } from "#/lib/catalog-index.ts";
-import { mergeReceipts, type Receipt } from "#/lib/receipts.ts";
+import { mergeReceipts, type Issuer, type Receipt } from "#/lib/receipts.ts";
 import type { Exchange } from "#/lib/returns.ts";
 import { parseTicketLookupCode, parseVoucherNumber } from "#/lib/ticket-code.ts";
 import { useScanner } from "#/lib/use-scanner.ts";
@@ -96,7 +96,7 @@ export function FindSaleDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   business: BusinessInfo;
-  issuer: Issuer;
+  issuer: Issuer | undefined;
   /** The register's catalog copy, which a product's code is resolved against. */
   catalog: CatalogIndexState;
   /** Whether the user may give goods back without their sale (an admin). */
@@ -142,7 +142,7 @@ function FindSaleSearch({
   onExchange,
 }: {
   business: BusinessInfo;
-  issuer: Issuer;
+  issuer: Issuer | undefined;
   catalog: CatalogIndexState;
   canReturnWithoutSale: boolean;
   onExchange?: (exchange: Exchange) => void;

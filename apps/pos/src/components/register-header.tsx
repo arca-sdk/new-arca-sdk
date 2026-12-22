@@ -31,7 +31,7 @@ export function RegisterHeader({
   onHelp,
   helpLabel,
 }: {
-  /** Opens the cheat sheet; absent while ARCA is not configured. */
+  /** Opens the cheat sheet; available while the register is open. */
   onHelp?: () => void;
   /** The help chord as shown to the cashier (e.g. "F1"). */
   helpLabel?: string;

@@ -19,14 +19,14 @@ import {
   formatTimestamp,
   toIsoDate,
 } from "@arca-sdk/core/format";
-import { mergeReceipts, type Receipt } from "#/lib/receipts.ts";
+import { mergeReceipts, type Issuer, type Receipt } from "#/lib/receipts.ts";
 import {
   ReceiptAmount,
   ReceiptStatusBadge,
 } from "@arca-sdk/reports/components/receipt-status";
 import { ReceiptDetail } from "#/components/receipt-detail.tsx";
 import { InvoiceSaleDialog } from "#/components/invoice-sale-dialog.tsx";
-import { ReturnDialog, type Issuer } from "#/components/return-dialog.tsx";
+import { ReturnDialog } from "#/components/return-dialog.tsx";
 import type { Exchange } from "#/lib/returns.ts";
 
 /**
@@ -63,7 +63,7 @@ export function RecentReceiptsDialog({
   /** The issuer header a reprint carries (`businessInfo` of the settings). */
   business: BusinessInfo;
   /** The issuer's environment and CUIT, for a nota de crédito's ticket. */
-  issuer: Issuer;
+  issuer: Issuer | undefined;
   /** Takes a ticket's returned units to the register as an exchange; undefined offers none. */
   onExchange?: (exchange: Exchange) => void;
   returnFocusTo: React.RefObject<HTMLElement | null>;
@@ -102,7 +102,7 @@ function RecentReceiptsList({
   onExchange,
 }: {
   business: BusinessInfo;
-  issuer: Issuer;
+  issuer: Issuer | undefined;
   onExchange?: (exchange: Exchange) => void;
 }) {
   const { data: invoices, isError: invoicesError } = useQuery(
@@ -188,7 +188,7 @@ function RecentReceiptsList({
               {receipt.buildTicket && (
                 <PrintTicketButton buildTicket={receipt.buildTicket} size="sm" />
               )}
-              {receipt.invoiceable && (
+              {issuer && receipt.invoiceable && (
                 <Button
                   variant={receipt.pendingInvoice ? "default" : "outline"}
                   size="sm"

@@ -33,7 +33,6 @@ import {
 } from "@arca-sdk/print/lib/receipt";
 import {
   invoiceClassLabel,
-  type InvoiceClass,
   PAYMENT_METHODS,
   paymentMethodLabel,
   refundCents,
@@ -53,7 +52,7 @@ import {
   requestErrorMessage,
   useServerRequest,
 } from "#/lib/connection.ts";
-import { linesWithCode, type Receipt } from "#/lib/receipts.ts";
+import { linesWithCode, type Issuer, type Receipt } from "#/lib/receipts.ts";
 import {
   markScannedUnit,
   returnableArgs,
@@ -65,14 +64,6 @@ import {
   type CreateReturnResult,
   type ReturnRef,
 } from "#/server/functions";
-
-/** The issuer as configured, for the printed nota de crédito's header and QR. */
-export interface Issuer {
-  environment: "production" | "homologacion";
-  cuit: number;
-  /** The factura classes the issuer may emit (see availableInvoiceClasses). */
-  invoiceClasses: InvoiceClass[];
-}
 
 /**
  * The return of some (or all) of what one ticket sold, opened from a row of
