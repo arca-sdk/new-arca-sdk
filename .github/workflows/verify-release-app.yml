@@ -1,0 +1,30 @@
+name: Verify release app access
+
+on:
+  push:
+    branches: [dev]
+    paths: [.github/workflows/verify-release-app.yml]
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-main
+    steps:
+      - name: Verify the release app can grant repository-scoped contents access
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Confirm the token is scoped to this repository and read main
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          gh api installation/repositories | jq -e --arg repo "$GITHUB_REPOSITORY" \
+            '.total_count == 1 and .repositories[0].full_name == $repo'
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha'
