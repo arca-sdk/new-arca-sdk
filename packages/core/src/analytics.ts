@@ -282,6 +282,8 @@ export interface PeriodSummary extends CostTotals {
   units: number;
   /** revenue / tickets, 0 without tickets. */
   averageTicketCents: number;
+  /** Revenue per day with at least one ticket, 0 without sales. */
+  averageDailySalesCents: number;
   /** units / tickets, 0 without tickets. */
   unitsPerTicket: number;
   hours: Slot[];
@@ -295,6 +297,7 @@ export function summarizeDays(days: DailyTotals[]): PeriodSummary {
   const hours = emptyHours();
   const weekdays: Slot[] = Array.from({ length: 7 }, () => ({ tickets: 0, cents: 0 }));
   const payments = new Map<PaymentMethod, PaymentSlot>();
+  let daysWithSales = 0;
   let tickets = 0;
   let revenueCents = 0;
   let invoicedCents = 0;
@@ -304,6 +307,7 @@ export function summarizeDays(days: DailyTotals[]): PeriodSummary {
   let costCents = 0;
   let costedRevenueCents = 0;
   for (const day of days) {
+    if (day.tickets > 0) daysWithSales++;
     tickets += day.tickets;
     revenueCents += day.revenueCents;
     invoicedCents += day.invoicedCents;
@@ -341,6 +345,7 @@ export function summarizeDays(days: DailyTotals[]): PeriodSummary {
     costCents,
     costedRevenueCents,
     averageTicketCents: tickets > 0 ? Math.round(revenueCents / tickets) : 0,
+    averageDailySalesCents: daysWithSales > 0 ? Math.round(revenueCents / daysWithSales) || 0 : 0,
     unitsPerTicket: tickets > 0 ? units / tickets : 0,
     hours,
     weekdays,
