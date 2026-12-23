@@ -291,13 +291,14 @@ export const subscriptionStatusValidator = v.union(
 
 export default defineSchema({
   /**
-   * One row per business with what it owes for using the POS: the free trial
-   * it started with and, once it subscribes, what Rebill last said about the
-   * subscription. The access itself is derived from these by
+   * One row per business with its trial, any complimentary grant and the
+   * last subscription state from Rebill. Access is derived from these by
    * subscriptionAccess (src/lib/subscription.ts), never stored.
    */
   subscriptions: defineTable({
     orgId: v.string(),
+    /** Granted by the project operator, independently of Rebill and the trial. */
+    complimentary: v.optional(v.boolean()),
     status: subscriptionStatusValidator,
     /** End of the free trial (ms since epoch). */
     trialEndsAt: v.number(),
@@ -350,7 +351,13 @@ export default defineSchema({
     linkId: v.string(),
     reference: v.optional(v.string()),
     subscriptionId: v.id("subscriptions"),
-  }).index("by_link", ["linkId"]),
+    /** A complimentary grant can close checkout while the first payment is in flight. */
+    recoverFrom: v.optional(v.number()),
+    /** Earliest time a clean search can end recovery, set after confirmed link deletion. */
+    recoverUntil: v.optional(v.number()),
+  })
+    .index("by_link", ["linkId"])
+    .index("by_recover_from", ["recoverFrom"]),
 
   /** IDs committed to cancellation, including requests still in flight at Rebill. */
   rebillRetiredSubscriptions: defineTable({

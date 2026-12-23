@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as billing from "../../convex/billing";
 import * as http from "../../convex/http";
 import schema from "../../convex/schema";
-import { paidMonthEndsAt } from "./subscription";
+import { paidMonthEndsAt, subscriptionAccess } from "./subscription";
 
 const { createTest, internal, api } = defineTestApp({ schema }).defineModules({ billing, http });
 const jobs = internal.billing;
@@ -76,6 +76,71 @@ async function setup() {
   const drain = () => t.finishAllScheduledFunctions(vi.runAllTimers);
   return { t, apply, row, sell, drain };
 }
+
+it("grants only the selected business access beyond its trial and restores the original dates", async () => {
+  const t = createTest();
+  const admin = t.withIdentity({ org_id: orgId, org_role: "org:admin" });
+  const cashier = t.withIdentity({ org_id: orgId, org_role: "org:member" });
+  const other = t.withIdentity({ org_id: "other", org_role: "org:admin" });
+  await expect(t.mutation(jobs.setComplimentary, { orgId, enabled: true })).rejects.toThrow(
+    "No existe",
+  );
+  await admin.mutation(api.billing.start);
+  await other.mutation(api.billing.start);
+  const original = await cashier.query(api.billing.status);
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: true });
+  const { state } = await cashier.query(api.billing.status);
+  expect(subscriptionAccess(state!, now).reason).toBe("complimentary");
+  vi.setSystemTime(now + 365 * day);
+  expect(subscriptionAccess(state!, Date.now())).toEqual({ allowed: true, reason: "complimentary" });
+  await t.run((ctx) => billing.requireSubscription(ctx, orgId));
+  await expect(t.run((ctx) => billing.requireSubscription(ctx, "other"))).rejects.toThrow("vencida");
+  expect((await other.query(api.billing.status)).state?.complimentary).toBeUndefined();
+  await expect(admin.action(api.billing.createCheckout)).rejects.toThrow("ya tiene");
+  await expect(admin.action(api.billing.createCardChange)).rejects.toThrow("gratuita");
+  expect(fetch).not.toHaveBeenCalled();
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: false });
+  expect(await cashier.query(api.billing.status)).toEqual(original);
+  await expect(t.run((ctx) => billing.requireSubscription(ctx, orgId))).rejects.toThrow("vencida");
+});
+
+it.each(["active", "retrying"])("requires cancellation before granting access (%s)", async (status) => {
+  const { t, apply, row } = await setup();
+  await apply("A", status, now, monthEnd);
+  await expect(t.mutation(jobs.setComplimentary, { orgId, enabled: true })).rejects.toThrow(
+    "Cancelá primero",
+  );
+  expect((await row())?.complimentary).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("retires open and in-flight checkouts and queues late subscriptions for cancellation", async () => {
+  const { t, row, apply, sell, drain } = await setup();
+  const deleted: string[] = [];
+  rebill((path, method) => {
+    if (method === "DELETE") deleted.push(path);
+    return {};
+  });
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: true });
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: true });
+  const link = await t.mutation(jobs.setPaymentLink, {
+    orgId,
+    id: "new",
+    url: "https://pay.rebill.com/shop/new",
+    reference: "new.ref",
+  });
+  expect(link).toBeNull();
+  await drain();
+  expect([...new Set(deleted)].sort()).toEqual(["/payment-links/link", "/payment-links/new"]);
+  expect((await row())?.rebillPaymentLinkUrl).toBeUndefined();
+  await apply("late", "active", now, monthEnd);
+  expect(await row()).toMatchObject({
+    complimentary: true,
+    status: "trialing",
+    rebillCancelIds: ["late"],
+  });
+  await sell();
+});
 
 it("recovers the only paid duplicate before cleanup can cancel it, then retires the loser", async () => {
   const { t, row, apply, sell, drain } = await setup();
@@ -258,6 +323,94 @@ async function hostedCheckout() {
   const drain = () => t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(500));
   return { t, charge, visit, row, drain };
 }
+
+it("finds and cancels a late payment after a grant without a return or webhook", async () => {
+  const { t, charge, row, drain } = await hostedCheckout();
+  const cancelled: string[] = [];
+  const searches: string[] = [];
+  let indexed = false;
+  rebill((path, method, body) => {
+    if (method === "DELETE") return {};
+    if (path === "/payments/search") {
+      const { filters, pagination } = JSON.parse(body);
+      if (filters.subscriptionId) return { records: [charge] };
+      searches.push(filters.createdAt.startDate);
+      if (indexed && !pagination.offset) {
+        return { records: [payment("unrelated", "other")], pagination: { hasNextPage: true } };
+      }
+      return { records: indexed ? [charge] : [], pagination: { hasNextPage: false } };
+    }
+    if (method === "PATCH") cancelled.push(path);
+    return remote("A", method === "PATCH" ? "cancelled" : "active");
+  });
+  vi.setSystemTime(now + day);
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: true });
+  await drain();
+  expect((await row())?.rebillDeleteLinkIds).toEqual([]);
+  const daily = async (days: number) => {
+    vi.setSystemTime(now + days * day);
+    await t.mutation(jobs.syncAll, {});
+    await drain();
+  };
+  await daily(2);
+  expect(cancelled).toEqual([]);
+  indexed = true;
+  await daily(3);
+  expect(cancelled).toEqual(["/subscriptions/A"]);
+  expect(searches).toEqual(Array(3).fill(iso(now - 60_000)));
+  expect(await row()).toMatchObject({ complimentary: true, status: "trialing", rebillCancelIds: [] });
+  expect((await row())?.rebillSubscriptionId).toBeUndefined();
+  await daily(40);
+  expect(searches).toHaveLength(5);
+  await daily(41);
+  expect(searches).toHaveLength(5);
+  expect(cancelled).toEqual(["/subscriptions/A"]);
+});
+
+it("keeps searching after an exhausted sync without closing a replacement checkout", async () => {
+  const { t, row, drain } = await setup();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  let processing = true;
+  const cancelled: string[] = [];
+  rebill((path, method, body) => {
+    if (method === "DELETE") return {};
+    if (path === "/payments/search") {
+      const { filters, pagination } = JSON.parse(body);
+      if (filters.subscriptionId) return { records: [payment("late")] };
+      // The replacement checkout's search cannot see the earlier payment.
+      if (Date.parse(filters.createdAt.startDate) > now || pagination.offset) {
+        return { records: [], pagination: { hasNextPage: false } };
+      }
+      const first = { ...payment("late"), status: processing ? "pending" : "approved" };
+      return { records: [first], pagination: { hasNextPage: true } };
+    }
+    if (method === "PATCH") {
+      cancelled.push(path);
+      return remote("late", "cancelled");
+    }
+    return remote("late", processing ? "processing" : "active");
+  });
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: true });
+  await drain();
+  vi.setSystemTime(now + day);
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: false });
+  await t.mutation(jobs.setPaymentLink, {
+    orgId,
+    id: "new",
+    url: "https://pay.rebill.com/shop/new",
+    reference: "new.ref",
+  });
+  vi.setSystemTime(monthEnd + day);
+  await t.mutation(jobs.syncAll, {});
+  await drain();
+  expect(cancelled).toEqual([]);
+  processing = false;
+  vi.setSystemTime(monthEnd + 2 * day);
+  await t.mutation(jobs.syncAll, {});
+  await drain();
+  expect(cancelled).toEqual(["/subscriptions/late"]);
+  expect(await row()).toMatchObject({ rebillPaymentLinkId: "new", status: "trialing" });
+});
 
 it("reports a failed return lookup only on the final pass, including later pages", async () => {
   const { visit, drain } = await hostedCheckout();
@@ -456,17 +609,22 @@ it.each([now - 1, now])(
   },
 );
 
-it("pages both daily queues within transaction limits and spaces every provider job", async () => {
+it("pages all daily queues within transaction limits and spaces every provider job", async () => {
   const t = createTest({ transactionLimits: { functionsScheduled: 101, documentsRead: 102 } });
   const count = 107;
   await t.run(async (ctx) => {
     for (let i = 0; i < count; i++) {
-      await ctx.db.insert("subscriptions", {
+      const subscriptionId = await ctx.db.insert("subscriptions", {
         orgId: String(i),
         trialEndsAt: 0,
         status: "active",
         rebillSubscriptionId: `s${i}`,
         rebillDeleteLinkIds: [`link${i}`],
+      });
+      await ctx.db.insert("rebillUsedLinks", {
+        linkId: `closed${i}`,
+        subscriptionId,
+        recoverFrom: now - day,
       });
       await ctx.db.insert("rebillWebhookEvents", {
         event: "payment.created",
@@ -499,15 +657,18 @@ it("pages both daily queues within transaction limits and spaces every provider 
       expect(job.scheduledTime).toBe(now + scheduled.length * 1000);
       const args = job.args[0];
       scheduled.push(
-        args.orgId ?? (args.eventId ? "event:" : "sync:") + args.rebillSubscriptionId,
+        args.closed?.linkId ??
+          args.orgId ??
+          (args.eventId ? "event:" : "sync:") + args.rebillSubscriptionId,
       );
     }
     if (!next) break;
     page = next.args[0];
     vi.setSystemTime(next.scheduledTime);
-  } while (scheduled.length <= 3 * count);
-  expect(scheduled).toHaveLength(count * 3);
+  } while (scheduled.length <= 4 * count);
+  expect(scheduled).toHaveLength(count * 4);
   for (let i = 0; i < count; i++) {
+    expect(scheduled).toContain(`closed${i}`);
     expect(scheduled).toContain(`event:s${i}`);
     expect(scheduled).toContain(`sync:s${i}`);
     expect(scheduled).toContain(String(i));

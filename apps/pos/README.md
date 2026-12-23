@@ -831,12 +831,13 @@ informativo, el dueño de la fila sigue siendo el negocio.
 
 ## Suscripción
 
-Cada negocio paga una suscripción mensual (ARS 50.000, `SUBSCRIPTION_PRICE_ARS`)
-que cobra [Rebill](https://docs.rebill.com) con tarjeta. La fila del negocio
+El plan mensual por negocio cuesta ARS 50.000 (`SUBSCRIPTION_PRICE_ARS`) y lo
+cobra [Rebill](https://docs.rebill.com) con tarjeta. La fila del negocio
 en `subscriptions` guarda el estado que informa Rebill. El acceso lo decide `subscriptionAccess` (`src/lib/subscription.ts`):
 
 | Estado | Puede vender | Hasta |
 |---|---|---|
+| Suscripción gratuita (`complimentary`) | sí | hasta que se quite el beneficio |
 | Prueba gratis sin tarjeta (`TRIAL_DAYS`, 30 días desde la primera visita) | sí | fin de la prueba |
 | Al día | sí | fin del mes pago, más la gracia si se demora la renovación |
 | Falló una renovación | sí | `GRACE_DAYS` (10) después del último día pago |
@@ -891,8 +892,9 @@ con la referencia guardada. Si el enlace sigue abierto, repite la búsqueda
 una vez a los diez segundos. Recargar la página en ese intervalo no inicia
 otra búsqueda. Cuando se confirma el pago, el token deja de funcionar.
 
-El cron diario recorre por separado los avisos pendientes y los negocios en
-páginas de 50. Programa cada consulta o limpieza con un segundo de separación
+El cron diario recorre por separado los enlaces cerrados por una suscripción
+gratuita, los avisos pendientes y los negocios en páginas de 50.
+Programa cada consulta o limpieza con un segundo de separación
 y retoma los reintentos agotados. Si hay links abiertos, hace una sola búsqueda
 paginada de [pagos del plan](https://docs.rebill.com/api/reference/payments#list-payments)
 desde el link abierto más antiguo. Avanza el `offset` por la cantidad de
@@ -925,7 +927,36 @@ Si Rebill ya aprobó dos cobros, el POS no devuelve el
 segundo automáticamente. Revisá ambos pagos en Rebill y gestioná la devolución
 que corresponda.
 
-### Configurarlo
+### Dar acceso gratuito a un negocio
+
+Solo quien tenga acceso al proyecto de Convex puede ejecutar la función
+interna `billing:setComplimentary`. El beneficio cubre a todo el equipo del
+negocio. En **Suscripción** aparece **Suscripción gratuita**, sin vencimiento
+ni botones de pago.
+
+1. En Clerk, abrí la organización y copiá su ID (`org_…`). El negocio debe
+   haber entrado al POS al menos una vez para tener una fila en `subscriptions`.
+2. Si el plan está activo o impago, cancelalo primero y esperá a que Convex
+   registre la baja. El comando rechaza esos estados para evitar que sigan
+   los débitos. Durante la prueba gratis podés usarlo directamente.
+3. Desde `apps/pos`, reemplazá `org_REEMPLAZAR` por el ID de producción.
+   Para probar en desarrollo, omití `--prod` y usá el ID de ese entorno.
+
+```sh
+pnpm exec convex run --prod billing:setComplimentary '{"orgId":"org_REEMPLAZAR","enabled":true}'
+```
+
+El POS deja de ofrecer enlaces de pago y pide a Rebill que borre el que
+estuviera abierto. Por cada enlace que cierra así, el cron diario busca pagos
+desde que se abrió y cancela las suscripciones que detecte aunque falte el
+webhook. La búsqueda continúa al menos un mes desde que Rebill confirma el
+borrado y hasta completar una revisión sin casos pendientes. Si había un pago
+en curso, revisá en Rebill si llegó a cobrarse para gestionar la devolución.
+
+Para quitar el beneficio, repetí el comando con `"enabled":false`.
+Vuelven a regir las fechas originales de la prueba y de los períodos pagos.
+
+### Configurar Rebill
 
 En Rebill (una vez en la organización de sandbox y otra en la productiva, que
 no comparten ni ids ni webhooks):
