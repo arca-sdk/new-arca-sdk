@@ -1,8 +1,6 @@
 /**
- * Whether a business may keep using the POS, decided from what Rebill last
- * told us about its subscription. Pure, so the Convex functions that enforce
- * it and the pages that explain it to the owner agree, and so the dates can
- * be tested without a clock.
+ * Convex and the POS use the same rules to decide whether a business can sell.
+ * Passing the time explicitly lets us test the dates without a clock.
  */
 
 import { TRIAL_DAYS } from "@arca-sdk/pos-plan";
@@ -29,6 +27,7 @@ export type SubscriptionStatus = "trialing" | "active" | "past_due" | "cancelled
 
 /** The fields of a `subscriptions` row the decision depends on. */
 export interface SubscriptionState {
+  complimentary?: boolean;
   status: SubscriptionStatus;
   /** End of the free trial (ms since epoch). */
   trialEndsAt: number;
@@ -37,6 +36,7 @@ export interface SubscriptionState {
 }
 
 export type SubscriptionAccess =
+  | { allowed: true; reason: "complimentary" }
   /** Using the free trial, which ends at `until`. */
   | { allowed: true; reason: "trial"; until: number }
   /** Paid up through `until`. */
@@ -71,6 +71,7 @@ export function subscriptionAccess(
   state: SubscriptionState,
   now: number,
 ): SubscriptionAccess {
+  if (state.complimentary) return { allowed: true, reason: "complimentary" };
   if (state.status === "active" && now < (state.paidThrough ?? 0)) {
     return { allowed: true, reason: "active", until: state.paidThrough };
   }

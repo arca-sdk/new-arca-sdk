@@ -291,13 +291,14 @@ export const subscriptionStatusValidator = v.union(
 
 export default defineSchema({
   /**
-   * One row per business with what it owes for using the POS: the free trial
-   * it started with and, once it subscribes, what Rebill last said about the
-   * subscription. The access itself is derived from these by
+   * One row per business with its trial, any complimentary grant and the
+   * last subscription state from Rebill. Access is derived from these by
    * subscriptionAccess (src/lib/subscription.ts), never stored.
    */
   subscriptions: defineTable({
     orgId: v.string(),
+    /** Granted by the project operator, independently of Rebill and the trial. */
+    complimentary: v.optional(v.boolean()),
     status: subscriptionStatusValidator,
     /** End of the free trial (ms since epoch). */
     trialEndsAt: v.number(),

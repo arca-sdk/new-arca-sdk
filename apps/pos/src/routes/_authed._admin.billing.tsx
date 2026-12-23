@@ -30,10 +30,13 @@ export const Route = createFileRoute("/_authed/_admin/billing")({
 
 const day = (timestamp: number) => formatIsoDate(toIsoDate(timestamp));
 
+type BillingStatus = FunctionReturnType<typeof api.billing.status>;
+type RebillAccess = Exclude<SubscriptionAccess, { reason: "complimentary" }>;
+
 /** Show the subscription status and only suggest actions the viewer can take. */
 function describe(
-  access: SubscriptionAccess,
-  { isAdmin, canChangeCard, nextChargeDate, state }: FunctionReturnType<typeof api.billing.status>,
+  access: RebillAccess,
+  { isAdmin, canChangeCard, nextChargeDate, state }: BillingStatus,
 ): string {
   switch (access.reason) {
     case "trial":
@@ -106,6 +109,39 @@ function BillingPage() {
 function Billing() {
   const { data, access, error, refetch } = useSubscription();
 
+  if (error) {
+    return (
+      <QueryError
+        message="No se pudo cargar la suscripción"
+        error={error}
+        describe={requestErrorMessage}
+        onRetry={() => void refetch()}
+      />
+    );
+  }
+  // TrialStart in the parent layout shows progress and retry until a row exists.
+  if (data?.state === null) return null;
+  if (!data || !access) {
+    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+  }
+
+  if (access.reason === "complimentary") {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>Suscripción gratuita</CardTitle>
+          <CardDescription>
+            Este negocio puede usar la caja sin cargo y sin fecha de vencimiento.
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+
+  return <RebillBilling data={data} access={access} />;
+}
+
+function RebillBilling({ data, access }: { data: BillingStatus; access: RebillAccess }) {
   // The action can distinguish a business rejection from a provider failure
   // before Convex turns both into the same client-side error.
   const meta = { reportedByConvex: true };
@@ -147,22 +183,6 @@ function Billing() {
         else request.tab?.close();
       },
     });
-  }
-
-  if (error) {
-    return (
-      <QueryError
-        message="No se pudo cargar la suscripción"
-        error={error}
-        describe={requestErrorMessage}
-        onRetry={() => void refetch()}
-      />
-    );
-  }
-  // TrialStart in the parent layout shows progress and retry until a row exists.
-  if (data?.state === null) return null;
-  if (!data || !access) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
   }
 
   // Whoever is not being charged (any more) can subscribe: a trial, and a

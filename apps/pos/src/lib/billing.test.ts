@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as billing from "../../convex/billing";
 import * as http from "../../convex/http";
 import schema from "../../convex/schema";
-import { paidMonthEndsAt } from "./subscription";
+import { paidMonthEndsAt, subscriptionAccess } from "./subscription";
 
 const { createTest, internal, api } = defineTestApp({ schema }).defineModules({ billing, http });
 const jobs = internal.billing;
@@ -76,6 +76,71 @@ async function setup() {
   const drain = () => t.finishAllScheduledFunctions(vi.runAllTimers);
   return { t, apply, row, sell, drain };
 }
+
+it("grants only the selected business access beyond its trial and restores the original dates", async () => {
+  const t = createTest();
+  const admin = t.withIdentity({ org_id: orgId, org_role: "org:admin" });
+  const cashier = t.withIdentity({ org_id: orgId, org_role: "org:member" });
+  const other = t.withIdentity({ org_id: "other", org_role: "org:admin" });
+  await expect(t.mutation(jobs.setComplimentary, { orgId, enabled: true })).rejects.toThrow(
+    "No existe",
+  );
+  await admin.mutation(api.billing.start);
+  await other.mutation(api.billing.start);
+  const original = await cashier.query(api.billing.status);
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: true });
+  const { state } = await cashier.query(api.billing.status);
+  expect(subscriptionAccess(state!, now).reason).toBe("complimentary");
+  vi.setSystemTime(now + 365 * day);
+  expect(subscriptionAccess(state!, Date.now())).toEqual({ allowed: true, reason: "complimentary" });
+  await t.run((ctx) => billing.requireSubscription(ctx, orgId));
+  await expect(t.run((ctx) => billing.requireSubscription(ctx, "other"))).rejects.toThrow("vencida");
+  expect((await other.query(api.billing.status)).state?.complimentary).toBeUndefined();
+  await expect(admin.action(api.billing.createCheckout)).rejects.toThrow("ya tiene");
+  await expect(admin.action(api.billing.createCardChange)).rejects.toThrow("gratuita");
+  expect(fetch).not.toHaveBeenCalled();
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: false });
+  expect(await cashier.query(api.billing.status)).toEqual(original);
+  await expect(t.run((ctx) => billing.requireSubscription(ctx, orgId))).rejects.toThrow("vencida");
+});
+
+it.each(["active", "retrying"])("requires cancellation before granting access (%s)", async (status) => {
+  const { t, apply, row } = await setup();
+  await apply("A", status, now, monthEnd);
+  await expect(t.mutation(jobs.setComplimentary, { orgId, enabled: true })).rejects.toThrow(
+    "Cancelá primero",
+  );
+  expect((await row())?.complimentary).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("retires open and in-flight checkouts and queues late subscriptions for cancellation", async () => {
+  const { t, row, apply, sell, drain } = await setup();
+  const deleted: string[] = [];
+  rebill((path, method) => {
+    if (method === "DELETE") deleted.push(path);
+    return {};
+  });
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: true });
+  await t.mutation(jobs.setComplimentary, { orgId, enabled: true });
+  const link = await t.mutation(jobs.setPaymentLink, {
+    orgId,
+    id: "new",
+    url: "https://pay.rebill.com/shop/new",
+    reference: "new.ref",
+  });
+  expect(link).toBeNull();
+  await drain();
+  expect([...new Set(deleted)].sort()).toEqual(["/payment-links/link", "/payment-links/new"]);
+  expect((await row())?.rebillPaymentLinkUrl).toBeUndefined();
+  await apply("late", "active", now, monthEnd);
+  expect(await row()).toMatchObject({
+    complimentary: true,
+    status: "trialing",
+    rebillCancelIds: ["late"],
+  });
+  await sell();
+});
 
 it("recovers the only paid duplicate before cleanup can cancel it, then retires the loser", async () => {
   const { t, row, apply, sell, drain } = await setup();

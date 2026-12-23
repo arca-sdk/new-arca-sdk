@@ -98,7 +98,12 @@ export const status = query({
     return {
       isAdmin: role === "admin",
       state: row
-        ? { status: row.status, trialEndsAt: row.trialEndsAt, paidThrough: row.paidThrough }
+        ? {
+            complimentary: row.complimentary,
+            status: row.status,
+            trialEndsAt: row.trialEndsAt,
+            paidThrough: row.paidThrough,
+          }
         : null,
       /** Whether Rebill still has a subscription that can take another card. */
       canChangeCard:
@@ -130,8 +135,49 @@ export const rowOf = internalQuery({
   handler: async (ctx, args) => await subscriptionOf(ctx, args.orgId),
 });
 
+/** Retain the link's owner so late payments can still be reconciled. */
+async function closeCheckout(ctx: MutationCtx, row: Doc<"subscriptions">) {
+  const deleteLinkIds = new Set(row.rebillDeleteLinkIds);
+  if (row.rebillPaymentLinkId) {
+    await ctx.db.insert("rebillUsedLinks", {
+      linkId: row.rebillPaymentLinkId,
+      reference: row.rebillCheckoutReference,
+      subscriptionId: row._id,
+    });
+    deleteLinkIds.add(row.rebillPaymentLinkId);
+  }
+  return {
+    rebillPaymentLinkId: undefined,
+    rebillPaymentLinkUrl: undefined,
+    rebillCheckoutReference: undefined,
+    rebillCheckoutStartedAt: undefined,
+    rebillReturnToken: undefined,
+    rebillReturnCheckedAt: undefined,
+    rebillCheckoutCandidates: undefined,
+    rebillUnknownCheckoutIds: undefined,
+    rebillDeleteLinkIds: [...deleteLinkIds],
+  };
+}
+
+/** Deployment operators only. Never restart the trial or silently hide a recurring charge. */
+export const setComplimentary = internalMutation({
+  args: { orgId: v.string(), enabled: v.boolean() },
+  handler: async (ctx, { orgId, enabled }) => {
+    const row = await subscriptionOf(ctx, orgId);
+    if (!row) throw new Error("No existe una suscripción para ese negocio.");
+    if (enabled && (row.status === "active" || row.status === "past_due")) {
+      throw new Error("Cancelá primero la suscripción en Rebill para evitar nuevos cobros.");
+    }
+    const checkout = enabled && row.rebillPaymentLinkId ? await closeCheckout(ctx, row) : null;
+    await ctx.db.patch(row._id, { complimentary: enabled || undefined, ...checkout });
+    if (checkout) {
+      await ctx.scheduler.runAfter(0, internal.billing.runCleanup, { orgId });
+    }
+  },
+});
+
 function checkoutBlocked(row: Doc<"subscriptions">) {
-  return row.status === "active" || row.rebillStatus === "retrying";
+  return row.complimentary || row.status === "active" || row.rebillStatus === "retrying";
 }
 
 const ALREADY_SUBSCRIBED = "El negocio ya tiene una suscripción activa.";
@@ -213,6 +259,9 @@ export const createCardChange = reportedAction("billing.createCardChange", {
     const row: Doc<"subscriptions"> | null = await ctx.runQuery(internal.billing.rowOf, {
       orgId,
     });
+    if (row?.complimentary) {
+      throw new ExpectedActionError("La suscripción gratuita no requiere tarjeta.");
+    }
     if (!row?.rebillSubscriptionId) {
       throw new ExpectedActionError("El negocio todavía no tiene una suscripción.");
     }
@@ -428,7 +477,7 @@ export const applySubscription = internalMutation({
     // without link metadata even after another subscription pays first.
     const previous = row.rebillSubscriptionId;
     const cancelIds = new Set(row.rebillCancelIds ?? []);
-    const deleteLinkIds = new Set(row.rebillDeleteLinkIds ?? []);
+    const deleteLinkIds = row.rebillDeleteLinkIds ?? [];
 
     // A read that started before cancellation may arrive after it, or
     // while cleanup is still waiting for Rebill to confirm the cancellation.
@@ -455,18 +504,19 @@ export const applySubscription = internalMutation({
       ) {
         await ctx.db.patch(row._id, { paidThrough: subscription.paidThrough });
       }
-      return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds: [...deleteLinkIds] };
+      return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds };
     }
 
-    // Only the current checkout can replace an unpaid subscription. A late
-    // payment through an already spent link must never displace its winner.
+    // A checkout closed by a complimentary grant can deliver a late payment
+    // even though there was never a winning Rebill subscription.
+    const closedLink = rebillPaymentLinkId && rebillPaymentLinkId !== row.rebillPaymentLinkId;
     if (
-      isSecond &&
-      (row.status === "active" ||
-        status !== "active" ||
-        (subscription.paidThrough ?? 0) <= Date.now() ||
-        !rebillPaymentLinkId ||
-        rebillPaymentLinkId !== row.rebillPaymentLinkId)
+      (!isCurrent && closedLink) ||
+      (isSecond &&
+        (row.status === "active" ||
+          status !== "active" ||
+          (subscription.paidThrough ?? 0) <= Date.now() ||
+          !rebillPaymentLinkId))
     ) {
       // Adding a known candidate must not classify older, unverified IDs.
       const unknown = new Set(
@@ -485,18 +535,12 @@ export const applySubscription = internalMutation({
         rebillCheckoutCandidates: [...candidates],
         rebillUnknownCheckoutIds: unknown.size ? [...unknown] : undefined,
       });
-      return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds: [...deleteLinkIds] };
+      return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds };
     }
     if (isSecond) cancelIds.add(previous);
     cancelIds.delete(subscription.id);
-    if (status === "active" && row.rebillPaymentLinkId) {
-      await ctx.db.insert("rebillUsedLinks", {
-        linkId: row.rebillPaymentLinkId,
-        reference: row.rebillCheckoutReference,
-        subscriptionId: row._id,
-      });
-      deleteLinkIds.add(row.rebillPaymentLinkId);
-    }
+    const checkoutPatch =
+      status === "active" ? await closeCheckout(ctx, row) : { rebillDeleteLinkIds: deleteLinkIds };
 
     await ctx.db.patch(row._id, {
       status,
@@ -509,23 +553,15 @@ export const applySubscription = internalMutation({
       paidThrough: stalePayment
         ? row.paidThrough
         : (subscription.paidThrough ?? row.paidThrough),
-      ...(status === "active"
-        ? {
-            rebillPaymentLinkId: undefined,
-            rebillPaymentLinkUrl: undefined,
-            rebillCheckoutReference: undefined,
-            rebillCheckoutStartedAt: undefined,
-            rebillReturnToken: undefined,
-            rebillReturnCheckedAt: undefined,
-            rebillCheckoutCandidates: undefined,
-            rebillUnknownCheckoutIds: undefined,
-          }
-        : {}),
+      ...checkoutPatch,
       rebillCancelIds: [...cancelIds],
-      rebillDeleteLinkIds: [...deleteLinkIds],
       syncedAt: Date.now(),
     });
-    return { orgId: row.orgId, cancelIds: [...cancelIds], deleteLinkIds: [...deleteLinkIds] };
+    return {
+      orgId: row.orgId,
+      cancelIds: [...cancelIds],
+      deleteLinkIds: checkoutPatch.rebillDeleteLinkIds,
+    };
   },
 });
 
