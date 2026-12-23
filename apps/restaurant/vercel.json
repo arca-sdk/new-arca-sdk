@@ -1,4 +1,4 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "sh scripts/vercel-build.sh"
+  "buildCommand": "pnpm exec convex deploy --cmd 'turbo run build'"
 }
