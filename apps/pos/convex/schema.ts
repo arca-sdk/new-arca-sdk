@@ -351,7 +351,13 @@ export default defineSchema({
     linkId: v.string(),
     reference: v.optional(v.string()),
     subscriptionId: v.id("subscriptions"),
-  }).index("by_link", ["linkId"]),
+    /** A complimentary grant can close checkout while the first payment is in flight. */
+    recoverFrom: v.optional(v.number()),
+    /** Earliest time a clean search can end recovery, set after confirmed link deletion. */
+    recoverUntil: v.optional(v.number()),
+  })
+    .index("by_link", ["linkId"])
+    .index("by_recover_from", ["recoverFrom"]),
 
   /** IDs committed to cancellation, including requests still in flight at Rebill. */
   rebillRetiredSubscriptions: defineTable({

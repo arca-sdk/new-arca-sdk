@@ -231,7 +231,12 @@ function checkoutOf(payment: Record<string, unknown>) {
 // /payments/search has no link filter. Scan once across all outstanding
 // checkouts, returning only IDs. A rejected first attempt can identify a
 // subscription whose subsequent automatic retry was approved without a link.
-export async function checkoutPayments(startDate: string, endDate: string, offset: number) {
+export async function checkoutPayments(
+  startDate: string,
+  endDate: string,
+  offset: number,
+  closedLinkId?: string,
+) {
   const { records, hasNextPage } = await searchPayments(
     {
       paymentTypes: ["plan"],
@@ -246,6 +251,12 @@ export async function checkoutPayments(startDate: string, endDate: string, offse
   }
   const checkouts = records.flatMap((raw) => {
     const payment = asRecord(raw);
+    // A closed checkout can never grant paid access. Follow even unsettled
+    // attempts for that link until the subscription can be cancelled.
+    if (closedLinkId) {
+      const checkout = checkoutOf(payment);
+      return checkout?.linkId === closedLinkId ? checkout : [];
+    }
     if (payment["status"] !== "approved" && payment["status"] !== "rejected") return [];
     return checkoutOf(payment) ?? [];
   });

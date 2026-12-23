@@ -892,8 +892,9 @@ con la referencia guardada. Si el enlace sigue abierto, repite la búsqueda
 una vez a los diez segundos. Recargar la página en ese intervalo no inicia
 otra búsqueda. Cuando se confirma el pago, el token deja de funcionar.
 
-El cron diario recorre por separado los avisos pendientes y los negocios en
-páginas de 50. Programa cada consulta o limpieza con un segundo de separación
+El cron diario recorre por separado los enlaces cerrados por una suscripción
+gratuita, los avisos pendientes y los negocios en páginas de 50.
+Programa cada consulta o limpieza con un segundo de separación
 y retoma los reintentos agotados. Si hay links abiertos, hace una sola búsqueda
 paginada de [pagos del plan](https://docs.rebill.com/api/reference/payments#list-payments)
 desde el link abierto más antiguo. Avanza el `offset` por la cantidad de
@@ -946,8 +947,13 @@ pnpm exec convex run --prod billing:setComplimentary '{"orgId":"org_REEMPLAZAR",
 ```
 
 El POS deja de ofrecer enlaces de pago y pide a Rebill que borre el que
-estuviera abierto. Si había un pago en curso, revisá en Rebill si llegó a
-cobrarse. Para quitar el beneficio, repetí el comando con `"enabled":false`.
+estuviera abierto. Por cada enlace que cierra así, el cron diario busca pagos
+desde que se abrió y cancela las suscripciones que detecte aunque falte el
+webhook. La búsqueda continúa al menos un mes desde que Rebill confirma el
+borrado y hasta completar una revisión sin casos pendientes. Si había un pago
+en curso, revisá en Rebill si llegó a cobrarse para gestionar la devolución.
+
+Para quitar el beneficio, repetí el comando con `"enabled":false`.
 Vuelven a regir las fechas originales de la prueba y de los períodos pagos.
 
 ### Configurar Rebill
