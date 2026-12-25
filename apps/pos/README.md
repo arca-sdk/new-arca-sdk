@@ -47,8 +47,8 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    hay que escanearlo de nuevo; con una ventana abierta, el aviso que
    frena la caja aparece aunque esté apagado en **Configuración**, porque
    la ventana tapa el error en rojo. Lo que el lector tipeó en el campo se
-   retira y su Enter no dispara nada: no envía el ítem manual con el
-   código como precio. Con el foco fuera de todo campo (en la página o en
+   retira y su Enter no dispara ninguna acción, aunque el ítem manual
+   ya tenga precio. Con el foco fuera de todo campo (en la página o en
    un botón, después de tocar +/− en una línea o el medio de pago) la
    lectura sí entra, y el foco vuelve al campo de código. Si el
    código ya está en el ticket **no** se crea otra línea: se
@@ -199,14 +199,14 @@ propios.
 
 Para un ítem que necesita otra descripción, cantidad o alícuota, **Caja →
 Ítem manual** (o `F2`) abre un formulario con descripción, precio unitario,
-cantidad y, para un Responsable Inscripto, la alícuota de IVA. La
-descripción arranca en la primera tecla de departamento ("Almacen" con las
-teclas por defecto; "Varios" sin teclas) y el foco cae en el precio (si ya había un
-precio tipeado en el campo de código al apretar `F2`, el formulario arranca
-con él; el código que dejó ahí el último producto no cuenta, porque todo
-código de barras se lee como un precio), así que `F2` → precio → `Enter`
-también alcanza. El
-ítem entra al ticket como una línea más (se edita y se deshace igual que una
+cantidad y, para un Responsable Inscripto, la alícuota de IVA. El foco cae en
+la descripción, con el nombre del primer departamento seleccionado ("Almacen"
+con las teclas por defecto, "Varios" sin teclas). Si ya tipeaste el precio en
+el campo de código, `F2` lo conserva y podés escribir otra descripción o
+aceptar la sugerida con `Enter`. El código que dejó el último producto en el
+campo no se toma como precio.
+
+El ítem entra al ticket como una línea más (se edita y se deshace igual que una
 escaneada) pero **no** se guarda en el catálogo: sirve para un servicio, una
 bolsa o un producto sin código; lo que se vende seguido va al catálogo. Es la
 única línea cuyo precio viene del navegador: el servidor lo acota y valida la

@@ -1464,7 +1464,7 @@ function PosTicket({ settings }: { settings: SettingsView }) {
       // is: closing it would lose what was typed in the manual item or the
       // search. The hook stays on for them: turned off, it would let the
       // scanner type the code into the dialog and its Enter submit the
-      // manual item with the code as the price, add the search's first
+      // manual item with the code as its name, add the search's first
       // row, or press the button that has the focus (close the help, open
       // a ticket's items, add a unit to a return). In another text field
       // (the discount, the receiver's CUIT) the hook took the code back out
@@ -1700,24 +1700,24 @@ function PosTicket({ settings }: { settings: SettingsView }) {
                 variant="outline"
                 size="sm"
                 disabled={busy}
-                onClick={() => setSearchOpen(true)}
-                title={`Buscar por nombre o código (${searchHotkeyLabel})`}
-              >
-                <Search />
-                Buscar
-                <Kbd>{searchHotkeyLabel}</Kbd>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy}
                 onClick={toggleCustomItem}
                 title={`Ítem fuera del catálogo (${customHotkeyLabel})`}
               >
                 <PencilLine />
                 Ítem manual
                 <Kbd>{customHotkeyLabel}</Kbd>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => setSearchOpen(true)}
+                title={`Buscar por nombre o código (${searchHotkeyLabel})`}
+              >
+                <Search />
+                Buscar
+                <Kbd>{searchHotkeyLabel}</Kbd>
               </Button>
               <Button
                 type="button"
@@ -2405,8 +2405,7 @@ function ExchangePanel({
 /**
  * The description the manual item form starts with when the shop has no
  * department keys (with keys, it is the first department: a loose "grocery"
- * item whose price the cashier reads off the product). The focus lands on
- * the price, so F2 → price → Enter is the whole gesture.
+ * item whose price the cashier reads off the product).
  */
 const DEFAULT_CUSTOM_ITEM_NAME = "Varios";
 
@@ -2479,7 +2478,11 @@ function CustomItemForm({
           <FieldLabel htmlFor="custom-name">Descripción</FieldLabel>
           <Input
             id="custom-name"
+            autoFocus
             value={name}
+            onFocus={(event) => {
+              if (name === defaultName) event.currentTarget.select();
+            }}
             onChange={(event) => setName(event.target.value)}
             placeholder="Ej. Bolsa reutilizable"
             autoComplete="off"
@@ -2490,7 +2493,6 @@ function CustomItemForm({
           <FieldLabel htmlFor="custom-price">Precio unit. (ARS)</FieldLabel>
           <Input
             id="custom-price"
-            autoFocus
             inputMode="decimal"
             value={price}
             onChange={(event) => setPrice(event.target.value)}
