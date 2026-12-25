@@ -30,10 +30,10 @@ export type SheetPreset = {
  */
 export const SHEET_PRESETS: SheetPreset[] = [
   {
-    /* 4 × 9 = 36 labels; the gaps leave room for the scissors between the
+    /* 9 × 4 = 36 labels; the gaps leave room for the scissors between the
        cut guides, and the 45,5 mm cells fit a full-size EAN-13. */
     key: "a4-plain-36",
-    name: "Papel común, 36 por hoja (45,5 × 28 mm)",
+    name: "Papel común (45,5 × 28 mm)",
     cols: 4,
     rows: 9,
     labelWidthMm: 45.5,
@@ -45,7 +45,7 @@ export const SHEET_PRESETS: SheetPreset[] = [
   },
   {
     key: "a4-65",
-    name: "65 por hoja (38 × 21,2 mm)",
+    name: "Autoadhesiva (38,1 × 21,2 mm)",
     cols: 5,
     rows: 13,
     labelWidthMm: 38.1,
@@ -57,7 +57,7 @@ export const SHEET_PRESETS: SheetPreset[] = [
   },
   {
     key: "a4-40",
-    name: "40 por hoja (52,5 × 29,7 mm)",
+    name: "Autoadhesiva (52,5 × 29,7 mm)",
     cols: 4,
     rows: 10,
     labelWidthMm: 52.5,
@@ -69,7 +69,7 @@ export const SHEET_PRESETS: SheetPreset[] = [
   },
   {
     key: "a4-24",
-    name: "24 por hoja (70 × 37 mm)",
+    name: "Autoadhesiva (70 × 37 mm)",
     cols: 3,
     rows: 8,
     labelWidthMm: 70,
@@ -208,6 +208,13 @@ export function parseMm(raw: string): number | undefined {
 /** Millimetres as the presets' names print them: "45,5", "28". */
 export function formatMm(mm: number): string {
   return formatTenths(mm);
+}
+
+/** Rows first, then columns, for both preset and custom sheets. */
+export function formatSheetGrid({ rows, cols }: SheetPreset): string {
+  const rowCount = `${rows}\u00a0${rows === 1 ? "fila" : "filas"}`;
+  const colCount = `${cols}\u00a0${cols === 1 ? "columna" : "columnas"}`;
+  return `${rows * cols} por hoja · ${rowCount} × ${colCount}`;
 }
 
 /** A positive decimal as typed, with a comma or a point, not rounded. */

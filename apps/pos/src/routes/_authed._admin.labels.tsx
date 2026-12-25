@@ -73,6 +73,7 @@ import {
   DEFAULT_PRESET_KEY,
   formatMm,
   formatPricePt,
+  formatSheetGrid,
   isValidCustomSize,
   LABEL_PADDING_X_MM,
   LABEL_PADDING_Y_MM,
@@ -183,9 +184,24 @@ function storedPricePt(): number | undefined {
   return entry.ok ? entry.pt : undefined;
 }
 
+function presetLabel(title: string, detail: string) {
+  return (
+    <span className="text-balance whitespace-normal">
+      {title}
+      <span className="block text-xs text-muted-foreground">{detail}</span>
+    </span>
+  );
+}
+
 const presetItems = [
-  ...SHEET_PRESETS.map((preset) => ({ label: preset.name, value: preset.key })),
-  { label: "Otra medida (ancho × alto en mm)", value: CUSTOM_PRESET_KEY },
+  ...SHEET_PRESETS.map((preset) => ({
+    label: presetLabel(formatSheetGrid(preset), preset.name),
+    value: preset.key,
+  })),
+  {
+    label: presetLabel("Otra medida", "Ancho × alto en mm"),
+    value: CUSTOM_PRESET_KEY,
+  },
 ];
 
 /** Products per request while the picker loads the whole queue. */
@@ -614,10 +630,13 @@ function Labels() {
               value={presetKey}
               onValueChange={(next) => onPresetChange(next as string)}
             >
-              <SelectTrigger className="w-56" aria-label="Formato de hoja">
+              <SelectTrigger
+                className="w-72 max-w-full data-[size=default]:h-auto"
+                aria-label="Formato de hoja"
+              >
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent alignItemWithTrigger={false}>
                 {presetItems.map((item) => (
                   <SelectItem key={item.value} value={item.value}>
                     {item.label}
@@ -1371,10 +1390,7 @@ function CustomSizeFields({
       <span className="text-muted-foreground">
         mm ·{" "}
         {problem === undefined ? (
-          <>
-            {perSheet.cols} × {perSheet.rows} = {perSheet.cols * perSheet.rows}{" "}
-            por hoja
-          </>
+          formatSheetGrid(perSheet)
         ) : (
           <span className="text-destructive">{problem}</span>
         )}
