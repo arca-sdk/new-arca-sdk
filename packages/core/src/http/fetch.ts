@@ -163,7 +163,10 @@ function preparePost(
     if (!waiting) return;
     waiting = false;
     clearTimeout(timer);
-    post.destroy();
+    // Destroying before the socket event lets Node return the unused
+    // connection to the global agent. A fast replay can finish that early.
+    if (post.socket) post.destroy();
+    else if (!post.destroyed) post.once("socket", () => post.destroy());
   }
   post.once("error", discard);
   post.once("response", discard);

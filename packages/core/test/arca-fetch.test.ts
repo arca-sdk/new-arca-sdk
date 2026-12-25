@@ -144,6 +144,16 @@ describe("createArcaFetch", () => {
     expect(socket.bytesRead).toBe(0);
   });
 
+  it("closes a discarded request even before Node assigns its socket", async () => {
+    const inUse = () => Object.values(globalAgent.sockets).flat();
+    const existing = new Set(inUse());
+    const fetch = createTransportFetch({ ca: certificate }, { ...actions, initialUrl: new URL(baseUrl) });
+    const pending = inUse().find((socket) => socket && !existing.has(socket));
+    fetch.discard();
+    expect(pending).toBeDefined();
+    await vi.waitFor(() => expect(pending?.destroyed).toBe(true));
+  });
+
   it("sends no data to the hinted endpoint if the actual lookup URL differs", async () => {
     const opened = once(server, "secureConnection");
     const fetch = createTransportFetch({ ca: certificate }, { ...actions, initialUrl: new URL("/hint", baseUrl) });
