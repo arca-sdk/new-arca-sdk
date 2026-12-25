@@ -52,8 +52,14 @@ export function decryptArcaConfig(row: ArcaConfigRow | null): ArcaConfig {
 // for the voucher number. The CAE request still waits for the Convex write.
 const clients = createArcaClientPool({ preconnectWsfe: true });
 
-export function getArcaClient(session: UserSession, config: ArcaConfig) {
-  return clients.arca(session.orgId, config, new ConvexWsaaTicketCache(session.convex));
+export const prepareWsfe = clients.prepareWsfe;
+
+export function getArcaClient(
+  session: UserSession,
+  config: ArcaConfig,
+  prepared?: ReturnType<typeof prepareWsfe>,
+) {
+  return (prepared ?? clients).arca(session.orgId, config, new ConvexWsaaTicketCache(session.convex));
 }
 
 // A draft must not keep the PEMs alive in the long-lived pool. Reuse only

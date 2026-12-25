@@ -54,6 +54,7 @@ import {
   getArcaClient,
   getSetupClients,
   loadArcaConfig,
+  prepareWsfe,
   type ArcaConfig,
 } from "./arca";
 import { requireSession } from "./auth";
@@ -490,6 +491,8 @@ function saleResult(sale: Doc<"sales">): CreateSaleResult {
 const createInvoiceSchema = z.object({
   items: itemsSchema,
   invoiceClass: z.enum(["A", "ALEY", "B", "C"]),
+  // Only a TLS hint. The issuer configuration returned by Convex selects the endpoint.
+  environmentHint: z.enum(["production", "homologacion"]).optional(),
   globalDiscountPercent: globalDiscountPercentSchema,
   paymentMethod: paymentMethodSchema,
   /** Per-cart idempotency key; a retry with the same key replays the result. */
@@ -747,6 +750,12 @@ interface FacturaDraft {
   sale?: { id: Id<"sales">; totalCents: number };
 }
 
+interface FacturaOperation {
+  operationId: string;
+  utcOffsetMinutes: number;
+  preparedWsfe?: ReturnType<typeof prepareWsfe>;
+}
+
 /**
  * Emits the factura of one ticket under the claim `emit` belongs to and
  * records ARCA's answer. The amounts come from the lines' charged totals,
@@ -767,14 +776,14 @@ async function emitFactura(
   session: Awaited<ReturnType<typeof requireSession>>,
   config: ArcaConfig,
   draft: FacturaDraft,
-  operation: { operationId: string; utcOffsetMinutes: number },
+  operation: FacturaOperation,
   emit: ClaimedEmit,
   hooks: {
     beforeEmit?: () => Promise<void>;
     onFailed?: (error: unknown, unanswered: boolean) => Promise<void>;
   },
 ): Promise<CreateInvoiceResult> {
-  const client = getArcaClient(session, config);
+  const client = getArcaClient(session, config, operation.preparedWsfe);
   const { invoiceClass } = draft.choice;
 
   const allowedClasses = availableInvoiceClasses(
@@ -903,7 +912,7 @@ function emitSaleFactura(
   config: ArcaConfig,
   sale: Doc<"sales">,
   choice: InvoiceChoice,
-  operation: { operationId: string; utcOffsetMinutes: number },
+  operation: FacturaOperation,
   emit: ClaimedEmit,
 ): Promise<CreateInvoiceResult> {
   const { operationId: _, ...pendingChoice } = sale.pendingInvoice ?? {
@@ -980,6 +989,7 @@ export const createInvoice = createServerFn({ method: "POST" })
       const operation = {
         operationId: data.operationId,
         utcOffsetMinutes: data.utcOffsetMinutes,
+        preparedWsfe: data.environmentHint && prepareWsfe(data.environmentHint),
       };
       const { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc } = data;
       const choice = { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc };
@@ -1071,6 +1081,9 @@ export const createInvoice = createServerFn({ method: "POST" })
           return error.result;
         }
         throw error;
+      } finally {
+        // A replay, busy claim or invalid cart never consumes the connection.
+        operation.preparedWsfe?.discard();
       }
     }),
   );

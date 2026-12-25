@@ -684,6 +684,7 @@ function PosTicket({ settings }: { settings: SettingsView }) {
             data: {
               items,
               invoiceClass,
+              environmentHint: issuer?.environment,
               globalDiscountPercent,
               paymentMethod: returned?.paymentMethod ?? paymentMethod,
               operationId,

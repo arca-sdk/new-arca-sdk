@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { createServer, globalAgent, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import type { TLSSocket } from "node:tls";
@@ -34,6 +35,7 @@ describe("createArcaFetch", () => {
   const connections: TLSSocket[] = [];
   const requests: string[] = [];
   let lastRequest: {
+    port?: number | undefined;
     method?: string | undefined;
     soapAction?: string | undefined;
     body?: string | undefined;
@@ -56,6 +58,7 @@ describe("createArcaFetch", () => {
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
         lastRequest = {
+          port: req.socket.remotePort,
           method: req.method,
           soapAction: req.headers.soapaction as string | undefined,
           body: Buffer.concat(chunks).toString("utf8"),
@@ -115,6 +118,51 @@ describe("createArcaFetch", () => {
   });
 
   const actions = { first: '"urn:last"', second: '"urn:authorize"' };
+  const lookupInit = { method: "POST", headers: { SOAPAction: actions.first }, body: "<lookup/>" };
+
+  it.each(["connection", "secureConnection"])("uses the initial socket at %s for the lookup", async (event) => {
+    const sent = requests.length;
+    const opened = once(server, event);
+    const url = new URL("/lookup", baseUrl);
+    const fetch = createTransportFetch({ ca: certificate }, { ...actions, initialUrl: url });
+    const [socket] = await opened;
+    const port = socket.remotePort;
+    expect(requests.length).toBe(sent);
+    await fetch(url, lookupInit);
+    expect(lastRequest).toMatchObject({ port, soapAction: actions.first, body: "<lookup/>" });
+    fetch.discard();
+    expect(requests.slice(sent)).toEqual([actions.first]);
+  });
+
+  it("closes an unused first connection without sending HTTP bytes", async () => {
+    const opened = once(server, "secureConnection");
+    const fetch = createTransportFetch({ ca: certificate }, { ...actions, initialUrl: new URL(baseUrl) });
+    const [socket] = await opened;
+    const closed = once(socket, "close");
+    fetch.discard();
+    await closed;
+    expect(socket.bytesRead).toBe(0);
+  });
+
+  it("sends no data to the hinted endpoint if the actual lookup URL differs", async () => {
+    const opened = once(server, "secureConnection");
+    const fetch = createTransportFetch({ ca: certificate }, { ...actions, initialUrl: new URL("/hint", baseUrl) });
+    const [socket] = await opened;
+    const closed = once(socket, "close");
+    await fetch(baseUrl + "/actual", lookupInit);
+    fetch.discard();
+    await closed;
+    expect(socket.bytesRead).toBe(0);
+    expect(lastRequest.body).toBe("<lookup/>");
+  });
+
+  it("verifies the certificate when the first handshake is still pending", async () => {
+    const sent = requests.length;
+    const fetch = createTransportFetch({}, { ...actions, initialUrl: new URL(baseUrl) });
+    await expect(fetch(baseUrl, lookupInit)).rejects.toThrow(/self.signed/i);
+    expect(requests.length).toBe(sent);
+  });
+
   async function lookup(path = "/pair") {
     const fetch = createTransportFetch({ ca: certificate }, actions);
     const start = connections.length;

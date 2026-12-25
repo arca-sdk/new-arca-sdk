@@ -55,9 +55,21 @@ vi.mock("./auth", () => ({
     },
   }),
 }));
-vi.mock("./arca", async (original) => ({
-  ...(await original<typeof import("./arca")>()),
-  getArcaClient: () => ({ wsfe: arca.client }),
+vi.mock("@arca-sdk/core", async (original) => ({
+  ...(await original<typeof import("@arca-sdk/core")>()),
+  createArcaClientPool: () => ({
+    arca: () => ({ wsfe: arca.client }),
+    prepareWsfe(hint: string) {
+      calls.push(`prepare:${hint}`);
+      return {
+        arca(_owner: string, config: { environment: string }) {
+          calls.push(`issuer:${config.environment}`);
+          return { wsfe: arca.client };
+        },
+        discard() { calls.push("discard"); },
+      };
+    },
+  }),
 }));
 
 const { api, createTest } = defineTestApp({ schema }).defineModules({
@@ -103,6 +115,29 @@ beforeEach(async () => {
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+it("starts TLS before claiming, uses the actual issuer and cleans up on replay and failure", async () => {
+  const data = {
+    ...operation, invoiceClass: "C" as const, items: [custom], environmentHint: "production" as const,
+  };
+  const result = await createInvoice({ data });
+  expect(calls).toEqual([
+    "prepare:production", "sales:claimCart", "issuer:homologacion",
+    "FECompUltimoAutorizado", "invoices:noteOperationAttempt", "FECAESolicitar",
+    "invoices:recordInvoice", "discard",
+  ]);
+  calls.length = 0;
+  expect(await createInvoice({ data })).toEqual(result);
+  expect(calls).toEqual(["prepare:production", "sales:claimCart", "discard"]);
+
+  calls.length = 0;
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await expect(createInvoice({
+    data: { ...data, operationId: crypto.randomUUID(), items: [item("9999")] },
+  })).rejects.toThrow("catálogo");
+  expect(calls).toEqual(["prepare:production", "sales:claimCart", "invoices:releaseOperation", "discard"]);
+  expect(arca.solicitudes).toBe(1);
+});
 
 it("prices an invoice in its claim, persists the attempt before WSFE and replays without repricing", async () => {
   const promotionId = await register.mutation(api.promotions.upsertPromotion, {

@@ -84,11 +84,19 @@ article share a stock update and retain separate ledger entries. Independent
 product and daily/monthly updates use bounded concurrency. A catalog ticket
 uses two Convex calls instead of four. A manual-only ticket uses one.
 
-### Early WSFE connection
+### Early WSFE connections
 
 The POS enables `preconnectWsfe` on its invoice and credit note client pool.
 No server setting is needed. The SDK default remains unchanged for other
 applications and for the POS credential setup flow.
+
+For a cart invoice, the server starts the first TLS handshake after session
+verification, while Convex claims the cart. The register can hint at one of
+the two ARCA environments. No HTTP request goes out until the claim and
+validation succeed. Only the endpoint selected by the stored credentials
+can receive the lookup. A stale hint, a replay or a failed claim leaves
+the speculative connection unused, so the server closes it. Older clients
+can omit the hint and connect at lookup time.
 
 The SDK starts one extra HTTPS connection while fetching the last voucher
 number. It sends no HTTP headers or body on that connection until the
@@ -113,7 +121,7 @@ the browser round trip, React rendering and physical USB or printer delays.
 | --- | ---: | ---: | ---: |
 | Original | 1,834.6 ms | 1,842.5 ms | — |
 | Convex changes alone | 1,516.3 ms | 1,533.3 ms | 318.3 ms |
-| POS default with Convex changes and early WSFE connection | 1,184.7 ms | 1,192.6 ms | 649.9 ms |
+| Convex changes and early second WSFE connection | 1,184.7 ms | 1,192.6 ms | 649.9 ms |
 
 The fixture used a warm ticket, 10 distinct tracked products, a 10% promotion
 on alternating products, and a 5% cart discount. It added 70 ms per Convex
@@ -124,6 +132,12 @@ and one simulated authorization. In each configuration the median time from
 starting the receipt build through the first mock USB write was under 1 ms.
 The fixed delays do not reproduce the production tail. **Production savings
 remain unmeasured.**
+
+In a separate Virginia probe, starting the first handshake during the
+claim reduced median elapsed time from 1,206 to 1,052 ms. Each variant ran
+11 times with two live `FEDummy` health checks and three simulated 150 ms
+database waits. No voucher was issued. The gain depends on how much of the
+handshake overlaps the real claim.
 
 A separate local run raced six clients on one operation. One obtained the
 claim. Replayed writes produced a single invoice and a single ticket. After
