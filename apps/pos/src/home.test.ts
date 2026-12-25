@@ -45,6 +45,12 @@ it("opens the register for ticket sales before ARCA setup", () => {
   expect(html).not.toContain("Facturar");
 });
 
+it("lists the register actions in function key order", () => {
+  const html = renderHome({ configured: false });
+  const keys = Array.from(html.matchAll(/>(F\d+)<\/kbd>/g), ([, key]) => key);
+  expect(keys).toEqual(["F2", "F3", "F4", "F8"]);
+});
+
 it("keeps both actions after ARCA setup", () => {
   const html = renderHome({
     configured: true,

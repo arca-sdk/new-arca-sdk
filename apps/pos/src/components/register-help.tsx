@@ -61,11 +61,11 @@ export function RegisterHelpDialog({
               Otra unidad del último producto: su código queda seleccionado en
               el campo, y escribir o escanear lo reemplaza
             </HelpRow>
-            <HelpRow hotkeys={[CART_HOTKEYS.search]}>
-              Buscar un producto por nombre o código
-            </HelpRow>
             <HelpRow hotkeys={[CART_HOTKEYS.customItem]}>
               Ítem manual (fuera del catálogo)
+            </HelpRow>
+            <HelpRow hotkeys={[CART_HOTKEYS.search]}>
+              Buscar un producto por nombre o código
             </HelpRow>
             <HelpRow hotkeys={[CART_HOTKEYS.recentReceipts]}>
               Últimos tickets: reimprimir, ver el total, devolver o cambiar

@@ -46,6 +46,7 @@ export function useScanner(
     const self = {};
     listening.push(self);
     const detector = createScanDetector();
+    let beforeScan: ReturnType<typeof rememberInput>;
     /** Characters withheld from a non-text target while a burst may be on. */
     let held: HeldKey[] = [];
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -72,16 +73,28 @@ export function useScanner(
         return;
       }
       const code = detector.feed(event.key, event.timeStamp);
+      if (event.key.length === 1 && detector.buffer.length === 1) {
+        beforeScan = rememberInput(event.target);
+      }
       if (code !== undefined) {
         // Capture phase, so React and the hotkeys never see this Enter.
         event.preventDefault();
         event.stopPropagation();
         clearTimeout(flushTimer);
         held = [];
-        stripTyped(event.target, code);
+        if (beforeScan?.field === event.target) {
+          const { field, value, start, end } = beforeScan;
+          beforeScan = undefined;
+          field.setRangeText(value, 0, field.value.length);
+          field.setSelectionRange(start, end);
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+        } else {
+          stripTyped(event.target, code);
+        }
         handler.current(code, event.target);
         return;
       }
+      if (detector.buffer.length === 0) beforeScan = undefined;
       if (isHoldable(event)) {
         event.preventDefault();
         event.stopPropagation();
@@ -149,6 +162,20 @@ function eventInit(event: KeyboardEvent): KeyboardEventInit {
     bubbles: true,
     cancelable: true,
   };
+}
+
+/**
+ * The first character replaces any selection before we know it's a scan.
+ * The manual description needs that text back. The scan field deliberately
+ * lets a scan replace the last product's selected code.
+ */
+function rememberInput(field: EventTarget | null) {
+  if (!(field instanceof HTMLInputElement) || !field.hasAttribute("data-restore-on-scan")) {
+    return;
+  }
+  const { value, selectionStart: start, selectionEnd: end } = field;
+  if (start === null || end === null) return;
+  return { field, value, start, end };
 }
 
 /**
