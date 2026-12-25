@@ -45,10 +45,9 @@ export function RegisterHelpDialog({
             Atajos de la caja
           </DialogTitle>
           <DialogDescription>
-            El escáner agrega solo (o quita, con un menos escrito antes) desde
-            el campo de código: con una ventana como esta abierta, o con el
-            cursor en otro campo, avisa que no se agregó. Todo lo demás se
-            hace con estas teclas.
+            En el campo de código, el escáner agrega el producto o lo quita
+            si escribiste un menos antes. En Buscar, podés escanear para
+            consultar el precio y el stock sin modificar el ticket.
           </DialogDescription>
         </DialogHeader>
 
@@ -65,7 +64,7 @@ export function RegisterHelpDialog({
               Ítem manual (fuera del catálogo)
             </HelpRow>
             <HelpRow hotkeys={[CART_HOTKEYS.search]}>
-              Buscar un producto por nombre o código
+              Buscar por nombre o código y agregar con Enter
             </HelpRow>
             <HelpRow hotkeys={[CART_HOTKEYS.recentReceipts]}>
               Últimos tickets: reimprimir, ver el total, devolver o cambiar

@@ -1460,14 +1460,10 @@ function PosTicket({ settings }: { settings: SettingsView }) {
           : "other",
     );
     if (route.kind === "refused") {
-      // Under a dialog (F1 to F4) the scan fails like a code not found, so
-      // the cashier learns it did not go in, and the dialog stays as it
-      // is: closing it would lose what was typed in the manual item or the
-      // search. The hook stays on for them: turned off, it would let the
-      // scanner type the code into the dialog and its Enter submit the
-      // manual item with the code as its name, add the search's first
-      // row, or press the button that has the focus (close the help, open
-      // a ticket's items, add a unit to a return). In another text field
+      // F3 takes scans itself. If one reaches the register while the
+      // palette is opening, keep the same guard as for F1, F2 and F4.
+      // The scanner's Enter must never submit a manual item or activate
+      // a button in a dialog. In another text field
       // (the discount, the receiver's CUIT) the hook took the code back out
       // of it; the focus goes to the scan field first, so the scan again
       // goes in, and the notice gives the focus back there when it closes.
@@ -1988,6 +1984,7 @@ function PosTicket({ settings }: { settings: SettingsView }) {
         open={searchOpen}
         onOpenChange={setSearchOpen}
         catalog={catalog}
+        scanTemplates={scanFailures.open ? undefined : scaleTemplates ?? []}
         onPick={handleSearchPick}
         returnFocusTo={inputRef}
       />
