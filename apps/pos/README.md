@@ -95,10 +95,13 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    aplicarla a las líneas del ticket si la lista de promociones llega o
    cambia después (sin sumar un paso de deshacer); el servidor la resuelve
    otra vez contra el catálogo vivo al facturar.
-3. **Facturar** resuelve los precios del lado del servidor contra el catálogo
-   en Convex, pide a WSFE el último comprobante autorizado y solicita el CAE
-   del siguiente. WSFEv1 autoriza totales, no líneas: el detalle de items se
-   guarda junto a la factura en Convex y vive en el ticket impreso. Cada
+3. **Facturar** toma la operación en Convex y en esa misma transacción lee
+   la configuración cifrada y los precios vigentes. Si ya había un ticket
+   pendiente, conserva sus líneas. Pide a WSFE el último comprobante,
+   guarda el número que va a solicitar en Convex y recién entonces pide el
+   CAE. Antes de imprimir guarda la respuesta y actualiza el stock y los
+   acumulados en otra transacción. WSFEv1 autoriza los totales de la factura.
+   Convex conserva el detalle de los ítems para el ticket impreso. Cada
    línea se copia tal como se cobró (código, nombre, precio unitario,
    alícuota, descuento y total) sin referencia al producto, así el historial
    no cambia si después el producto se edita o se elimina.
@@ -108,6 +111,15 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    vuelve a verse si el producto se carga de nuevo) y su código puede volver
    a cargarse: la fila revive con los datos nuevos, sin arrastrar descuento,
    contenido ni stock anteriores.
+
+## Tiempo hasta la impresión
+
+Al emitir una factura o una nota de crédito, el POS abre la segunda conexión
+HTTPS a WSFE mientras consulta el último número autorizado. Recién envía
+el pedido de CAE cuando Convex confirma que guardó el número a solicitar.
+Si la conexión anticipada no está disponible, abre una nueva. La caja espera
+que se guarde el resultado antes de enviar el primer comando USB. Ver las
+[mediciones y el procedimiento de verificación](../../docs/pos-invoice-latency.md).
 
 ## Cortes de conexión
 
