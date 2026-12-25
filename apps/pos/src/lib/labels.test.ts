@@ -8,6 +8,7 @@ import {
   customSheetPreset,
   customSizeProblem,
   formatMm,
+  formatSheetGrid,
   labelDataChanged,
   labelLayout,
   labelPriceText,
@@ -68,6 +69,14 @@ describe("chunkIntoPages", () => {
 });
 
 describe("presets", () => {
+  it("shows the total and the grid in rows × columns order", () => {
+    expect(formatSheetGrid(presetByKey("a4-65"))).toBe(
+      "65 por hoja · 13\u00a0filas × 5\u00a0columnas",
+    );
+    const single = customSheetPreset({ widthMm: 200, heightMm: 287 });
+    expect(formatSheetGrid(single)).toBe("1 por hoja · 1\u00a0fila × 1\u00a0columna");
+  });
+
   it("grids fit inside an A4 page (210 × 297 mm)", () => {
     for (const p of SHEET_PRESETS) {
       const width = 2 * p.marginXMm + p.cols * p.labelWidthMm + (p.cols - 1) * p.gapXMm;
