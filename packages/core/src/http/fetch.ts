@@ -1,4 +1,7 @@
+import type { ClientRequest } from "node:http";
 import { request, type RequestOptions } from "node:https";
+import { addAbortSignal } from "node:stream";
+import { TLSSocket } from "node:tls";
 
 /**
  * ARCA/AFIP production servers still negotiate DHE key exchange with a
@@ -27,6 +30,15 @@ const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
  * body); non-HTTPS URLs fall through to native fetch.
  */
 export function createArcaFetch(options: CreateArcaFetchOptions = {}): typeof fetch {
+  return createTransportFetch(options);
+}
+
+/** Optional, request-local hint for a known pair of consecutive SOAP POSTs. */
+export function createTransportFetch(
+  options: CreateArcaFetchOptions,
+  pair?: { first: string; second: string },
+): typeof fetch {
+  let spare: ReturnType<typeof preparePost> | undefined;
   const tlsOptions: Pick<RequestOptions, "ciphers" | "ca" | "rejectUnauthorized"> = {
     ciphers: options.ciphers ?? ARCA_COMPATIBLE_TLS_CIPHERS,
   };
@@ -50,55 +62,123 @@ export function createArcaFetch(options: CreateArcaFetchOptions = {}): typeof fe
     const body = normalizeBody(init?.body);
 
     return new Promise<Response>((resolvePromise, rejectPromise) => {
-      const clientRequest = request(
-        url,
-        {
+      const action = pair && init?.method === "POST"
+        ? requestHeaders.SOAPAction ?? requestHeaders.soapaction
+        : undefined;
+      const held = pair && action === pair.second ? spare?.take(url) : undefined;
+      if (!held) spare?.discard();
+      spare = undefined;
+      const clientRequest =
+        held ??
+        request(url, {
           ...tlsOptions,
           method: init?.method ?? "GET",
           headers: requestHeaders,
           signal: init?.signal ?? undefined,
-        },
-        (incoming) => {
-          const chunks: Buffer[] = [];
+        });
+      clientRequest.on("error", rejectPromise);
+      if (held) {
+        try {
+          for (const [key, value] of Object.entries(requestHeaders)) held.setHeader(key, value);
+          if (init?.signal) addAbortSignal(init.signal, held);
+        } catch (error) {
+          held.destroy();
+          throw error;
+        }
+      }
+      clientRequest.once("response", (incoming) => {
+        const chunks: Buffer[] = [];
 
-          incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
-          incoming.on("error", rejectPromise);
-          incoming.on("end", () => {
-            const status = incoming.statusCode ?? 500;
-            const responseBody = Buffer.concat(chunks);
-            const responseHeaders = new Headers();
+        incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
+        incoming.on("error", rejectPromise);
+        incoming.on("end", () => {
+          const status = incoming.statusCode ?? 500;
+          const responseBody = Buffer.concat(chunks);
+          const responseHeaders = new Headers();
 
-            for (const [name, value] of Object.entries(incoming.headers)) {
-              if (value === undefined) {
-                continue;
-              }
-
-              for (const item of Array.isArray(value) ? value : [value]) {
-                responseHeaders.append(name, item);
-              }
+          for (const [name, value] of Object.entries(incoming.headers)) {
+            if (value === undefined) {
+              continue;
             }
 
-            resolvePromise(
-              new Response(
-                NULL_BODY_STATUSES.has(status) || responseBody.length === 0 ? null : responseBody,
-                { status, headers: responseHeaders },
-              ),
-            );
-          });
-        },
-      );
+            for (const item of Array.isArray(value) ? value : [value]) {
+              responseHeaders.append(name, item);
+            }
+          }
 
-      clientRequest.on("error", rejectPromise);
+          resolvePromise(
+            new Response(
+              NULL_BODY_STATUSES.has(status) || responseBody.length === 0 ? null : responseBody,
+              { status, headers: responseHeaders },
+            ),
+          );
+        });
+      });
 
       if (body !== undefined) {
         clientRequest.write(body);
       }
 
       clientRequest.end();
+
+      if (pair && action === pair.first) {
+        spare = preparePost(url, tlsOptions);
+        if (spare) clientRequest.once("error", spare.discard);
+      }
     });
   };
 
   return arcaFetch as typeof fetch;
+}
+
+/**
+ * Node connects on request() but sends no HTTP headers or body until the
+ * first write/end. Never reuse a stale or failed reservation. After write,
+ * failures belong to the normal SOAP reconciliation path, never a retry.
+ */
+function preparePost(url: URL, tlsOptions: RequestOptions) {
+  let post: ClientRequest;
+  try {
+    post = request(url, { ...tlsOptions, method: "POST" });
+  } catch {
+    // Speculation must never fail the actual request.
+    return undefined;
+  }
+  // A refused attempt or a WSFE business error may leave no second call.
+  const lifetimeMs = 2_000;
+  const expires = performance.now() + lifetimeMs;
+  const timer = setTimeout(discard, lifetimeMs).unref();
+  let waiting = true;
+  function discard() {
+    if (!waiting) return;
+    waiting = false;
+    clearTimeout(timer);
+    post.destroy();
+  }
+  post.once("error", discard);
+  post.once("response", discard);
+  return {
+    discard,
+    take(target: URL) {
+      const socket = post.socket;
+      if (
+        !waiting ||
+        performance.now() >= expires ||
+        target.href !== url.href ||
+        post.destroyed ||
+        post.headersSent ||
+        !(socket instanceof TLSSocket) ||
+        !socket.authorized ||
+        !socket.readable ||
+        !socket.writable
+      ) return undefined;
+      waiting = false;
+      clearTimeout(timer);
+      post.off("error", discard);
+      post.off("response", discard);
+      return post;
+    },
+  };
 }
 
 let defaultArcaFetch: typeof fetch | undefined;

@@ -6,7 +6,9 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { createArcaClient, type ArcaClient } from "./client";
 import { resolveArcaEndpoints, type ArcaEnvironment } from "./environments";
+import { createTransportFetch } from "./http/fetch";
 import { PADRON_WSAA_SERVICE, PadronClient } from "./padron";
+import { WSFE_NAMESPACE } from "./wsfe/metadata.generated";
 import type { WsaaTicketCache } from "./wsaa/cache";
 import { makeTicketSource } from "./wsaa/provider";
 
@@ -24,6 +26,8 @@ interface PoolOptions {
   /** Maximum number of credential sets kept per service. Defaults to 50. */
   capacity?: number;
   fetch?: typeof globalThis.fetch;
+  /** Prepare the next WSFE connection during the number lookup. Ignored with a custom fetch. */
+  preconnectWsfe?: boolean;
 }
 
 function ticketSources(service: string, options: PoolOptions) {
@@ -84,10 +88,23 @@ export function createArcaClientPool(options: PoolOptions = {}) {
 
   return {
     arca(ownerId: string, config: ArcaCredentials, cache: WsaaTicketCache): ArcaClient {
+      // A spare HTTPS connection belongs to one emission, never the shared
+      // WSAA ticket source or another register using the pool.
+      const fetch =
+        options.fetch ??
+        (options.preconnectWsfe
+          ? createTransportFetch(
+              {},
+              {
+                first: `"${WSFE_NAMESPACE}FECompUltimoAutorizado"`,
+                second: `"${WSFE_NAMESPACE}FECAESolicitar"`,
+              },
+            )
+          : undefined);
       return createArcaClient({
         environment: config.environment,
         cuit: config.cuit,
-        ...(options.fetch ? { fetch: options.fetch } : {}),
+        ...(fetch ? { fetch } : {}),
         auth: auth(wsfe, ownerId, config, cache),
       });
     },

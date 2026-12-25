@@ -1,8 +1,10 @@
-import { createServer, type Server } from "node:https";
+import { createServer, globalAgent, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
+import type { TLSSocket } from "node:tls";
 import forge from "node-forge";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ARCA_COMPATIBLE_TLS_CIPHERS, createArcaFetch } from "../src";
+import { createTransportFetch } from "../src/http/fetch";
 
 function createTlsCertificatePair(): { certificate: string; privateKey: string } {
   const keys = forge.pki.rsa.generateKeyPair({ bits: 2048, workers: 0 });
@@ -10,8 +12,8 @@ function createTlsCertificatePair(): { certificate: string; privateKey: string }
 
   certificate.publicKey = keys.publicKey;
   certificate.serialNumber = "02";
-  certificate.validity.notBefore = new Date("2026-01-01T00:00:00.000Z");
-  certificate.validity.notAfter = new Date("2027-01-01T00:00:00.000Z");
+  certificate.validity.notBefore = new Date(Date.now() - 60_000);
+  certificate.validity.notAfter = new Date(Date.now() + 86_400_000);
   certificate.setSubject([{ name: "commonName", value: "localhost" }]);
   certificate.setIssuer([{ name: "commonName", value: "localhost" }]);
   certificate.setExtensions([
@@ -29,6 +31,8 @@ describe("createArcaFetch", () => {
   let server: Server;
   let baseUrl: string;
   let certificate: string;
+  const connections: TLSSocket[] = [];
+  const requests: string[] = [];
   let lastRequest: {
     method?: string | undefined;
     soapAction?: string | undefined;
@@ -41,6 +45,13 @@ describe("createArcaFetch", () => {
     lastRequest = {};
 
     server = createServer({ key: pair.privateKey, cert: pair.certificate }, (req, res) => {
+      requests.push(String(req.headers.soapaction));
+      // As on WSFE, the lookup socket cannot carry the next POST.
+      res.setHeader("Connection", "close");
+      if (req.url === "/drop" && req.headers.soapaction === actions.second) {
+        req.socket.destroy();
+        return;
+      }
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {
@@ -53,6 +64,7 @@ describe("createArcaFetch", () => {
         res.end("<ok>1</ok>");
       });
     });
+    server.on("secureConnection", (socket) => connections.push(socket));
 
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
@@ -100,5 +112,92 @@ describe("createArcaFetch", () => {
     await expect(
       arcaFetch(baseUrl, { method: "POST", body: new FormData() }),
     ).rejects.toThrow(/string or Uint8Array/);
+  });
+
+  const actions = { first: '"urn:last"', second: '"urn:authorize"' };
+  async function lookup(path = "/pair") {
+    const fetch = createTransportFetch({ ca: certificate }, actions);
+    const start = connections.length;
+    const sent = requests.length;
+    const post = (action: string, signal?: AbortSignal, target = path) =>
+      fetch(baseUrl + target, {
+        method: "POST",
+        headers: { SOAPAction: action },
+        body: "<request/>",
+        ...(signal && { signal }),
+      });
+    await post(actions.first);
+    await vi.waitFor(() => expect(connections.length).toBe(start + 2));
+    const spare = connections.slice(start).find((socket) => socket.bytesRead === 0);
+    expect(spare).toBeDefined();
+    expect(requests.slice(sent)).toEqual([actions.first]);
+    return { post, spare: spare!, sent, start };
+  }
+
+  it("prepares a second TLS connection without sending any part of the second request early", async () => {
+    const { post, sent, start } = await lookup();
+    expect((await post(actions.second, new AbortController().signal)).ok).toBe(true);
+    expect(connections.length).toBe(start + 2);
+    expect(requests.slice(sent)).toEqual([actions.first, actions.second]);
+    expect(lastRequest.body).toBe("<request/>");
+  });
+
+  it("expires an unused reservation without sending a request, then connects normally", async () => {
+    const { post, spare, sent, start } = await lookup();
+    await vi.waitFor(() => expect(spare.destroyed).toBe(true), { timeout: 4_000 });
+    expect(requests.slice(sent)).toEqual([actions.first]);
+    expect((await post(actions.second)).ok).toBe(true);
+    expect(connections.length).toBe(start + 3);
+    expect(requests.slice(sent)).toEqual([actions.first, actions.second]);
+  });
+
+  it("uses a fresh connection if the peer closed the unused one", async () => {
+    const { post, spare, sent, start } = await lookup();
+    const client = Object.values(globalAgent.sockets).flat().find(
+      (socket) => socket?.localPort === spare.remotePort,
+    );
+    if (!client) throw new Error("Missing client socket for the spare connection");
+    const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
+    spare.destroy();
+    await closed;
+    expect((await post(actions.second)).ok).toBe(true);
+    expect(connections.length).toBe(start + 3);
+    expect(requests.slice(sent)).toEqual([actions.first, actions.second]);
+  });
+
+  it("discards the reservation for a different endpoint", async () => {
+    const { post, spare, start } = await lookup();
+    expect((await post(actions.second, undefined, "/other")).ok).toBe(true);
+    expect(connections.length).toBe(start + 3);
+    await vi.waitFor(() => expect(spare.destroyed).toBe(true));
+  });
+
+  it("discards the unsent POST when reconciliation needs a different operation", async () => {
+    const { post, spare, sent } = await lookup();
+    expect((await post('"urn:consult"')).ok).toBe(true);
+    await vi.waitFor(() => expect(spare.destroyed).toBe(true));
+    expect(requests.slice(sent)).toEqual([actions.first, '"urn:consult"']);
+  });
+
+  it("retains certificate verification on both connections", async () => {
+    const fetch = createTransportFetch({}, actions);
+    const sent = requests.length;
+    await expect(fetch(baseUrl, { method: "POST", headers: { SOAPAction: actions.first } }))
+      .rejects.toThrow(/self.signed/i);
+    expect(requests.length).toBe(sent);
+  });
+
+  it("honors cancellation before the second POST", async () => {
+    const { post, spare, sent } = await lookup();
+    await expect(post(actions.second, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(spare.destroyed).toBe(true));
+    expect(requests.slice(sent)).toEqual([actions.first]);
+  });
+
+  it("propagates a lost response on the prepared connection without retrying the POST", async () => {
+    const { post, sent, start } = await lookup("/drop");
+    await expect(post(actions.second)).rejects.toThrow();
+    expect(requests.slice(sent)).toEqual([actions.first, actions.second]);
+    expect(connections.length).toBe(start + 2);
   });
 });
