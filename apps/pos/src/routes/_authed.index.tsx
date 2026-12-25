@@ -2409,6 +2409,11 @@ function ExchangePanel({
  */
 const DEFAULT_CUSTOM_ITEM_NAME = "Varios";
 
+/** Select once on mount so returning from a scan warning keeps the cashier's selection. */
+function selectInitialDescription(field: HTMLInputElement | null) {
+  field?.select();
+}
+
 /**
  * Price (+ quantity, and the IVA rate when it matters) and a description for
  * an item that is not in the catalog: a service, an odd product, a bag.
@@ -2478,12 +2483,10 @@ function CustomItemForm({
           <FieldLabel htmlFor="custom-name">Descripción</FieldLabel>
           <Input
             id="custom-name"
+            ref={selectInitialDescription}
             autoFocus
             data-restore-on-scan=""
             value={name}
-            onFocus={(event) => {
-              if (name === defaultName) event.currentTarget.select();
-            }}
             onChange={(event) => setName(event.target.value)}
             placeholder="Ej. Bolsa reutilizable"
             autoComplete="off"
