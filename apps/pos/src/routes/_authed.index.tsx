@@ -2479,6 +2479,7 @@ function CustomItemForm({
           <Input
             id="custom-name"
             autoFocus
+            data-restore-on-scan=""
             value={name}
             onFocus={(event) => {
               if (name === defaultName) event.currentTarget.select();
