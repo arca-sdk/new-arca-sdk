@@ -379,7 +379,8 @@ export const recordPayment = mutation({
     const paidAt = Date.now();
     // The order becomes a sale now, so its lines cost what the products do
     // now; the order itself, which the buyer reads, never holds a cost.
-    const items = await withUnitCosts(ctx, order.orgId, order.items);
+    const costed = await withUnitCosts(ctx, order.orgId, order.items);
+    const { items } = costed;
     const saleId = await ctx.db.insert("sales", {
       orgId: order.orgId,
       createdAt: paidAt,
@@ -390,7 +391,7 @@ export const recordPayment = mutation({
       storeOrderId: order._id,
       rolledUpAt: paidAt,
     });
-    await consumeStock(ctx, order.orgId, items, { saleId }, paidAt);
+    await consumeStock(ctx, order.orgId, costed, { saleId }, paidAt);
     await applyRollups(ctx, order.orgId, {
       createdAt: paidAt,
       utcOffsetMinutes: STORE_UTC_OFFSET_MINUTES,

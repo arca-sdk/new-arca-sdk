@@ -28,6 +28,18 @@ export function runEffect<A>(
   );
 }
 
+/** Keep independent database operations in flight without queuing a whole large cart. */
+export function mapConcurrent<A, B>(
+  entries: Iterable<A>,
+  run: (entry: A) => Promise<B>,
+): Promise<B[]> {
+  return runEffect(
+    Effect.forEach(entries, (entry) => Effect.promise(() => run(entry)), {
+      concurrency: 16,
+    }),
+  );
+}
+
 /** Authenticate once and run the whole handler in the same fiber and transaction. */
 export function runOrgEffect<A>(
   ctx: QueryCtx,

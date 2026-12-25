@@ -11,7 +11,8 @@ import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
 import { requireSubscription } from "./billing";
 import { configForOrg } from "./config";
-import { productForBarcode } from "./products";
+import { mapConcurrent } from "./effect";
+import { productForBarcode, productsForBarcodes } from "./products";
 import { unitCostOfLine } from "../src/lib/margin";
 import {
   mutation,
@@ -38,6 +39,12 @@ export function operationByKey(ctx: MutationCtx, orgId: string, operationId: str
 
 const detailValidator = v.array(v.object({ code: v.number(), msg: v.string() }));
 
+interface CostedTicket {
+  items: Infer<typeof invoiceItemValidator>[];
+  /** Same-transaction catalog rows, reused for stock only. Never persisted. */
+  products: Map<string, Doc<"products">>;
+}
+
 /**
  * The lines of a ticket as they are recorded, each with what its units cost
  * the business right now (`unitCostCents`, see unitCostOfLine), read from
@@ -51,18 +58,21 @@ export async function withUnitCosts(
   ctx: QueryCtx,
   orgId: string,
   items: Infer<typeof invoiceItemValidator>[],
-): Promise<Infer<typeof invoiceItemValidator>[]> {
-  return await Promise.all(
-    items.map(async (item) => {
-      // A hand-typed line has no catalog product, so nothing says its cost.
-      const product = item.custom
-        ? null
-        : await productForBarcode(ctx, orgId, item.productBarcode ?? item.barcode);
+): Promise<CostedTicket> {
+  const codes = items.flatMap((item) =>
+    item.custom ? [] : [item.productBarcode ?? item.barcode],
+  );
+  const rows = await productsForBarcodes(ctx, orgId, codes);
+  const products = new Map(rows.map((product) => [product.barcode, product]));
+  return {
+    products,
+    items: items.map((item) => {
+      const product = !item.custom && products.get(item.productBarcode ?? item.barcode);
       // Undefined stores no cost, and replaces one the caller sent.
       const unitCostCents = product ? unitCostOfLine(item, product) : undefined;
       return { ...item, unitCostCents };
     }),
-  );
+  };
 }
 
 /**
@@ -78,42 +88,48 @@ export async function withUnitCosts(
 export async function consumeStock(
   ctx: MutationCtx,
   orgId: string,
-  items: Infer<typeof invoiceItemValidator>[],
+  { items, products }: CostedTicket,
   ref: { invoiceId: Id<"invoices"> } | { saleId: Id<"sales"> },
   soldAt: number,
 ): Promise<void> {
+  // Distinct scale labels can sell the same product. Patch it once for the
+  // whole quantity, retaining each line in that product's movement ledger.
+  const sold = new Map<string, number[]>();
   for (const item of items) {
     if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
       throw new Error(
         `La cantidad de ${item.name} debe ser un entero positivo.`,
       );
     }
-    // A hand-typed line has no catalog product, so there is no stock to move.
     if (item.custom) continue;
-    const product = await productForBarcode(
-      ctx,
-      orgId,
-      item.productBarcode ?? item.barcode,
-    );
-    if (!product) continue;
+    const code = item.productBarcode ?? item.barcode;
+    const quantities = sold.get(code);
+    if (quantities) quantities.push(item.quantity);
+    else sold.set(code, [item.quantity]);
+  }
+  await mapConcurrent(sold, async ([code, quantities]) => {
+    const product = products.get(code);
+    if (!product) return;
     // A backdated ticket must not move the stamp backwards.
     const lastSoldAt = Math.max(product.lastSoldAt ?? 0, soldAt);
     if (product.stockQuantity === undefined) {
       await ctx.db.patch(product._id, { lastSoldAt });
-    } else {
-      await ctx.db.patch(product._id, {
-        lastSoldAt,
-        stockQuantity: product.stockQuantity - item.quantity,
-      });
+      return;
+    }
+    await ctx.db.patch(product._id, {
+      lastSoldAt,
+      stockQuantity: product.stockQuantity - quantities.reduce((sum, qty) => sum + qty, 0),
+    });
+    for (const quantity of quantities) {
       await ctx.db.insert("stockMovements", {
         orgId,
         productId: product._id,
-        delta: -item.quantity,
+        delta: -quantity,
         reason: "sale",
         ...ref,
       });
     }
-  }
+  });
 }
 
 /**
@@ -165,9 +181,9 @@ export async function restoreStock(
 export async function invoiceableSale(
   ctx: QueryCtx,
   orgId: string,
-  id: Id<"sales">,
+  source: Id<"sales"> | Doc<"sales">,
 ): Promise<Doc<"sales"> | null> {
-  const row = await ctx.db.get(id);
+  const row = typeof source === "string" ? await ctx.db.get(source) : source;
   if (
     !row ||
     row.orgId !== orgId ||
@@ -181,7 +197,7 @@ export async function invoiceableSale(
   const returned = await ctx.db
     .query("sales")
     .withIndex("by_org_returned", (q) =>
-      q.eq("orgId", orgId).eq("returnedSaleId", id),
+      q.eq("orgId", orgId).eq("returnedSaleId", row._id),
     )
     .first();
   return returned ? null : row;
@@ -325,12 +341,11 @@ export const recordInvoice = mutation({
     // stalled request may still land after the retry recorded the voucher.
     // The approved voucher stands — nothing is written for the latecomer,
     // whether it brings the same voucher again or a rejection.
-    if (args.operationId) {
-      const operation = await operationByKey(ctx, orgId, args.operationId);
-      const recorded =
-        operation?.status === "recorded" && operation.invoiceId
-          ? await ctx.db.get(operation.invoiceId)
-          : null;
+    const operation = args.operationId
+      ? await operationByKey(ctx, orgId, args.operationId)
+      : null;
+    if (operation?.status === "recorded" && operation.invoiceId) {
+      const recorded = await ctx.db.get(operation.invoiceId);
       if (recorded?.status === "approved") return recorded._id;
     }
     // The credited invoice must be the caller's own (a nota de crédito
@@ -407,9 +422,8 @@ export const recordInvoice = mutation({
     // The caller's lines (a factura's own, or those of a nota de crédito
     // without its factura) are stamped with today's costs; the lines taken
     // from a row above already carry the costs they were sold with.
-    if (items && !itemsFromRow) {
-      items = await withUnitCosts(ctx, orgId, items);
-    }
+    const costed = items && !itemsFromRow ? await withUnitCosts(ctx, orgId, items) : null;
+    if (costed) items = costed.items;
     const { utcOffsetMinutes, ...row } = { ...args, items };
     // rolledUpAt marks the row as counted whether or not it adds anything
     // (a rejected attempt adds nothing), so the backfill skips it.
@@ -446,12 +460,10 @@ export const recordInvoice = mutation({
           -1,
         );
         await ctx.db.patch(sale._id, { invoiceId, pendingInvoice: undefined });
-      } else if (items) {
-        if (!creditNote) {
-          await consumeStock(ctx, orgId, items, { invoiceId }, args.createdAt);
-        } else if (args.restocked) {
-          await restoreStock(ctx, orgId, items, { invoiceId });
-        }
+      } else if (!creditNote && costed) {
+        await consumeStock(ctx, orgId, costed, { invoiceId }, args.createdAt);
+      } else if (creditNote && args.restocked && items) {
+        await restoreStock(ctx, orgId, items, { invoiceId });
       }
       await applyRollups(
         ctx,
@@ -480,7 +492,6 @@ export const recordInvoice = mutation({
     // Same transaction as the insert, so the claim can never say "recorded"
     // without the invoice row existing (or stay pending after it exists).
     if (args.operationId) {
-      const operation = await operationByKey(ctx, orgId, args.operationId);
       if (operation) {
         await ctx.db.patch(operation._id, { status: "recorded", invoiceId });
       } else {
@@ -537,48 +548,51 @@ const attemptValidator = v.object({
  */
 export const claimOperation = mutation({
   args: { operationId: v.string() },
-  handler: async (ctx, args) => {
-    const orgId = await requireOrgId(ctx);
-    const existing = await operationByKey(ctx, orgId, args.operationId);
-    if (!existing) {
-      const token = Date.now();
-      await ctx.db.insert("invoiceOperations", {
-        orgId,
-        operationId: args.operationId,
-        status: "pending",
-        claimedAt: token,
-      });
-      return { state: "claimed" as const, token };
-    }
-    if (existing.status === "pending" || existing.status === "ambiguous") {
-      const abandoned =
-        existing.status === "ambiguous" ||
-        Date.now() - existing.claimedAt > IN_FLIGHT_MS;
-      if (!abandoned) return { state: "pending" as const };
-      // Taken over. The attempt is noted before FECAESolicitar is sent, so
-      // a claim without one never reached ARCA and the retry runs fresh.
-      const token = nextClaimToken(existing.claimedAt);
-      await ctx.db.patch(existing._id, { status: "pending", claimedAt: token });
-      return existing.attempt
-        ? { state: "claimed" as const, token, priorAttempt: existing.attempt }
-        : { state: "claimed" as const, token };
-    }
-    const invoice = existing.invoiceId
-      ? await ctx.db.get(existing.invoiceId)
-      : null;
-    if (invoice && invoice.status === "approved") {
-      return { state: "recorded" as const, invoice };
-    }
-    // The recorded attempt was rejected: re-claim so the retry is fresh.
-    const token = nextClaimToken(existing.claimedAt);
-    await ctx.db.patch(existing._id, {
+  handler: async (ctx, args) =>
+    claimForOrg(ctx, await requireOrgId(ctx), args.operationId),
+});
+
+/** Also used by the register when it loads the cart in the claim transaction. */
+export async function claimForOrg(ctx: MutationCtx, orgId: string, operationId: string) {
+  const existing = await operationByKey(ctx, orgId, operationId);
+  if (!existing) {
+    const token = Date.now();
+    await ctx.db.insert("invoiceOperations", {
+      orgId,
+      operationId,
       status: "pending",
       claimedAt: token,
-      attempt: undefined,
     });
     return { state: "claimed" as const, token };
-  },
-});
+  }
+  if (existing.status === "pending" || existing.status === "ambiguous") {
+    const abandoned =
+      existing.status === "ambiguous" ||
+      Date.now() - existing.claimedAt > IN_FLIGHT_MS;
+    if (!abandoned) return { state: "pending" as const };
+    // Taken over. The attempt is noted before FECAESolicitar is sent, so
+    // a claim without one never reached ARCA and the retry runs fresh.
+    const token = nextClaimToken(existing.claimedAt);
+    await ctx.db.patch(existing._id, { status: "pending", claimedAt: token });
+    return existing.attempt
+      ? { state: "claimed" as const, token, priorAttempt: existing.attempt }
+      : { state: "claimed" as const, token };
+  }
+  const invoice = existing.invoiceId
+    ? await ctx.db.get(existing.invoiceId)
+    : null;
+  if (invoice && invoice.status === "approved") {
+    return { state: "recorded" as const, invoice };
+  }
+  // The recorded attempt was rejected: re-claim so the retry is fresh.
+  const token = nextClaimToken(existing.claimedAt);
+  await ctx.db.patch(existing._id, {
+    status: "pending",
+    claimedAt: token,
+    attempt: undefined,
+  });
+  return { state: "claimed" as const, token };
+}
 
 /**
  * Whether an approved voucher with this number is already recorded for

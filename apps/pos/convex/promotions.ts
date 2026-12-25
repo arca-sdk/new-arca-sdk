@@ -83,7 +83,7 @@ export function checkDiscountFitsProduct(
 }
 
 /** The promotion as `applyPromotions` and the pages take it. */
-function toPromotion(row: Doc<"promotions">): Promotion {
+export function toPromotion(row: Doc<"promotions">): Promotion {
   return {
     id: row._id,
     name: row.name,

@@ -2,21 +2,24 @@ import {
   DEFAULT_IVA_RATE_ID,
   isValidIvaRateId,
   isValidProductDiscount,
+  type Promotion,
 } from "@arca-sdk/core/invoice";
 import { detectNetContent, isValidNetContent } from "@arca-sdk/core/format";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import * as Effect from "effect/Effect";
 import { requireOrgId } from "./auth";
-import { runOrgEffect } from "./effect";
-import { checkDiscountFitsProduct, requirePromotion } from "./promotions";
+import { mapConcurrent, runOrgEffect } from "./effect";
+import { checkDiscountFitsProduct, requirePromotion, toPromotion } from "./promotions";
 import { netContentValidator } from "./schema";
 import { scaleTemplatesForOrg } from "./settings";
 import {
   isScaleAmountKey,
+  scanLookup,
   scaleTwinCodes,
   type ScaleTemplate,
 } from "../src/lib/barcodes";
+import { withPromotion } from "../src/lib/promotions";
 import {
   CatalogNotEmptyError,
   InvalidProductError,
@@ -443,21 +446,71 @@ export const productByBarcode = query({
   },
 });
 
-/**
- * The products behind a ticket's barcodes, for pricing on the server. A
- * code that is not in the catalog is simply absent from the result.
- */
+/** Share the bounded, indexed lookup between the register and checkout. */
+export async function productsForBarcodes(ctx: QueryCtx, orgId: string, barcodes: string[]) {
+  const found = await mapConcurrent(new Set(barcodes), (barcode) =>
+    productForBarcode(ctx, orgId, barcode),
+  );
+  return found.filter((product) => product !== null);
+}
+
+/** Exact catalog matches only, omitting unknown and deleted products. */
 export const productsByBarcodes = query({
   args: { barcodes: v.array(v.string()) },
-  handler: (ctx, args) =>
-    runOrgEffect(ctx, function* (orgId) {
-      const found = yield* Effect.forEach(
-        new Set(args.barcodes),
-        (barcode) => Effect.promise(() => productForBarcode(ctx, orgId, barcode)),
-        { concurrency: 16 },
+  handler: async (ctx, args) =>
+    productsForBarcodes(ctx, await requireOrgId(ctx), args.barcodes),
+});
+
+/**
+ * One snapshot of the prices and discounts the register is about to charge.
+ * A literal match always wins (resolveScan). Only misses need alternate
+ * spellings or a scale layout. Only promotions used by these products can
+ * affect the ticket. Missing promotions are ignored as at scan time.
+ */
+export async function cartPricingForOrg(ctx: QueryCtx, orgId: string, codes: string[]) {
+  const products = await productsForBarcodes(ctx, orgId, codes);
+  const found = new Set(products.map((product) => product.barcode));
+  const missing = codes.filter((code) => !found.has(code));
+  const templates = missing.length ? await scaleTemplatesForOrg(ctx, orgId) : [];
+  if (missing.length) {
+    const tried = new Set(codes);
+    const alternatives = missing.flatMap((code) =>
+      scanLookup(code, templates).barcodes.filter((barcode) => !tried.has(barcode)),
+    );
+    products.push(...(await productsForBarcodes(ctx, orgId, alternatives)));
+  }
+
+  const ids = new Set(products.flatMap((p) => (p.promotionId ? [p.promotionId] : [])));
+  const rows = await mapConcurrent(ids, (id) => ctx.db.get(id));
+  const promotions = new Map<Id<"promotions">, Promotion>();
+  for (const row of rows) {
+    if (row?.orgId === orgId) promotions.set(row._id, toPromotion(row));
+  }
+  return {
+    templates,
+    // Leave stock, costs, store descriptions and images in the database.
+    catalog: products.map((product) => {
+      const promotion = product.promotionId && promotions.get(product.promotionId);
+      return withPromotion(
+        {
+          barcode: product.barcode,
+          name: product.name,
+          unitPriceCents: product.unitPriceCents,
+          ivaRateId: product.ivaRateId,
+          promotionId: product.promotionId,
+          discount: product.discount,
+          globalDiscountApplies: product.globalDiscountApplies,
+        },
+        promotion ? [promotion] : [],
       );
-      return found.filter((product) => product !== null);
     }),
+  };
+}
+
+export const cartPricing = query({
+  args: { codes: v.array(v.string()) },
+  handler: async (ctx, args) =>
+    cartPricingForOrg(ctx, await requireOrgId(ctx), args.codes),
 });
 
 /**
