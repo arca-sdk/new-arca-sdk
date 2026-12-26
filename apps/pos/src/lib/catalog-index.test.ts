@@ -241,6 +241,48 @@ describe("CatalogCopy", () => {
     expect(snapshot.index?.search("yerba")[0]?.barcode).toBe("7790007");
   });
 
+  it("binds barcode and scored hits to each snapshot's prices and promotions", async () => {
+    const catalog = catalogOf(3);
+    const copy = new CatalogCopy(catalog.source, "org");
+    const first = await syncTo(copy, 1);
+    const original = entry(1);
+    const score = first.index!.searchWithScores(original.name, 1)[0]!.score;
+
+    for (const price of [275, 500, 695]) {
+      const updated = {
+        ...original,
+        unitPriceCents: price,
+        promotionId: `promo-${price}` as Id<"promotions">,
+        globalDiscountApplies: false,
+      };
+      catalog.edit(updated);
+      const next = await syncTo(copy, catalog.version);
+      expect(next.products!.get(original.barcode)).toEqual(updated);
+      expect(next.index!.search(original.barcode, 1)).toEqual([updated]);
+      expect(next.index!.searchWithScores(original.name, 1)).toEqual([
+        { item: updated, score },
+      ]);
+    }
+    expect(first.index!.search(original.barcode)).toEqual([original]);
+    expect(first.products!.get(original.barcode)).toEqual(original);
+  });
+
+  it("reindexes changed codes and positions after a removal", async () => {
+    const catalog = catalogOf(3);
+    const copy = new CatalogCopy(catalog.source, "org");
+    await syncTo(copy, 1);
+    const changed = { ...entry(1), barcode: "11223344" };
+    catalog.edit(changed);
+    const recoded = await syncTo(copy, catalog.version);
+    expect(recoded.index!.search(entry(1).barcode)).toEqual([]);
+    expect(recoded.index!.search(changed.barcode)).toEqual([changed]);
+    catalog.remove("p0");
+    const smaller = await syncTo(copy, catalog.version);
+    expect(smaller.index!.searchWithScores(changed.barcode)[0]!.item).toEqual(changed);
+    expect(smaller.index!.search(entry(2).barcode)).toEqual([entry(2)]);
+    expect(smaller.index!.search(entry(0).barcode)).toEqual([]);
+  });
+
   it("fetches changes that span pages, with edits between them", async () => {
     const catalog = catalogOf(4500);
     const copy = new CatalogCopy(catalog.source, "org");
