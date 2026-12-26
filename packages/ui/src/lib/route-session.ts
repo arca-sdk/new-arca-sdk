@@ -18,6 +18,7 @@ export interface ClerkState {
 export interface ConvexState {
   isLoading: boolean;
   isAuthenticated: boolean;
+  isRefreshing: boolean;
 }
 
 function matches(expected: RouteSession, actual: ClerkState | RouteSession) {
@@ -52,10 +53,17 @@ export function sessionStatus(
   const owner = owners.get(client);
   if (owner && !matches(owner, expected)) return "changed";
   if (!clerk.isLoaded) return "pending";
-  if (!clerk.isSignedIn || !expected.userId || !expected.sessionId || !matches(expected, clerk)) {
+  if (
+    !clerk.isSignedIn ||
+    !expected.userId ||
+    !expected.sessionId ||
+    !matches(expected, clerk)
+  ) {
     return "changed";
   }
-  if (convex.isLoading) return "pending";
+  // Convex keeps isAuthenticated true while replacing a rejected token.
+  // Keep the screen mounted but recheck access on the next navigation.
+  if (convex.isLoading || convex.isRefreshing) return "pending";
   return convex.isAuthenticated ? "ready" : "rejected";
 }
 

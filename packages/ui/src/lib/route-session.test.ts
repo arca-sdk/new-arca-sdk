@@ -13,7 +13,7 @@ const session = {
   orgRole: "org:admin",
 };
 const clerk = { ...session, isLoaded: true, isSignedIn: true };
-const convex = { isLoading: false, isAuthenticated: true };
+const convex = { isLoading: false, isAuthenticated: true, isRefreshing: false };
 
 describe("staff navigation", () => {
   it("reuses a committed decision only on the active router", () => {
@@ -31,8 +31,16 @@ describe("staff navigation", () => {
   it("leaves the guard in charge during login, refresh and rejection", () => {
     const client = {};
     expect(sessionStatus(client, session, { isLoaded: false }, convex)).toBe("pending");
+    const refreshing = sessionStatus(client, session, clerk, {
+      ...convex,
+      isRefreshing: true,
+    });
+    expect(refreshing).toBe("pending");
+    mountSession(client, session, refreshing);
+    expect(navigationSession(client)).toBeUndefined();
     for (const isLoading of [true, false]) {
       const status = sessionStatus(client, session, clerk, {
+        ...convex,
         isLoading,
         isAuthenticated: false,
       });
