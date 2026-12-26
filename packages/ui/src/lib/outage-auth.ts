@@ -8,11 +8,8 @@ export const MAX_RETRY_MS = 10_000;
 
 /**
  * Whether a token request failed because the server could not be reached,
- * as opposed to the server refusing it. Clerk reports the former as a
- * `ClerkOfflineError` (code `clerk_offline`) or a runtime error with code
- * `network_error`; a bare `fetch` rejects with a TypeError whose message
- * varies by engine. Matched by shape so this package does not depend on
- * Clerk.
+ * as opposed to the server refusing it. Matched by shape so this package
+ * does not depend on Clerk.
  *
  * While the browser itself reports no network, every failure counts: the
  * server was not reached, so whatever was thrown is not its answer, and an
@@ -26,6 +23,14 @@ export function isOutageError(error: unknown): boolean {
   }
   const code = (error as { code?: unknown } | null)?.code;
   if (code === "clerk_offline" || code === "network_error") return true;
+  // Wi-Fi can stay up while the router loses its uplink. With onLine still
+  // true, ClerkJS wraps the fetch TypeError in a plain Error with no code.
+  if (
+    error instanceof Error &&
+    error.message.startsWith("ClerkJS: Network error at ")
+  ) {
+    return true;
+  }
   return (
     error instanceof TypeError &&
     /fetch|network|load failed/i.test(error.message)
