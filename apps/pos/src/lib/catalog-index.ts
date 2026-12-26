@@ -6,6 +6,7 @@ import { createSearchIndex, type SearchIndex } from "@arca-sdk/core/search";
 import type { ProductDiscount } from "@arca-sdk/core/invoice";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
+import { resolveScan, scannedLine, type ScaleTemplate } from "./barcodes.ts";
 import { browserCatalogStore, type CatalogStore } from "./catalog-storage.ts";
 import { withTimeout } from "./connection.ts";
 import { useDebounced } from "./use-debounced.ts";
@@ -72,6 +73,32 @@ export interface CatalogIndexState {
   /** The last load failure while a retry is pending; cleared on success. */
   error: string | undefined;
   count: number;
+}
+
+/** Rows shown at once in the product search. */
+const MAX_HITS = 12;
+
+/** F3 accepts partial names and codes by hand, but a scan identifies one product. */
+export function productSearchHits(
+  catalog: Pick<CatalogIndexState, "index" | "products">,
+  query: { text: string; scanned: boolean },
+  templates: readonly ScaleTemplate[] = [],
+): { hits: CatalogEntry[]; error?: string } {
+  const code = query.text.trim();
+  if (!code) return { hits: [] };
+  if (!query.scanned) return { hits: catalog.index?.search(code, MAX_HITS) ?? [] };
+
+  // Never offer a prefix or a similar name for an unknown barcode.
+  const { products } = catalog;
+  if (!products) return { hits: [] };
+  const resolved = resolveScan(code, templates, products);
+  if (!resolved) return { hits: [] };
+  try {
+    // Keep the product id for stock and the full label for the price and pick.
+    return { hits: [scannedLine(code, resolved.product, resolved.scale)] };
+  } catch (error) {
+    return { hits: [], error: (error as Error).message };
+  }
 }
 
 /** The copy as the register reads it; replaced whole on every change. */

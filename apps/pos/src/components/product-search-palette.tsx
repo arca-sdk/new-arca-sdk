@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { Search } from "lucide-react";
@@ -12,41 +12,47 @@ import {
 import { Input } from "@arca-sdk/ui/components/input";
 import { Kbd } from "@arca-sdk/ui/components/kbd";
 import { cn } from "@arca-sdk/ui/lib/utils";
-import { catalogPriceText } from "#/lib/barcodes.ts";
-import type { CatalogEntry, CatalogIndexState } from "#/lib/catalog-index.ts";
+import { catalogPriceText, type ScaleTemplate } from "#/lib/barcodes.ts";
+import {
+  productSearchHits,
+  type CatalogEntry,
+  type CatalogIndexState,
+} from "#/lib/catalog-index.ts";
 import { useServerConnection } from "#/lib/connection.ts";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { useDebounced } from "#/lib/use-debounced.ts";
+import { useScanner } from "#/lib/use-scanner.ts";
 
-/** Rows shown at once: enough to disambiguate, few enough to read. */
-const MAX_HITS = 12;
 /** Pause after the last keystroke before the index is queried. */
 const SEARCH_DELAY_MS = 100;
+
+interface SearchProps {
+  open: boolean;
+  catalog: CatalogIndexState;
+  onPick: (entry: CatalogEntry) => void;
+  /** Only checkout opts in. During returns the enclosing dialog owns scans. */
+  scanTemplates?: readonly ScaleTemplate[];
+}
 
 /**
  * The product lookup behind F3: a modal with a typo-tolerant search over the
  * catalog by name or code. Picking a row hands its barcode back, so the line
- * is priced by the same server lookup a scan uses. It closes after one pick,
+ * is priced by the same lookup a scan uses. It closes after one pick,
  * like the lookup window of a classic register, and returns the focus to
  * `returnFocusTo` (the scan field) so the next scan lands where it should.
  * Each row also shows the product's stock, read live for the rows on screen.
  */
 export function ProductSearchPalette({
-  open,
   onOpenChange,
-  catalog,
-  onPick,
   returnFocusTo,
-}: {
-  open: boolean;
+  ...search
+}: SearchProps & {
   onOpenChange: (open: boolean) => void;
-  catalog: CatalogIndexState;
-  onPick: (entry: CatalogEntry) => void;
   returnFocusTo: React.RefObject<HTMLElement | null>;
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={search.open} onOpenChange={onOpenChange}>
       <DialogContent
         className="top-[15%] -translate-y-0 gap-3 sm:max-w-2xl"
         finalFocus={returnFocusTo}
@@ -57,38 +63,56 @@ export function ProductSearchPalette({
             Buscar producto
           </DialogTitle>
           <DialogDescription>
-            Escribí parte del nombre o del código (sirve con errores de
-            tipeo). <Kbd>↑</Kbd> <Kbd>↓</Kbd> para elegir, <Kbd>Enter</Kbd>{" "}
+            {search.scanTemplates
+              ? "Escaneá para consultar o escribí parte del nombre o del código."
+              : "Escribí parte del nombre o del código (sirve con errores de tipeo)."}{" "}
+            <Kbd>↑</Kbd> <Kbd>↓</Kbd> para elegir, <Kbd>Enter</Kbd>{" "}
             para agregar, <Kbd>Esc</Kbd> para volver.
           </DialogDescription>
         </DialogHeader>
         {/* Mounted with the dialog, so the query resets on every open. */}
-        <PaletteBody catalog={catalog} onPick={onPick} />
+        <PaletteBody {...search} />
       </DialogContent>
     </Dialog>
   );
 }
 
 function PaletteBody({
+  open,
   catalog,
   onPick,
-}: {
-  catalog: CatalogIndexState;
-  onPick: (entry: CatalogEntry) => void;
-}) {
-  const [query, setQuery] = useState("");
+  scanTemplates,
+}: SearchProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState({ text: "", scanned: false });
   /** Index into `hits` of the row Enter would add. */
   const [highlighted, setHighlighted] = useState(0);
-  const debouncedQuery = useDebounced(query.trim(), SEARCH_DELAY_MS);
-  const hits = searchHits(catalog, debouncedQuery);
+  // A scan is already complete. Its Enter was consumed by useScanner, so
+  // the cashier can check the price and stock before choosing to add it.
+  useScanner((code) => {
+    setQuery({ text: code, scanned: true });
+    setHighlighted(0);
+  }, open && scanTemplates !== undefined);
+  useLayoutEffect(() => {
+    if (query.scanned) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [query]);
+
+  const debounced = useDebounced(query, SEARCH_DELAY_MS);
+  const shown = query.scanned ? query : debounced;
+  const { hits, error } = productSearchHits(catalog, shown, scanTemplates);
   const active = Math.min(highlighted, Math.max(hits.length - 1, 0));
   const stock = useHitsStock(hits);
 
   function pickActive() {
-    const text = query.trim();
     // Enter before the pause elapsed searches on the spot, so a fast typist
     // never adds the previous query's row.
-    const current = debouncedQuery === text ? hits : searchHits(catalog, text);
+    const current =
+      shown === query
+        ? hits
+        : productSearchHits(catalog, query, scanTemplates).hits;
     const pick = current[Math.min(active, Math.max(current.length - 1, 0))];
     if (pick) onPick(pick);
   }
@@ -115,10 +139,11 @@ function PaletteBody({
     // the longest name and push the list past a narrow screen's edge.
     <div className="flex min-w-0 flex-col gap-2">
       <Input
+        ref={inputRef}
         autoFocus
-        value={query}
+        value={query.text}
         onChange={(event) => {
-          setQuery(event.target.value);
+          setQuery({ text: event.target.value, scanned: false });
           setHighlighted(0);
         }}
         onKeyDown={handleKeyDown}
@@ -139,9 +164,9 @@ function PaletteBody({
             ? `No se pudo preparar la búsqueda (${catalog.error}); reintentando…`
             : "Preparando la búsqueda…"}
         </p>
-      ) : debouncedQuery !== "" && hits.length === 0 ? (
+      ) : shown.text.trim() !== "" && hits.length === 0 ? (
         <p className="px-1 text-sm text-muted-foreground">
-          Ningún producto coincide con «{debouncedQuery}».
+          {error ?? `Ningún producto coincide con «${shown.text.trim()}».`}
         </p>
       ) : (
         <ul
@@ -223,9 +248,4 @@ function StockCell({ quantity }: { quantity: number | undefined }) {
         `Stock ${quantity.toLocaleString("es-AR", { maximumFractionDigits: 3 })}`}
     </span>
   );
-}
-
-function searchHits(catalog: CatalogIndexState, query: string): CatalogEntry[] {
-  if (query === "" || !catalog.index) return [];
-  return catalog.index.search(query, MAX_HITS);
 }

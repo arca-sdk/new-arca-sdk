@@ -22,7 +22,12 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    pide un producto por nombre, **Buscar** (o `F3`) abre la búsqueda
    (`@arca-sdk/core/search`), que tolera acentos faltantes, errores de
    tipeo, palabras en cualquier orden y espacios de menos ("cocacola");
-   ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. La caja
+   ↑/↓ eligen, Enter agrega y el foco vuelve al campo de código. Con
+   **Buscar** abierto, escanear reemplaza la consulta y muestra el producto,
+   su precio y el stock. Se puede escanear otro, agregar con Enter o un clic,
+   o salir con Esc sin cambiar el ticket. Un código escaneado se resuelve
+   igual que en la caja, incluidas las etiquetas de balanza, y nunca se
+   reemplaza por un producto parecido. La caja
    arma en el navegador una copia compacta de todo el catálogo (id, código,
    nombre, precio y promoción, más el descuento anterior si lo tiene; ~1,3 MB
    para 17k productos) y se suscribe a la lista de promociones. La copia se
@@ -38,7 +43,7 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    servidor. El lector se reconoce por el ritmo
    de las teclas (todo el código en milisegundos y Enter al final), y una
    lectura entra al ticket solo desde el campo de código. Con la ayuda
-   (`F1`), el ítem manual (`F2`), la búsqueda (`F3`) o los últimos
+   (`F1`), el ítem manual (`F2`) o los últimos
    tickets (`F4`) abiertos no se agrega: esas ventanas tapan el ticket, y
    una línea agregada detrás de ellas pasaría inadvertida hasta el cobro.
    Tampoco con el cursor en otro campo, como el descuento o el CUIT del

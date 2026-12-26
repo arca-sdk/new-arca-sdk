@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import {
   CatalogCopy,
+  productSearchHits,
   type CatalogEntry,
   type CatalogSnapshot,
   type CatalogSource,
 } from "./catalog-index.ts";
+import { gs1CheckDigit } from "./barcodes.ts";
 import type { CatalogStore, StoredCatalog } from "./catalog-storage.ts";
 import type { Id } from "../../convex/_generated/dataModel";
 
@@ -179,6 +181,36 @@ class MemoryStore implements CatalogStore {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("productSearchHits", () => {
+  it("allows a typed prefix but never offers it as a scanned match", async () => {
+    const catalog = new FakeCatalog();
+    const product = { ...entry(1), barcode: "12345" };
+    catalog.edit(product);
+    const copy = await syncTo(new CatalogCopy(catalog.source, "org"), 1);
+    expect(productSearchHits(copy, { text: "1234", scanned: false }).hits).toEqual([product]);
+    expect(productSearchHits(copy, { text: "1234", scanned: true }).hits).toEqual([]);
+    expect(productSearchHits(copy, { text: "00012345", scanned: true }).hits).toEqual([product]);
+  });
+
+  it("previews the label price and keeps the full code for confirmation", async () => {
+    const catalog = new FakeCatalog();
+    const product = { ...entry(2), barcode: "210232", unitPriceCents: 0 };
+    catalog.edit(product);
+    const copy = await syncTo(new CatalogCopy(catalog.source, "org"), 1);
+    const templates = [{ template: "210PPPIIII00", amountDecimals: 0, quantityDecimals: 0 }];
+    const label = "210232345000" + gs1CheckDigit("210232345000");
+    const query = { text: label, scanned: true };
+    expect(productSearchHits(copy, query, templates).hits).toMatchObject([
+      { _id: product._id, barcode: label, unitPriceCents: 345_000 },
+    ]);
+    const invalid = { text: "210232000000" + gs1CheckDigit("210232000000"), scanned: true };
+    expect(productSearchHits(copy, invalid, templates)).toMatchObject({
+      hits: [],
+      error: expect.stringContaining("no tiene un importe válido"),
+    });
+  });
 });
 
 describe("CatalogCopy", () => {

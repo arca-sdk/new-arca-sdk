@@ -1049,9 +1049,10 @@ function ScanErrorDialogCard() {
           el botón (el escáner no lo cierra), así no se embolsa sin cobrar
           por seguir escaneando sin mirar la pantalla. Sin el aviso, solo se
           ve el error en rojo debajo del campo de código. Lo que se escanea
-          con la ayuda, el ítem manual, la búsqueda o los últimos tickets
+          con la ayuda, el ítem manual o los últimos tickets
           abiertos tampoco entra, y muestra el aviso siempre, porque esa
-          ventana tapa el error en rojo.
+          ventana tapa el error en rojo. En Buscar, el escáner solo consulta
+          el producto hasta que lo agregás con Enter o un clic.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-2">
