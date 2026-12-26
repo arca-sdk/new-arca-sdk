@@ -1,17 +1,23 @@
 import { track } from "@arca-sdk/telemetry/posthog";
-import { useEffect, useRef } from "react";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import { createFileRoute, Link, useHydrated } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import type { FunctionReturnType } from "convex/server";
 import { CheckCircle2, Clock, XCircle } from "lucide-react";
 import { formatCents, formatTimestamp } from "@arca-sdk/core/format";
+import { documentData } from "@arca-sdk/ui/lib/document-data";
+import { QueryError } from "@arca-sdk/reports/components/query-error";
 import { Button, buttonVariants } from "@arca-sdk/ui/components/button";
 import { api } from "../../convex/_generated/api";
 import { StoreFrame } from "#/components/store/store-frame";
 import { useStoreCart } from "#/components/store/use-store-cart";
+import { orderPreview } from "#/lib/buyer-order";
 import { pendingCheckoutKey } from "#/lib/store-cart";
 import { syncStoreOrder } from "#/server/store";
+
+function orderSearch(search: Record<string, unknown>) {
+  return { token: typeof search.token === "string" ? search.token : "" };
+}
 
 /**
  * An order as its buyer follows it: where Mercado Pago sends them back,
@@ -22,10 +28,28 @@ import { syncStoreOrder } from "#/server/store";
  * after the store closes or changes its address.
  */
 export const Route = createFileRoute("/store/$slug_/order/$orderId")({
-  validateSearch: (search: Record<string, unknown>): { token: string } => ({
-    token: typeof search.token === "string" ? search.token : "",
+  validateSearch: orderSearch,
+  headers: () => ({
+    "Cache-Control": "private, no-store",
+    "Referrer-Policy": "no-referrer",
   }),
-  head: () => ({ meta: [{ title: "Tu pedido" }] }),
+  head: () => ({
+    meta: [{ title: "Tu pedido" }, { name: "referrer", content: "no-referrer" }],
+  }),
+  gcTime: 0,
+  loader: async ({ context, location, params }) => {
+    const client = context.serverHttpClient;
+    if (!import.meta.env.SSR || !client) return null;
+    // Loader dependencies and dehydrated query keys are serialized into
+    // HTML. Read the secret only from this request and query Convex directly.
+    const { token } = orderSearch(location.search);
+    if (!token) return null;
+    const result = await documentData(() =>
+      client.query(api.storefront.order, { orderId: params.orderId, token }),
+    );
+    if (result === undefined) return null;
+    return { order: result && orderPreview(result) };
+  },
   component: OrderPage,
 });
 
@@ -33,18 +57,46 @@ export const Route = createFileRoute("/store/$slug_/order/$orderId")({
 const SYNC_INTERVAL_MS = 15_000;
 const SYNC_ATTEMPTS = 8;
 
-/** A short, readable order number for the buyer to quote. */
-function orderNumber(orderId: string): string {
-  return orderId.slice(-6).toUpperCase();
-}
-
 function OrderPage() {
   const { slug, orderId } = Route.useParams();
   const { token } = Route.useSearch();
-  const cart = useStoreCart(slug);
-  const { data: order, isPending } = useQuery(
-    convexQuery(api.storefront.order, { orderId, token }),
+  // A different link gets fresh payment attempts and can never inherit
+  // the previous link's document, even when only the token changes.
+  return (
+    <OrderDetails
+      key={JSON.stringify([slug, orderId, token])}
+      slug={slug}
+      orderId={orderId}
+      token={token}
+    />
   );
+}
+
+function OrderDetails({
+  slug,
+  orderId,
+  token,
+}: {
+  slug: string;
+  orderId: string;
+  token: string;
+}) {
+  const hydrated = useHydrated();
+  const initial = Route.useLoaderData();
+  const [preview] = useState(() => (hydrated ? null : initial));
+  const { clear } = useStoreCart(slug);
+  const query = useQuery(
+    convexQuery(
+      api.storefront.order,
+      import.meta.env.SSR || !token ? "skip" : { orderId, token },
+    ),
+  );
+  const live = query.data;
+  const order = live
+    ? orderPreview(live)
+    : query.isPending && token
+      ? preview?.order
+      : null;
   const sync = useMutation({
     mutationFn: () => syncStoreOrder({ data: { orderId, token } }),
   });
@@ -57,22 +109,23 @@ function OrderPage() {
   // only be heard of here too.
   const attempts = useRef(0);
   const askedPaid = useRef(false);
-  const status = order?.status;
+  const status = live?.status;
+  const { mutate: refreshPayment } = sync;
   useEffect(() => {
     if (status === "paid" && !askedPaid.current) {
       askedPaid.current = true;
-      sync.mutate();
+      refreshPayment();
     }
     if (status !== "pending" && status !== "expired") return;
     const run = () => {
       if (attempts.current >= SYNC_ATTEMPTS) return;
       attempts.current += 1;
-      sync.mutate();
+      refreshPayment();
     };
     run();
     const timer = setInterval(run, SYNC_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [status]);
+  }, [status, refreshPayment]);
 
   // The cart that became this order empties once it is paid.
   useEffect(() => {
@@ -80,14 +133,22 @@ function OrderPage() {
     try {
       if (window.localStorage.getItem(pendingCheckoutKey(slug)) === orderId) {
         window.localStorage.removeItem(pendingCheckoutKey(slug));
-        cart.clear();
+        clear();
       }
     } catch {
       // Without storage there is nothing to clear.
     }
-  }, [status]);
+  }, [status, orderId, slug, clear]);
 
-  if (isPending) {
+  if (query.isError && live === undefined) {
+    return (
+      <QueryError
+        message="No se pudo consultar el pedido."
+        onRetry={() => void query.refetch()}
+      />
+    );
+  }
+  if (order === undefined) {
     return (
       <p className="py-12 text-center text-sm text-muted-foreground">
         Cargando el pedido…
@@ -114,11 +175,11 @@ function OrderPage() {
     >
       <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
         <OrderStatus order={order} />
-        {(order.status === "pending" || order.status === "expired") && (
+        {live && (live.status === "pending" || live.status === "expired") && (
           <div className="flex flex-wrap gap-2">
-            {order.checkoutUrl && (
+            {live.checkoutUrl && (
               <a
-                href={order.checkoutUrl}
+                href={live.checkoutUrl}
                 onClick={() => track("store_checkout_opened")}
                 className={buttonVariants({ size: "lg" })}
               >
@@ -133,7 +194,7 @@ function OrderPage() {
               disabled={sync.isPending}
               onClick={() => {
                 attempts.current = 0;
-                sync.mutate();
+                refreshPayment();
               }}
             >
               {sync.isPending ? "Consultando…" : "Ya pagué, actualizar"}
@@ -143,14 +204,15 @@ function OrderPage() {
         {sync.isError && order.status !== "paid" && (
           <p className="text-sm text-destructive">{(sync.error as Error).message}</p>
         )}
-        {order.store?.checkoutNote && order.status === "paid" && (
+        {live?.store?.checkoutNote && live.status === "paid" && (
           <p className="rounded-lg bg-muted p-3 text-sm whitespace-pre-line">
-            {order.store.checkoutNote}
+            {live.store.checkoutNote}
           </p>
         )}
         <section className="flex flex-col gap-2">
           <h2 className="text-sm font-medium text-muted-foreground">
-            Pedido #{orderNumber(order._id)} · {formatTimestamp(order.createdAt)}
+            Pedido #{order.number}
+            {live && ` · ${formatTimestamp(live.createdAt)}`}
           </h2>
           <ul className="flex flex-col divide-y rounded-xl border">
             {order.items.map((item, index) => (
@@ -185,14 +247,12 @@ function OrderPage() {
   );
 }
 
-type BuyerOrder = NonNullable<FunctionReturnType<typeof api.storefront.order>>;
-
-function OrderStatus({ order }: { order: BuyerOrder }) {
+function OrderStatus({ order }: { order: ReturnType<typeof orderPreview> }) {
   if (order.status === "paid") {
     return (
       <Headline
         icon={<CheckCircle2 className="size-8 text-emerald-600" />}
-        title={`¡Gracias, ${order.buyerName.split(" ")[0]}! Tu pago fue aprobado.`}
+        title={`¡Gracias, ${order.firstName}! Tu pago fue aprobado.`}
         text="La tienda ya tiene tu pedido."
       />
     );
