@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./form": "./src/form.tsx",
+    "./query": "./src/query.ts",
     "./server": "./src/server.ts"
   },
   "scripts": {

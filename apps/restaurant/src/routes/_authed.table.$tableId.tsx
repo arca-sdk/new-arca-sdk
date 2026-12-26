@@ -41,7 +41,7 @@ import {
 import { ReceiptStatusBadge } from "@arca-sdk/reports/components/receipt-status";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import { settleTable, type SettleResult } from "#/server/settle";
-import { settingsQueryOptions } from "#/lib/queries";
+import { useSettings } from "#/lib/queries";
 import {
   RECEPTOR_CONDITIONS_A,
   availableInvoiceClasses,
@@ -763,7 +763,7 @@ function SettleCard({
   order: OrderView;
   onSettled: (settled: Settled) => void;
 }) {
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const { data: settings } = useSettings();
   const [method, setMethod] = useState<PaymentMethod>("cash");
   const [emitInvoice, setEmitInvoice] = useState(false);
   const [invoiceClass, setInvoiceClass] = useState<InvoiceClass | null>(null);

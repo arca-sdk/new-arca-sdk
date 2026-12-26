@@ -1,3 +1,4 @@
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -59,19 +60,26 @@ import {
 } from "@arca-sdk/ui/components/select";
 import { ArcaSettingsForm } from "@arca-sdk/settings/form";
 import { PrinterSettingsCard } from "@arca-sdk/print/components/printer-settings";
-import { settingsQueryOptions } from "#/lib/queries";
+import { loadSettings, useSettings } from "#/lib/queries";
 import { checkService, lookupSettings, saveSettings } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/_admin/settings")({
+  loader: loadSettings,
   component: SettingsPage,
 });
 
 function SettingsPage() {
   const { isAdmin } = Route.useRouteContext();
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const settingsQuery = useSettings();
+  const settings = settingsQuery.data;
 
   if (!settings) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return (
+      <QueryPending
+        queries={[settingsQuery]}
+        message="No se pudo cargar la configuración."
+      />
+    );
   }
 
   return (

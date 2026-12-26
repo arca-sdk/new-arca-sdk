@@ -11,7 +11,7 @@ import {
   UserButton,
   useAuth,
 } from "@clerk/tanstack-react-start";
-import { useQuery, type QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { ConvexProviderWithClerk } from "convex/react-clerk";
 import type { ConvexReactClient } from "convex/react";
 import { withTokenRetry } from "@arca-sdk/ui/lib/outage-auth";
@@ -23,7 +23,7 @@ import {
   MobileNavLink,
 } from "@arca-sdk/ui/components/mobile-nav";
 import { cn } from "@arca-sdk/ui/lib/utils";
-import { settingsQueryOptions } from "#/lib/queries";
+import { useSettings } from "#/lib/queries";
 
 import appCss from "../styles.css?url";
 
@@ -52,12 +52,8 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
 });
 
 function EnvironmentBadge({ isCashier }: { isCashier: boolean }) {
-  // getSettings is cashier-gated in the server, so only ask as the cashier.
-  const { data: settings } = useQuery({
-    ...settingsQueryOptions,
-    enabled: isCashier,
-  });
-  if (!settings?.configured) return null;
+  const { data: settings } = useSettings();
+  if (!isCashier || !settings?.configured) return null;
   return settings.environment === "production" ? (
     <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">
       Producción

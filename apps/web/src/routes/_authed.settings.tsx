@@ -1,5 +1,6 @@
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
   Card,
@@ -9,18 +10,25 @@ import {
   CardTitle,
 } from "@arca-sdk/ui/components/card";
 import { ArcaSettingsForm } from "@arca-sdk/settings/form";
-import { settingsQueryOptions } from "#/lib/queries";
+import { loadSettings, useSettings } from "#/lib/queries";
 import { checkService, lookupSettings, saveSettings } from "#/server/functions";
 
 export const Route = createFileRoute("/_authed/settings")({
+  loader: loadSettings,
   component: SettingsPage,
 });
 
 function SettingsPage() {
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const settingsQuery = useSettings();
+  const settings = settingsQuery.data;
 
   if (!settings) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return (
+      <QueryPending
+        queries={[settingsQuery]}
+        message="No se pudo cargar la configuración."
+      />
+    );
   }
 
   return (
