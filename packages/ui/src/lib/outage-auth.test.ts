@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   fetchTokenThroughOutage,
   FIRST_RETRY_MS,
@@ -8,6 +8,10 @@ import {
 
 const offline = () =>
   Object.assign(new Error("offline"), { code: "clerk_offline" });
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("isOutageError", () => {
   it("recognizes an unreachable server", () => {
@@ -20,7 +24,6 @@ describe("isOutageError", () => {
     vi.stubGlobal("navigator", { onLine: false });
     expect(isOutageError(new Error("anything"))).toBe(true);
     expect(isOutageError({ code: "resource_not_found" })).toBe(true);
-    vi.unstubAllGlobals();
   });
 
   it("leaves the server's own refusals alone", () => {
@@ -31,6 +34,25 @@ describe("isOutageError", () => {
 });
 
 describe("fetchTokenThroughOutage", () => {
+  it("retries Clerk's wrapped fetch failure when Wi-Fi is up but the internet is down", async () => {
+    vi.stubGlobal("navigator", { onLine: true });
+    const fetchToken = vi
+      .fn<() => Promise<string | null>>()
+      .mockRejectedValueOnce(
+        new Error(
+          'ClerkJS: Network error at "https://clerk.example/v1/client/sessions/sess_1/tokens" - TypeError: Failed to fetch. Please try again.',
+        ),
+      )
+      .mockResolvedValueOnce("fresh");
+    const wait = vi.fn(async () => {});
+    const token = await fetchTokenThroughOutage(fetchToken, {
+      isSignedIn: () => true,
+      wait,
+    });
+    expect(wait).toHaveBeenCalledWith(FIRST_RETRY_MS);
+    expect(token).toBe("fresh");
+  });
+
   it("repeats the request until the server answers, backing off", async () => {
     const waits: number[] = [];
     let calls = 0;
