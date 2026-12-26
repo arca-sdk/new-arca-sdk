@@ -49,6 +49,7 @@ export function getRouter() {
       api.products.productByBarcode,
       api.products.productsByBarcodes,
       api.products.productsByIds,
+      api.products.stockByIds,
       api.products.searchProducts,
       api.stock.listStockMovements,
       api.returns.findTicketByCode,
