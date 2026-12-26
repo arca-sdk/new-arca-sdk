@@ -16,6 +16,7 @@ import { Input } from "@arca-sdk/ui/components/input";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import { api } from "../../convex/_generated/api";
 import type { StorefrontProduct } from "../../convex/store";
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { ProductImage } from "#/components/store/storefront-product";
 import { useStoreCart } from "#/components/store/use-store-cart";
 import { buyerProblem, normalizeBuyer, storeCartTotals } from "#/lib/store";
@@ -45,7 +46,7 @@ function CartPage() {
     convexQuery(api.storefront.store, { slug }),
   );
   const productIds = cart.lines.map((line) => line.productId);
-  const { data: products } = useQuery(
+  const cartQuery = useQuery(
     convexQuery(
       api.storefront.cart,
       productIds.length === 0 ? "skip" : { slug, productIds },
@@ -67,19 +68,31 @@ function CartPage() {
       </div>
     );
   }
-  if (!products) {
-    return <p className="py-12 text-center text-sm text-muted-foreground">Cargando el carrito…</p>;
+  if (!cartQuery.data) {
+    return (
+      <QueryPending
+        queries={[cartQuery]}
+        loading="Cargando el carrito…"
+        message="No se pudo cargar el carrito."
+      />
+    );
   }
 
+  const byId = new Map<string, StorefrontProduct>(
+    cartQuery.data.map((product) => [product._id, product]),
+  );
   const rows: CartRow[] = cart.lines.map((line) => ({
     ...line,
-    product: products.find((product) => product._id === line.productId),
+    product: byId.get(line.productId),
   }));
   const sellable = rows.filter(
     (row): row is CartRow & { product: StorefrontProduct } =>
       row.product !== undefined,
   );
   const totals = storeCartTotals(sellable);
+  const lineTotals = new Map(
+    sellable.map((row, index) => [row.productId, totals.lineTotalsCents[index]]),
+  );
   const problem = rows.some((row) => !row.product)
     ? "Sacá del carrito lo que ya no está disponible para seguir."
     : sellable.some(
@@ -98,11 +111,7 @@ function CartPage() {
               key={row.productId}
               slug={slug}
               row={row}
-              totalCents={
-                row.product
-                  ? totals.lineTotalsCents[sellable.indexOf(row as (typeof sellable)[number])]
-                  : undefined
-              }
+              totalCents={lineTotals.get(row.productId)}
               onQuantity={(quantity) => cart.setQuantity(row.productId, quantity)}
               onRemove={() => cart.remove(row.productId)}
             />
