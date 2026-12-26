@@ -1,10 +1,12 @@
 import { track } from "@arca-sdk/telemetry/posthog";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
 import { usePaginatedQuery } from "convex/react";
 import { Search } from "lucide-react";
+import { QueryError } from "@arca-sdk/reports/components/query-error";
+import { documentData } from "@arca-sdk/ui/lib/document-data";
 import { Button } from "@arca-sdk/ui/components/button";
 import { Input } from "@arca-sdk/ui/components/input";
 import { api } from "../../convex/_generated/api";
@@ -20,8 +22,26 @@ const PAGE_SIZE = 24;
 export const Route = createFileRoute("/store/$slug/")({
   validateSearch: (search: Record<string, unknown>): { q?: string } =>
     typeof search.q === "string" && search.q.trim() !== ""
-      ? { q: search.q.slice(0, 100) }
+      ? { q: search.q.trim().slice(0, 100) }
       : {},
+  loaderDeps: ({ search }) => ({ term: search.q }),
+  loader: async ({ context, params, deps }) => {
+    const client = context.serverHttpClient;
+    if (!import.meta.env.SSR || !client) return null;
+    const { slug } = params;
+    const { term } = deps;
+    // Start alongside the store header, using its consistent Convex snapshot.
+    // Only the browser's normal pagination hook owns cursors and live pages.
+    const products = await documentData(async () => {
+      if (term) return client.consistentQuery(api.storefront.search, { slug, term });
+      const first = await client.consistentQuery(api.storefront.products, {
+        slug,
+        paginationOpts: { numItems: PAGE_SIZE, cursor: null },
+      });
+      return first.page;
+    });
+    return products ? { slug, term, products } : null;
+  },
   component: StoreHome,
 });
 
@@ -29,6 +49,9 @@ function StoreHome() {
   const { slug } = Route.useParams();
   const { q } = Route.useSearch();
   const navigate = Route.useNavigate();
+  const preview = Route.useLoaderData();
+  const initial =
+    preview?.slug === slug && preview.term === q ? preview.products : undefined;
   const [term, setTerm] = useState(q ?? "");
   const debounced = useDebounced(term.trim(), 300);
 
@@ -58,25 +81,35 @@ function StoreHome() {
           className="h-10 pl-9"
         />
       </div>
-      {q ? <SearchResults slug={slug} term={q} /> : <AllProducts slug={slug} />}
+      {q ? (
+        <SearchResults slug={slug} term={q} initial={initial} />
+      ) : (
+        <AllProducts slug={slug} initial={initial} />
+      )}
     </div>
   );
 }
 
-function AllProducts({ slug }: { slug: string }) {
-  const { results, status, loadMore } = usePaginatedQuery(
+interface GridProps {
+  slug: string;
+  initial: StorefrontProduct[] | undefined;
+}
+
+function AllProducts({ slug, initial }: GridProps) {
+  const { results: live, status, loadMore } = usePaginatedQuery(
     api.storefront.products,
     { slug },
     { initialNumItems: PAGE_SIZE },
   );
-  if (status === "LoadingFirstPage") return <GridMessage text="Cargando productos…" />;
+  const results = status === "LoadingFirstPage" ? initial : live;
+  if (!results) return <GridMessage text="Cargando productos…" />;
   if (results.length === 0) {
     return <GridMessage text="Esta tienda todavía no publicó productos." />;
   }
   return (
     <>
       <ProductGrid slug={slug} products={results} />
-      {status !== "Exhausted" && (
+      {status !== "LoadingFirstPage" && status !== "Exhausted" && (
         <Button
           variant="outline"
           className="self-center"
@@ -90,11 +123,21 @@ function AllProducts({ slug }: { slug: string }) {
   );
 }
 
-function SearchResults({ slug, term }: { slug: string; term: string }) {
-  const { data, isPending } = useQuery(
-    convexQuery(api.storefront.search, { slug, term }),
-  );
-  if (isPending || !data) return <GridMessage text="Buscando…" />;
+function SearchResults({ slug, term, initial }: GridProps & { term: string }) {
+  const search = useQuery({
+    ...convexQuery(api.storefront.search, { slug, term }),
+    placeholderData: initial,
+  });
+  if (search.isError && !search.data) {
+    return (
+      <QueryError
+        message="No se pudieron buscar los productos."
+        onRetry={() => void search.refetch()}
+      />
+    );
+  }
+  const data = search.data;
+  if (!data) return <GridMessage text="Buscando…" />;
   if (data.length === 0) {
     return <GridMessage text={`No encontramos productos para «${term}».`} />;
   }
@@ -108,21 +151,28 @@ function ProductGrid({
   slug: string;
   products: StorefrontProduct[];
 }) {
-  const cart = useStoreCart(slug);
+  const { lines, add } = useStoreCart(slug);
+  const quantities = useMemo(
+    () => new Map(lines.map((line) => [line.productId, line.quantity])),
+    [lines],
+  );
+  const addProduct = useCallback(
+    (productId: string) => {
+      add(productId);
+      track("store_product_added");
+    },
+    [add],
+  );
   return (
     <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 lg:grid-cols-4">
-      {products.map((product) => (
+      {products.map((product, index) => (
         <ProductCard
           key={product._id}
           slug={slug}
           product={product}
-          inCart={
-            cart.lines.find((line) => line.productId === product._id)?.quantity ?? 0
-          }
-          onAdd={() => {
-            cart.add(product._id);
-            track("store_product_added");
-          }}
+          inCart={quantities.get(product._id) ?? 0}
+          priority={index === 0}
+          onAdd={addProduct}
         />
       ))}
     </div>

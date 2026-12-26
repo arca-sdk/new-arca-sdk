@@ -74,7 +74,11 @@ export function getRouter() {
      * providers live in `__root.tsx`: Clerk's `<ClerkProvider>` needs the
      * router (it navigates on sign-in), so it cannot wrap the router itself.
      */
-    context: { queryClient, convexClient: convexQueryClient.convexClient },
+    context: {
+      queryClient,
+      convexClient: convexQueryClient.convexClient,
+      serverHttpClient: convexQueryClient.serverHttpClient,
+    },
     scrollRestoration: true,
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Link } from "@tanstack/react-router";
 import { ImageOff } from "lucide-react";
 import { discountLabel } from "@arca-sdk/core/invoice";
@@ -25,7 +26,9 @@ export function packSizeLabel(
 export function ProductImage({
   product,
   className,
+  priority = false,
 }: {
+  priority?: boolean;
   product: Pick<StorefrontProduct, "imageUrl" | "name">;
   className?: string;
 }) {
@@ -40,7 +43,7 @@ export function ProductImage({
         <img
           src={product.imageUrl}
           alt={product.name}
-          loading="lazy"
+          loading={priority ? "eager" : "lazy"}
           className="size-full object-cover"
         />
       ) : (
@@ -100,17 +103,19 @@ export function StockNote({ product }: { product: StorefrontProduct }) {
 }
 
 /** A product in the store's grid: picture, name, price and the add button. */
-export function ProductCard({
+export const ProductCard = memo(function ProductCard({
   slug,
   product,
   inCart,
+  priority,
   onAdd,
 }: {
   slug: string;
   product: StorefrontProduct;
   /** Units of it already in the cart. */
   inCart: number;
-  onAdd: () => void;
+  priority: boolean;
+  onAdd: (productId: string) => void;
 }) {
   const soldOut =
     product.available !== null && inCart >= product.available;
@@ -118,12 +123,13 @@ export function ProductCard({
   return (
     <div className="flex flex-col gap-2">
       <Link
+        preloadDelay={200}
         to="/store/$slug/product/$productId"
         params={{ slug, productId: product._id }}
         className="group flex flex-col gap-2"
       >
         <div className="relative">
-          <ProductImage product={product} />
+          <ProductImage product={product} priority={priority} />
           <div className="absolute top-2 left-2">
             <PromotionBadge product={product} />
           </div>
@@ -144,11 +150,11 @@ export function ProductCard({
           size="sm"
           variant={inCart > 0 ? "secondary" : "default"}
           disabled={soldOut}
-          onClick={onAdd}
+          onClick={() => onAdd(product._id)}
         >
           {inCart > 0 ? `Agregar (${inCart})` : "Agregar"}
         </Button>
       </div>
     </div>
   );
-}
+});
