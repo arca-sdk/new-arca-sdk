@@ -391,14 +391,31 @@ function Ranking({
 }) {
   const [by, setBy] = useState<RankingOrder>("revenue");
   const [shown, setShown] = useState(RANKING_PAGE);
-  const periods = periodKeysForRange(from, to);
+  // A partial month can require one live query per day. Wait until
+  // the ranking approaches the viewport, then keep it live for this range.
+  const card = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState(
+    () => typeof IntersectionObserver === "undefined",
+  );
+  useEffect(() => {
+    if (active || !card.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setActive(true);
+      },
+      { rootMargin: "160px" },
+    );
+    observer.observe(card.current);
+    return () => observer.disconnect();
+  }, [active]);
+  const periods = active ? periodKeysForRange(from, to) : [];
   const periodQueries = useQueries({
     queries: periods.map((period) =>
       convexQuery(api.analytics.listProductSales, { period }),
     ),
   });
   const failedPeriod = periodQueries.find((query) => query.isError);
-  const loading = periodQueries.some((query) => query.data === undefined);
+  const loading = !active || periodQueries.some((query) => query.data === undefined);
   const rows = periodQueries.flatMap((query) => query.data ?? []);
   const truncated = periodQueries.some(
     (query) => (query.data?.length ?? 0) > PRODUCT_LIMIT,
@@ -408,16 +425,18 @@ function Ranking({
 
   // Stock on hand for the rows shown, to turn the pace into days of cover.
   const barcodes = visible.flatMap((row) => (row.barcode ? [row.barcode] : []));
-  const { data: products } = useQuery({
-    ...convexQuery(api.products.productsByBarcodes, { barcodes }),
-    enabled: barcodes.length > 0,
-  });
+  const { data: products } = useQuery(
+    convexQuery(
+      api.products.productsByBarcodes,
+      barcodes.length > 0 ? { barcodes } : "skip",
+    ),
+  );
   const stockByBarcode = new Map(
     (products ?? []).map((product) => [product.barcode, product.stockQuantity]),
   );
 
   return (
-    <Card>
+    <Card ref={card} onFocusCapture={() => setActive(true)}>
       <CardHeader>
         <CardTitle>Productos más vendidos</CardTitle>
         <CardDescription>
