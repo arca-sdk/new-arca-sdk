@@ -1,9 +1,16 @@
 import { track } from "@arca-sdk/telemetry/posthog";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { convexQuery } from "@convex-dev/react-query";
-import { Authenticated, useConvex } from "convex/react";
+import { useConvex, useConvexAuth } from "convex/react";
 import {
   ArrowLeftRight,
   History,
@@ -64,9 +71,8 @@ import {
 import {
   addCustomLine,
   addScan,
-  repriceLines,
+  createCartPricer,
   removeCustomLine,
-  removeLine,
   removeScan,
   setQuantity,
   type CartLine,
@@ -75,7 +81,6 @@ import {
   type ScannedProduct,
 } from "#/lib/cart.ts";
 import {
-  applyPromotions,
   cartTotals,
   classAAuthorizationHint,
   DEFAULT_IVA_RATE_ID,
@@ -99,7 +104,11 @@ import {
   scanLookup,
   scannedLine,
 } from "#/lib/barcodes";
-import { useCatalogIndex, type CatalogEntry } from "#/lib/catalog-index.ts";
+import {
+  useCatalogIndex,
+  type CatalogEntry,
+  type CatalogIndexState,
+} from "#/lib/catalog-index.ts";
 import { withPromotion } from "#/lib/promotions.ts";
 import {
   FISCAL_DEADLINE_MS,
@@ -229,6 +238,9 @@ interface ExchangeOutcome {
 function Home() {
   const { data: settings } = useQuery(settingsQueryOptions);
   const { access, data } = useSubscription();
+  const { isAuthenticated } = useConvexAuth();
+  const [helpOpen, setHelpOpen] = useState(false);
+  const helpHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.help);
 
   // Only the register closes. Keep its navigation and the back office
   // available for receipts and returns, even when the trial has ended.
@@ -253,20 +265,39 @@ function Home() {
     );
   }
 
-  if (!settings) {
-    return (
-      <RegisterScreen>
-        <p className="p-4 text-sm text-muted-foreground">Cargando…</p>
-      </RegisterScreen>
-    );
-  }
-
   return (
-    /* The catalog query needs the Clerk identity on the Convex socket. */
-    <Authenticated>
-      <PosTicket settings={settings} />
-    </Authenticated>
+    <RegisterScreen
+      onHelp={isAuthenticated && settings ? () => setHelpOpen(true) : undefined}
+      helpLabel={helpHotkeyLabel}
+    >
+      {isAuthenticated && (
+        <RegisterCatalog
+          settings={settings}
+          helpOpen={helpOpen}
+          setHelpOpen={setHelpOpen}
+        />
+      )}
+      {(!settings || !isAuthenticated) && (
+        <p className="p-4 text-sm text-muted-foreground">Cargando…</p>
+      )}
+    </RegisterScreen>
   );
+}
+
+interface RegisterHelp {
+  helpOpen: boolean;
+  setHelpOpen: (open: boolean) => void;
+}
+
+/** Restore the catalog as soon as Convex has an identity, alongside settings. */
+function RegisterCatalog({
+  settings,
+  ...help
+}: RegisterHelp & { settings: SettingsView | undefined }) {
+  const { orgId } = Route.useRouteContext();
+  const catalog = useCatalogIndex(orgId);
+  if (!settings) return null;
+  return <PosTicket settings={settings} catalog={catalog} {...help} />;
 }
 
 /** The viewport-high frame: title bar on top, the rest given to `children`. */
@@ -291,7 +322,12 @@ function RegisterScreen({
   );
 }
 
-function PosTicket({ settings }: { settings: SettingsView }) {
+function PosTicket({
+  settings,
+  catalog,
+  helpOpen,
+  setHelpOpen,
+}: RegisterHelp & { settings: SettingsView; catalog: CatalogIndexState }) {
   const issuer = issuerFromSettings(settings);
   const classes = issuer?.invoiceClasses ?? [];
   // Only A/B invoices send the manual line's IVA rate to ARCA.
@@ -310,8 +346,9 @@ function PosTicket({ settings }: { settings: SettingsView }) {
   const { data: promotions = EMPTY_PROMOTIONS } = useQuery(
     convexQuery(api.promotions.listPromotions, {}),
   );
-  const promotionNames = new Map(
-    promotions.map((promotion) => [promotion.id, promotion.name]),
+  const promotionNames = useMemo(
+    () => new Map(promotions.map((promotion) => [promotion.id, promotion.name])),
+    [promotions],
   );
   // Department keys (Configuración → Teclas de departamento); none while
   // loading, so a key typed before they arrive goes to the lookup and says
@@ -327,7 +364,17 @@ function PosTicket({ settings }: { settings: SettingsView }) {
   // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
   // resets the history so nothing can be walked back past a recorded sale.
   const cart = useHistoryState<CartLine[]>([]);
-  const lines = cart.value;
+  const catalogProducts = catalog.products;
+  const priceCart = useMemo(
+    () =>
+      catalogProducts &&
+      createCartPricer(catalogProducts, promotions, scaleTemplates ?? []),
+    [catalogProducts, promotions, scaleTemplates],
+  );
+  const lines = useMemo(
+    () => (priceCart ? priceCart(cart.value) : cart.value),
+    [priceCart, cart.value],
+  );
   /**
    * What the scan field holds: what the scanner or the cashier typed (a
    * barcode, a PLU), or the entry the last add left there (see
@@ -341,31 +388,11 @@ function PosTicket({ settings }: { settings: SettingsView }) {
   }
   /** Whether the product search (F3) is open. */
   const [searchOpen, setSearchOpen] = useState(false);
-  /** Whether the cheat sheet (F1) is open. */
-  const [helpOpen, setHelpOpen] = useState(false);
   /** Whether the list of the latest tickets (F4) is open. */
   const [recentOpen, setRecentOpen] = useState(false);
   /** Whether the search for the sale a customer returns something from (F8) is open. */
   const [findOpen, setFindOpen] = useState(false);
-  /** Loaded on mount so the search answers at once when F3 is pressed. */
   const { orgId, isAdmin } = Route.useRouteContext();
-  const catalog = useCatalogIndex(orgId);
-  // A line is scanned with the promotions known at that moment. When the
-  // list arrives later (a scan before it loaded) or changes while the ticket
-  // is open, the lines are priced again from the catalog copy so the screen
-  // matches what the server will charge. A correction, not an edit: it does
-  // not add an undo step and reaches the undo/redo states too.
-  const catalogProducts = catalog.products;
-  const amendCart = cart.amend;
-  useEffect(() => {
-    if (!catalogProducts) return;
-    amendCart((current) =>
-      repriceLines(current, (barcode) => {
-        const entry = catalogProducts.get(barcode);
-        return entry ? applyPromotions(entry, promotions) : undefined;
-      }),
-    );
-  }, [amendCart, catalogProducts, promotions]);
   /** Barcode lookups in flight; scans may overlap, so a count, not a flag. */
   const [pendingScans, setPendingScans] = useState(0);
   /** The lookup chain: each scan waits for the previous one (see addByCode). */
@@ -397,11 +424,15 @@ function PosTicket({ settings }: { settings: SettingsView }) {
    */
   const linesRef = useRef(lines);
   linesRef.current = lines;
+  const setCart = cart.set;
   /** One undo step, mirrored at once in {@link linesRef}. */
-  function setLines(update: (current: CartLine[]) => CartLine[]) {
-    linesRef.current = update(linesRef.current);
-    cart.set(update);
-  }
+  const setLines = useCallback(
+    (update: (current: CartLine[]) => CartLine[]) => {
+      linesRef.current = update(linesRef.current);
+      setCart(update);
+    },
+    [setCart],
+  );
   /** Whether the form for an item outside the catalog is open. */
   const [customOpen, setCustomOpen] = useState(false);
   /** A price typed in the scan field when F2 was pressed; the form starts with it. */
@@ -516,7 +547,6 @@ function PosTicket({ settings }: { settings: SettingsView }) {
   const redoHotkeyLabel = useHotkeyLabel(EDIT_HOTKEYS.redo);
   const customHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.customItem);
   const searchHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.search);
-  const helpHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.help);
   const recentHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.recentReceipts);
   const returnsHotkeyLabel = useHotkeyLabel(CART_HOTKEYS.returns);
 
@@ -527,26 +557,28 @@ function PosTicket({ settings }: { settings: SettingsView }) {
   })();
   const globalDiscountInvalid =
     globalDiscount.trim() !== "" && globalDiscountPercent === undefined;
-  const totals = cartTotals(lines, globalDiscountPercent);
+  const totals = useMemo(
+    () => cartTotals(lines, globalDiscountPercent),
+    [lines, globalDiscountPercent],
+  );
   /** What the customer pays (positive) or gets back (negative) in an exchange. */
   const balanceCents =
     credit?.status === "ready" ? totals.totalCents - credit.totalCents : undefined;
 
-  // Idempotency keys, one per pending request. The factura's covers the
-  // fiscal fields too — class and receiver — so a retry can never replay a
-  // factura recorded for other fiscal data; the sale has none of those. The
-  // payment method is deliberately not part of either: it is not fiscal,
-  // and changing it after a lost response must replay the recorded ticket
-  // rather than emit a second one.
+  // Use the cashier's edits as the request identity. Updating a catalog
+  // price or promotion changes the display, but we still send the same
+  // codes and quantities and a retry must reuse the original key.
+  // The factura also depends on its class and receiver. Changing the
+  // payment method after a lost response must replay the recorded ticket.
   const invoiceOperation = useOperationId([
-    lines,
+    cart.value,
     globalDiscountPercent,
     invoiceClass,
     receptorCuit,
     receptorCondicionIVAId,
     receptorDoc,
   ]);
-  const saleOperation = useOperationId([lines, globalDiscountPercent]);
+  const saleOperation = useOperationId([cart.value, globalDiscountPercent]);
 
   // Billing locks the cart while its request is in flight, so that wait is
   // bounded: the request fails once the link is known to be down instead of
@@ -987,10 +1019,21 @@ function PosTicket({ settings }: { settings: SettingsView }) {
    * A correction by hand (±1, remove, undo, redo) is not an add: the row
    * stops flashing and the status line no longer claims units were added.
    */
-  function editLines(update: (current: CartLine[]) => CartLine[]) {
-    clearFeedback();
-    setLines(update);
-  }
+  const clearFeedback = useCallback(() => {
+    setLastAdded(undefined);
+    setLastRemoved(undefined);
+  }, []);
+
+  // Keep the ticket independent of each keystroke in the scan field.
+  const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
+  const changeQuantity = useCallback(
+    (line: CartLine, quantity: number) => {
+      if (rowControlsDisabled) return;
+      clearFeedback();
+      setLines((current) => setQuantity(current, line.barcode, quantity));
+    },
+    [rowControlsDisabled, clearFeedback, setLines],
+  );
 
   function undo() {
     clearFeedback();
@@ -1000,12 +1043,6 @@ function PosTicket({ settings }: { settings: SettingsView }) {
   function redo() {
     clearFeedback();
     cart.redo();
-  }
-
-  /** The status line stops describing an add or a removal that was edited over. */
-  function clearFeedback() {
-    setLastAdded(undefined);
-    setLastRemoved(undefined);
   }
 
   /**
@@ -1484,7 +1521,6 @@ function PosTicket({ settings }: { settings: SettingsView }) {
     void submitEntry(code);
   });
 
-  const rowControlsDisabled = mutation.isPending || saleMutation.isPending;
   // A ticket's units may start an exchange, but not while a ticket is being
   // charged (the exchange would change under it), nor over an exchange
   // whose return was sent and may be recorded, waiting for its sale.
@@ -1495,12 +1531,15 @@ function PosTicket({ settings }: { settings: SettingsView }) {
     exchange?.returned
       ? undefined
       : startExchange;
-  const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
+  const itemCount = useMemo(
+    () => lines.reduce((count, line) => count + line.quantity, 0),
+    [lines],
+  );
   const hasDiscounts =
     totals.productDiscountCents > 0 || totals.globalDiscountCents > 0;
 
   return (
-    <RegisterScreen onHelp={() => setHelpOpen(true)} helpLabel={helpHotkeyLabel}>
+    <>
       <div className="flex flex-1 flex-col lg:min-h-0 lg:flex-row">
         {/* The ticket: the customer's side of the screen. Nothing here says
             how to run the register; that is behind F1. */}
@@ -1540,16 +1579,7 @@ function PosTicket({ settings }: { settings: SettingsView }) {
               withIvaRate={withIvaRate}
               globalDiscountApplied={globalDiscountPercent !== undefined}
               lastRowRef={lastRowRef}
-              onQuantityChange={(line, quantity) => {
-                if (rowControlsDisabled) return;
-                editLines((current) =>
-                  setQuantity(current, line.barcode, quantity),
-                );
-              }}
-              onRemove={(line) => {
-                if (rowControlsDisabled) return;
-                editLines((current) => removeLine(current, line.barcode));
-              }}
+              onQuantityChange={changeQuantity}
             />
           )}
         </section>
@@ -2051,7 +2081,7 @@ function PosTicket({ settings }: { settings: SettingsView }) {
         onExchange={exchangeStart}
         returnFocusTo={inputRef}
       />
-    </RegisterScreen>
+    </>
   );
 }
 

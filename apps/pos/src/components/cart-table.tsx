@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Minus, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
@@ -27,7 +28,7 @@ import type { CartLine } from "#/lib/cart.ts";
  * keyboard reaches the row, and nothing here explains how to operate the
  * register.
  */
-export function CartTable({
+export const CartTable = memo(function CartTable({
   lines,
   promotionNames,
   addedLine,
@@ -36,7 +37,6 @@ export function CartTable({
   globalDiscountApplied,
   lastRowRef,
   onQuantityChange,
-  onRemove,
 }: {
   lines: readonly CartLine[];
   /** Promotion names by id, shown next to the rule so the customer sees which lines combine. */
@@ -52,7 +52,6 @@ export function CartTable({
   /** Attached to the last row so the caller can keep it in view. */
   lastRowRef: React.RefObject<HTMLTableRowElement | null>;
   onQuantityChange: (line: CartLine, quantity: number) => void;
-  onRemove: (line: CartLine) => void;
 }) {
   // Per row, with the units of one promotion pooled across the ticket.
   const lineTotals = discountedLineTotalsCents(lines);
@@ -181,7 +180,7 @@ export function CartTable({
                   size="icon-xs"
                   className="opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
                   aria-label={`Quitar ${line.name}`}
-                  onClick={() => onRemove(line)}
+                  onClick={() => onQuantityChange(line, 0)}
                 >
                   <Trash2 />
                 </Button>
@@ -192,4 +191,4 @@ export function CartTable({
       </TableBody>
     </Table>
   );
-}
+});
