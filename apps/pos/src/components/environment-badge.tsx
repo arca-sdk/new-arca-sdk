@@ -1,6 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@arca-sdk/ui/components/badge";
-import { settingsQueryOptions } from "#/lib/queries";
+import { useSettings } from "#/lib/queries";
 
 /**
  * Which ARCA environment the shop is billing against. Shown on every screen
@@ -8,7 +7,7 @@ import { settingsQueryOptions } from "#/lib/queries";
  * mistake; nothing while the settings load or ARCA is not configured yet.
  */
 export function EnvironmentBadge() {
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const { data: settings } = useSettings();
   if (!settings?.configured) return null;
   return settings.environment === "production" ? (
     <Badge className="bg-emerald-600/15 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400">

@@ -8,6 +8,7 @@ import type { SettingsView } from "./server/functions";
 
 vi.mock("./server/functions", () => ({}));
 vi.mock("@tanstack/react-router", () => ({
+  useMatch: () => ({ userId: "user", sessionId: "first" }),
   createFileRoute: () => (options: unknown) => ({ options }),
   Link: "a",
 }));
@@ -19,7 +20,10 @@ function renderHome(settings: SettingsView) {
   const client = new QueryClient({
     defaultOptions: { queries: { queryFn: async () => [] } },
   });
-  client.setQueryData(settingsQueryOptions.queryKey, settings);
+  client.setQueryData(
+    settingsQueryOptions({ userId: "user", sessionId: "first" }).queryKey,
+    settings,
+  );
   return renderToStaticMarkup(
     createElement(
       QueryClientProvider,

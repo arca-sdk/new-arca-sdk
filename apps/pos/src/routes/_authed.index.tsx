@@ -1,3 +1,4 @@
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { track } from "@arca-sdk/telemetry/posthog";
 import {
   useCallback,
@@ -96,7 +97,7 @@ import {
   type Promotion,
   type PaymentMethod,
 } from "@arca-sdk/core/invoice";
-import { settingsQueryOptions } from "#/lib/queries";
+import { useSettings } from "#/lib/queries";
 import { useSubscription } from "#/lib/use-subscription.ts";
 import {
   lookupCandidates,
@@ -236,7 +237,8 @@ interface ExchangeOutcome {
  * and the page scrolls.
  */
 function Home() {
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const settingsQuery = useSettings();
+  const settings = settingsQuery.data;
   const { access, data } = useSubscription();
   const { isAuthenticated } = useConvexAuth();
   const [helpOpen, setHelpOpen] = useState(false);
@@ -278,7 +280,12 @@ function Home() {
         />
       )}
       {(!settings || !isAuthenticated) && (
-        <p className="p-4 text-sm text-muted-foreground">Cargando…</p>
+        <div className="p-4">
+          <QueryPending
+            queries={[settingsQuery]}
+            message="No se pudo cargar la configuración."
+          />
+        </div>
       )}
     </RegisterScreen>
   );

@@ -1,3 +1,4 @@
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { track } from "@arca-sdk/telemetry/posthog";
 import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
@@ -39,7 +40,7 @@ import {
   type PrintableInvoice,
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
-import { settingsQueryOptions } from "#/lib/queries";
+import { loadSettings, useSettings } from "#/lib/queries";
 import {
   formatCents,
   formatTimestamp,
@@ -66,13 +67,22 @@ import {
   type SettingsView,
 } from "#/server/functions";
 
-export const Route = createFileRoute("/_authed/")({ component: Home });
+export const Route = createFileRoute("/_authed/")({
+  loader: loadSettings,
+  component: Home,
+});
 
 function Home() {
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const settingsQuery = useSettings();
+  const settings = settingsQuery.data;
 
   if (!settings) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return (
+      <QueryPending
+        queries={[settingsQuery]}
+        message="No se pudo cargar la configuración."
+      />
+    );
   }
 
   return (
@@ -540,15 +550,17 @@ function SaleResult({
 }
 
 function InvoiceHistory({ settings }: { settings: SettingsView }) {
-  const { data: invoices } = useQuery(convexQuery(api.invoices.listInvoices, {}));
-  const { data: sales } = useQuery(convexQuery(api.sales.listSales, {}));
+  const invoices = useQuery(convexQuery(api.invoices.listInvoices, {}));
+  const sales = useQuery(convexQuery(api.sales.listSales, {}));
   // Both queries return their own latest 20, so the merged top 20 is exact.
-  const receipts = mergeReceipts(
-    (invoices ?? []) as InvoiceRow[],
-    (sales ?? []) as SaleRow[],
-    businessInfo(settings),
-    20,
-  );
+  const receipts = invoices.data && sales.data
+    ? mergeReceipts(
+        invoices.data as InvoiceRow[],
+        sales.data as SaleRow[],
+        businessInfo(settings),
+        20,
+      )
+    : undefined;
 
   return (
     <Card>
@@ -563,16 +575,23 @@ function InvoiceHistory({ settings }: { settings: SettingsView }) {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <ReceiptList
-          receipts={receipts}
-          settings={settings}
-          when="timestamp"
-          empty={
-            <p className="text-sm text-muted-foreground">
-              Todavía no hay comprobantes emitidos.
-            </p>
-          }
-        />
+        {receipts ? (
+          <ReceiptList
+            receipts={receipts}
+            settings={settings}
+            when="timestamp"
+            empty={
+              <p className="text-sm text-muted-foreground">
+                Todavía no hay comprobantes emitidos.
+              </p>
+            }
+          />
+        ) : (
+          <QueryPending
+            queries={[invoices, sales]}
+            message="No se pudieron cargar los comprobantes."
+          />
+        )}
       </CardContent>
     </Card>
   );

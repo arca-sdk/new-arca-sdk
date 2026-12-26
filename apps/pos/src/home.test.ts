@@ -11,6 +11,7 @@ vi.mock("./components/register-header.tsx", () => ({
   RegisterHeader: () => null,
 }));
 vi.mock("@tanstack/react-router", () => ({
+  useMatch: () => ({ userId: "user", sessionId: "first" }),
   createFileRoute: () => (options: unknown) => ({
     options,
     useRouteContext: () => ({ orgId: "shop", isAdmin: true }),
@@ -27,7 +28,10 @@ function renderHome(settings: SettingsView) {
   const client = new QueryClient({
     defaultOptions: { queries: { queryFn: async () => [] } },
   });
-  client.setQueryData(settingsQueryOptions.queryKey, settings);
+  client.setQueryData(
+    settingsQueryOptions({ userId: "user", sessionId: "first" }).queryKey,
+    settings,
+  );
   return renderToStaticMarkup(
     createElement(
       QueryClientProvider,
