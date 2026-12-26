@@ -1,7 +1,7 @@
 import { track } from "@arca-sdk/telemetry/posthog";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { convexQuery, useConvexMutation } from "@convex-dev/react-query";
 import { Authenticated } from "convex/react";
 import { ArrowLeft, Plus } from "lucide-react";
@@ -38,6 +38,8 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
+import type { Floor } from "#/lib/table-layout";
 import { ReceiptStatusBadge } from "@arca-sdk/reports/components/receipt-status";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import { settleTable, type SettleResult } from "#/server/settle";
@@ -101,13 +103,28 @@ function TablePage() {
  */
 function TableDetail() {
   const { tableId } = Route.useParams();
-  const { data: detail } = useQuery({
+  const client = useQueryClient();
+  const detailQuery = useQuery({
     ...convexQuery(api.orders.getTableDetail, {
       tableId: tableId as Id<"tables">,
     }),
     // The Convex watch lives as long as the cache entry for this table.
     gcTime: 1000,
   });
+  const detail = detailQuery.data;
+  // While the order loads, the live floor can tell us whether this visit
+  // will probably need the menu. The detail still decides what to render.
+  useEffect(() => {
+    if (detail) return;
+    const floor = client.getQueryData<Floor>(convexQuery(api.tables.listFloor, {}).queryKey);
+    const occupied = floor?.sections.some((section) =>
+      section.tables.some((table) => table._id === tableId && table.state !== "available"),
+    );
+    if (!occupied) return;
+    void client.prefetchQuery(convexQuery(api.menu.listMenu, {}));
+    void client.prefetchQuery(convexQuery(api.menu.listCategories, {}));
+  }, [client, tableId, detail]);
+
   // Kept here, not in the settle card: settling frees the table, and the
   // card goes away with the comanda as soon as Convex says so — often
   // before the answer arrives.
@@ -119,7 +136,13 @@ function TableDetail() {
   }
 
   if (!detail) {
-    return <p className="text-sm text-muted-foreground">Cargando mesa…</p>;
+    return (
+      <QueryPending
+        queries={[detailQuery]}
+        loading="Cargando mesa…"
+        message="No se pudo cargar la mesa."
+      />
+    );
   }
 
   const isCashier = detail.role === "cashier";
@@ -390,8 +413,10 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
     setCategory: setNewCategory,
     labels,
     loading: loadingCategories,
+    categoriesQuery,
   } = useNewItemCategory();
-  const { data: menu } = useQuery(convexQuery(api.menu.listMenu, {}));
+  const menuQuery = useQuery(convexQuery(api.menu.listMenu, {}));
+  const menu = menuQuery.data;
   const addItem = useMutation({
     mutationFn: useConvexMutation(api.orders.addItem),
   });
@@ -482,7 +507,11 @@ function AddItemCard({ tableId }: { tableId: Id<"tables"> }) {
         </div>
 
         {menu === undefined || loadingCategories ? (
-          <p className="text-sm text-muted-foreground">Cargando carta…</p>
+          <QueryPending
+            queries={[menuQuery, categoriesQuery]}
+            loading="Cargando carta…"
+            message="No se pudo cargar la carta."
+          />
         ) : labels.size === 0 ? (
           <p className="text-sm text-muted-foreground">
             No hay categorías activas. El cajero puede crear o restaurar una

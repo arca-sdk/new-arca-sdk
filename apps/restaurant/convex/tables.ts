@@ -53,6 +53,40 @@ function requireAvailable(table: Doc<"tables">) {
 }
 
 /**
+ * The initial, read-only board needs one section's geometry and occupancy.
+ * Leave orders, timers and private layout drafts to the live floor.
+ */
+export const previewSection = query({
+  args: { section: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const { orgId, role, userId } = await requireOrg(ctx);
+    const sections = await ctx.db
+      .query("sections")
+      .withIndex("by_org", (q) => q.eq("orgId", orgId))
+      .collect();
+    const section =
+      sections.find((s) => s._id === args.section) ??
+      sections.sort((a, b) => a.name.localeCompare(b.name, "es"))[0];
+    if (!section) return null;
+    const tables = await ctx.db
+      .query("tables")
+      .withIndex("by_section", (q) => q.eq("sectionId", section._id))
+      .collect();
+    return {
+      orgId,
+      userId,
+      role,
+      name: section.name,
+      tables: positioned(tables.filter((t) => t.orgId === orgId)).map(
+        ({ number, position, columns, rows, state }) => ({
+          number, position, columns, rows, state,
+        }),
+      ),
+    };
+  },
+});
+
+/**
  * The whole floor for the tables page: every section with its tables, and a
  * summary of the open order on each occupied table. One reactive query so the
  * grid updates live for every device in the restaurant.
