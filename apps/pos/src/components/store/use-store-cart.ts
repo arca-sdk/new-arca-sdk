@@ -91,6 +91,7 @@ export function useStoreCart(slug: string) {
       update((current) => addToCart(current, productId, quantity)),
     [update],
   );
+  const clear = useCallback(() => update(() => []), [update]);
   return useMemo(
     () => ({
       lines,
@@ -99,8 +100,8 @@ export function useStoreCart(slug: string) {
         update((current) => setCartQuantity(current, productId, quantity)),
       remove: (productId: string) =>
         update((current) => removeFromCart(current, productId)),
-      clear: () => update(() => []),
+      clear,
     }),
-    [lines, add, update],
+    [lines, add, clear, update],
   );
 }
