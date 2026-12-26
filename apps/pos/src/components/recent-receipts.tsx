@@ -46,9 +46,8 @@ const RECENT_LIMIT = 10;
  * the screen faces the customer, and the day's takings stay on the history
  * page.
  *
- * The list is mounted with the dialog, so the register keeps no live
- * subscription to the tables between uses, and every opening starts with
- * every row folded.
+ * Each opening starts with every row folded. After the dialog unmounts,
+ * the router's short cache lifetime releases both live subscriptions.
  */
 export function RecentReceiptsDialog({
   open,
