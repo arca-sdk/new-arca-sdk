@@ -30,6 +30,11 @@ interface PoolOptions {
   preconnectWsfe?: boolean;
 }
 
+const wsfeActions = {
+  first: `"${WSFE_NAMESPACE}FECompUltimoAutorizado"`,
+  second: `"${WSFE_NAMESPACE}FECAESolicitar"`,
+};
+
 function ticketSources(service: string, options: PoolOptions) {
   return Effect.runSync(
     Cache.makeWith(
@@ -86,27 +91,30 @@ export function createArcaClientPool(options: PoolOptions = {}) {
     return source(cache);
   }
 
-  return {
-    arca(ownerId: string, config: ArcaCredentials, cache: WsaaTicketCache): ArcaClient {
-      // A spare HTTPS connection belongs to one emission, never the shared
-      // WSAA ticket source or another register using the pool.
-      const fetch =
-        options.fetch ??
-        (options.preconnectWsfe
-          ? createTransportFetch(
-              {},
-              {
-                first: `"${WSFE_NAMESPACE}FECompUltimoAutorizado"`,
-                second: `"${WSFE_NAMESPACE}FECAESolicitar"`,
-              },
-            )
-          : undefined);
+  function clientFactory(prepared?: ReturnType<typeof createTransportFetch>) {
+    return (ownerId: string, config: ArcaCredentials, cache: WsaaTicketCache): ArcaClient => {
+      // Only one client may own the reservation. The WSAA ticket source
+      // stays shared and never holds a checkout's transport.
+      const fetch = options.fetch ?? prepared ??
+        (options.preconnectWsfe ? createTransportFetch({}, wsfeActions) : undefined);
+      prepared = undefined;
       return createArcaClient({
         environment: config.environment,
         cuit: config.cuit,
         ...(fetch ? { fetch } : {}),
         auth: auth(wsfe, ownerId, config, cache),
       });
+    };
+  }
+
+  return {
+    arca: clientFactory(),
+    /** Start TLS while loading the issuer. Call discard() when checkout finishes, even on replay. */
+    prepareWsfe(environment: ArcaEnvironment) {
+      if (!options.preconnectWsfe || options.fetch) return undefined;
+      const initialUrl = new URL(resolveArcaEndpoints(environment).wsfe);
+      const transport = createTransportFetch({}, { ...wsfeActions, initialUrl });
+      return { arca: clientFactory(transport), discard: transport.discard };
     },
     padron(ownerId: string, config: ArcaCredentials, cache: WsaaTicketCache): PadronClient {
       return new PadronClient({

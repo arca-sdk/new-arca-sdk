@@ -36,9 +36,8 @@ export function createArcaFetch(options: CreateArcaFetchOptions = {}): typeof fe
 /** Optional, request-local hint for a known pair of consecutive SOAP POSTs. */
 export function createTransportFetch(
   options: CreateArcaFetchOptions,
-  pair?: { first: string; second: string },
-): typeof fetch {
-  let spare: ReturnType<typeof preparePost> | undefined;
+  pair?: { first: string; second: string; initialUrl?: URL },
+) {
   const tlsOptions: Pick<RequestOptions, "ciphers" | "ca" | "rejectUnauthorized"> = {
     ciphers: options.ciphers ?? ARCA_COMPATIBLE_TLS_CIPHERS,
   };
@@ -51,10 +50,17 @@ export function createTransportFetch(
     tlsOptions.rejectUnauthorized = options.rejectUnauthorized;
   }
 
+  let reserved = pair?.initialUrl && preparePost(pair.initialUrl, tlsOptions, "lookup", pair.first);
+  function discard() {
+    reserved?.discard();
+    reserved = undefined;
+  }
+
   const arcaFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input);
 
     if (url.protocol !== "https:") {
+      discard();
       return globalThis.fetch(input, init);
     }
 
@@ -65,9 +71,8 @@ export function createTransportFetch(
       const action = pair && init?.method === "POST"
         ? requestHeaders.SOAPAction ?? requestHeaders.soapaction
         : undefined;
-      const held = pair && action === pair.second ? spare?.take(url) : undefined;
-      if (!held) spare?.discard();
-      spare = undefined;
+      const held = reserved?.take(url, action);
+      discard();
       const clientRequest =
         held ??
         request(url, {
@@ -122,13 +127,13 @@ export function createTransportFetch(
       clientRequest.end();
 
       if (pair && action === pair.first) {
-        spare = preparePost(url, tlsOptions);
-        if (spare) clientRequest.once("error", spare.discard);
+        reserved = preparePost(url, tlsOptions, "submission", pair.second);
+        if (reserved) clientRequest.once("error", reserved.discard);
       }
     });
   };
 
-  return arcaFetch as typeof fetch;
+  return Object.assign(arcaFetch as typeof fetch, { discard });
 }
 
 /**
@@ -136,7 +141,12 @@ export function createTransportFetch(
  * first write/end. Never reuse a stale or failed reservation. After write,
  * failures belong to the normal SOAP reconciliation path, never a retry.
  */
-function preparePost(url: URL, tlsOptions: RequestOptions) {
+function preparePost(
+  url: URL,
+  tlsOptions: RequestOptions,
+  phase: "lookup" | "submission",
+  expectedAction: string,
+) {
   let post: ClientRequest;
   try {
     post = request(url, { ...tlsOptions, method: "POST" });
@@ -144,7 +154,7 @@ function preparePost(url: URL, tlsOptions: RequestOptions) {
     // Speculation must never fail the actual request.
     return undefined;
   }
-  // A refused attempt or a WSFE business error may leave no second call.
+  // A replay or refused attempt may leave this connection unused.
   const lifetimeMs = 2_000;
   const expires = performance.now() + lifetimeMs;
   const timer = setTimeout(discard, lifetimeMs).unref();
@@ -153,24 +163,29 @@ function preparePost(url: URL, tlsOptions: RequestOptions) {
     if (!waiting) return;
     waiting = false;
     clearTimeout(timer);
-    post.destroy();
+    // Destroying before the socket event lets Node return the unused
+    // connection to the global agent. A fast replay can finish that early.
+    if (post.socket) post.destroy();
+    else if (!post.destroyed) post.once("socket", () => post.destroy());
   }
   post.once("error", discard);
   post.once("response", discard);
   return {
     discard,
-    take(target: URL) {
+    take(target: URL, action: string | undefined) {
       const socket = post.socket;
       if (
         !waiting ||
+        action !== expectedAction ||
         performance.now() >= expires ||
         target.href !== url.href ||
         post.destroyed ||
         post.headersSent ||
-        !(socket instanceof TLSSocket) ||
-        !socket.authorized ||
-        !socket.readable ||
-        !socket.writable
+        (socket && (socket.destroyed || !socket.readable || !socket.writable)) ||
+        // The claim can finish before the first handshake. Node queues the
+        // lookup until TLS verification finishes, just like a fresh request.
+        // The non-idempotent submission only takes an already verified socket.
+        (phase === "submission" && (!(socket instanceof TLSSocket) || !socket.authorized))
       ) return undefined;
       waiting = false;
       clearTimeout(timer);

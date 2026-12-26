@@ -114,6 +114,11 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
 
 ## Tiempo hasta la impresión
 
+Una vez autenticada la sesión, la caja inicia la conexión HTTPS para consultar
+el último comprobante mientras Convex toma la operación. El entorno que muestra
+la caja solo sirve para anticipar la conexión. Si cambió, el servidor la descarta
+y usa el entorno que devuelve Convex. Todavía no se envió ningún dato de la venta.
+
 Al emitir una factura o una nota de crédito, el POS abre la segunda conexión
 HTTPS a WSFE mientras consulta el último número autorizado. Recién envía
 el pedido de CAE cuando Convex confirma que guardó el número a solicitar.

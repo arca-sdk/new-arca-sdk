@@ -161,6 +161,15 @@ service. Options include `capacity` (default 50), a `fetch` override and
 the next HTTPS connection while `FECompUltimoAutorizado` runs. Only a subsequent
 `FECAESolicitar` on the same client and endpoint can use it. The SDK sends
 the request after `onAttempt` resolves. Custom transports keep full control.
+
+With preconnection enabled, `pool.prepareWsfe(environment)` starts the first
+TLS handshake before the issuer configuration is available. Use the returned
+handle's `arca(ownerId, credentials, cache)` for one checkout and call
+`discard()` in a `finally` block, including on replays. Only the first client
+can use that reservation, and only for a matching last-number lookup at the
+endpoint selected by its credentials. The method returns `undefined` when
+preconnection is off or a custom `fetch` is supplied.
+
 `pool.arca(ownerId, credentials, cache)` returns an
 `ArcaClient`, and `pool.padron(ownerId, credentials, cache)` returns a
 `PadronClient`. Each request supplies its own `WsaaTicketCache`.

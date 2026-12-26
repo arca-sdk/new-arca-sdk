@@ -478,6 +478,8 @@ describe("createArcaClientPool", () => {
       "<Envelope><Body><FECompUltimoAutorizadoResult><CbteNro>7</CbteNro></FECompUltimoAutorizadoResult></Body></Envelope>",
     ));
     const pool = createArcaClientPool({ fetch, preconnectWsfe: true });
+    expect(pool.prepareWsfe("homologacion")).toBeUndefined();
+    expect(createArcaClientPool().prepareWsfe("production")).toBeUndefined();
     const { wsfe } = pool.arca("shop", credentials, store("ticket"));
     await expect(wsfe.FECompUltimoAutorizado({ PtoVta: 1, CbteTipo: 11 }))
       .resolves.toMatchObject({ CbteNro: 7 });
