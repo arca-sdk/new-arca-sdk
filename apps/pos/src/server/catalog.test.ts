@@ -93,6 +93,28 @@ describe("catalog mutations", () => {
     expect(await mark([{ id, labelChangedAt: row.labelChangedAt }])).toEqual([id]);
   });
 
+  it("sends F3 only tracked stock for active products in the current shop", async () => {
+    const db = catalog();
+    const { query, mutation } = db.client;
+    const id = await mutation(api.products.upsertProduct, {
+      ...milk,
+      stockQuantity: 0,
+    });
+    const untracked = await mutation(api.products.upsertProduct, {
+      ...milk,
+      barcode: "5678",
+    });
+    const stock = () => query(api.products.stockByIds, { ids: [id, untracked, id] });
+    expect(await stock()).toEqual([{ _id: id, stockQuantity: 0 }]);
+    await mutation(api.stock.receiveStock, { productId: id, delta: 3 });
+    expect(await stock()).toEqual([{ _id: id, stockQuantity: 3 }]);
+    db.setIdentity({ subject: "two", o: { id: "other-shop" } });
+    expect(await stock()).toEqual([]);
+    db.setIdentity({ subject: "one", o: { id: "shop" } });
+    await mutation(api.products.removeProduct, { id });
+    expect(await stock()).toEqual([]);
+  });
+
   it("journals only successful stock changes and refuses deleted products", async () => {
     const db = catalog();
     const productId = await db.client.mutation(api.products.upsertProduct, milk);

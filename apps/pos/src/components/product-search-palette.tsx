@@ -218,18 +218,14 @@ function useHitsStock(hits: CatalogEntry[]): Map<Id<"products">, number> {
   const { offline } = useServerConnection();
   const { data: products } = useQuery({
     ...convexQuery(
-      api.products.productsByIds,
+      api.products.stockByIds,
       hits.length > 0 ? { ids: hits.map((hit) => hit._id) } : "skip",
     ),
     placeholderData: keepPreviousData,
   });
   if (offline) return new Map();
   return new Map(
-    (products ?? []).flatMap((product) =>
-      product.stockQuantity === undefined
-        ? []
-        : [[product._id, product.stockQuantity] as const],
-    ),
+    (products ?? []).map((product) => [product._id, product.stockQuantity]),
   );
 }
 
