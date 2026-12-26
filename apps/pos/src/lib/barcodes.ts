@@ -757,9 +757,13 @@ export function scanLookup(
 export function resolveScan<P extends CatalogProduct>(
   code: string,
   templates: readonly ScaleTemplate[],
-  found: readonly P[],
+  found: readonly P[] | ReadonlyMap<string, P>,
 ): { product: P; scale?: ScaleScan } | undefined {
-  const byBarcode = new Map(found.map((product) => [product.barcode, product]));
+  // Checkout resolves a whole cart against one index. Single scans can
+  // still pass the short list fetched for just that barcode.
+  const byBarcode = "get" in found
+    ? found
+    : new Map(found.map((product) => [product.barcode, product]));
   for (const candidate of lookupCandidates(code)) {
     const product = byBarcode.get(candidate);
     if (product) return { product };

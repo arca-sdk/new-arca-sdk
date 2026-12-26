@@ -23,7 +23,11 @@ export async function loadArcaConfig(
   const row = (await callConvex(session.convex, (client) =>
     client.query(api.config.getCredentials, {}),
   )) as ArcaConfigRow | null;
+  return decryptArcaConfig(row);
+}
 
+/** Also used with the encrypted credentials returned by the cart claim. */
+export function decryptArcaConfig(row: ArcaConfigRow | null): ArcaConfig {
   if (!row) {
     throw new Error(
       "ARCA no está configurado todavía. Cargá el CUIT, el certificado y la clave privada en Configuración.",
@@ -44,8 +48,9 @@ export async function loadArcaConfig(
   };
 }
 
-// Share WSAA logins per owner, keeping each request's Clerk token local.
-const clients = createArcaClientPool();
+// WSFE closes the lookup connection. Prepare the next one while we wait
+// for the voucher number. The CAE request still waits for the Convex write.
+const clients = createArcaClientPool({ preconnectWsfe: true });
 
 export function getArcaClient(session: UserSession, config: ArcaConfig) {
   return clients.arca(session.orgId, config, new ConvexWsaaTicketCache(session.convex));

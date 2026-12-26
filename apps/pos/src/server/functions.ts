@@ -8,7 +8,6 @@ import {
 } from "@arca-sdk/core";
 import {
   availableInvoiceClasses,
-  cartTotals,
   computeInvoiceAmounts,
   CREDIT_NOTE_TYPE_BY_CLASS,
   fecaeAmountFields,
@@ -29,7 +28,6 @@ import {
   type InvoiceClass,
   type PaymentMethod,
   type ProductDiscount,
-  type Promotion,
 } from "@arca-sdk/core/invoice";
 import {
   formatCents,
@@ -47,20 +45,21 @@ import {
   validateCredentialsForSave,
 } from "@arca-sdk/settings/server";
 import { createServerFn } from "@tanstack/react-start";
+import type { FunctionReturnType } from "convex/server";
 import { z } from "zod";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
-import { getArcaClient, getSetupClients, loadArcaConfig } from "./arca";
+import {
+  decryptArcaConfig,
+  getArcaClient,
+  getSetupClients,
+  loadArcaConfig,
+  type ArcaConfig,
+} from "./arca";
 import { requireSession } from "./auth";
 import { callConvex } from "./convex";
 import { encrypt } from "./crypto";
-import {
-  resolveScan,
-  scanLookup,
-  scannedLine,
-  type ScaleTemplate,
-} from "#/lib/barcodes";
-import { withPromotion } from "#/lib/promotions";
+import { resolveScan, scannedLine } from "#/lib/barcodes";
 import { UNLINKED_CREDIT_NOTE_ENABLED } from "#/lib/unlinked-return";
 
 /**
@@ -287,20 +286,6 @@ export const lookupSettings = createServerFn({ method: "POST" })
     );
   });
 
-/** Product row as stored in Convex (see convex/schema.ts). */
-interface ProductRow {
-  _id: string;
-  barcode: string;
-  name: string;
-  unitPriceCents: number;
-  ivaRateId?: number;
-  promotionId?: string;
-  /** Legacy own discount, until converted (see convex/schema.ts). */
-  discount?: ProductDiscount;
-  /** Whether a whole-ticket discount reaches the product at all; absent → yes. */
-  globalDiscountApplies?: boolean;
-}
-
 const quantitySchema = z.number().int().positive().max(9_999);
 
 /**
@@ -365,44 +350,36 @@ interface ResolvedLine {
   promotionGlobalDiscountApplies?: boolean;
 }
 
-/**
- * Resolves the scanned codes against the caller's catalog. Prices and
- * discounts come from Convex, never from the browser, so the total can't be
- * tampered with; the product's promotion is resolved again here
- * (src/lib/promotions.ts), and a scale label's amount is re-read from the
- * code itself with the same templates the register used
- * (src/lib/barcodes.ts). Custom lines are the deliberate exception: their
- * price is the cashier's input, already bounded by the schema, and they
- * carry no discount.
- */
+type CartPricing = FunctionReturnType<typeof api.products.cartPricing>;
+
+function productCodes(items: CartRequestItem[]) {
+  const codes = items.flatMap((item) => (item.kind === "product" ? [item.barcode] : []));
+  return [...new Set(codes)];
+}
+
+/** Tickets and unlinked returns need prices but no invoice claim. */
 async function resolveLines(
   session: Awaited<ReturnType<typeof requireSession>>,
-  items: z.infer<typeof itemsSchema>,
+  items: CartRequestItem[],
 ): Promise<ResolvedLine[]> {
-  const [templates, promotions] = await Promise.all([
-    callConvex(session.convex, (convex) =>
-      convex.query(api.settings.getScaleTemplates, {}),
-    ) as Promise<ScaleTemplate[]>,
-    callConvex(session.convex, (convex) =>
-      convex.query(api.promotions.listPromotions, {}),
-    ) as Promise<Promotion[]>,
-  ]);
-  const barcodes = [
-    ...new Set(
-      items.flatMap((item) =>
-        item.kind === "product"
-          ? scanLookup(item.barcode, templates).barcodes
-          : [],
-      ),
-    ),
-  ];
-  const catalog =
-    barcodes.length === 0
-      ? []
-      : ((await callConvex(session.convex, (convex) =>
-          convex.query(api.products.productsByBarcodes, { barcodes }),
-        )) as ProductRow[]);
+  const codes = productCodes(items);
+  const pricing = codes.length
+    ? await callConvex(session.convex, (convex) =>
+        convex.query(api.products.cartPricing, { codes }),
+      )
+    : { templates: [], catalog: [] };
+  return priceLines(items, pricing);
+}
 
+/**
+ * Use the live catalog snapshot, never the browser's price or discount.
+ * Custom lines are the deliberate exception, bounded by the input schema.
+ */
+function priceLines(
+  items: CartRequestItem[],
+  { templates, catalog }: CartPricing,
+): ResolvedLine[] {
+  const index = new Map(catalog.map((product) => [product.barcode, product]));
   return items.map((item): ResolvedLine => {
     if (item.kind === "custom") {
       return {
@@ -414,15 +391,11 @@ async function resolveLines(
         ivaRateId: item.ivaRateId,
       };
     }
-    const resolved = resolveScan(item.barcode, templates, catalog);
+    const resolved = resolveScan(item.barcode, templates, index);
     if (!resolved) {
       throw new Error(`El código ${item.barcode} ya no está en el catálogo.`);
     }
-    const line = scannedLine(
-      item.barcode,
-      withPromotion(resolved.product, promotions),
-      resolved.scale,
-    );
+    const line = scannedLine(item.barcode, resolved.product, resolved.scale);
     return {
       barcode: line.barcode,
       productBarcode: line.productBarcode,
@@ -471,11 +444,11 @@ export const createSale = createServerFn({ method: "POST" })
     withErrorDetail("Registro de venta", async () => {
       const session = await requireSession();
       const lines = await resolveLines(session, data.items);
-      const totals = cartTotals(lines, data.globalDiscountPercent);
-      if (totals.totalCents <= 0) {
+      const lineTotals = finalLineTotalsCents(lines, data.globalDiscountPercent);
+      const totalCents = lineTotals.reduce((sum, cents) => sum + cents, 0);
+      if (totalCents <= 0) {
         throw new Error("El total con descuentos debe ser mayor a cero.");
       }
-      const lineTotals = finalLineTotalsCents(lines, data.globalDiscountPercent);
       const recordedItems = lines.map((line, index) => ({
         ...line,
         totalCents: lineTotals[index]!,
@@ -486,7 +459,7 @@ export const createSale = createServerFn({ method: "POST" })
       const sale = (await callConvex(session.convex, (convex) =>
         convex.mutation(api.sales.recordSale, {
           createdAt: Date.now(),
-          totalCents: totals.totalCents,
+          totalCents,
           globalDiscountPercent: data.globalDiscountPercent,
           paymentMethod: data.paymentMethod,
           items: recordedItems,
@@ -575,6 +548,11 @@ function resultFromRecorded(row: Doc<"invoices">): CreateInvoiceResult {
   };
 }
 
+type InvoiceCheckout = Extract<
+  FunctionReturnType<typeof api.sales.claimCart>,
+  { state: "claimed" }
+>["checkout"];
+
 /**
  * Runs an ARCA emission under its idempotency claim (see underEmissionClaim),
  * kept in Convex's invoiceOperations. The key is claimed atomically before
@@ -595,13 +573,25 @@ function underOperationClaim<T>(
   session: Awaited<ReturnType<typeof requireSession>>,
   operationId: string,
   onRecorded: (row: Doc<"invoices">) => T,
-  run: (emit: ClaimedEmit) => Promise<T>,
+  run: (emit: ClaimedEmit, checkout?: InvoiceCheckout) => Promise<T>,
+  cartCodes?: string[],
 ): Promise<T> {
+  // The claim is acquired and released by the SDK. Only a fresh register
+  // request needs its cart inputs carried from claim() to run().
+  let checkout: InvoiceCheckout | undefined;
   const store: EmissionClaimStore<Doc<"invoices">> = {
-    claim: () =>
-      callConvex(session.convex, (convex) =>
-        convex.mutation(api.invoices.claimOperation, { operationId }),
-      ),
+    claim: async () => {
+      if (cartCodes === undefined) {
+        return callConvex(session.convex, (convex) =>
+          convex.mutation(api.invoices.claimOperation, { operationId }),
+        );
+      }
+      const claim = await callConvex(session.convex, (convex) =>
+        convex.mutation(api.sales.claimCart, { operationId, codes: cartCodes }),
+      );
+      if (claim.state === "claimed") checkout = claim.checkout;
+      return claim;
+    },
     noteAttempt: async (attempt, token) => {
       await callConvex(session.convex, (convex) =>
         convex.mutation(api.invoices.noteOperationAttempt, {
@@ -626,7 +616,7 @@ function underOperationClaim<T>(
         }),
       ),
   };
-  return underEmissionClaim(store, onRecorded, run, {
+  return underEmissionClaim(store, onRecorded, (emit) => run(emit, checkout), {
     pending:
       "Ya hay una emisión en curso o sin resultado registrado para este " +
       "ticket. Esperá unos minutos y reintentá sin modificarlo: se consulta a ARCA " +
@@ -775,6 +765,7 @@ interface FacturaDraft {
  */
 async function emitFactura(
   session: Awaited<ReturnType<typeof requireSession>>,
+  config: ArcaConfig,
   draft: FacturaDraft,
   operation: { operationId: string; utcOffsetMinutes: number },
   emit: ClaimedEmit,
@@ -783,7 +774,6 @@ async function emitFactura(
     onFailed?: (error: unknown, unanswered: boolean) => Promise<void>;
   },
 ): Promise<CreateInvoiceResult> {
-  const config = await loadArcaConfig(session);
   const client = getArcaClient(session, config);
   const { invoiceClass } = draft.choice;
 
@@ -910,6 +900,7 @@ async function emitFactura(
  */
 function emitSaleFactura(
   session: Awaited<ReturnType<typeof requireSession>>,
+  config: ArcaConfig,
   sale: Doc<"sales">,
   choice: InvoiceChoice,
   operation: { operationId: string; utcOffsetMinutes: number },
@@ -921,6 +912,7 @@ function emitSaleFactura(
   };
   return emitFactura(
     session,
+    config,
     {
       choice: pendingChoice,
       items: sale.items,
@@ -996,28 +988,28 @@ export const createInvoice = createServerFn({ method: "POST" })
           session,
           data.operationId,
           resultFromRecorded,
-          async (emit) => {
-            // A replay of a cart already left pending: the factura is the
-            // recorded sale's, not a second ticket.
-            const saved = await callConvex(session.convex, (convex) =>
-              convex.query(api.sales.getSaleByOperation, {
-                operationId: data.operationId,
-              }),
-            );
-            if (saved) {
-              const sale = await callConvex(session.convex, (convex) =>
-                convex.query(api.sales.getInvoiceable, { saleId: saved._id }),
-              );
+          async (emit, checkout) => {
+            if (!checkout) throw new Error("Faltan los datos de la factura.");
+            const { credentials, cart } = checkout;
+            if (cart.kind === "saved") {
+              const { sale } = cart;
               if (!sale) {
                 throw new Error(
                   "Esta venta ya quedó guardada como ticket y no admite otra " +
                     "factura: ya fue facturada o tiene devoluciones.",
                 );
               }
-              return await emitSaleFactura(session, sale, choice, operation, emit);
+              return await emitSaleFactura(
+                session,
+                decryptArcaConfig(credentials),
+                sale,
+                choice,
+                operation,
+                emit,
+              );
             }
 
-            const lines = await resolveLines(session, data.items);
+            const lines = priceLines(data.items, cart.pricing);
             const lineTotals = finalLineTotalsCents(
               lines,
               data.globalDiscountPercent,
@@ -1029,6 +1021,7 @@ export const createInvoice = createServerFn({ method: "POST" })
             const totalCents = lineTotals.reduce((sum, cents) => sum + cents, 0);
             return await emitFactura(
               session,
+              decryptArcaConfig(credentials),
               {
                 choice,
                 items,
@@ -1070,6 +1063,7 @@ export const createInvoice = createServerFn({ method: "POST" })
               },
             );
           },
+          productCodes(data.items),
         );
       } catch (error) {
         if (error instanceof InvoiceLeftPending) {
@@ -1128,9 +1122,10 @@ export const invoiceSale = createServerFn({ method: "POST" })
         session,
         operation.operationId,
         resultFromRecorded,
-        (emit) =>
+        async (emit) =>
           emitSaleFactura(
             session,
+            await loadArcaConfig(session),
             sale,
             { invoiceClass, receptorCuit, receptorCondicionIVAId, receptorDoc },
             operation,

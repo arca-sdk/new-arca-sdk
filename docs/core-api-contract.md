@@ -156,7 +156,11 @@ Application-specific errors from custom providers or ticket stores propagate
 as defects and retain their identity when the Promise rejects.
 
 `createArcaClientPool(options?)` shares a bounded set of WSAA sessions per
-service. Options include `capacity` (default 50) and a `fetch` override.
+service. Options include `capacity` (default 50), a `fetch` override and
+`preconnectWsfe` (default false). With the built-in transport, opting in opens
+the next HTTPS connection while `FECompUltimoAutorizado` runs. Only a subsequent
+`FECAESolicitar` on the same client and endpoint can use it. The SDK sends
+the request after `onAttempt` resolves. Custom transports keep full control.
 `pool.arca(ownerId, credentials, cache)` returns an
 `ArcaClient`, and `pool.padron(ownerId, credentials, cache)` returns a
 `PadronClient`. Each request supplies its own `WsaaTicketCache`.

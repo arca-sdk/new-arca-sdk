@@ -473,6 +473,17 @@ describe("createArcaClientPool", () => {
   }
   const soap = "<Envelope><Body><FECompTotXRequestResult/></Body></Envelope>";
 
+  it("leaves WSFE requests on the caller's transport even when preconnection is enabled", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(
+      "<Envelope><Body><FECompUltimoAutorizadoResult><CbteNro>7</CbteNro></FECompUltimoAutorizadoResult></Body></Envelope>",
+    ));
+    const pool = createArcaClientPool({ fetch, preconnectWsfe: true });
+    const { wsfe } = pool.arca("shop", credentials, store("ticket"));
+    await expect(wsfe.FECompUltimoAutorizado({ PtoVta: 1, CbteTipo: 11 }))
+      .resolves.toMatchObject({ CbteNro: 7 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it.each([["production", "v2"], ["homologacion", "v3"]] as const)(
     "routes %s CUIT autofill to Padrón %s",
     async (environment, version) => {

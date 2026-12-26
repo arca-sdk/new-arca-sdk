@@ -409,7 +409,7 @@ export const recordUnlinkedSaleReturn = mutation({
       0,
     );
     // No sale to take the cost from: the units are worth today's.
-    const items = await withUnitCosts(ctx, orgId, args.items);
+    const { items } = await withUnitCosts(ctx, orgId, args.items);
     const returnId = await ctx.db.insert("sales", {
       orgId,
       createdBy: userId,

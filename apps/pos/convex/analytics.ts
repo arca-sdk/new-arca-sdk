@@ -9,6 +9,7 @@ import {
 import { isIsoDate, isValidUtcOffset } from "@arca-sdk/core/format";
 import { isCreditNoteType } from "@arca-sdk/core/invoice";
 import { requireOrgId } from "./auth";
+import { mapConcurrent } from "./effect";
 import { productForBarcode } from "./products";
 import { internalMutation, query, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -94,40 +95,43 @@ export async function applyRollups(
     await ctx.db.insert("dailyTotals", { orgId, day: delta.day, ...next });
   }
 
-  for (const period of [delta.day, delta.month]) {
-    for (const bucket of delta.products) {
-      const row = await ctx.db
-        .query("productSales")
-        .withIndex("by_org_period_key", (q) =>
-          q.eq("orgId", orgId).eq("period", period).eq("key", bucket.key),
-        )
-        .unique();
-      if (row) {
-        await ctx.db.patch(row._id, {
-          name: bucket.name,
-          units: row.units + bucket.units,
-          revenueCents: row.revenueCents + bucket.revenueCents,
-          tickets: row.tickets + delta.tickets,
-          costCents: (row.costCents ?? 0) + bucket.costCents,
-          costedRevenueCents:
-            (row.costedRevenueCents ?? 0) + bucket.costedRevenueCents,
-        });
-      } else {
-        await ctx.db.insert("productSales", {
-          orgId,
-          period,
-          key: bucket.key,
-          barcode: bucket.barcode,
-          name: bucket.name,
-          units: bucket.units,
-          revenueCents: bucket.revenueCents,
-          tickets: delta.tickets,
-          costCents: bucket.costCents,
-          costedRevenueCents: bucket.costedRevenueCents,
-        });
-      }
+  // rollupDelta already merged duplicate products. Every (period, key)
+  // here is distinct, so their read/modify/write cycles are independent.
+  const updates = [delta.day, delta.month].flatMap((period) =>
+    delta.products.map((bucket) => ({ period, bucket })),
+  );
+  await mapConcurrent(updates, async ({ period, bucket }) => {
+    const row = await ctx.db
+      .query("productSales")
+      .withIndex("by_org_period_key", (q) =>
+        q.eq("orgId", orgId).eq("period", period).eq("key", bucket.key),
+      )
+      .unique();
+    if (row) {
+      await ctx.db.patch(row._id, {
+        name: bucket.name,
+        units: row.units + bucket.units,
+        revenueCents: row.revenueCents + bucket.revenueCents,
+        tickets: row.tickets + delta.tickets,
+        costCents: (row.costCents ?? 0) + bucket.costCents,
+        costedRevenueCents:
+          (row.costedRevenueCents ?? 0) + bucket.costedRevenueCents,
+      });
+    } else {
+      await ctx.db.insert("productSales", {
+        orgId,
+        period,
+        key: bucket.key,
+        barcode: bucket.barcode,
+        name: bucket.name,
+        units: bucket.units,
+        revenueCents: bucket.revenueCents,
+        tickets: delta.tickets,
+        costCents: bucket.costCents,
+        costedRevenueCents: bucket.costedRevenueCents,
+      });
     }
-  }
+  });
 }
 
 /** Throws unless the register sent a plausible timezone offset. */

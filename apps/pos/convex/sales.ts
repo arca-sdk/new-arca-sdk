@@ -3,7 +3,9 @@ import { isValidDiscountPercent, VOUCHER_TYPE_BY_CLASS } from "@arca-sdk/core/in
 import { applyRollups, assertValidUtcOffset } from "./analytics";
 import { requireOrg, requireOrgId } from "./auth";
 import { requireSubscription } from "./billing";
+import { configForOrg } from "./config";
 import {
+  claimForOrg,
   consumeStock,
   HISTORY_DAY_LIMIT,
   invoiceableSale,
@@ -11,6 +13,7 @@ import {
   RECENT_LIMIT,
   withUnitCosts,
 } from "./invoices";
+import { cartPricingForOrg } from "./products";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import {
   invoiceItemValidator,
@@ -28,6 +31,30 @@ function saleByOperationId(ctx: QueryCtx, orgId: string, operationId: string) {
     )
     .first();
 }
+
+/**
+ * Claim the invoice and read its inputs in one transaction. A recorded or
+ * in-flight invoice needs no inputs. A cart already saved as a ticket must
+ * keep its original lines even if a product has since changed or disappeared.
+ * As in getCredentials, only the server can decrypt the issuer's PEMs.
+ */
+export const claimCart = mutation({
+  args: { operationId: v.string(), codes: v.array(v.string()) },
+  handler: async (ctx, { operationId, codes }) => {
+    const orgId = await requireOrgId(ctx);
+    const claim = await claimForOrg(ctx, orgId, operationId);
+    if (claim.state !== "claimed") return claim;
+
+    const [saved, credentials] = await Promise.all([
+      saleByOperationId(ctx, orgId, operationId),
+      configForOrg(ctx, orgId),
+    ]);
+    const cart = saved
+      ? { kind: "saved" as const, sale: await invoiceableSale(ctx, orgId, saved) }
+      : { kind: "new" as const, pricing: await cartPricingForOrg(ctx, orgId, codes) };
+    return { ...claim, checkout: { credentials, cart } };
+  },
+});
 
 /** The sale a devolución gives back, as its title line and printed ticket need it. */
 export interface ReturnedRef {
@@ -108,7 +135,8 @@ export const recordSale = mutation({
       throw new Error("La venta no tiene productos.");
     }
 
-    const items = await withUnitCosts(ctx, orgId, args.items);
+    const costed = await withUnitCosts(ctx, orgId, args.items);
+    const { items } = costed;
     const { utcOffsetMinutes, ...row } = { ...args, items };
     const saleId = await ctx.db.insert("sales", {
       orgId,
@@ -116,7 +144,7 @@ export const recordSale = mutation({
       ...row,
       rolledUpAt: Date.now(),
     });
-    await consumeStock(ctx, orgId, items, { saleId }, args.createdAt);
+    await consumeStock(ctx, orgId, costed, { saleId }, args.createdAt);
     await applyRollups(ctx, orgId, {
       createdAt: args.createdAt,
       utcOffsetMinutes,
