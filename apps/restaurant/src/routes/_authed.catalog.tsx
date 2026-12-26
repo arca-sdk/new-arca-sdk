@@ -14,6 +14,7 @@ import {
   type MenuCategory,
 } from "#/components/menu-category-select";
 import { MenuCategoryManager } from "#/components/menu-category-manager";
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { Badge } from "@arca-sdk/ui/components/badge";
 import { Button } from "@arca-sdk/ui/components/button";
 import {
@@ -229,12 +230,10 @@ function CatalogPage() {
 }
 
 function Catalog() {
-  const { data: items } = useQuery(convexQuery(api.menu.listMenu, {}));
-
   return (
     <div className="flex flex-col gap-6">
       <MenuItemForm />
-      <MenuList items={items} />
+      <MenuList />
     </div>
   );
 }
@@ -345,10 +344,17 @@ function MenuItemForm() {
   );
 }
 
-function MenuList({ items }: { items: Doc<"menuItems">[] | undefined }) {
-  const { categories } = useMenuCategories();
+function MenuList() {
+  const menuQuery = useQuery(convexQuery(api.menu.listMenu, {}));
+  const items = menuQuery.data;
+  const { categories, categoriesQuery } = useMenuCategories();
   if (!items || !categories) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return (
+      <QueryPending
+        queries={[menuQuery, categoriesQuery]}
+        message="No se pudo cargar la carta."
+      />
+    );
   }
 
   return (
