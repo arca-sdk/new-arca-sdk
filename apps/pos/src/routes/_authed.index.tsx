@@ -71,7 +71,7 @@ import {
 import {
   addCustomLine,
   addScan,
-  repriceLines,
+  createCartPricer,
   removeCustomLine,
   removeScan,
   setQuantity,
@@ -81,7 +81,6 @@ import {
   type ScannedProduct,
 } from "#/lib/cart.ts";
 import {
-  applyPromotions,
   cartTotals,
   classAAuthorizationHint,
   DEFAULT_IVA_RATE_ID,
@@ -365,7 +364,17 @@ function PosTicket({
   // Every cart edit (scan, ±1, remove) is one undo step; billing the cart
   // resets the history so nothing can be walked back past a recorded sale.
   const cart = useHistoryState<CartLine[]>([]);
-  const lines = cart.value;
+  const catalogProducts = catalog.products;
+  const priceCart = useMemo(
+    () =>
+      catalogProducts &&
+      createCartPricer(catalogProducts, promotions, scaleTemplates ?? []),
+    [catalogProducts, promotions, scaleTemplates],
+  );
+  const lines = useMemo(
+    () => (priceCart ? priceCart(cart.value) : cart.value),
+    [priceCart, cart.value],
+  );
   /**
    * What the scan field holds: what the scanner or the cashier typed (a
    * barcode, a PLU), or the entry the last add left there (see
@@ -384,22 +393,6 @@ function PosTicket({
   /** Whether the search for the sale a customer returns something from (F8) is open. */
   const [findOpen, setFindOpen] = useState(false);
   const { orgId, isAdmin } = Route.useRouteContext();
-  // A line is scanned with the promotions known at that moment. When the
-  // list arrives later (a scan before it loaded) or changes while the ticket
-  // is open, the lines are priced again from the catalog copy so the screen
-  // matches what the server will charge. A correction, not an edit: it does
-  // not add an undo step and reaches the undo/redo states too.
-  const catalogProducts = catalog.products;
-  const amendCart = cart.amend;
-  useEffect(() => {
-    if (!catalogProducts) return;
-    amendCart((current) =>
-      repriceLines(current, (barcode) => {
-        const entry = catalogProducts.get(barcode);
-        return entry ? applyPromotions(entry, promotions) : undefined;
-      }),
-    );
-  }, [amendCart, catalogProducts, promotions]);
   /** Barcode lookups in flight; scans may overlap, so a count, not a flag. */
   const [pendingScans, setPendingScans] = useState(0);
   /** The lookup chain: each scan waits for the previous one (see addByCode). */
@@ -564,26 +557,28 @@ function PosTicket({
   })();
   const globalDiscountInvalid =
     globalDiscount.trim() !== "" && globalDiscountPercent === undefined;
-  const totals = cartTotals(lines, globalDiscountPercent);
+  const totals = useMemo(
+    () => cartTotals(lines, globalDiscountPercent),
+    [lines, globalDiscountPercent],
+  );
   /** What the customer pays (positive) or gets back (negative) in an exchange. */
   const balanceCents =
     credit?.status === "ready" ? totals.totalCents - credit.totalCents : undefined;
 
-  // Idempotency keys, one per pending request. The factura's covers the
-  // fiscal fields too — class and receiver — so a retry can never replay a
-  // factura recorded for other fiscal data; the sale has none of those. The
-  // payment method is deliberately not part of either: it is not fiscal,
-  // and changing it after a lost response must replay the recorded ticket
-  // rather than emit a second one.
+  // Use the cashier's edits as the request identity. Updating a catalog
+  // price or promotion changes the display, but we still send the same
+  // codes and quantities and a retry must reuse the original key.
+  // The factura also depends on its class and receiver. Changing the
+  // payment method after a lost response must replay the recorded ticket.
   const invoiceOperation = useOperationId([
-    lines,
+    cart.value,
     globalDiscountPercent,
     invoiceClass,
     receptorCuit,
     receptorCondicionIVAId,
     receptorDoc,
   ]);
-  const saleOperation = useOperationId([lines, globalDiscountPercent]);
+  const saleOperation = useOperationId([cart.value, globalDiscountPercent]);
 
   // Billing locks the cart while its request is in flight, so that wait is
   // bounded: the request fails once the link is known to be down instead of
@@ -1536,7 +1531,10 @@ function PosTicket({
     exchange?.returned
       ? undefined
       : startExchange;
-  const itemCount = lines.reduce((count, line) => count + line.quantity, 0);
+  const itemCount = useMemo(
+    () => lines.reduce((count, line) => count + line.quantity, 0),
+    [lines],
+  );
   const hasDiscounts =
     totals.productDiscountCents > 0 || totals.globalDiscountCents > 0;
 

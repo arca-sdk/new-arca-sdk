@@ -784,8 +784,8 @@ export function resolveScan<P extends CatalogProduct>(
  * Only a percentage discount survives: a fixed sale price or an NxM promo
  * has no meaning for a price the scale already computed (and with it go
  * the promotion it came from and that promotion's whole-ticket opt-out).
- * repriceLines in cart.ts applies the same rule when the promotions change
- * under an open ticket. An article without a catalog price
+ * The register uses this same function when it reprices an open ticket.
+ * An article without a catalog price
  * (sellsByScaleLabel) is only sold through a label: its bare code or a
  * name hit is refused instead of ringing up $0.
  */
