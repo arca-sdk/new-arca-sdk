@@ -1,5 +1,6 @@
 import { createRouter } from "@tanstack/react-router";
-import { ConvexQueryClient } from "@convex-dev/react-query";
+import { ConvexQueryClient, convexQuery } from "@convex-dev/react-query";
+import { api } from "../convex/_generated/api";
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { setupRouterSsrQueryIntegration } from "@tanstack/react-router-ssr-query";
 import { routeTree } from "./routeTree.gen";
@@ -33,6 +34,36 @@ export function getRouter() {
       mutations: { networkMode: "always" },
     },
   });
+  // Convex keeps watching every cached argument set until React Query
+  // removes it. Give transient lookups one second for a quick remount
+  // after the last observer leaves. Keep shared app data warm as usual.
+  if (!import.meta.env.SSR) {
+    for (const query of [
+      api.analytics.listDailyTotals,
+      api.analytics.listProductDays,
+      api.analytics.listProductSales,
+      api.invoices.listInvoices,
+      api.invoices.listRecentInvoices,
+      api.sales.listSales,
+      api.sales.listRecentSales,
+      api.products.productByBarcode,
+      api.products.productsByBarcodes,
+      api.products.productsByIds,
+      api.products.searchProducts,
+      api.stock.listStockMovements,
+      api.returns.findTicketByCode,
+      api.returns.findInvoicesByNumber,
+      api.returns.getReturnable,
+      api.returns.returnStateByOperation,
+      api.storefront.cart,
+      api.storefront.order,
+      api.storefront.product,
+      api.storefront.search,
+    ]) {
+      const [kind, name] = convexQuery(query, "skip").queryKey;
+      queryClient.setQueryDefaults([kind, name], { gcTime: 1000 });
+    }
+  }
   convexQueryClient.connect(queryClient);
 
   const router = createRouter({

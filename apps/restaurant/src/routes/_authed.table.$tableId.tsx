@@ -101,11 +101,13 @@ function TablePage() {
  */
 function TableDetail() {
   const { tableId } = Route.useParams();
-  const { data: detail } = useQuery(
-    convexQuery(api.orders.getTableDetail, {
+  const { data: detail } = useQuery({
+    ...convexQuery(api.orders.getTableDetail, {
       tableId: tableId as Id<"tables">,
     }),
-  );
+    // The Convex watch lives as long as the cache entry for this table.
+    gcTime: 1000,
+  });
   // Kept here, not in the settle card: settling frees the table, and the
   // card goes away with the comanda as soon as Convex says so — often
   // before the answer arrives.
