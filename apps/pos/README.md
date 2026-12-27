@@ -75,12 +75,11 @@ datos; un usuario trabaja para un solo negocio (ver "Negocios").
    ticket, el mismo que el campo **Descuento global** de abajo, y `/` sola
    lo saca; un porcentaje mal tipeado queda en el campo con su error, no
    se pierde en silencio. La pantalla de la caja la ve también el cliente, así
-   que muestra solo el ticket y el total: las demás páginas
-   (**Comprobantes**, **Catálogo**, **Promociones**, **Etiquetas**,
-   **Configuración**) y el
-   cierre de sesión están detrás del botón de menú de la esquina, y las
-   instrucciones (teclas, sintaxis del campo, teclas de departamento) en la
-   ayuda (`F1`). Si un cliente vuelve por el ticket o pregunta cuánto pagó,
+   que muestra solo el ticket y el total. El botón **Menú** de la esquina
+   superior derecha reúne todas las secciones disponibles para el usuario y
+   la opción **Cerrar sesión**. Las instrucciones (teclas, sintaxis del campo,
+   teclas de departamento) están en la ayuda (`F1`).
+   Si un cliente vuelve por el ticket o pregunta cuánto pagó,
    **Últimos tickets** (o `F4`) abre los últimos 10 comprobantes emitidos,
    con el total, los ítems y el botón de reimprimir de cada uno, sin pasar
    por **Comprobantes**: ese diálogo no suma nada, así que lo vendido en el
