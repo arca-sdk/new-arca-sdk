@@ -279,16 +279,19 @@ function Labels() {
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
+  // A quick search shouldn't discard all loaded pages. Pause paging while
+  // searching and let a longer search release the queue's subscriptions.
+  const releaseQueue = useDebounced(searching, searching ? 15_000 : 0);
   const page = usePaginatedQuery(
     api.products.listProductsForLabels,
-    searching ? "skip" : { pendingOnly: true },
+    searching && releaseQueue ? "skip" : { pendingOnly: true },
     { initialNumItems: PAGE_SIZE },
   );
   // Each page asks for the next as soon as it lands, so the list ends up
   // holding the whole queue without a "cargar más".
   useEffect(() => {
-    if (page.status === "CanLoadMore") page.loadMore(PAGE_SIZE);
-  }, [page.status, page.loadMore]);
+    if (!searching && page.status === "CanLoadMore") page.loadMore(PAGE_SIZE);
+  }, [searching, page.status, page.loadMore]);
   const loadingMore =
     !searching &&
     (page.status === "CanLoadMore" || page.status === "LoadingMore");

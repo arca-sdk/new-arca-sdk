@@ -513,30 +513,39 @@ export const cartPricing = query({
     cartPricingForOrg(ctx, await requireOrgId(ctx), args.codes),
 });
 
-/**
- * The products on sale behind these ids, for the labels page's picks: a
- * pick stays live (current name and price, and the timestamp that goes to
- * markLabelsPrinted) even after it left the list on screen. The register's
- * product search reads its hits' stock through it too. Ids that are
- * unknown, removed or someone else's are simply absent from the result.
- */
+/** Unknown, removed and other businesses' products are absent from both views. */
+function activeProductsById(ctx: QueryCtx, ids: Id<"products">[]) {
+  return runOrgEffect(ctx, function* (orgId) {
+    yield* checkPickedCount(ids.length);
+    const found = yield* Effect.forEach(
+      new Set(ids),
+      (id) => Effect.promise(() => ctx.db.get(id)),
+      { concurrency: 16 },
+    );
+    return found.filter(
+      (product): product is Doc<"products"> =>
+        product !== null &&
+        product.orgId === orgId &&
+        product.deletedAt === undefined,
+    );
+  });
+}
+
+/** Live label picks, including the timestamp needed by markLabelsPrinted. */
 export const productsByIds = query({
   args: { ids: v.array(v.id("products")) },
-  handler: (ctx, args) =>
-    runOrgEffect(ctx, function* (orgId) {
-      yield* checkPickedCount(args.ids.length);
-      const found = yield* Effect.forEach(
-        new Set(args.ids),
-        (id) => Effect.promise(() => ctx.db.get(id)),
-        { concurrency: 16 },
-      );
-      return found.filter(
-        (product): product is Doc<"products"> =>
-          product !== null &&
-          product.orgId === orgId &&
-          product.deletedAt === undefined,
-      );
-    }),
+  handler: (ctx, { ids }) => activeProductsById(ctx, ids),
+});
+
+/** F3 already has the local catalog. Only tracked stock goes over the wire. */
+export const stockByIds = query({
+  args: { ids: v.array(v.id("products")) },
+  handler: async (ctx, { ids }) => {
+    const products = await activeProductsById(ctx, ids);
+    return products.flatMap(({ _id, stockQuantity }) =>
+      stockQuantity === undefined ? [] : [{ _id, stockQuantity }],
+    );
+  },
 });
 
 /**

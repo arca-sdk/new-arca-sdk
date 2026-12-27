@@ -475,6 +475,8 @@ function CatalogPage() {
 }
 
 function Catalog() {
+  // Start the first page alongside the editor prerequisites.
+  const list = useProductList();
   // The promotion selects fill from the list, and the form loads a scanned
   // product's promotion into one, so nothing renders until the list is
   // here: a form loaded against an empty list would show (and, on save,
@@ -506,6 +508,7 @@ function Catalog() {
         storeCatalog={storeCatalog}
       />
       <ProductList
+        list={list}
         promotions={promotions}
         scaleTemplates={scaleTemplates}
         storeCatalog={storeCatalog}
@@ -627,13 +630,16 @@ function ProductForm({
     mutationFn: useConvexMutation(api.stock.receiveStock),
   });
 
-  /** The product this barcode would update, if it already exists. */
-  const { data: existing } = useQuery(
-    convexQuery(
-      api.products.productByBarcode,
-      barcode.trim() === "" ? "skip" : { barcode: barcode.trim() },
-    ),
+  // A scanner commits with Enter. A manually typed code settles after a
+  // pause. While it changes, even a previous "not found" cannot enable Save.
+  const code = barcode.trim();
+  const settledCode = useDebounced(code, 100);
+  const [submittedCode, setSubmittedCode] = useState("");
+  const ready = code !== "" && (code === submittedCode || code === settledCode);
+  const lookup = useQuery(
+    convexQuery(api.products.productByBarcode, ready ? { barcode: code } : "skip"),
   );
+  const existing = ready && !lookup.isError ? lookup.data : undefined;
 
   /**
    * Loading is driven by the lookup, not by Enter: a scanner sends Enter
@@ -673,6 +679,7 @@ function ProductForm({
   function handleBarcodeEnter(event: React.KeyboardEvent<HTMLInputElement>) {
     if (event.key !== "Enter") return;
     event.preventDefault();
+    setSubmittedCode(event.currentTarget.value.trim());
     event.currentTarget.select();
   }
 
@@ -684,6 +691,7 @@ function ProductForm({
   function loadBarcode(code: string) {
     upsert.reset();
     setBarcode(code);
+    setSubmittedCode(code.trim());
     clearFields();
     barcodeRef.current?.focus();
   }
@@ -830,6 +838,7 @@ function ProductForm({
                   onChange={(event) => {
                     const next = event.target.value;
                     setBarcode(next);
+                    setSubmittedCode("");
                     // The loaded values belong to the scanned product; once
                     // the barcode diverges from it, they must not leak into
                     // another product, so the form starts over.
@@ -1036,24 +1045,10 @@ const SEARCH_LIMIT = 50;
  * migrated catalog has tens of thousands of products, far too many to send
  * to the browser or to filter and render on every keystroke.
  */
-function ProductList({
-  promotions,
-  scaleTemplates,
-  storeCatalog,
-}: {
-  promotions: Promotion[];
-  scaleTemplates: ScaleTemplate[];
-  storeCatalog: StoreCatalog;
-}) {
+function useProductList() {
   const [filter, setFilter] = useState("");
   const term = useDebounced(filter.trim(), 250);
   const searching = term !== "";
-  const remove = useMutation({
-    mutationFn: useConvexMutation(api.products.removeProduct),
-  });
-  const seed = useMutation({
-    mutationFn: useConvexMutation(api.products.seedDemoProducts),
-  });
   const page = usePaginatedQuery(
     api.products.listProducts,
     searching ? "skip" : {},
@@ -1062,6 +1057,27 @@ function ProductList({
   const { data: hits } = useQuery(
     convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
   );
+  return { filter, setFilter, term, searching, page, hits };
+}
+
+function ProductList({
+  list,
+  promotions,
+  scaleTemplates,
+  storeCatalog,
+}: {
+  list: ReturnType<typeof useProductList>;
+  promotions: Promotion[];
+  scaleTemplates: ScaleTemplate[];
+  storeCatalog: StoreCatalog;
+}) {
+  const { filter, setFilter, term, searching, page, hits } = list;
+  const remove = useMutation({
+    mutationFn: useConvexMutation(api.products.removeProduct),
+  });
+  const seed = useMutation({
+    mutationFn: useConvexMutation(api.products.seedDemoProducts),
+  });
   const editor = useProductEditor(promotions, scaleTemplates, storeCatalog);
 
   // Undefined while the first page or a new search term is in flight. The
