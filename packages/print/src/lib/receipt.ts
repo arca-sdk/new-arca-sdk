@@ -11,7 +11,7 @@ import {
   receptorDocLabel,
   type ProductDiscount,
 } from "@arca-sdk/core/invoice";
-import { EscPosBuilder } from "./escpos";
+import { EscPosBuilder, type TicketLine } from "./escpos";
 
 // Re-exported for callers that reached these through the print package.
 export { formatVoucher, formatYyyymmdd, isoDateInBuenosAires };
@@ -201,6 +201,23 @@ export function businessInfo(settings: BusinessSettings): BusinessInfo {
 }
 
 export type PaperWidth = 58 | 80;
+
+export interface ThermalTicket {
+  paperWidth: PaperWidth;
+  lines: TicketLine[];
+  bytes: Uint8Array;
+}
+
+export type BuildTicket = (width: PaperWidth) => ThermalTicket;
+
+export function paperColumns(width: PaperWidth): number {
+  return width === 80 ? 48 : 32;
+}
+
+function finishTicket(p: EscPosBuilder, paperWidth: PaperWidth): ThermalTicket {
+  const bytes = p.feed(2).cut().build();
+  return { paperWidth, lines: p.lines, bytes };
+}
 
 /**
  * A sale recorded without an ARCA invoice: what its non-fiscal ticket shows
@@ -478,14 +495,14 @@ function totalLine(
 
 /**
  * Renders the full Factura ticket (header, emitter, totals, CAE, ARCA QR and
- * legal footer) as an ESC/POS byte stream ready for `printRaw`.
+ * legal footer) for preview and ESC/POS printing.
  */
 export function buildFacturaTicket(
   invoice: PrintableInvoice,
   business: BusinessInfo,
   paperWidth: PaperWidth,
-): Uint8Array {
-  const cols = paperWidth === 80 ? 48 : 32;
+): ThermalTicket {
+  const cols = paperColumns(paperWidth);
   const separator = "-".repeat(cols);
   const letter = VOUCHER_LETTERS[invoice.voucherType] ?? "";
   const p = new EscPosBuilder().init();
@@ -596,7 +613,7 @@ export function buildFacturaTicket(
   }
   lookupCodeLines(p, invoice.lookupCode);
 
-  return p.feed(2).cut().build();
+  return finishTicket(p, paperWidth);
 }
 
 /**
@@ -620,8 +637,8 @@ export function buildSaleTicket(
   sale: PrintableSale,
   business: BusinessInfo,
   paperWidth: PaperWidth,
-): Uint8Array {
-  const cols = paperWidth === 80 ? 48 : 32;
+): ThermalTicket {
+  const cols = paperColumns(paperWidth);
   const separator = "-".repeat(cols);
   const p = new EscPosBuilder().init();
 
@@ -649,7 +666,7 @@ export function buildSaleTicket(
   totalLine(p, sale.amount, cols, paperWidth, sale.returnOf ? "REINTEGRO:" : "TOTAL:");
   lookupCodeLines(p, sale.lookupCode);
 
-  return p.feed(2).cut().build();
+  return finishTicket(p, paperWidth);
 }
 
 /** What the end-of-day ticket prints (see buildDailyCloseTicket). */
@@ -678,8 +695,8 @@ export function buildDailyCloseTicket(
   close: PrintableDailyClose,
   business: BusinessInfo,
   paperWidth: PaperWidth,
-): Uint8Array {
-  const cols = paperWidth === 80 ? 48 : 32;
+): ThermalTicket {
+  const cols = paperColumns(paperWidth);
   const separator = "-".repeat(cols);
   const money = (cents: number) => `$ ${(cents / 100).toFixed(2)}`;
   const p = new EscPosBuilder().init();
@@ -721,5 +738,5 @@ export function buildDailyCloseTicket(
 
   totalLine(p, close.revenueCents / 100, cols, paperWidth);
 
-  return p.feed(2).cut().build();
+  return finishTicket(p, paperWidth);
 }

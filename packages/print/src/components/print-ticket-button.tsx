@@ -1,5 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Eye, Printer } from "lucide-react";
 import { Button } from "@arca-sdk/ui/components/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@arca-sdk/ui/components/dialog";
 import {
   Select,
   SelectContent,
@@ -7,8 +18,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@arca-sdk/ui/components/select";
-import type { PaperWidth } from "../lib/receipt";
+import type { BuildTicket, PaperWidth, ThermalTicket } from "../lib/receipt";
 import { printRaw } from "../lib/thermal-printer";
+import { TicketPreview } from "./ticket-preview";
 
 const WIDTH_STORAGE_KEY = "thermal-paper-width";
 /** A browser that rejects writes still keeps the selection for this tab. */
@@ -35,9 +47,8 @@ function storedPaperWidth(): PaperWidth {
 
 /**
  * Sends a ticket to this computer's thermal printer (USB, serial or network,
- * see `PrinterSettingsCard`). `buildTicket` renders the
- * ESC/POS bytes for the chosen paper width (`buildFacturaTicket` or
- * `buildSaleTicket` partially applied). The 58/80 mm paper width toggle is
+ * see `PrinterSettingsCard`). Previewing builds the same ticket locally
+ * without contacting a printer. The 58/80 mm paper width toggle is
  * per-device (localStorage), shown only where there is room.
  *
  * With `printOnMount` the ticket is sent as soon as the button appears (the
@@ -52,7 +63,7 @@ export function PrintTicketButton({
   size = "default",
   printOnMount = false,
 }: {
-  buildTicket: (paperWidth: PaperWidth) => Uint8Array;
+  buildTicket: BuildTicket;
   showWidthToggle?: boolean;
   size?: "default" | "sm";
   printOnMount?: boolean;
@@ -64,30 +75,48 @@ export function PrintTicketButton({
   // effect loses its observer when StrictMode replays the effects, leaving
   // the button stuck on "Imprimiendo…" with no error.
   const [state, setState] = useState<PrintState>({ status: "idle" });
+  const [preview, setPreview] = useState<ThermalTicket>();
 
-  async function print() {
+  function showError(error: unknown) {
+    setState({
+      status: "error",
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  function onPreviewChange(open: boolean) {
+    if (!open) {
+      setPreview(undefined);
+      return;
+    }
+    try {
+      setPreview(buildTicket(storedPaperWidth()));
+      setState({ status: "idle" });
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function print(ticket?: ThermalTicket) {
     setState({ status: "printing" });
     try {
-      // History rows need the current width only when printing.
-      await printRaw(buildTicket(storedPaperWidth()));
+      // Print exactly what was previewed, even if the register settings changed.
+      await printRaw((ticket ?? buildTicket(storedPaperWidth())).bytes);
       setState({ status: "done" });
+      setPreview(undefined);
     } catch (error) {
-      setState({
-        status: "error",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      showError(error);
     }
   }
 
   // Fire once per mounted ticket; the ref keeps StrictMode's double effect
   // run from sending the same ticket twice.
+  const autoPrint = useEffectEvent(() => void print());
   const autoPrinted = useRef(false);
   useEffect(() => {
     if (!printOnMount || autoPrinted.current) return;
     autoPrinted.current = true;
-    void print();
-    // The ticket is fixed for the lifetime of this button, so the print only
-    // has to run once on mount.
+    autoPrint();
   }, [printOnMount]);
 
   function onWidthChange(value: string | null) {
@@ -101,17 +130,74 @@ export function PrintTicketButton({
     }
   }
 
+  const printing = state.status === "printing";
+  const error = state.status === "error" && (
+    <p role="alert" className="text-xs break-words whitespace-normal text-destructive">
+      {state.message}
+    </p>
+  );
+  const printLabel = (
+    <>
+      <Printer />
+      {printing ? "Imprimiendo…" : "Imprimir"}
+    </>
+  );
+
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center gap-2">
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <Dialog open={!!preview} onOpenChange={onPreviewChange}>
+          <DialogTrigger
+            render={<Button type="button" variant="outline" size={size} />}
+            disabled={printing}
+          >
+            <Eye />
+            Vista previa
+          </DialogTrigger>
+          {preview && (
+            <DialogContent
+              data-ticket-preview=""
+              className="max-h-[90dvh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg"
+              onKeyDown={(event) => {
+                // Keep register and billing shortcuts off the page behind the preview.
+                if (event.key === "Escape" || event.key === "Tab") return;
+                event.stopPropagation();
+                if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                  event.preventDefault();
+                }
+              }}
+            >
+              <DialogHeader className="mr-6">
+                <DialogTitle>Vista previa del comprobante</DialogTitle>
+                <DialogDescription>Papel de {preview.paperWidth} mm</DialogDescription>
+              </DialogHeader>
+              <TicketPreview ticket={preview} />
+              <div className="space-y-2">
+                {error}
+                <DialogFooter>
+                  <DialogClose render={<Button type="button" variant="outline" />}>
+                    Cerrar
+                  </DialogClose>
+                  <Button
+                    type="button"
+                    onClick={() => void print(preview)}
+                    disabled={printing}
+                  >
+                    {printLabel}
+                  </Button>
+                </DialogFooter>
+              </div>
+            </DialogContent>
+          )}
+        </Dialog>
         <Button
           type="button"
           variant="outline"
           size={size}
           onClick={() => void print()}
-          disabled={state.status === "printing"}
+          disabled={printing}
         >
-          {state.status === "printing" ? "Imprimiendo…" : "Imprimir comprobante"}
+          {printLabel}
         </Button>
         {showWidthToggle ? (
           <Select
@@ -132,9 +218,7 @@ export function PrintTicketButton({
           </Select>
         ) : null}
       </div>
-      {state.status === "error" ? (
-        <p className="text-xs text-destructive">{state.message}</p>
-      ) : null}
+      {!preview && error}
     </div>
   );
 }

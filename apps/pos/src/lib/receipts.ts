@@ -6,8 +6,8 @@ import {
   buildFacturaTicket,
   buildSaleTicket,
   storedInvoicePrintable,
+  type BuildTicket,
   type BusinessInfo,
-  type PaperWidth,
   type PrintableGlobalDiscount,
   type PrintableInvoice,
   type PrintableItem,
@@ -120,7 +120,7 @@ export interface Receipt {
    */
   pendingInvoice?: { invoiceClass: InvoiceClass; receptor?: string };
   /** Undefined when there is nothing to print (a rejected attempt). */
-  buildTicket?: (width: PaperWidth) => Uint8Array;
+  buildTicket?: BuildTicket;
 }
 
 /** Rows recorded before discounts existed have no totalCents. */

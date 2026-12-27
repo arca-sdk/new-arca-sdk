@@ -60,7 +60,7 @@ describe("invoiceReceipt", () => {
     expect(receipt.totalCents).toBe(3000);
     expect(receipt.annullable?._id).toBe("inv1");
     expect(receipt.buildTicket).toBeDefined();
-    expect(receipt.buildTicket!(80).length).toBeGreaterThan(0);
+    expect(receipt.buildTicket!(80).bytes.length).toBeGreaterThan(0);
     // It is already a factura.
     expect(receipt.invoiceable).toBe(false);
   });
@@ -97,7 +97,7 @@ describe("invoiceReceipt", () => {
     expect(receipt.annuls).toBe("Factura C 0001-00000007");
     // A nota de crédito is never annulled by another one.
     expect(receipt.annullable).toBeUndefined();
-    expect(decode(receipt.buildTicket!(80))).toContain(
+    expect(decode(receipt.buildTicket!(80).bytes)).toContain(
       "Asociado: Factura C 0001-00000007",
     );
   });
@@ -118,7 +118,7 @@ describe("saleReceipt", () => {
     expect(receipt.title).toBe("Ticket sin factura");
     expect(receipt.status).toBe("sale");
     expect(receipt.totalCents).toBe(4550);
-    expect(decode(receipt.buildTicket!(80))).toContain("$ 45.50");
+    expect(decode(receipt.buildTicket!(80).bytes)).toContain("$ 45.50");
     expect(receipt.invoiceable).toBe(true);
     expect(receipt.pendingInvoice).toBeUndefined();
   });
@@ -138,7 +138,7 @@ describe("saleReceipt", () => {
     expect(receipt.invoiceable).toBe(true);
     expect(receipt.pendingInvoice).toEqual({ invoiceClass: "B", receptor: "30111222" });
     // Its non-fiscal ticket still prints.
-    expect(decode(receipt.buildTicket!(80))).toContain("$ 45.50");
+    expect(decode(receipt.buildTicket!(80).bytes)).toContain("$ 45.50");
   });
 });
 

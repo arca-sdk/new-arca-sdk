@@ -6,6 +6,7 @@ const DIALOGS: readonly RegisterDialog[] = [
   "customItem",
   "search",
   "recentReceipts",
+  "ticketPreview",
 ];
 
 describe("routeScan", () => {

@@ -3,8 +3,8 @@ import {
   buildFacturaTicket,
   buildSaleTicket,
   storedInvoicePrintable,
+  type BuildTicket,
   type BusinessInfo,
-  type PaperWidth,
   type PrintableInvoice,
   type PrintableSale,
 } from "@arca-sdk/print/lib/receipt";
@@ -66,7 +66,7 @@ export interface Receipt {
    */
   pendingInvoice?: { invoiceClass: InvoiceClass; receptor?: string };
   /** Undefined when there is nothing to print (a rejected attempt). */
-  buildTicket?: (width: PaperWidth) => Uint8Array;
+  buildTicket?: BuildTicket;
 }
 
 function voucherName(voucher: VoucherRef): string {

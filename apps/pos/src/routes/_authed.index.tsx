@@ -1496,7 +1496,8 @@ function PosTicket({
     const scanField = inputRef.current;
     const route = routeScan(
       code,
-      dialog,
+      // A preview can open from any result card or inside Últimos tickets.
+      document.querySelector("[data-ticket-preview]") ? "ticketPreview" : dialog,
       scanField !== null && target === scanField
         ? "scanField"
         : target !== null && isTextTarget(target)

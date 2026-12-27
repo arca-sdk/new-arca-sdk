@@ -10,6 +10,7 @@
 @source "../../../packages/settings/src";
 @source "../../../packages/members/src";
 @source "../../../packages/reports/src";
+@source "../../../packages/print/src";
 
 * {
   box-sizing: border-box;

@@ -61,7 +61,7 @@ describe("invoiceReceipt", () => {
     expect(receipt.totalCents).toBe(3000);
     expect(receipt.status).toBe("approved");
     expect(receipt.buildTicket).toBeDefined();
-    expect(receipt.buildTicket!(80).length).toBeGreaterThan(0);
+    expect(receipt.buildTicket!(80).bytes.length).toBeGreaterThan(0);
   });
 
   it("has nothing to print for a rejected attempt", () => {
@@ -112,7 +112,7 @@ describe("invoiceReceipt", () => {
     expect(receipt.returnOf).toBe("Factura C 0001-00000007");
     expect(receipt.restocked).toBe(true);
     expect(receipt.returnable).toBe(false);
-    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80).bytes);
     expect(text).toContain("NOTA DE CREDITO C");
     expect(text).toContain("Asociado: Factura C 0001-00000007");
   });
@@ -173,7 +173,7 @@ describe("saleReceipt", () => {
     expect(receipt.returnOf).toMatch(/^Ticket del /);
     expect(receipt.restocked).toBe(false);
     expect(receipt.returnable).toBe(false);
-    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80).bytes);
     expect(text).toContain("DEVOLUCION");
     expect(text).toContain("REINTEGRO:");
   });
@@ -191,7 +191,7 @@ describe("returns without their sale", () => {
     expect(receipt.returnOf).toBe("Sin comprobante");
     expect(receipt.returnable).toBe(false);
     expect(receipt.invoiceable).toBe(false);
-    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80).bytes);
     expect(text).toContain("DEVOLUCION");
     expect(text).toContain("Sin ticket original");
     expect(text).not.toContain("Para cambios");
@@ -209,7 +209,7 @@ describe("returns without their sale", () => {
     expect(receipt.kind).toBe("creditNote");
     expect(receipt.returnOf).toBe("Sin comprobante (período 14/07/2026 al 12/10/2026)");
     expect(receipt.returnable).toBe(false);
-    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80).bytes);
     expect(text).toContain("Periodo asociado: 14/07/2026 al 12/10/2026");
   });
 });
@@ -319,7 +319,7 @@ describe("printableLines", () => {
       baseCents: 150_000,
       discountCents: 15_000,
     });
-    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80));
+    const text = new TextDecoder("latin1").decode(receipt.buildTicket!(80).bytes);
     expect(text).toContain("  Promo 2 x $ 8000.00 (*)");
     expect(text).toContain("Desc. 10% s/ $ 1500.00");
     expect(text).toContain("$ 9350.00");
