@@ -18,6 +18,7 @@ import {
   isLoadableAppUrl,
 } from "./navigation.ts";
 import { offlinePageUrl } from "./offline-page.ts";
+import { retryUntilOnline } from "./offline-retry.ts";
 import { setUpAutoUpdate } from "./auto-update.ts";
 import { setUpPrinterDevices } from "./printer-devices.ts";
 import { setUpPrinterBridge } from "./tcp-print.ts";
@@ -57,7 +58,6 @@ export interface DesktopAppConfig {
 
 /** Served by every app (see `VERSION_PATH` in `@arca-sdk/ui`); cheap to ask. */
 const PROBE_PATH = "/version";
-const RETRY_MS = 5_000;
 /** Chromium's code for a load the page itself cancelled; not a failure. */
 const ERR_ABORTED = -3;
 
@@ -131,8 +131,7 @@ export function startDesktopApp(config: DesktopAppConfig): void {
     });
     window = created;
     let zoomLevel = state.zoomLevel;
-    let showingOffline = false;
-    let retryTimer: NodeJS.Timeout | null = null;
+    let stopProbes: (() => void) | undefined;
 
     if (state.maximized) created.maximize();
     if (state.fullScreen) created.setFullScreen(true);
@@ -156,13 +155,12 @@ export function startDesktopApp(config: DesktopAppConfig): void {
     }
 
     function stopRetrying() {
-      if (retryTimer) clearInterval(retryTimer);
-      retryTimer = null;
+      stopProbes?.();
+      stopProbes = undefined;
     }
 
     function loadApp() {
       stopRetrying();
-      showingOffline = false;
       void contents.loadURL(config.appUrl).catch(() => {
         // did-fail-load shows the offline page.
       });
@@ -170,18 +168,16 @@ export function startDesktopApp(config: DesktopAppConfig): void {
 
     /** Shows the offline page and comes back as soon as the app answers. */
     function showOffline() {
-      showingOffline = true;
       void contents
         .loadURL(offlinePageUrl({ appUrl: config.appUrl, title: config.title }))
         .catch(() => {});
-      retryTimer ??= setInterval(() => {
-        net
-          .fetch(new URL(PROBE_PATH, config.appUrl).href, { cache: "no-store" })
-          .then((response) => {
-            if (response.ok && showingOffline) loadApp();
-          })
-          .catch(() => {});
-      }, RETRY_MS);
+      stopProbes ??= retryUntilOnline(async (signal) => {
+        const response = await net.fetch(new URL(PROBE_PATH, config.appUrl).href, {
+          cache: "no-store",
+          signal,
+        });
+        return response.ok;
+      }, loadApp);
     }
 
     contents.on("did-fail-load", (_event, code, _description, url, isMainFrame) => {
@@ -189,14 +185,11 @@ export function startDesktopApp(config: DesktopAppConfig): void {
       if (isAppUrl(appOrigin, url)) showOffline();
     });
     contents.on("did-navigate", (_event, url, httpResponseCode) => {
-      if (isAppUrl(appOrigin, url)) {
-        // A deploy in progress or a server error: better than a bare 5xx.
-        if (httpResponseCode >= 500) showOffline();
-        else {
-          showingOffline = false;
-          stopRetrying();
-        }
-      }
+      // A deploy in progress or a server error: better than a bare 5xx.
+      if (isAppUrl(appOrigin, url) && httpResponseCode >= 500) showOffline();
+      // A manual retry may land on the sign-in provider. Only the offline
+      // document itself (a data URL) still needs probes.
+      else if (!url.startsWith("data:")) stopRetrying();
     });
     contents.on("did-finish-load", () => contents.setZoomLevel(zoomLevel));
 
