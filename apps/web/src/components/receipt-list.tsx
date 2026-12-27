@@ -19,6 +19,7 @@ import {
   formatYyyymmdd,
   localUtcOffsetMinutes,
 } from "@arca-sdk/core/format";
+import { useReceiptPage } from "@arca-sdk/reports/components/receipt-page";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import {
   asociadoOf,
@@ -129,6 +130,7 @@ export function ReceiptList({
 }) {
   const formatWhen = when === "time" ? formatTime : formatTimestamp;
   const business = businessInfo(settings);
+  const { visible, table, more } = useReceiptPage(receipts);
   const [openKey, setOpenKey] = useState<string | undefined>();
   const toggle = (key: string) =>
     setOpenKey((current) => (current === key ? undefined : key));
@@ -217,38 +219,35 @@ export function ReceiptList({
 
   return (
     <div className="flex flex-col gap-4">
-      {receipts.length === 0 ? empty : null}
-      {/* Mobile: one card per receipt so the actions never hide behind a
-          horizontal scroll. */}
-      <div className="flex flex-col gap-3 empty:hidden md:hidden">
-        {receipts.map((receipt) => (
-          <div
-            key={receipt.key}
-            className="flex flex-col gap-2 rounded-lg border p-3"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium">{receipt.title}</p>
-                <ReceiptReference receipt={receipt} />
-                <p className="text-xs text-muted-foreground">
-                  {formatWhen(receipt.createdAt)}
-                </p>
+      {receipts.length === 0 ? empty : !table ? (
+        <div className="flex flex-col gap-3">
+          {visible.map((receipt) => (
+            <div
+              key={receipt.key}
+              className="flex flex-col gap-2 rounded-lg border p-3"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">{receipt.title}</p>
+                  <ReceiptReference receipt={receipt} />
+                  <p className="text-xs text-muted-foreground">
+                    {formatWhen(receipt.createdAt)}
+                  </p>
+                </div>
+                <ReceiptStatusBadge status={receipt.status} />
               </div>
-              <ReceiptStatusBadge status={receipt.status} />
+              <ReceiptAmount
+                receipt={receipt}
+                className="font-mono text-lg font-semibold"
+              />
+              <div className="mt-1 flex flex-wrap gap-2 empty:hidden">
+                {actions(receipt)}
+              </div>
+              {openKey === receipt.key ? <ReceiptDetail receipt={receipt} /> : null}
             </div>
-            <ReceiptAmount
-              receipt={receipt}
-              className="font-mono text-lg font-semibold"
-            />
-            <div className="mt-1 flex flex-wrap gap-2 empty:hidden">
-              {actions(receipt)}
-            </div>
-            {openKey === receipt.key ? <ReceiptDetail receipt={receipt} /> : null}
-          </div>
-        ))}
-      </div>
-
-      <div className={receipts.length === 0 ? "hidden" : "hidden md:block"}>
+          ))}
+        </div>
+      ) : (
         <Table>
           <TableHeader>
             <TableRow>
@@ -261,7 +260,7 @@ export function ReceiptList({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {receipts.map((receipt) => (
+            {visible.map((receipt) => (
               <ReceiptRows
                 key={receipt.key}
                 receipt={receipt}
@@ -272,7 +271,8 @@ export function ReceiptList({
             ))}
           </TableBody>
         </Table>
-      </div>
+      )}
+      {more}
 
       {ncMutation.isError ? (
         <p className="text-sm text-destructive">

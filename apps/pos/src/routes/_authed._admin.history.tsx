@@ -22,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
+import { useReceiptPage } from "@arca-sdk/reports/components/receipt-page";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import { businessInfo, type BusinessInfo } from "@arca-sdk/print/lib/receipt";
 import { formatTime, localDayRange } from "@arca-sdk/core/format";
@@ -257,6 +258,7 @@ function ReceiptList({
   business: BusinessInfo;
   issuer: Issuer | undefined;
 }) {
+  const { visible, table, more } = useReceiptPage(rows);
   const [openKey, setOpenKey] = useState<string | undefined>();
   const toggle = (key: string) =>
     setOpenKey((current) => (current === key ? undefined : key));
@@ -297,48 +299,46 @@ function ReceiptList({
               }
         }
       />
-      {/* Mobile: one card per ticket so the actions never hide behind a
-          horizontal scroll. */}
-      <div className="flex flex-col gap-3 md:hidden">
-        {rows.map(({ receipt, lines }) => (
-          <div
-            key={receipt.key}
-            className="flex flex-col gap-2 rounded-lg border p-3"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium">{receipt.title}</p>
-                <p className="text-xs text-muted-foreground">
-                  {receipt.voucher && (
-                    <>
-                      <span className="font-mono">{receipt.voucher}</span> ·{" "}
-                    </>
-                  )}
-                  {formatTime(receipt.createdAt)}
-                </p>
-                {lines && <MatchedLines receipt={receipt} lines={lines} />}
+      {!table ? (
+        <div className="flex flex-col gap-3">
+          {visible.map(({ receipt, lines }) => (
+            <div
+              key={receipt.key}
+              className="flex flex-col gap-2 rounded-lg border p-3"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">{receipt.title}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {receipt.voucher && (
+                      <>
+                        <span className="font-mono">{receipt.voucher}</span> ·{" "}
+                      </>
+                    )}
+                    {formatTime(receipt.createdAt)}
+                  </p>
+                  {lines && <MatchedLines receipt={receipt} lines={lines} />}
+                </div>
+                <ReceiptStatusBadge status={receipt.status} />
               </div>
-              <ReceiptStatusBadge status={receipt.status} />
+              <ReceiptAmount
+                receipt={receipt}
+                className="text-lg font-semibold tabular-nums"
+              />
+              <ReceiptActions
+                receipt={receipt}
+                open={openKey === receipt.key}
+                onToggle={() => toggle(receipt.key)}
+                onReturn={() => setReturning(receipt)}
+                onInvoice={issuer ? () => setInvoicing(receipt) : undefined}
+              />
+              {openKey === receipt.key && (
+                <ReceiptDetail receipt={receipt} highlight={lines} />
+              )}
             </div>
-            <ReceiptAmount
-              receipt={receipt}
-              className="text-lg font-semibold tabular-nums"
-            />
-            <ReceiptActions
-              receipt={receipt}
-              open={openKey === receipt.key}
-              onToggle={() => toggle(receipt.key)}
-              onReturn={() => setReturning(receipt)}
-              onInvoice={issuer ? () => setInvoicing(receipt) : undefined}
-            />
-            {openKey === receipt.key && (
-              <ReceiptDetail receipt={receipt} highlight={lines} />
-            )}
-          </div>
-        ))}
-      </div>
-
-      <div className="hidden md:block">
+          ))}
+        </div>
+      ) : (
         <Table>
           <TableHeader>
             <TableRow>
@@ -351,7 +351,7 @@ function ReceiptList({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map(({ receipt, lines }) => {
+            {visible.map(({ receipt, lines }) => {
               const open = openKey === receipt.key;
               return (
                 <ReceiptRows
@@ -367,7 +367,8 @@ function ReceiptList({
             })}
           </TableBody>
         </Table>
-      </div>
+      )}
+      {more}
     </>
   );
 }

@@ -11,6 +11,8 @@ import type { PaperWidth } from "../lib/receipt";
 import { printRaw } from "../lib/thermal-printer";
 
 const WIDTH_STORAGE_KEY = "thermal-paper-width";
+/** A browser that rejects writes still keeps the selection for this tab. */
+let unsavedWidth: PaperWidth | undefined;
 
 const widthItems = [
   { label: "80 mm", value: "80" },
@@ -22,8 +24,13 @@ type PrintState =
   | { status: "error"; message: string };
 
 function storedPaperWidth(): PaperWidth {
+  if (unsavedWidth !== undefined) return unsavedWidth;
   if (typeof window === "undefined") return 80;
-  return window.localStorage.getItem(WIDTH_STORAGE_KEY) === "58" ? 58 : 80;
+  try {
+    return window.localStorage.getItem(WIDTH_STORAGE_KEY) === "58" ? 58 : 80;
+  } catch {
+    return 80;
+  }
 }
 
 /**
@@ -50,7 +57,9 @@ export function PrintTicketButton({
   size?: "default" | "sm";
   printOnMount?: boolean;
 }) {
-  const [paperWidth, setPaperWidth] = useState<PaperWidth>(storedPaperWidth);
+  const [paperWidth, setPaperWidth] = useState<PaperWidth>(() =>
+    showWidthToggle ? storedPaperWidth() : 80,
+  );
   // Plain state rather than useMutation: a mutation started from the mount
   // effect loses its observer when StrictMode replays the effects, leaving
   // the button stuck on "Imprimiendo…" with no error.
@@ -59,10 +68,7 @@ export function PrintTicketButton({
   async function print() {
     setState({ status: "printing" });
     try {
-      // Read the width from storage at print time rather than from
-      // `paperWidth`: buttons without the toggle (history rows) keep the
-      // width they mounted with, and this is what lets them follow the
-      // selection made in the form's toggle.
+      // History rows need the current width only when printing.
       await printRaw(buildTicket(storedPaperWidth()));
       setState({ status: "done" });
     } catch (error) {
@@ -87,7 +93,12 @@ export function PrintTicketButton({
   function onWidthChange(value: string | null) {
     const width: PaperWidth = value === "58" ? 58 : 80;
     setPaperWidth(width);
-    window.localStorage.setItem(WIDTH_STORAGE_KEY, String(width));
+    try {
+      window.localStorage.setItem(WIDTH_STORAGE_KEY, String(width));
+      unsavedWidth = undefined;
+    } catch {
+      unsavedWidth = width;
+    }
   }
 
   return (
