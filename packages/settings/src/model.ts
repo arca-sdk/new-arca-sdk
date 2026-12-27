@@ -16,7 +16,8 @@ interface Billing extends TicketHeader {
   facturaALeyenda?: boolean;
 }
 
-export type SettingsInput = Omit<LookupInput, "cuit"> & Billing & { cuit: number };
+export type SettingsInput = Omit<LookupInput, "cuit"> &
+  Billing & { cuit: number; enrollmentAlias?: string };
 export type Settings =
   | { configured: false }
   | (Billing & {

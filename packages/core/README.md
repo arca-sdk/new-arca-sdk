@@ -9,6 +9,34 @@ Type-safe TypeScript SDK for ARCA (ex AFIP, Argentina) with WSAA authentication,
 - SOAP transport using static WSDL metadata to order WSFE fields and decode responses
 - Runtime dependencies include `effect` for asynchronous operations, `node-forge` for CMS/PKCS#7 signing and `@xmldom/xmldom` for XML parsing.
 
+## Requesting a certificate
+
+The standalone `@arca-sdk/core/certificate` entry point runs on Node.js or
+in a secure browser context. It generates a new RSA key and signed PKCS#10
+request locally. No account or network access is required.
+
+```ts
+import { writeFile } from "node:fs/promises";
+import { generateCertificateRequest } from "@arca-sdk/core/certificate";
+
+const { csrPem, privateKeyPem } = await generateCertificateRequest({
+  cuit: "20-12345678-6", // Replace with the certificate owner's CUIT.
+  organization: "Almacén del Sur", // Owner's name or registered business name.
+});
+
+// Use a private directory. Refuse to overwrite an existing key or request.
+await writeFile("arca.key", privateKeyPem, { flag: "wx", mode: 0o600 });
+await writeFile("arca.csr", csrPem, { flag: "wx", mode: 0o600 });
+```
+
+Keep the unencrypted key private. Submit only the CSR to [ARCA](https://www.arca.gob.ar/ws/documentacion/certificados.asp).
+In homologación, use the personal CUIT that signs in to WSASS and paste the CSR.
+In production, use the certificate holder's CUIT and upload the CSR in
+Administración de Certificados Digitales. Authorize `wsfe` and, separately,
+`ws_sr_constancia_inscripcion` for Padrón lookups. Pair ARCA's returned
+certificate with the key from that exact request. Running the helper again
+generates a different key.
+
 ## Basic usage
 
 Request a CAE for a Factura C, starting from the last authorized voucher:

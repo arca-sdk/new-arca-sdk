@@ -1,0 +1,32 @@
+{
+  "name": "@arca-sdk/portal",
+  "version": "0.1.0",
+  "description": "Local and hosted ARCA certificate enrollment with Playwright",
+  "license": "MIT",
+  "type": "module",
+  "files": ["dist", "README.md"],
+  "exports": {
+    ".": "./dist/index.js",
+    "./bridge": "./dist/bridge.js",
+    "./hosted": "./dist/hosted.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "install-browser": "playwright-core install chromium",
+    "connect": "node src/launcher.ts"
+  },
+  "dependencies": {
+    "@arca-sdk/core": "workspace:*",
+    "playwright-core": "catalog:"
+  },
+  "devDependencies": {
+    "@arca-sdk/config": "workspace:*",
+    "@types/node": "catalog:",
+    "@types/node-forge": "^1.3.14",
+    "node-forge": "^1.4.5",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

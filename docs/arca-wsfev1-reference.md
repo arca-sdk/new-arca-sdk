@@ -197,7 +197,14 @@ Common item shape: `{ Id, Desc:String(250), FchDesde:String(8), FchHasta:String(
 - **FEParamGetTiposOpcional** → OpcionalTipo[] (Id:String(4))
 - **FEParamGetTiposTributos** → TributoTipo[] (Id:Int(2))
 - **FEParamGetPtosVenta** → PtoVenta[] { Nro:Int(5), EmisionTipo:String(8)
-  (CAE|CAEA), Bloqueado:String(1) S/N, FchBaja:String(8) }
+  (CAE|CAEA), Bloqueado:String(1) S/N, FchBaja:String(8) }.
+  In production, the mode can include a tax regime, e.g. `CAE - Monotributo`.
+  Compare the trimmed mode before the hyphen so CAEA stays distinct. An
+  absent deactivation date can arrive as the literal `NULL`. In homologación,
+  error 602 alone can indicate an empty point-of-sale list. In a live test
+  WSFE returned 602 for the list and authorized a test invoice at point
+  00001. Allow manual test entry when ARCA returns no rows in homologación.
+  Keep production and explicitly blocked points subject to the CAE filter.
 - **FEParamGetCotizacion**(Auth, MonId:string S, FchCotiz:string N) →
   `{ MonId:String(3), MonCotiz:Double(4+6), FchCotiz:String(8) }` (customs DB,
   indicative). Errors: 12000 MonId not enabled; 12001 MonId required;

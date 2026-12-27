@@ -2,8 +2,8 @@
 /**
  * Bundles the main process into dist/main.cjs and the preload script into
  * dist/preload.cjs (a sandboxed preload must be a single CommonJS file).
- * Everything but `electron` itself goes into the bundles (the workspace packages are raw TypeScript, and
- * a packaged app has no node_modules to resolve them from).
+ * Playwright loads its browser drivers at runtime. Ship playwright-core as a
+ * production dependency alongside the bundled workspace code.
  *
  *   POS_URL             The POS the build opens (default: production).
  *   DESKTOP_UPDATE_URL  The electron-updater feed; empty means no auto-update.
@@ -37,7 +37,7 @@ await build({
   format: "cjs",
   // Electron 45 embeds Node 24 even when the build runs on Node 26.
   target: "node24",
-  external: ["electron"],
+  external: ["electron", "playwright-core"],
   sourcemap: true,
   define: {
     __POS_URL__: JSON.stringify(posUrl),

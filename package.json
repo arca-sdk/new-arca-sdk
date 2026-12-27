@@ -10,6 +10,7 @@
     "lint": "oxlint",
     "test": "turbo run test",
     "dev": "turbo run dev",
+    "arca:connect": "pnpm --filter @arca-sdk/portal connect",
     "worktree:setup": "node scripts/worktree-setup.mjs",
     "convex:delete-previews": "node scripts/delete-convex-previews.mjs"
   },

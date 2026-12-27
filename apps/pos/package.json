@@ -21,6 +21,7 @@
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
     "@arca-sdk/members": "workspace:*",
+    "@arca-sdk/portal": "workspace:*",
     "@arca-sdk/pos-plan": "workspace:*",
     "@arca-sdk/print": "workspace:*",
     "@arca-sdk/reports": "workspace:*",
@@ -32,6 +33,7 @@
     "@convex-dev/react-query": "catalog:",
     "@fontsource-variable/inter": "catalog:",
     "@sentry/tanstackstart-react": "catalog:",
+    "@sparticuz/chromium": "158.0.1",
     "@t3-oss/env-core": "catalog:",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
@@ -42,6 +44,7 @@
     "convex": "catalog:",
     "effect": "catalog:",
     "lucide-react": "catalog:",
+    "playwright-core": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "shadcn": "catalog:",

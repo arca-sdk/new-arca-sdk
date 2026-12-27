@@ -4,6 +4,12 @@ Monorepo for creating legal electronic invoices in Argentina against the ARCA
 (ex AFIP) web services. The SDK uses WSAA for authentication, WSFEv1 for
 electronic invoicing and Padrón for taxpayer details.
 
+For first-time setup, try the [POS web or desktop assistant](packages/portal/README.md),
+see the [Spanish certificate guide](apps/landing/guias/certificado-arca/index.html)
+or [generate a request in TypeScript](packages/core/README.md#requesting-a-certificate).
+The [AFIP SDK comparison and roadmap](docs/afip-sdk-roadmap.md) covers the
+available services, the limits of portal automation and proposed additions.
+
 ## Layout
 
 - `packages/core` — `@arca-sdk/core` supports WSAA, WSFEv1 and Padrón. SOAP
@@ -16,8 +22,11 @@ electronic invoicing and Padrón for taxpayer details.
   Buenos Aires date formatting, price-input parsing).
 - `packages/ui` — `@arca-sdk/ui`: shadcn-style primitives on Base UI plus the
   receipt-domain form pieces (invoice class selector, receptor fields).
-- `packages/settings` — `@arca-sdk/settings` shares the ARCA setup form and
-  its server-side lookup across web, POS and restaurant. The lookup uses
+- `packages/portal` — `@arca-sdk/portal` automates enrollment with Playwright.
+  The hosted POS runs Chromium on Vercel. The POS desktop app embeds the local helper. Run
+  `pnpm arca:connect <app-origin>` for a browser app after [setup](packages/portal/README.md).
+- `packages/settings` — `@arca-sdk/settings` shares guided certificate setup,
+  manual import and server-side lookup across web, POS and restaurant. The lookup uses
   draft or saved credentials to query Padrón and WSFE independently. Only
   the final confirmation saves the configuration.
 - `packages/print` — `@arca-sdk/print`: ESC/POS thermal ticket rendering, the
@@ -198,7 +207,8 @@ request a short-lived token scoped to this repository. The app is shared with
 and `main`, including releases made by the app. CI runs
 `pnpm install --frozen-lockfile`, then `pnpm lint` (Oxlint), `pnpm check`
 (`tsc --noEmit` in every package, after building `@arca-sdk/core`) and
-`pnpm test` (Vitest). It needs no secrets or env vars because the apps'
+`pnpm test` (Vitest and the landing page tests). CI installs Chromium for
+the portal fixtures. It needs no secrets or env vars because the apps'
 `vite build` is never part of it.
 
 `pnpm lint` runs Oxlint over the whole repo with

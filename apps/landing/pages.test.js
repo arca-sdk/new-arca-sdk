@@ -23,7 +23,7 @@ function publishedPages(email = "contacto@example.org") {
 
 test("the published pages include the same public identity and plan without JavaScript", async () => {
   const pages = await publishedPages();
-  assert.deepEqual(Object.keys(pages).sort(), ["index.html", "privacidad/index.html", "terminos/index.html"]);
+  assert.deepEqual(Object.keys(pages).sort(), ["guias/certificado-arca/index.html", "index.html", "privacidad/index.html", "terminos/index.html"]);
   for (const html of Object.values(pages)) {
     assert.match(html, /Prueba &amp; Equipo/);
     assert.match(html, /30-00000000-0/);
@@ -89,4 +89,24 @@ test("incomplete contact details only allow a clearly marked preview", async () 
   }
   process.env.VERCEL_ENV = "production";
   await assert.rejects(renderPages, /LANDING_EMAIL/);
+});
+
+test("the ARCA guide works without signing in or running JavaScript", async () => {
+  const pages = await publishedPages();
+  assert.match(pages["index.html"], /href="\/guias\/certificado-arca\/"/);
+  const guide = pages["guias/certificado-arca/index.html"];
+  assert.match(guide, /Conectar con ARCA/);
+  assert.match(guide, /Recuperar conexión/);
+  assert.match(guide, /El servidor de Sur Uno recibe la clave/);
+  assert.match(guide, /24 horas/);
+  assert.match(guide, /Crear y autorizar/);
+  assert.match(guide, /Administración de Certificados Digitales/);
+  assert.match(guide, /WSASS/);
+  assert.match(guide, /wsfe/);
+  assert.match(guide, /ws_sr_constancia_inscripcion/);
+  assert.match(guide, /https:\/\/auth\.afip\.gob\.ar\/contribuyente_\/login.xhtml/);
+  assert.doesNotMatch(guide, /<form|<input|<script/);
+  for (const [, id] of guide.matchAll(/href="#([^"]+)"/g)) {
+    assert.ok(guide.includes(`id="${id}"`), `missing guide section ${id}`);
+  }
 });

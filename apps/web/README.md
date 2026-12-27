@@ -106,11 +106,20 @@ CUIT, certificate, point of sale, WSAA tickets and invoice history:
 
 ## Getting the ARCA certificate
 
-1. Generate a private key and a CSR, e.g.:
+At `/settings`, choose **Necesito un certificado** (or **Editar credenciales**
+and **Solicitar otro certificado**). The browser generates the key and CSR.
+Keep the tab open until you save. Follow the [Spanish guide](../landing/guias/certificado-arca/index.html)
+for the portal steps. Return only the issued certificate to the open form.
+**Autocompletar desde ARCA** checks the pair and queries Padrón and WSFE.
+**Probar conexión** checks server health without testing your credentials.
+
+For manual setup:
+
+1. Generate a private key and a CSR in a private directory, e.g.:
 
    ```sh
    openssl genrsa -out arca.key 2048
-   openssl req -new -key arca.key -subj "/C=AR/O=YourName/CN=arca-sdk/serialNumber=CUIT 20123456789" -out arca.csr
+   openssl req -new -key arca.key -subj "/C=AR/O=YourName/CN=arcasdk/serialNumber=CUIT 20123456786" -out arca.csr
    ```
 
 2. **Homologación (testing):** in the ARCA portal, use *WSASS –
@@ -121,7 +130,8 @@ CUIT, certificate, point of sale, WSAA tickets and invoice history:
    the CSR, then bind the certificate/alias to the *Facturación Electrónica*
    (`wsfe`) web service via *Administrador de Relaciones de Clave Fiscal*.
 
-4. Paste the certificate PEM and the key PEM into `/settings`.
+4. For Padrón autofill, authorize `ws_sr_constancia_inscripcion` separately.
+   Upload or paste the certificate PEM and the key PEM into `/settings`.
 
 Homologación notes:
 

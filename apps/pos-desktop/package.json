@@ -16,7 +16,11 @@
     "dist:dir": "node scripts/build.mjs && electron-builder --dir --publish never",
     "check": "tsc --noEmit"
   },
+  "dependencies": {
+    "playwright-core": "catalog:"
+  },
   "devDependencies": {
+    "@arca-sdk/portal": "workspace:*",
     "@arca-sdk/config": "workspace:*",
     "@arca-sdk/desktop": "workspace:*",
     "@types/node": "catalog:",

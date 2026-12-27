@@ -1,9 +1,11 @@
 # Sur Uno
 
-Sitio público en español de `sur.uno`. Vite genera tres páginas estáticas
-(`/`, `/terminos/` y `/privacidad/`). La caja de ejemplo funciona en el navegador
+Sitio público en español de `sur.uno`. Vite genera la portada, la
+[guía del certificado de ARCA](guias/certificado-arca/index.html)
+en `/guias/certificado-arca/`, los términos y la política de privacidad.
+La caja de ejemplo funciona en el navegador
 sin acceder al POS, a ARCA ni a Rebill. El enlace **Ingresar** lleva a
-`https://pos.sur.uno/` desde las tres páginas. Los botones de prueba gratuita
+`https://pos.sur.uno/` desde todas las páginas. Los botones de prueba gratuita
 llevan al registro del POS en `https://pos.sur.uno/sign-up`.
 
 Para probar la demo, abrí la búsqueda con **Probá la caja** o F3, escribí

@@ -17,6 +17,27 @@ export type ArcaEnvironment = "production" | "homologacion";
 // Padrón production:   https://aws.arca.gob.ar/sr-padron/webservices/personaServiceA5
 ```
 
+## Certificate requests
+
+The separate `@arca-sdk/core/certificate` export runs in Node and secure
+browser contexts. Each call generates a fresh 2048-bit RSA key and signs a
+PKCS#10 request with SHA-256. The caller retains the unencrypted private key.
+Only the request goes to ARCA. Issuance and service authorization happen in
+the portal.
+
+```ts
+export interface CertificateRequest {
+  csrPem: string;
+  privateKeyPem: string;
+}
+
+export function generateCertificateRequest(options: {
+  cuit: string | number;
+  organization: string;
+  alias?: string;
+}): Promise<CertificateRequest>;
+```
+
 ## Auth
 
 ```ts

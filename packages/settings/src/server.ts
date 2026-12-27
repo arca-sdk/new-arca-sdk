@@ -18,6 +18,8 @@ import { z } from "zod";
 export const lookupSchema = z.object({
   cuit: z.string().trim().min(1, "Ingresá un CUIT"),
   environment: z.enum(["production", "homologacion"]),
+  skipPadron: z.boolean().optional(),
+  deferPadron: z.boolean().optional(),
   certificatePem: z.string().trim().min(1).optional(),
   privateKeyPem: z.string().trim().min(1).optional(),
   privateKeyPassphrase: z.string().optional(),
@@ -25,21 +27,31 @@ export const lookupSchema = z.object({
 
 export type LookupInput = z.infer<typeof lookupSchema>;
 
-export interface LookupResult {
+export interface RegistryResult {
   persona?: PadronPersonaResult;
   padronError?: string;
-  /** An empty list means ARCA confirmed there are no eligible points. */
+}
+
+export interface LookupResult extends RegistryResult {
+  /** TanStack Start can send the WSFE result while this lookup is still running. */
+  pendingPadron?: Promise<RegistryResult>;
+  /** When present, only these CAE points may be selected. */
   points?: number[];
+  /** Homologación accepted test vouchers even when WSFE returned no rows. */
+  manualTestPoint?: true;
   pointsError?: string;
 }
 
 export function activePoints(rows: PtoVenta[]): number[] {
   const numbers = new Set<number>();
   for (const row of rows) {
+    // Production includes the tax regime in labels such as "CAE - Monotributo".
+    // Match the exact mode so CAEA points remain excluded.
+    const mode = row.EmisionTipo?.split("-", 1)[0]?.trim().toUpperCase();
     // WSFE can also send the literal "NULL" for an absent deactivation date.
     const deactivated = row.FchBaja?.trim().toUpperCase();
     if (
-      row.EmisionTipo?.trim().toUpperCase() === "CAE" &&
+      mode === "CAE" &&
       row.Bloqueado?.trim().toUpperCase() === "N" &&
       (!deactivated || deactivated === "NULL") &&
       Number.isInteger(row.Nro) &&
@@ -103,10 +115,11 @@ export async function validateCredentialsForSave(
 
 function serviceError(service: "padron" | "wsfe", cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
-  console.error(`[ARCA ${service}]`, error);
+  // SDK errors can carry a snippet of ARCA's response, including issuer data.
+  console.error(`[ARCA ${service}]`, error instanceof Error ? error.name : "Lookup failed");
   if (Cause.isTimeoutError(error)) {
     return service === "padron"
-      ? "El padrón no respondió a tiempo. Volvé a intentar o completá los datos a mano."
+      ? "El padrón no respondió a tiempo. Podés completar los datos a mano o volver a consultar."
       : "ARCA no respondió a tiempo. Volvé a intentar o ingresá el punto de venta a mano.";
   }
   if (unreachableArcaError(error)) return describeErrorForUser(error);
@@ -118,6 +131,20 @@ function serviceError(service: "padron" | "wsfe", cause: Cause.Cause<unknown>): 
   return service === "padron"
     ? "No se pudo consultar el padrón. Podés completar los datos a mano."
     : "No se pudieron consultar los puntos de venta. Podés ingresar el número a mano.";
+}
+
+async function queryRegistry(
+  padron: PadronClient,
+  cuit: ArcaCredentials["cuit"],
+): Promise<RegistryResult> {
+  const registry = await Effect.runPromise(
+    padron.getPersonaEffect(cuit).pipe(Effect.timeout("15 seconds"), Effect.exit),
+  );
+  if (Exit.isFailure(registry)) return { padronError: serviceError("padron", registry.cause) };
+  if (!registry.value.found) {
+    return { padronError: registry.value.error || "No se encontró constancia para ese CUIT." };
+  }
+  return { persona: registry.value };
 }
 
 /** Both services authenticate separately. A refusal or timeout on one must
@@ -134,34 +161,33 @@ export async function lookupIssuer(
     validateKeyPair(credentials);
   }
   const { padron, wsfe } = clientsFor(credentials);
-  const { registry, sales } = await Effect.runPromise(
-    Effect.all(
-      {
-        registry: padron
-          .getPersonaEffect(credentials.cuit)
-          .pipe(Effect.timeout("15 seconds"), Effect.exit),
-        sales: wsfe.execute("FEParamGetPtosVenta").pipe(Effect.timeout("15 seconds"), Effect.exit),
-      },
-      { concurrency: 2 },
-    ),
+  const registry = draft.skipPadron ? undefined : queryRegistry(padron, credentials.cuit);
+  const sales = await Effect.runPromise(
+    wsfe.execute("FEParamGetPtosVenta").pipe(Effect.timeout("15 seconds"), Effect.exit),
   );
 
   const result: LookupResult = {};
-  if (Exit.isFailure(registry)) {
-    result.padronError = serviceError("padron", registry.cause);
-  } else if (!registry.value.found) {
-    result.padronError = registry.value.error || "No se encontró constancia para ese CUIT.";
-  } else {
-    result.persona = registry.value;
-  }
   if (Exit.isFailure(sales)) {
     result.pointsError = serviceError("wsfe", sales.cause);
-  } else if (sales.value.Errors?.Err?.length) {
-    console.error("[ARCA FEParamGetPtosVenta]", sales.value.Errors.Err);
+  } else if (sales.value.Errors?.Err?.some((err) => err.Code !== 602)) {
+    console.error(
+      "[ARCA FEParamGetPtosVenta]",
+      sales.value.Errors.Err.map((err) => err.Code),
+    );
     result.pointsError =
       "ARCA rechazó la consulta de puntos de venta. Revisá el CUIT y el entorno.";
   } else {
-    result.points = activePoints(sales.value.ResultGet?.PtoVenta ?? []);
+    // In homologación, 602 ("Sin Resultados") can coexist with a working
+    // test series. Only allow manual entry for an absent catalog, never
+    // when ARCA listed points but they were all blocked or ineligible.
+    const rows = sales.value.ResultGet?.PtoVenta ?? [];
+    if (credentials.environment === "homologacion" && rows.length === 0) {
+      result.manualTestPoint = true;
+    } else {
+      result.points = activePoints(rows);
+    }
   }
-  return result;
+  if (!registry) return result;
+  if (draft.deferPadron) return { ...result, pendingPadron: registry };
+  return { ...result, ...(await registry) };
 }

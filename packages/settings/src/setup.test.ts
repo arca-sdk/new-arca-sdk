@@ -134,6 +134,71 @@ describe("ARCA credentials and preview", () => {
     });
   });
 
+  it("only queries points of sale when Padrón was not approved", async () => {
+    const pair = clients(saved);
+    const lookup = vi.spyOn(pair.padron, "getPersonaEffect");
+    const input = lookupSchema.parse({ ...draft, skipPadron: true, deferPadron: true });
+    expect(
+      await lookupIssuer(
+        input,
+        async () => saved,
+        () => pair,
+      ),
+    ).toEqual({ points: [] });
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("returns WSFE immediately and streams a slow Padrón result in the same lookup", async () => {
+    let complete!: (response: Response) => void;
+    const waiting = new Promise<Response>((resolve) => {
+      complete = resolve;
+    });
+    const fetch = vi.fn(async () => waiting);
+    const result = await lookupIssuer(
+      lookupSchema.parse({ ...draft, deferPadron: true }),
+      async () => saved,
+      (c) => ({
+        ...clients(
+          c,
+          "<ResultGet><PtoVenta><Nro>7</Nro><EmisionTipo>CAE</EmisionTipo><Bloqueado>N</Bloqueado></PtoVenta></ResultGet>",
+        ),
+        padron: new PadronClient({
+          cuit: c.cuit,
+          auth,
+          endpoint: ARCA_ENDPOINTS.production.padron,
+          fetch,
+        }),
+      }),
+    );
+    expect(result.points).toEqual([7]);
+    expect(result.persona).toBeUndefined();
+    expect(fetch).toHaveBeenCalledOnce();
+    complete(
+      new Response(
+        "<Envelope><Body><personaReturn><datosGenerales><razonSocial>Almacén</razonSocial></datosGenerales></personaReturn></Body></Envelope>",
+      ),
+    );
+    await expect(result.pendingPadron).resolves.toMatchObject({
+      persona: { razonSocial: "Almacén" },
+    });
+  });
+
+  it("recognizes a production CAE label with a tax regime and excludes CAEA", async () => {
+    const result = await lookupIssuer(
+      { ...draft, skipPadron: true },
+      async () => saved,
+      (c) =>
+        clients(
+          c,
+          "<ResultGet>" +
+            "<PtoVenta><Nro>8</Nro><EmisionTipo>CAE - Monotributo</EmisionTipo><Bloqueado>N</Bloqueado><FchBaja>NULL</FchBaja></PtoVenta>" +
+            "<PtoVenta><Nro>9</Nro><EmisionTipo>CAEA - Monotributo</EmisionTipo><Bloqueado>N</Bloqueado><FchBaja>NULL</FchBaja></PtoVenta>" +
+            "</ResultGet>",
+        ),
+    );
+    expect(result).toEqual({ points: [8] });
+  });
+
   it("keeps saved credentials for refresh, but uses the draft CUIT and environment for both clients", async () => {
     const create = vi.fn(clients);
     const result = await lookupIssuer(
@@ -181,6 +246,66 @@ describe("ARCA credentials and preview", () => {
     ).rejects.toThrow("contraseña");
     expect(create).not.toHaveBeenCalled();
     expect(load).not.toHaveBeenCalled();
+  });
+
+  it("allows manual test points on 602 without hiding other errors or changing production", async () => {
+    const empty =
+      "<Err><Code>602</Code><Msg>Sin Resultados: - Metodo FEParamGetPtosVenta</Msg></Err>";
+    const lookup = (extra: string, environment: ArcaCredentials["environment"]) =>
+      lookupIssuer(
+        { ...draft, environment, skipPadron: true },
+        async () => saved,
+        (c) => clients(c, `<Errors>${empty}${extra}</Errors>`),
+      );
+    const test = await lookup("", "homologacion");
+    expect(test).toEqual({ manualTestPoint: true });
+    expect(selectPoint(test.points, "00001")).toBe("00001");
+    expect(await lookup("", "production")).toEqual({ points: [] });
+    const mixed = await lookup("<Err><Code>10000</Code><Msg>Denied</Msg></Err>", "homologacion");
+    expect(mixed.points).toBeUndefined();
+    expect(mixed.manualTestPoint).toBeUndefined();
+    expect(mixed.pointsError).toContain("ARCA rechazó");
+  });
+
+  it("distinguishes an absent test catalog from a catalog of ineligible points", async () => {
+    const lookup = (rows: string) =>
+      lookupIssuer(
+        { ...draft, environment: "homologacion", skipPadron: true },
+        async () => saved,
+        (c) => clients(c, `<ResultGet>${rows}</ResultGet>`),
+      );
+    expect(await lookup("")).toEqual({ manualTestPoint: true });
+    const blocked =
+      "<PtoVenta><Nro>1</Nro><Bloqueado>S</Bloqueado><EmisionTipo>CAE</EmisionTipo></PtoVenta>";
+    expect(await lookup(blocked)).toEqual({ points: [] });
+  });
+
+  it("keeps manual test entry usable when Padrón returns an HTML error and WSFE returns 602", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await lookupIssuer(
+        { ...draft, environment: "homologacion", deferPadron: true },
+        async () => saved,
+        (c) => ({
+          ...clients(c, "<Errors><Err><Code>602</Code></Err></Errors>"),
+          padron: new PadronClient({
+            cuit: c.cuit,
+            auth,
+            endpoint: ARCA_ENDPOINTS.homologacion.padron,
+            fetch: async () => new Response("<html>private diagnostic</html>", { status: 500 }),
+          }),
+        }),
+      );
+      const registry = await result.pendingPadron;
+      expect(registry?.padronError).toBeTruthy();
+      expect(result.manualTestPoint).toBe(true);
+      expect(result.points).toBeUndefined();
+      expect(JSON.stringify([result, registry, log.mock.calls])).not.toContain(
+        "private diagnostic",
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("distinguishes a WSFE refusal from an empty list and keeps the padrón result", async () => {
