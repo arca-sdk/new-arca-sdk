@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Block } from "@tanstack/react-router";
 import { CircleCheck, LoaderCircle } from "lucide-react";
 import { getPortalBridge, type HostedCommand, type HostedConnector } from "@arca-sdk/portal/bridge";
 import { formatCuit } from "@arca-sdk/core/format";
@@ -67,15 +68,9 @@ export function ArcaSettingsForm({ initial, ticketHeader = false, lookup, save, 
   const connecting = pending === "portal";
   const connection = useRef<AbortController | null>(null);
   useEffect(() => () => connection.current?.abort(), []);
-  const hasUnsavedKey = typeof enrollment === "object" || connecting;
-  useEffect(() => {
-    if (!hasUnsavedKey) return;
-    function warnBeforeLeaving(event: BeforeUnloadEvent) {
-      event.preventDefault();
-    }
-    window.addEventListener("beforeunload", warnBeforeLeaving);
-    return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
-  }, [hasUnsavedKey]);
+  // Guided and local requests have no recovery copy if this route unmounts.
+  const hasUnsavedKey =
+    (typeof enrollment === "object" && !portal?.hosted) || (connecting && !!bridge);
 
   function clearStatus() {
     setError("");
@@ -278,6 +273,17 @@ export function ArcaSettingsForm({ initial, ticketHeader = false, lookup, save, 
 
   return (
     <Card>
+      {hasUnsavedKey ? (
+        <Block
+          enableBeforeUnload
+          shouldBlockFn={({ current, next }) =>
+            current.routeId !== next.routeId &&
+            !window.confirm(
+              "Si salís de Configuración sin guardar, podés perder la clave privada. ¿Querés salir?",
+            )
+          }
+        />
+      ) : null}
       <CardHeader>
         <CardTitle>Configuración de ARCA</CardTitle>
         <CardDescription>

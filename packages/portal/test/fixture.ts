@@ -73,8 +73,10 @@ export async function fixture(
       });
     if (req.resourceType() === "image") return route.fulfill({ status: 204 });
     const body = req.postData() ?? "";
-    state.sentPrivateKey ||= body.includes("PRIVATE KEY");
     const data = new URLSearchParams(body);
+    state.sentPrivateKey ||=
+      body.includes("PRIVATE KEY") ||
+      [...data.values()].some((value) => value.includes("PRIVATE KEY"));
     if (url.host === "auth.afip.gob.ar" && login) {
       if (req.method() === "GET") {
         return html(`<form id="F1" method="post">

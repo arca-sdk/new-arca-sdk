@@ -38,14 +38,19 @@ ipcMain.handle("pos:connect-arca", async (event, request: ConnectionRequest | "c
   const controller = new AbortController();
   active = controller;
   const abort = () => controller.abort();
+  const onRouteChange = (_event: Electron.Event, url: string, isMainFrame: boolean) => {
+    if (isMainFrame && !isSettingsPage(appOrigin, url)) abort();
+  };
   event.sender.once("destroyed", abort);
   event.sender.once("did-navigate", abort);
+  event.sender.on("did-navigate-in-page", onRouteChange);
   try {
     return await connectArca(request, { appOrigin, signal: controller.signal });
   } finally {
     active = undefined;
     event.sender.removeListener("destroyed", abort);
     event.sender.removeListener("did-navigate", abort);
+    event.sender.removeListener("did-navigate-in-page", onRouteChange);
   }
 });
 
