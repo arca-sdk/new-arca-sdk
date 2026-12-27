@@ -64,12 +64,12 @@ usá el POS de escritorio o la [guía manual](../landing/guias/certificado-arca/
    como cada lectura del lector se resuelven contra esa copia, sin ir al
    servidor. El lector se reconoce por el ritmo
    de las teclas (todo el código en milisegundos y Enter al final), y una
-   lectura entra al ticket solo desde el campo de código. Con la ayuda
-   (`F1`), el ítem manual (`F2`) o los últimos
-   tickets (`F4`) abiertos no se agrega: esas ventanas tapan el ticket, y
-   una línea agregada detrás de ellas pasaría inadvertida hasta el cobro.
-   Tampoco con el cursor en otro campo, como el descuento o el CUIT del
-   receptor, donde el cajero estaba tipeando otra cosa; el foco vuelve al
+   lectura entra al ticket solo desde el campo de código. La caja rechaza
+   la lectura si está abierta la ayuda (`F1`), el ítem manual (`F2`),
+   la lista de últimos tickets (`F4`) o la vista previa. Esas ventanas
+   tapan el ticket y una línea agregada detrás pasaría inadvertida hasta
+   el cobro. También la rechaza si el cajero estaba escribiendo en otro
+   campo, como el descuento o el CUIT del receptor, y devuelve el foco al
    campo de código. En los dos casos la caja avisa que no se agregó y que
    hay que escanearlo de nuevo; con una ventana abierta, el aviso que
    frena la caja aparece aunque esté apagado en **Configuración**, porque
@@ -103,9 +103,11 @@ usá el POS de escritorio o la [guía manual](../landing/guias/certificado-arca/
    teclas de departamento) están en la ayuda (`F1`).
    Si un cliente vuelve por el ticket o pregunta cuánto pagó,
    **Últimos tickets** (o `F4`) abre los últimos 10 comprobantes emitidos,
-   con el total, los ítems y el botón de reimprimir de cada uno, sin pasar
-   por **Comprobantes**: ese diálogo no suma nada, así que lo vendido en el
-   día no queda a la vista del cliente.
+   con el total y los ítems de cada uno. El cliente no ve la recaudación del día.
+   **Vista previa** muestra cómo saldría el comprobante en el papel elegido
+   (58 u 80 mm), incluso sin impresora conectada. Desde ahí se puede
+   imprimir o volver con `Esc`. Para imprimir en un paso, usar **Imprimir**
+   junto a **Vista previa**.
    Cada línea se cobra con la **promoción** del producto, que es una sola
    (ver "Promociones"). Las líneas cobradas por la misma promoción
    suman sus unidades entre sí, así el cliente arma el 2x1 o el pack

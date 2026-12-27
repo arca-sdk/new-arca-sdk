@@ -14,7 +14,9 @@
     "@arca-sdk/core": "workspace:*",
     "@arca-sdk/desktop": "workspace:*",
     "@arca-sdk/ui": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "lucide-react": "catalog:",
+    "qrcode.react": "^4.2.0"
   },
   "peerDependencies": {
     "react": "catalog:",

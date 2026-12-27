@@ -27,6 +27,7 @@ import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-butto
 import {
   buildFacturaTicket,
   buildSaleTicket,
+  type BuildTicket,
   type BusinessInfo,
   type PrintableInvoice,
   type PrintableSale,
@@ -706,7 +707,7 @@ export function ReturnResult({
     quantity: item.quantity,
     totalAmount: item.totalCents / 100,
   }));
-  let buildTicket: ((width: 58 | 80) => Uint8Array) | undefined;
+  let buildTicket: BuildTicket | undefined;
   if (creditNote) {
     if (creditNote.status === "approved" && creditNote.cae && issuer) {
       const printable: PrintableInvoice = {

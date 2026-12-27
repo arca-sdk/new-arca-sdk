@@ -1,10 +1,10 @@
-/**
- * The register's dialogs a scan can be read under: the help (F1), the
- * manual item (F2), the search (F3) and the latest tickets (F4). Each one
- * covers the ticket, so a line added behind it would go unnoticed until
- * the charge.
- */
-export type RegisterDialog = "help" | "customItem" | "search" | "recentReceipts";
+/** A line added behind one of these dialogs could go unnoticed until checkout. */
+export type RegisterDialog =
+  | "help"
+  | "customItem"
+  | "search"
+  | "recentReceipts"
+  | "ticketPreview";
 
 /** Where the scanner typed the code. */
 export type ScanTarget =
@@ -39,6 +39,7 @@ const DIALOG_REFUSALS: Record<RegisterDialog, string> = {
   customItem: "con el ítem manual abierto. Cerralo",
   search: "con la búsqueda abierta. Cerrala",
   recentReceipts: "con Últimos tickets abierto. Cerralo",
+  ticketPreview: "con la vista previa abierta. Cerrala",
 };
 
 /**

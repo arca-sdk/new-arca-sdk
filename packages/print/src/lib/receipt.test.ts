@@ -5,6 +5,7 @@ import {
   buildDailyCloseTicket,
   buildFacturaTicket,
   buildSaleTicket,
+  invoiceQrUrl,
   isoDateInBuenosAires,
   storedInvoicePrintable,
   type BusinessInfo,
@@ -91,11 +92,41 @@ function ticketText(
   business: BusinessInfo = { name: "Almacen" },
 ): string {
   return new TextDecoder("latin1").decode(
-    buildFacturaTicket(invoice, business, 80),
+    buildFacturaTicket(invoice, business, 80).bytes,
   );
 }
 
 describe("buildFacturaTicket", () => {
+  it.each([58, 80] as const)("previews the same content as the %i mm print job", (width) => {
+    const invoice = { ...baseInvoice, lookupCode: "21786476800000" };
+    const { lines, bytes } = buildFacturaTicket(invoice, { name: "Almacén" }, width);
+    expect(lines[0]).toMatchObject({
+      kind: "text",
+      text: "FACTURA C",
+      align: "center",
+      bold: true,
+      width: 2,
+      height: 2,
+    });
+    const text = lines.filter((line) => line.kind === "text");
+    expect(text.find((line) => line.text === "ALMACEN")?.align).toBe("left");
+    const total = text.find((line) => line.text.startsWith("TOTAL:"));
+    expect(total).toMatchObject({ bold: true, width: width === 58 ? 1 : 2, height: 2 });
+    expect(total?.text).toHaveLength(width === 58 ? 32 : 24);
+    expect(lines.find((line) => line.kind === "qr")?.data).toBe(invoiceQrUrl(invoice));
+    expect(lines.find((line) => line.kind === "code128")?.digits).toBe(invoice.lookupCode);
+
+    const printed = new TextDecoder("latin1").decode(bytes);
+    let cursor = 0;
+    for (const line of lines) {
+      if (line.kind !== "text" && line.kind !== "qr") continue;
+      const value = line.kind === "qr" ? line.data : line.text + "\n";
+      const position = printed.indexOf(value, cursor);
+      expect(position).toBeGreaterThanOrEqual(cursor);
+      cursor = position + value.length;
+    }
+  });
+
   it("stays byte-identical when the optional fields are absent", () => {
     // A pre-existing caller (e.g. a Factura C without line detail) must keep
     // producing the exact same ESC/POS stream after the API grew new fields.
@@ -306,7 +337,7 @@ function saleText(
   sale: PrintableSale,
   business: BusinessInfo = { name: "Almacen", address: "Calle Falsa 123" },
 ): string {
-  return new TextDecoder("latin1").decode(buildSaleTicket(sale, business, 80));
+  return new TextDecoder("latin1").decode(buildSaleTicket(sale, business, 80).bytes);
 }
 
 describe("buildSaleTicket", () => {
@@ -321,6 +352,8 @@ describe("buildSaleTicket", () => {
   });
 
   it("carries the non-fiscal legend and nothing from ARCA", () => {
+    const { lines } = buildSaleTicket(baseSale, {}, 80);
+    expect(lines.some((line) => line.kind === "qr" || line.kind === "code128")).toBe(false);
     const text = saleText(baseSale);
     expect(text).toContain("NO VALIDO COMO FACTURA");
     expect(text).not.toContain("CAE");
@@ -348,7 +381,7 @@ describe("buildSaleTicket", () => {
 
   it("renders the narrow layout on 58 mm paper", () => {
     const narrow = new TextDecoder("latin1").decode(
-      buildSaleTicket(baseSale, { name: "Almacen" }, 58),
+      buildSaleTicket(baseSale, { name: "Almacen" }, 58).bytes,
     );
     expect(narrow).toContain("TOTAL:");
     expect(narrow.length).toBeLessThan(saleText(baseSale, { name: "Almacen" }).length);
@@ -423,7 +456,7 @@ describe("storedInvoicePrintable", () => {
       docNro: 0,
       netAmount: 1000,
     });
-    expect(buildFacturaTicket(printable!, {}, 80).length).toBeGreaterThan(0);
+    expect(buildFacturaTicket(printable!, {}, 80).bytes.length).toBeGreaterThan(0);
   });
 
   it("keeps the identified receiver", () => {
@@ -466,7 +499,7 @@ describe("buildDailyCloseTicket", () => {
   };
   const closeText = (printable: PrintableDailyClose) =>
     new TextDecoder("latin1").decode(
-      buildDailyCloseTicket(printable, { name: "Almacen" }, 80),
+      buildDailyCloseTicket(printable, { name: "Almacen" }, 80).bytes,
     );
 
   it("prints the day's totals and the payment methods", () => {
@@ -628,7 +661,7 @@ describe("discounts on the ticket", () => {
         },
         {},
         58,
-      ),
+      ).bytes,
     );
     expect(text).toContain("Desc. 10% s/ $ 1500.00 -$ 150.00\n");
     expect(text).toContain(
