@@ -50,6 +50,34 @@ it("keeps section names unique per restaurant when another cashier renames a sec
   await db.client.mutation(api.sections.createSection, { name: "Terraza" });
 });
 
+describe("read-only floor preview", () => {
+  it("uses the requested section or the same first section as the live floor", async () => {
+    const patio = await db.client.mutation(api.sections.createSection, { name: "Patio" });
+    await db.client.mutation(api.tables.createTable, { sectionId: patio, number: 3 });
+    await db.client.mutation(api.orders.openTable, { tableId });
+    const first = await db.client.query(api.tables.previewSection, {});
+    expect(first.name).toBe("Patio");
+    expect(first.tables.map((table: { number: number }) => table.number)).toEqual([3]);
+    expect(await db.client.query(api.tables.previewSection, { section: sectionId })).toEqual({
+      userId: "one",
+      orgId: "resto",
+      role: "cashier",
+      name: "Salón",
+      tables: [{ number: 8, state: "occupied", columns: 1, rows: 1, position: 0 }],
+    });
+  });
+
+  it("checks membership before resolving a section from the URL", async () => {
+    const preview = () => db.client.query(api.tables.previewSection, { section: sectionId });
+    db.setIdentity({ subject: "two", o: { id: "resto", rol: "member" } });
+    expect(await preview()).toMatchObject({ userId: "two", role: "waiter" });
+    db.setIdentity({ subject: "two", o: { id: "elsewhere", rol: "admin" } });
+    expect(await preview()).toBeNull();
+    db.setIdentity(null);
+    await expect(preview()).rejects.toThrow(/No autenticado/);
+  });
+});
+
 describe("section layout", () => {
   it("keeps the table and open order together across a swap and preserves gaps", async () => {
     await save([8, null, null, 9]);

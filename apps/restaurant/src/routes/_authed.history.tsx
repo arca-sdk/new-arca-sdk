@@ -29,6 +29,7 @@ import {
   type InvoiceableOrder,
 } from "#/components/invoice-order-dialog";
 import { formatDateTime } from "#/lib/format";
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { useSettings } from "#/lib/queries";
 
 export const Route = createFileRoute("/_authed/history")({
@@ -61,9 +62,8 @@ function HistoryPage() {
  * did not answer).
  */
 function HistoryCard() {
-  const { data: recent } = useQuery(
-    convexQuery(api.orders.listRecentOrders, {}),
-  );
+  const orders = useQuery(convexQuery(api.orders.listRecentOrders, {}));
+  const recent = orders.data;
   const { data: settings } = useSettings();
   const [invoicing, setInvoicing] = useState<InvoiceableOrder | undefined>();
   // The comanda as the history has it now: a failed attempt can leave it
@@ -86,7 +86,11 @@ function HistoryCard() {
       </CardHeader>
       <CardContent>
         {recent === undefined ? (
-          <p className="text-sm text-muted-foreground">Cargando historial…</p>
+          <QueryPending
+            queries={[orders]}
+            loading="Cargando historial…"
+            message="No se pudo cargar el historial."
+          />
         ) : recent.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             Todavía no hay comandas cerradas.

@@ -14,19 +14,20 @@ import type { Doc } from "../../convex/_generated/dataModel";
 export type MenuCategory = Doc<"menuItems">["category"];
 
 export function useMenuCategories() {
-  const { data: categories } = useQuery(convexQuery(api.menu.listCategories, {}));
+  const categoriesQuery = useQuery(convexQuery(api.menu.listCategories, {}));
+  const categories = categoriesQuery.data;
   const active = categories?.filter((category) => !category.archived);
-  return { categories, active };
+  return { categories, active, categoriesQuery };
 }
 
 /** Follow the first available category until the user picks one. */
 export function useNewItemCategory() {
-  const { active } = useMenuCategories();
+  const { active, categoriesQuery } = useMenuCategories();
   const [selected, setCategory] = useState<MenuCategory>();
   const labels = new Map(active?.map(({ value, label }) => [value, label]));
   const category =
     selected && labels.has(selected) ? selected : active?.[0]?.value ?? null;
-  return { category, setCategory, labels, loading: !active };
+  return { category, setCategory, labels, loading: !active, categoriesQuery };
 }
 
 export function MenuCategorySelect({
