@@ -148,23 +148,6 @@ export interface CreateInvoiceResult {
   periodo?: { from: string; to: string };
 }
 
-/**
- * Whether the request carries a Clerk session, the business active on it and
- * whether the user administers it. Used by the `_authed` layout to decide, on the server during SSR and over
- * RPC on client navigations, whether to render, bounce to /sign-in or send
- * the user to pick their business.
- */
-export const getAuthState = createServerFn({ method: "GET" }).handler(
-  async () => {
-    const { userId, orgId, orgRole } = await auth();
-    return {
-      userId,
-      orgId: orgId ?? null,
-      isAdmin: orgRole === "org:admin",
-    };
-  },
-);
-
 export type SettingsView =
   | { configured: false }
   | {

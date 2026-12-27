@@ -1,13 +1,16 @@
+import { useAuth } from "@clerk/tanstack-react-start";
+import { StaffSession } from "@arca-sdk/ui/components/staff-session";
+import { navigationSession } from "@arca-sdk/ui/lib/route-session";
 import { useEffect } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
 import { useConvexMutation } from "@convex-dev/react-query";
-import { Authenticated } from "convex/react";
+import { Authenticated, useConvexAuth } from "convex/react";
 import { QueryError } from "@arca-sdk/reports/components/query-error";
 import { api } from "../../convex/_generated/api";
 import { requestErrorMessage } from "#/lib/connection.ts";
 import { useSubscription } from "#/lib/use-subscription.ts";
-import { getAuthState } from "#/server/functions";
+import { getAuthState } from "#/server/access";
 
 /**
  * Pathless layout that gates the app: every route nested under it requires a
@@ -17,28 +20,37 @@ import { getAuthState } from "#/server/functions";
  * rendering pages whose every query would fail.
  */
 export const Route = createFileRoute("/_authed")({
-  beforeLoad: async () => {
-    const { userId, orgId, isAdmin } = await getAuthState();
+  headers: () => ({ "Cache-Control": "private, no-store" }),
+  beforeLoad: async ({ context }) => {
+    const session = navigationSession(context.queryClient) ?? (await getAuthState());
+    const { userId, orgId, orgRole } = session;
     if (!userId) {
       throw redirect({ href: "/sign-in" });
     }
     if (!orgId) {
       throw redirect({ to: "/business" });
     }
-    return { userId, orgId, isAdmin };
+    return { session, userId, orgId, isAdmin: orgRole === "org:admin" };
   },
   component: AuthedLayout,
 });
 
 function AuthedLayout() {
-  const { orgId } = Route.useRouteContext();
+  const { queryClient, session, orgId } = Route.useRouteContext();
+  const clerk = useAuth();
+  const convex = useConvexAuth();
   return (
-    <>
+    <StaffSession
+      client={queryClient}
+      expected={session}
+      clerk={clerk}
+      convex={convex}
+    >
       <Authenticated>
         <TrialStart key={orgId} />
       </Authenticated>
       <Outlet />
-    </>
+    </StaffSession>
   );
 }
 

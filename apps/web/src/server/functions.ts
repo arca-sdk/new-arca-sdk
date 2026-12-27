@@ -25,7 +25,6 @@ import {
   todayInBuenosAires,
   yyyymmddInBuenosAires,
 } from "@arca-sdk/core/format";
-import { auth } from "@clerk/tanstack-react-start/server";
 import {
   lookupIssuer,
   lookupSchema,
@@ -82,18 +81,6 @@ export interface CreateInvoiceResult {
   errors: InvoiceDetailMessage[];
   observations: InvoiceDetailMessage[];
 }
-
-/**
- * Whether the request carries a Clerk session. Used by the `_authed` layout to
- * decide, on the server during SSR and over RPC on client navigations, whether
- * to render or bounce to /sign-in.
- */
-export const getAuthState = createServerFn({ method: "GET" }).handler(
-  async () => {
-    const { userId } = await auth();
-    return { userId };
-  },
-);
 
 export type SettingsView =
   | { configured: false }

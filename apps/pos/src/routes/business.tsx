@@ -1,6 +1,6 @@
 import { OrganizationPicker } from "@arca-sdk/members/organization-picker";
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { getAuthState } from "#/server/functions";
+import { getAuthState } from "#/server/access";
 
 /**
  * Where a signed-in user without an active business lands. Every row in
