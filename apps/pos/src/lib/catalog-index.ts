@@ -138,6 +138,8 @@ export class CatalogCopy {
   private readonly listeners = new Set<() => void>();
   /** Every product the copy holds, by id: what catalogChanges patches. */
   private entries = new Map<Id<"products">, CatalogEntry>();
+  /** Positions in Map insertion order. Price and promotion edits preserve them. */
+  private search: SearchIndex<number> | undefined;
   /** The counter the copy's version comes from. */
   private counter: string | null = null;
   /** Settles once the copy kept in the browser, if any, is loaded. */
@@ -287,8 +289,16 @@ export class CatalogCopy {
       return;
     }
     for (const row of changes.rows) {
-      if ("removed" in row) this.entries.delete(row._id);
-      else this.entries.set(row._id, row);
+      if ("removed" in row) {
+        this.entries.delete(row._id);
+        this.search = undefined;
+      } else {
+        const old = this.entries.get(row._id);
+        if (old?.name !== row.name || old.barcode !== row.barcode) {
+          this.search = undefined;
+        }
+        this.entries.set(row._id, row);
+      }
     }
     if (changes.rows.length === 0) {
       // Nothing the copy holds changed: the index stays the same object, so
@@ -312,6 +322,7 @@ export class CatalogCopy {
     );
     if (!all) return;
     this.entries = new Map(all.rows.map((entry) => [entry._id, entry]));
+    this.search = undefined;
     this.counter = all.counter;
     this.publishEntries(all.version);
     this.persist(all.version);
@@ -409,13 +420,26 @@ export class CatalogCopy {
   /** Publishes the copy at `version` with its index built from `entries`. */
   private publishEntries(version: number): void {
     const entries = [...this.entries.values()];
+    // Bind hits to this snapshot, never the mutable map or a previous
+    // wrapper. A new barcode map also tells open carts to reprice.
+    const at = (position: number) => entries[position]!;
+    const search = (this.search ??= createSearchIndex([...entries.keys()], {
+      text: (position) => at(position).name,
+      code: (position) => at(position).barcode,
+    }));
+    const products = new Map<string, CatalogEntry>();
+    for (const entry of entries) products.set(entry.barcode, entry);
     this.publish({
       version,
-      index: createSearchIndex(entries, {
-        text: (entry) => entry.name,
-        code: (entry) => entry.barcode,
-      }),
-      products: new Map(entries.map((entry) => [entry.barcode, entry])),
+      index: {
+        search: (query, limit) => search.search(query, limit).map(at),
+        searchWithScores: (query, limit) =>
+          search.searchWithScores(query, limit).map(({ item, score }) => ({
+            item: at(item),
+            score,
+          })),
+      },
+      products,
       error: undefined,
     });
   }

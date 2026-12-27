@@ -1,4 +1,11 @@
-import type { AppliedDiscount, ProductDiscount } from "@arca-sdk/core/invoice";
+import type { ProductDiscount, Promotion } from "@arca-sdk/core/invoice";
+import {
+  resolveScan,
+  scannedLine,
+  type CatalogProduct,
+  type ScaleTemplate,
+} from "./barcodes.ts";
+import { withPromotion } from "./promotions.ts";
 
 /**
  * What a scan needs to know about a product. Structurally satisfied by the
@@ -111,8 +118,7 @@ export function addCustomLine(
  * up by `quantity` (one per scan; more when the cashier typed `3*` before
  * the code) AND the line moves to the end of the list, so the cashier always
  * sees the item they just scanned at the bottom, next to the running total.
- * The scan resolved the promotion as of now, so the merged line takes its
- * discount fields: a rule that changed since the first scan must not linger.
+ * Keep the name, price and promotion from the latest scan.
  */
 export function addScan(
   lines: readonly CartLine[],
@@ -123,29 +129,21 @@ export function addScan(
   const rest = existing
     ? lines.filter((line) => line.barcode !== product.barcode)
     : [...lines];
-  return [
-    ...rest,
-    existing
-      ? {
-          ...existing,
-          quantity: existing.quantity + quantity,
-          discount: product.discount,
-          promotionId: product.promotionId,
-          globalDiscountApplies: product.globalDiscountApplies,
-          promotionGlobalDiscountApplies: product.promotionGlobalDiscountApplies,
-        }
-      : {
-          barcode: product.barcode,
-          productBarcode: product.productBarcode,
-          name: product.name,
-          unitPriceCents: product.unitPriceCents,
-          quantity,
-          discount: product.discount,
-          promotionId: product.promotionId,
-          globalDiscountApplies: product.globalDiscountApplies,
-          promotionGlobalDiscountApplies: product.promotionGlobalDiscountApplies,
-        },
-  ];
+  return [...rest, scannedCartLine(product, (existing?.quantity ?? 0) + quantity)];
+}
+
+function scannedCartLine(product: ScannedProduct, quantity: number): CartLine {
+  return {
+    barcode: product.barcode,
+    productBarcode: product.productBarcode,
+    name: product.name,
+    unitPriceCents: product.unitPriceCents,
+    quantity,
+    discount: product.discount,
+    promotionId: product.promotionId,
+    globalDiscountApplies: product.globalDiscountApplies,
+    promotionGlobalDiscountApplies: product.promotionGlobalDiscountApplies,
+  };
 }
 
 /**
@@ -218,53 +216,62 @@ function removeUnits(
 }
 
 /**
- * Re-applies the current promotions to the catalog lines of a ticket, for
- * when the promotion list loads or changes after a scan: the line keeps the
- * discount it was scanned with otherwise, and the server would price the
- * ticket differently from what the screen shows. `resolve` answers with the
- * discount the catalog product behind a barcode sells with now, or
- * undefined for a code it does not know (a removed product), which leaves
- * the line alone. A scale label resolves through the catalog barcode it
- * came from and, as at scan time (see scannedLine in barcodes.ts), keeps
- * only a percentage discount. Lines whose pricing did not change are kept
- * by reference, and so is the array when nothing changed.
+ * Price the visible ticket against one catalog snapshot. Undo and redo use
+ * the same snapshot without rewriting the history or changing the request
+ * the cashier can retry. Only new or edited lines need another lookup.
  */
-export function repriceLines(
-  lines: CartLine[],
-  resolve: (barcode: string) => AppliedDiscount | undefined,
-): CartLine[] {
-  let changed = false;
-  const next = lines.map((line) => {
+export function createCartPricer(
+  products: ReadonlyMap<string, CatalogProduct>,
+  promotions: readonly Promotion[],
+  templates: readonly ScaleTemplate[],
+) {
+  const priced = new WeakMap<CartLine, CartLine>();
+  function price(line: CartLine): CartLine {
     if (line.custom) return line;
-    const resolved = resolve(line.productBarcode ?? line.barcode);
-    if (!resolved) return line;
-    // A scale label without its promotion keeps only the product's opt-out.
-    const applied: AppliedDiscount =
-      line.productBarcode === undefined || resolved.discount?.kind === "percent"
-        ? resolved
-        : resolved.globalDiscountApplies === false
-          ? { globalDiscountApplies: false }
-          : {};
+    const resolved = resolveScan(line.barcode, templates, products);
+    // A removed product must not silently become another item's alias.
     if (
-      sameDiscount(line.discount, applied.discount) &&
-      line.promotionId === applied.promotionId &&
-      line.globalDiscountApplies === applied.globalDiscountApplies &&
-      line.promotionGlobalDiscountApplies ===
-        applied.promotionGlobalDiscountApplies
+      !resolved ||
+      resolved.product.barcode !== (line.productBarcode ?? line.barcode)
     ) {
       return line;
     }
-    changed = true;
-    const {
-      discount: _discount,
-      promotionId: _promotionId,
-      globalDiscountApplies: _global,
-      promotionGlobalDiscountApplies: _promotionGlobal,
-      ...rest
-    } = line;
-    return { ...rest, ...applied };
-  });
-  return changed ? next : lines;
+    const product = withPromotion(resolved.product, promotions);
+    let current: ScannedProduct;
+    try {
+      current = scannedLine(line.barcode, product, resolved.scale);
+    } catch {
+      // An invalidated label or a product now sold by label only. Keep
+      // the original line visible for removal. Checkout validates it again.
+      return line;
+    }
+    if (
+      line.name === current.name &&
+      line.unitPriceCents === current.unitPriceCents &&
+      sameDiscount(line.discount, current.discount) &&
+      line.promotionId === current.promotionId &&
+      line.globalDiscountApplies === current.globalDiscountApplies &&
+      line.promotionGlobalDiscountApplies ===
+        current.promotionGlobalDiscountApplies
+    ) {
+      return line;
+    }
+    return scannedCartLine(current, line.quantity);
+  }
+
+  return (lines: CartLine[]): CartLine[] => {
+    let changed = false;
+    const next = lines.map((line) => {
+      let current = priced.get(line);
+      if (!current) {
+        current = price(line);
+        priced.set(line, current);
+      }
+      if (line !== current) changed = true;
+      return current;
+    });
+    return changed ? next : lines;
+  };
 }
 
 function sameDiscount(

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { gs1CheckDigit } from "./barcodes.ts";
 import {
   addCustomLine,
   addScan,
+  createCartPricer,
   removeCustomLine,
   removeLine,
   removeScan,
-  repriceLines,
   setQuantity,
   type CartLine,
   type ScannedProduct,
@@ -19,6 +20,13 @@ describe("addScan", () => {
     const lines = addScan([], milk);
     expect(lines).toEqual([
       { barcode: "1234", name: "Leche", unitPriceCents: 1850, quantity: 1 },
+    ]);
+  });
+
+  it("re-scanning uses the new price and name for every unit", () => {
+    const updated = { ...milk, name: "Leche 1L", unitPriceCents: 1990 };
+    expect(addScan(addScan([], milk), updated)).toEqual([
+      { ...updated, quantity: 2 },
     ]);
   });
 
@@ -214,93 +222,98 @@ describe("addCustomLine", () => {
   });
 });
 
-describe("repriceLines", () => {
+describe("createCartPricer", () => {
   const twoForOne = { kind: "nForM", buy: 2, pay: 1 } as const;
-  const cookies = addScan([], { barcode: "111", name: "Chocolate", unitPriceCents: 2650 });
-  const withPromo = addScan([], {
-    barcode: "111",
-    name: "Chocolate",
-    unitPriceCents: 2650,
-    discount: twoForOne,
-    promotionId: "promo-cookies",
+  const offer = { id: "p", name: "Promo", discount: twoForOne };
+  const product = { ...milk, promotionId: offer.id };
+  const catalog = new Map([[milk.barcode, product]]);
+  const original = addScan([], milk);
+  const withPromo = addScan([], { ...product, discount: twoForOne });
+
+  it("uses current prices for the ticket and its history without editing either", () => {
+    const updated = { ...milk, name: "Leche 1L", unitPriceCents: 1990 };
+    const price = createCartPricer(new Map([[milk.barcode, updated]]), [], []);
+    const more = addScan(original, milk);
+    const two = price(more);
+    expect(two).toEqual([{ ...updated, quantity: 2 }]);
+    expect(price(original)).toEqual([{ ...updated, quantity: 1 }]);
+    expect(price(more)[0]).toBe(two[0]);
+    expect(original[0]).toEqual({ ...milk, quantity: 1 });
+    expect(more[0]).toEqual({ ...milk, quantity: 2 });
   });
 
   it("applies a promotion that arrived after the scan", () => {
-    const repriced = repriceLines(cookies, () => ({
-      discount: twoForOne,
-      promotionId: "promo-cookies",
-    }));
-    expect(repriced).toEqual(withPromo);
+    expect(createCartPricer(catalog, [offer], [])(original)).toEqual(withPromo);
   });
 
   it("drops a promotion that no longer applies", () => {
-    expect(repriceLines(withPromo, () => ({}))).toEqual(cookies);
-    expect(
-      repriceLines(withPromo, () => ({ globalDiscountApplies: false })),
-    ).toEqual([{ ...cookies[0], globalDiscountApplies: false }]);
+    expect(createCartPricer(catalog, [], [])(withPromo)).toEqual(original);
+    const excluded = new Map([[milk.barcode, { ...milk, globalDiscountApplies: false }]]);
+    expect(createCartPricer(excluded, [], [])(withPromo)).toEqual([
+      { ...original[0], globalDiscountApplies: false },
+    ]);
   });
 
   it("picks up a change to the promotion's whole-ticket opt-out", () => {
-    const repriced = repriceLines(withPromo, () => ({
-      discount: twoForOne,
-      promotionId: "promo-cookies",
-      promotionGlobalDiscountApplies: false,
-    }));
-    expect(repriced).toEqual([
+    const price = createCartPricer(catalog, [{ ...offer, globalDiscountApplies: false }], []);
+    expect(price(withPromo)).toEqual([
       { ...withPromo[0], promotionGlobalDiscountApplies: false },
     ]);
   });
 
   it("keeps lines and the array by reference when nothing changes", () => {
-    const same = repriceLines(withPromo, () => ({
-      discount: { kind: "nForM", buy: 2, pay: 1 },
-      promotionId: "promo-cookies",
-    }));
-    expect(same).toBe(withPromo);
+    expect(createCartPricer(catalog, [structuredClone(offer)], [])(withPromo)).toBe(withPromo);
   });
 
-  it("resolves a scale label through its catalog barcode and keeps only a percentage", () => {
+  it("reprices a weight label by the kilo and keeps only a percentage", () => {
+    const templates = [{ template: "27PPPPCCCCC0", amountDecimals: 0, quantityDecimals: 3 }];
+    const barcode = "270123004500" + gs1CheckDigit("270123004500");
+    const cheese = { ...product, barcode: "270123", name: "Queso", unitPriceCents: 12000 };
+    const products = new Map([[cheese.barcode, { ...cheese, globalDiscountApplies: false }]]);
     const label = addScan([], {
-      barcode: "2000123004500",
-      productBarcode: "111",
+      barcode,
+      productBarcode: cheese.barcode,
       name: "Queso · 0,450 kg",
       unitPriceCents: 4500,
     });
-    const seen: string[] = [];
     const tenOff = { kind: "percent", percent: 10 } as const;
-    const withPercent = repriceLines(label, (barcode) => {
-      seen.push(barcode);
-      return { discount: tenOff, promotionId: "promo-cheese" };
-    });
-    expect(seen).toEqual(["111"]);
+    const withPercent = createCartPricer(products, [{ ...offer, discount: tenOff }], templates)(label);
     expect(withPercent[0]).toMatchObject({
-      barcode: "2000123004500",
-      productBarcode: "111",
+      ...label[0],
+      unitPriceCents: 5400,
       discount: tenOff,
-      promotionId: "promo-cheese",
-    });
-    // An NxM has no meaning for a weighed price: the label sells at list.
-    // It keeps the product's whole-ticket opt-out, not the promotion's.
-    const withPair = repriceLines(withPercent, () => ({
-      discount: twoForOne,
-      promotionId: "promo-cheese",
+      promotionId: offer.id,
       globalDiscountApplies: false,
-      promotionGlobalDiscountApplies: false,
-    }));
-    expect(withPair[0]!.discount).toBeUndefined();
-    expect(withPair[0]!.promotionId).toBeUndefined();
-    expect(withPair[0]!.globalDiscountApplies).toBe(false);
-    expect(withPair[0]!.promotionGlobalDiscountApplies).toBeUndefined();
+    });
+    const pair = { ...offer, globalDiscountApplies: false };
+    const [line] = createCartPricer(products, [pair], templates)(withPercent);
+    expect(line!.discount).toBeUndefined();
+    expect(line!.promotionId).toBeUndefined();
+    expect(line!.globalDiscountApplies).toBe(false);
+    expect(line!.promotionGlobalDiscountApplies).toBeUndefined();
   });
 
-  it("leaves custom lines and codes the catalog does not know alone", () => {
-    const lines = addCustomLine(cookies, { name: "Bolsa", unitPriceCents: 100, quantity: 1 });
-    const seen: string[] = [];
-    const repriced = repriceLines(lines, (barcode) => {
-      seen.push(barcode);
-      return undefined;
+  it("preserves an amount printed by the scale even when the article has no list price", () => {
+    const templates = [{ template: "210PPPIIII00", amountDecimals: 0, quantityDecimals: 0 }];
+    const barcode = "210232345000" + gs1CheckDigit("210232345000");
+    const nuts = { name: "Nueces", barcode: "210232", unitPriceCents: 0 };
+    const products = new Map([[nuts.barcode, nuts]]);
+    const label = addScan([], {
+      barcode,
+      productBarcode: nuts.barcode,
+      name: "Nuez",
+      unitPriceCents: 345000,
     });
-    expect(repriced).toBe(lines);
-    expect(seen).toEqual(["111"]);
+    expect(createCartPricer(products, [], templates)(label)).toEqual([
+      { ...label[0], name: nuts.name },
+    ]);
+    expect(createCartPricer(products, [], [])(label)).toBe(label);
+  });
+
+  it("leaves custom, removed and no longer sellable lines alone", () => {
+    const lines = addCustomLine(original, { name: "Bolsa", unitPriceCents: 100, quantity: 1 });
+    expect(createCartPricer(new Map(), [], [])(lines)).toBe(lines);
+    const invalid = new Map([[milk.barcode, { ...milk, unitPriceCents: 0 }]]);
+    expect(createCartPricer(invalid, [], [])(lines)).toBe(lines);
   });
 });
