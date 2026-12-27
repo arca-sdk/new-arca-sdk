@@ -120,7 +120,7 @@ export function startDesktopApp(config: DesktopAppConfig): void {
       autoHideMenuBar: true,
       webPreferences: {
         // The page is remote content: it stays in the browser sandbox, and
-        // the only way into this process is the bridge of src/bridge.ts.
+        // only the limited APIs declared by the preload are available.
         preload: config.preloadPath,
         sandbox: true,
         contextIsolation: true,

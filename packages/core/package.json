@@ -28,6 +28,10 @@
       "types": "./dist/invoice.d.ts",
       "import": "./dist/invoice.js"
     },
+    "./certificate": {
+      "types": "./dist/certificate.d.ts",
+      "import": "./dist/certificate.js"
+    },
     "./format": {
       "types": "./dist/format.d.ts",
       "import": "./dist/format.js"

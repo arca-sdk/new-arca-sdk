@@ -26,6 +26,7 @@ import { Route as AuthedAdminOnlineStoreRouteImport } from './routes/_authed._ad
 import { Route as AuthedAdminPromotionsRouteImport } from './routes/_authed._admin.promotions'
 import { Route as AuthedAdminReportsRouteImport } from './routes/_authed._admin.reports'
 import { Route as AuthedAdminSettingsRouteImport } from './routes/_authed._admin.settings'
+import { Route as ApiArcaConnectRouteImport } from './routes/api.arca.connect'
 import { Route as ApiMercadopagoWebhookRouteImport } from './routes/api.mercadopago.webhook'
 import { Route as ApiProductImagesUploadRouteImport } from './routes/api.product-images.upload'
 import { Route as StoreSlugIndexRouteImport } from './routes/store.$slug.index'
@@ -117,6 +118,11 @@ const AuthedAdminSettingsRoute = AuthedAdminSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AuthedAdminRoute,
 } as any)
+const ApiArcaConnectRoute = ApiArcaConnectRouteImport.update({
+  id: '/api/arca/connect',
+  path: '/api/arca/connect',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiMercadopagoWebhookRoute = ApiMercadopagoWebhookRouteImport.update({
   id: '/api/mercadopago/webhook',
   path: '/api/mercadopago/webhook',
@@ -170,6 +176,7 @@ export interface FileRoutesByFullPath {
   '/promotions': typeof AuthedAdminPromotionsRoute
   '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
+  '/api/arca/connect': typeof ApiArcaConnectRoute
   '/api/mercadopago/webhook': typeof ApiMercadopagoWebhookRoute
   '/api/product-images/upload': typeof ApiProductImagesUploadRoute
   '/store/$slug/cart': typeof StoreSlugCartRoute
@@ -193,6 +200,7 @@ export interface FileRoutesByTo {
   '/promotions': typeof AuthedAdminPromotionsRoute
   '/reports': typeof AuthedAdminReportsRoute
   '/settings': typeof AuthedAdminSettingsRoute
+  '/api/arca/connect': typeof ApiArcaConnectRoute
   '/api/mercadopago/webhook': typeof ApiMercadopagoWebhookRoute
   '/api/product-images/upload': typeof ApiProductImagesUploadRoute
   '/store/$slug/cart': typeof StoreSlugCartRoute
@@ -220,6 +228,7 @@ export interface FileRoutesById {
   '/_authed/_admin/promotions': typeof AuthedAdminPromotionsRoute
   '/_authed/_admin/reports': typeof AuthedAdminReportsRoute
   '/_authed/_admin/settings': typeof AuthedAdminSettingsRoute
+  '/api/arca/connect': typeof ApiArcaConnectRoute
   '/api/mercadopago/webhook': typeof ApiMercadopagoWebhookRoute
   '/api/product-images/upload': typeof ApiProductImagesUploadRoute
   '/store/$slug/cart': typeof StoreSlugCartRoute
@@ -246,6 +255,7 @@ export interface FileRouteTypes {
     | '/promotions'
     | '/reports'
     | '/settings'
+    | '/api/arca/connect'
     | '/api/mercadopago/webhook'
     | '/api/product-images/upload'
     | '/store/$slug/cart'
@@ -269,6 +279,7 @@ export interface FileRouteTypes {
     | '/promotions'
     | '/reports'
     | '/settings'
+    | '/api/arca/connect'
     | '/api/mercadopago/webhook'
     | '/api/product-images/upload'
     | '/store/$slug/cart'
@@ -295,6 +306,7 @@ export interface FileRouteTypes {
     | '/_authed/_admin/promotions'
     | '/_authed/_admin/reports'
     | '/_authed/_admin/settings'
+    | '/api/arca/connect'
     | '/api/mercadopago/webhook'
     | '/api/product-images/upload'
     | '/store/$slug/cart'
@@ -312,6 +324,7 @@ export interface RootRouteChildren {
   SignInSplatRoute: typeof SignInSplatRoute
   SignUpSplatRoute: typeof SignUpSplatRoute
   StoreSlugRoute: typeof StoreSlugRouteWithChildren
+  ApiArcaConnectRoute: typeof ApiArcaConnectRoute
   ApiMercadopagoWebhookRoute: typeof ApiMercadopagoWebhookRoute
   ApiProductImagesUploadRoute: typeof ApiProductImagesUploadRoute
   StoreSlugOrderOrderIdRoute: typeof StoreSlugOrderOrderIdRoute
@@ -438,6 +451,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthedAdminSettingsRouteImport
       parentRoute: typeof AuthedAdminRoute
     }
+    '/api/arca/connect': {
+      id: '/api/arca/connect'
+      path: '/api/arca/connect'
+      fullPath: '/api/arca/connect'
+      preLoaderRoute: typeof ApiArcaConnectRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/mercadopago/webhook': {
       id: '/api/mercadopago/webhook'
       path: '/api/mercadopago/webhook'
@@ -555,6 +575,7 @@ const rootRouteChildren: RootRouteChildren = {
   SignInSplatRoute: SignInSplatRoute,
   SignUpSplatRoute: SignUpSplatRoute,
   StoreSlugRoute: StoreSlugRouteWithChildren,
+  ApiArcaConnectRoute: ApiArcaConnectRoute,
   ApiMercadopagoWebhookRoute: ApiMercadopagoWebhookRoute,
   ApiProductImagesUploadRoute: ApiProductImagesUploadRoute,
   StoreSlugOrderOrderIdRoute: StoreSlugOrderOrderIdRoute,

@@ -30,7 +30,7 @@ export default defineConfig(({ mode }) => {
   return {
     appType: "mpa",
     build: {
-      rolldownOptions: { input: ["index.html", "terminos/index.html", "privacidad/index.html"] },
+      rolldownOptions: { input: ["index.html", "terminos/index.html", "privacidad/index.html", "guias/certificado-arca/index.html"] },
     },
     plugins: [{
       name: "sur-uno-pages",

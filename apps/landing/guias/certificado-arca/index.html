@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="es-AR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Cómo obtener el certificado de ARCA para facturar — Sur Uno</title>
+    <meta name="description" content="Generá la solicitud en Sur Uno, obtené el certificado en ARCA y autorizá la facturación electrónica. Guía para producción y pruebas, sin instalar programas.">
+    <link rel="canonical" href="https://sur.uno/guias/certificado-arca/">
+    <link rel="icon" href="/horizonte.svg">
+    <link rel="stylesheet" href="/style.css">
+  </head>
+  <body>
+    <!-- header -->
+    <main id="contenido" class="wrap section legal guide">
+      <p class="eyebrow">Guía de facturación electrónica</p>
+      <h1>Cómo obtener el certificado de ARCA</h1>
+      <p>Para que Sur Uno pueda facturar por tu comercio, ARCA tiene que emitir un certificado y darle permiso para facturar. Podés hacerlo desde el navegador, sin instalar programas.</p>
+      <p>Tené a mano el CUIT del comercio y tu acceso a ARCA. <a href="https://www.arca.gob.ar/clavefiscal/ayuda/Consejos-de-seguridad.asp">ARCA recomienda que no compartas tu clave fiscal</a>. Podés ingresarla directamente en ARCA con el asistente de escritorio o siguiendo los pasos manuales de esta guía.</p>
+
+      <h2 id="pos-web">Conexión automática en el POS web</h2>
+      <p>Esta opción es para facturar con tu propio CUIT. Si administrás una sociedad o necesitás elegir a otra persona, usá el asistente de escritorio o elegí <strong>Solicitar a mano</strong>.</p>
+      <ol>
+        <li>Abrí <a href="https://pos.sur.uno/settings">Configuración de ARCA</a> como administrador. Si ya ves tus datos, elegí <strong>Editar credenciales</strong>.</li>
+        <li>Si ves el campo <strong>Clave fiscal de ARCA</strong>, verificá que estés en <strong>pos.sur.uno</strong>. Elegí <strong>Homologación</strong> para pruebas o <strong>Producción</strong> para facturar.</li>
+        <li>Si querés usar la conexión web, ingresá tu CUIT y tu clave fiscal. El servidor de Sur Uno recibe la clave para iniciar sesión una sola vez en un navegador temporal. No la guarda.</li>
+        <li>Elegí si querés completar tus datos desde el padrón. Revisá los permisos, marcá la autorización y tocá <strong>Conectar con ARCA</strong>. Se creará un certificado y se habilitarán los servicios elegidos. La conexión no emite facturas.</li>
+        <li>Revisá los datos fiscales y el punto de venta. Tocá <strong>Guardar configuración</strong> para usar el certificado en el negocio.</li>
+      </ol>
+      <p>Si se corta la conexión, volvé con el mismo usuario, negocio y entorno y tocá <strong>Recuperar conexión</strong>. Antes de pedir el certificado, guardamos una copia cifrada de la clave privada para poder recuperarla. Agregamos el certificado cuando lo recibimos. La copia vence a las 24 horas y se elimina al guardar o descartar la solicitud. Descartarla no anula los permisos en ARCA.</p>
+      <p>Si ARCA pide otra verificación, iniciá sesión directamente en ARCA y seguí los pasos manuales. Antes de solicitar otro certificado, verificá si ya se creó el alias que muestra el POS.</p>
+
+      <h2 id="asistente">Conexión automática desde el escritorio</h2>
+      <p>El POS de escritorio y el navegador abierto con el asistente local permiten iniciar sesión directamente en ARCA sin manejar archivos.</p>
+      <ol>
+        <li>Elegí <strong>Producción</strong> para facturar o <strong>Homologación</strong> para probar. Podés dejar el CUIT vacío. Tocá <strong>Conectar con ARCA</strong>.</li>
+        <li>Iniciá sesión en la ventana de ARCA. Si administrás varios negocios, seleccioná el que querés conectar.</li>
+        <li>Revisá el CUIT, el nombre del titular, el entorno y la aplicación que va a recibir la clave privada. Si querés completar tus datos fiscales, marcá también la consulta al padrón. Elegí <strong>Crear y autorizar</strong>.</li>
+        <li>Volvé a la aplicación. Revisá el punto de venta y la condición frente al IVA. Tocá <strong>Guardar configuración</strong>.</li>
+      </ol>
+      <p>Si se corta la conexión, conservá la pestaña abierta y buscá el alias que aparece en pantalla antes de empezar de nuevo. Cancelar el asistente no revierte los cambios ya confirmados en ARCA.</p>
+      <h2>Si preferís hacer el trámite a mano</h2>
+      <p>Podés usar el asistente de solicitud en cualquier navegador actualizado. Si ves <strong>Solicitar a mano</strong>, elegí esa opción para empezar. Estos son los archivos que vas a ver.</p>
+      <div class="file-guide">
+        <p><strong>Solicitud (.csr)</strong>La prepara Sur Uno. Es lo que le entregás a ARCA.</p>
+        <p><strong>Certificado (.crt)</strong>Te lo da ARCA. Es lo que traés a Sur Uno.</p>
+        <p><strong>Clave privada (.key)</strong>La crea tu navegador y se completa sola. No la subas a ARCA.</p>
+      </div>
+      <p>Para emitir facturas reales, seguí los pasos de <a href="#produccion">Producción</a>. Para practicar, saltá a <a href="#pruebas">Homologación</a>. Si ya tenés ambos archivos, pasá a <a href="#archivos">cargar tus credenciales</a>.</p>
+
+      <h2 id="produccion">1. Prepará la solicitud en Sur Uno</h2>
+      <ol>
+        <li>Abrí <a href="https://pos.sur.uno/settings" target="_blank" rel="noopener noreferrer">Configuración de ARCA</a> como administrador del negocio. Si ya ves tus datos, elegí <strong>Editar credenciales</strong>.</li>
+        <li>Escribí el CUIT que va a facturar y elegí <strong>Producción</strong>. Tocá <strong>Necesito un certificado</strong> o, si ya tenías uno, <strong>Solicitar otro certificado</strong>.</li>
+        <li>Completá el nombre y apellido o la razón social del titular. Elegí <strong>Generar solicitud</strong> y después <strong>Descargar solicitud (.csr)</strong>. Buscá <code>arca-produccion.csr</code> en tus descargas.</li>
+      </ol>
+      <p class="guide-note"><strong>Dejá abierta la pestaña de configuración.</strong> Si la cerrás o recargás antes de guardar, perdés la clave privada. Podés guardar una copia desde el asistente en un lugar protegido. El archivo se descarga sin contraseña.</p>
+
+      <h2>2. Obtené el certificado en ARCA</h2>
+      <ol>
+        <li><a href="https://auth.afip.gob.ar/contribuyente_/login.xhtml" target="_blank" rel="noopener noreferrer">Entrá a ARCA en otra pestaña</a>. Buscá <strong>Administración de Certificados Digitales</strong> y elegí el titular que usaste en el paso anterior.</li>
+        <li>Elegí <strong>Agregar alias</strong>. El alias es el nombre que te va a permitir reconocer este certificado. Usá uno libre, por ejemplo <code>arcasdk</code>.</li>
+        <li>En <strong>Examinar</strong>, seleccioná el archivo <code>arca-produccion.csr</code> y confirmá. Cuando veas la fila de tu alias, tocá <strong>Ver</strong> y después el ícono de descarga del certificado nuevo. Guardá el archivo <code>.crt</code>.</li>
+      </ol>
+      <details>
+        <summary>No encuentro el servicio en ARCA</summary>
+        <p>Abrí <strong>Administrador de Relaciones de Clave Fiscal</strong>, elegí el titular y buscá <strong>Adherir servicio → ARCA → Servicios interactivos</strong>. Seleccioná <strong>Administración de Certificados Digitales</strong> y confirmá. Salí de ARCA y volvé a entrar. Para pruebas, adherí <strong>WSASS</strong> con tu usuario personal.</p>
+      </details>
+
+      <h2>3. Dale permiso para facturar</h2>
+      <ol>
+        <li>En ARCA abrí <strong>Administrador de Relaciones de Clave Fiscal → Nueva relación</strong>. Revisá que el CUIT de <strong>Representado</strong> sea el que va a facturar.</li>
+        <li>En <strong>Servicio → Buscar</strong> elegí <strong>ARCA → Web Services → Facturación Electrónica</strong> (<code>wsfe</code>).</li>
+        <li>En <strong>Representante → Buscar</strong>, elegí como <strong>Computador fiscal</strong> el alias del paso 2. Confirmá la selección y luego la relación.</li>
+        <li>Si querés traer los datos del padrón, repetí el trámite con <strong>Constancia de Inscripción</strong> (<code>ws_sr_constancia_inscripcion</code>). Cada servicio tiene su propio permiso.</li>
+      </ol>
+      <p>Para ver las pantallas de ARCA, consultá sus guías de <a href="https://www.arca.gob.ar/ws/WSAA/WSAA.ObtenerCertificado.pdf">emisión del certificado</a> y <a href="https://www.arca.gob.ar/ws/WSAA/wsaa_asociar_certificado_a_wsn_produccion.pdf">autorización del servicio</a>.</p>
+
+      <h2 id="guardar">4. Volvé a Sur Uno y comprobá la conexión</h2>
+      <ol>
+        <li>En la pestaña que dejaste abierta, buscá <strong>Certificado → Elegir archivo</strong> y seleccioná el <code>.crt</code> de ARCA. La clave privada ya está cargada.</li>
+        <li>Elegí <strong>Autocompletar desde ARCA</strong>. Sur Uno consulta los datos fiscales y los puntos de venta. Esta consulta no emite una factura.</li>
+        <li>Revisá la condición frente al IVA, el punto de venta y los datos del comercio. Tocá <strong>Guardar configuración</strong>. Al consultar o guardar, el certificado y la clave privada se envían al servidor de Sur Uno. Se guardan cifrados al confirmar.</li>
+      </ol>
+
+      <h2 id="pruebas">Para practicar en Homologación</h2>
+      <p>Las pruebas usan sus propios certificados, permisos, puntos de venta y numeración. Los comprobantes de prueba no tienen validez fiscal.</p>
+      <ol>
+        <li>En Configuración de ARCA elegí <strong>Homologación (pruebas)</strong>. Para probar con tu propio CUIT, usá el de la persona que entra a WSASS. Prepará la solicitud como en el paso 1 y elegí <strong>Copiar solicitud</strong>. Dejá abierta esa pestaña.</li>
+        <li>En ARCA abrí <strong>WSASS → Nuevo certificado</strong>. En <strong>Nombre simbólico del DN</strong> poné un alias libre. Pegá la solicitud en el campo PKCS#10 y elegí <strong>Crear DN y obtener certificado</strong>.</li>
+        <li>Copiá todo el certificado, incluidas las líneas <code>BEGIN CERTIFICATE</code> y <code>END CERTIFICATE</code> con sus guiones. En Sur Uno elegí <strong>Pegar PEM</strong> en el campo del certificado y pegalo.</li>
+        <li>En WSASS entrá a <strong>Crear autorización a servicio</strong>. Elegí el alias, indicá tu CUIT como representado y seleccioná <code>wsfe</code>. Confirmá con <strong>Crear autorización de acceso</strong>. Para el padrón repetí con <code>ws_sr_constancia_inscripcion</code>.</li>
+        <li>Volvé a Sur Uno y seguí desde <strong>Autocompletar desde ARCA</strong> en el <a href="#guardar">paso 4</a>. Para más detalles consultá el <a href="https://www.arca.gob.ar/ws/WSASS/html/index.html">manual oficial de WSASS</a>.</li>
+      </ol>
+
+      <h2 id="archivos">Si ya tenés los archivos</h2>
+      <p>Elegí el CUIT y el entorno correctos. En los campos <strong>Certificado</strong> y <strong>Clave privada</strong> cargá los archivos correspondientes o pegá su contenido completo en formato PEM. Si la clave privada está protegida, ingresá la contraseña del archivo. Tu clave fiscal solo se usa en ARCA. Verificá los permisos y seguí desde <a href="#guardar">Autocompletar desde ARCA</a>.</p>
+
+      <h2>Si algo falla</h2>
+      <details>
+        <summary>La clave privada no corresponde al certificado</summary>
+        <p>Buscá el certificado emitido para esa misma solicitud. Si cerraste la pestaña, podés usar la copia de la clave que descargaste junto con ese certificado. Si perdiste la clave, ARCA no puede devolvértela. Generá una solicitud nueva y obtené otro certificado.</p>
+      </details>
+      <details>
+        <summary>ARCA dice que el computador no está autorizado</summary>
+        <p>Revisá el entorno, el CUIT representado y el alias al que diste permiso. Si falla facturación, verificá <code>wsfe</code>. Si solo falla el padrón, podés completar los datos a mano y corregir el permiso de Constancia de Inscripción por separado.</p>
+      </details>
+      <details>
+        <summary>No aparece mi punto de venta</summary>
+        <p>En <strong>homologación</strong>, ARCA puede devolver una lista vacía aunque acepte facturas de prueba. Ingresá tu punto de prueba o tocá <strong>Usar 00001</strong> si aparece esa opción.</p>
+        <p>En producción, revisá <strong>Administración de puntos de venta y domicilios → A/B/M de puntos de venta</strong> en ARCA. Necesitás un punto habilitado para facturación electrónica por Web Services con CAE. Un punto de Comprobantes en Línea no sirve para esta conexión. Cuando esté activo, usá <strong>Actualizar desde ARCA</strong>.</p>
+      </details>
+      <details>
+        <summary>El padrón tarda o no responde</summary>
+        <p>Si ya se cargó el certificado, no hace falta pedir otro. En <strong>Revisar datos</strong> podés elegir tu condición frente al IVA, indicar el punto de venta y guardar sin esperar al padrón. Si querés volver a consultar, tocá <strong>Actualizar desde ARCA</strong>. La consulta conserva los datos que completaste a mano.</p>
+      </details>
+      <details>
+        <summary>Mi certificado vence pronto</summary>
+        <p>En <strong>Editar credenciales</strong> elegí <strong>Solicitar otro certificado</strong>. En producción, abrí el alias existente en ARCA y elegí <strong>Agregar certificado</strong> con la nueva solicitud. En WSASS usá <strong>Agregar certificado a alias</strong>. Verificá los permisos y probá el certificado nuevo antes de guardar el cambio.</p>
+      </details>
+    </main>
+    <!-- footer -->
+  </body>
+</html>

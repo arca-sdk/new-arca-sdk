@@ -1,5 +1,7 @@
 import path from "node:path";
-import { app } from "electron";
+import { app, ipcMain } from "electron";
+import { isSettingsPage } from "@arca-sdk/portal/bridge";
+import { connectArca, type ConnectionRequest } from "@arca-sdk/portal";
 import { startDesktopApp } from "@arca-sdk/desktop";
 
 /** Replaced by scripts/build.mjs with the values of the build. */
@@ -13,6 +15,44 @@ declare const __UPDATE_URL__: string;
  * nothing on the machine can swap the page behind the cashier's session.
  */
 const appUrl = (!app.isPackaged && process.env.POS_URL) || __POS_URL__;
+
+// Only the POS settings page can trigger the local helper. Approval is
+// collected in a separate browser context outside the remote renderer.
+const appOrigin = new URL(appUrl).origin;
+let active: AbortController | undefined;
+ipcMain.handle("pos:connect-arca", async (event, request: ConnectionRequest | "cancel") => {
+  const frame = event.senderFrame;
+  if (
+    !frame ||
+    frame !== event.sender.mainFrame ||
+    frame.origin !== appOrigin ||
+    !isSettingsPage(appOrigin, frame.url)
+  ) {
+    throw new Error("Página no autorizada.");
+  }
+  if (request === "cancel") {
+    active?.abort();
+    return { status: "cancelled" };
+  }
+  if (active) return { status: "error", message: "Ya hay una conexión en curso." };
+  const controller = new AbortController();
+  active = controller;
+  const abort = () => controller.abort();
+  const onRouteChange = (_event: Electron.Event, url: string, isMainFrame: boolean) => {
+    if (isMainFrame && !isSettingsPage(appOrigin, url)) abort();
+  };
+  event.sender.once("destroyed", abort);
+  event.sender.once("did-navigate", abort);
+  event.sender.on("did-navigate-in-page", onRouteChange);
+  try {
+    return await connectArca(request, { appOrigin, signal: controller.signal });
+  } finally {
+    active = undefined;
+    event.sender.removeListener("destroyed", abort);
+    event.sender.removeListener("did-navigate", abort);
+    event.sender.removeListener("did-navigate-in-page", onRouteChange);
+  }
+});
 
 startDesktopApp({
   appUrl,

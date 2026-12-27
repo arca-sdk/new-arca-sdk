@@ -411,6 +411,24 @@ export default defineSchema({
     privateKeyPassphrase: v.optional(encryptedValidator),
   }).index("by_org", ["orgId"]),
 
+  /** One hosted setup at a time per business and environment. Never stores a Clave Fiscal. */
+  arcaEnrollments: defineTable({
+    orgId: v.string(),
+    userId: v.string(),
+    environment: environmentValidator,
+    lease: v.string(),
+    busyUntil: v.number(),
+    expiresAt: v.number(),
+    alias: v.optional(v.string()),
+    draft: v.optional(encryptedValidator),
+  }).index("by_org_environment", ["orgId", "environment"]),
+
+  arcaEnrollmentLimits: defineTable({
+    key: v.string(),
+    attempts: v.number(),
+    expiresAt: v.number(),
+  }).index("by_key", ["key"]),
+
   /** Cached WSAA login tickets (roughly 12h lifetime each). */
   wsaaTickets: defineTable({
     orgId: v.string(),

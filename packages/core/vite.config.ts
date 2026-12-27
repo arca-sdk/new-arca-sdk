@@ -17,6 +17,8 @@ export default defineConfig({
     lib: {
       entry: {
         index: "src/index.ts",
+        // Keep enrollment separate so browsers only load Forge on demand.
+        certificate: "src/certificate.ts",
         // Browser-safe subpath (@arca-sdk/core/invoice): pure invoice-class,
         // discount and receptor logic with no Node-only imports.
         invoice: "src/invoice.ts",

@@ -1,4 +1,5 @@
-import type { PadronPersonaResult } from "@arca-sdk/core";
+import type { ArcaEnvironment, PadronPersonaResult } from "@arca-sdk/core";
+import { Button } from "@arca-sdk/ui/components/button";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@arca-sdk/ui/components/field";
 import { Input } from "@arca-sdk/ui/components/input";
 import {
@@ -10,6 +11,7 @@ import {
 } from "@arca-sdk/ui/components/select";
 import type { Review } from "./model";
 import type { LookupResult } from "./server";
+import { SetupStatus } from "./status";
 
 const conditions = [
   { label: "Monotributo", value: "monotributo" },
@@ -44,17 +46,21 @@ function RegistryDetails({ persona }: { persona: PadronPersonaResult }) {
 }
 
 export function BillingReview({
+  environment,
   fields,
   update,
   result,
   ticketHeader,
   busy,
+  refreshing,
 }: {
+  environment: ArcaEnvironment;
   fields: Review;
   update: (changes: Partial<Review>) => void;
   result?: LookupResult;
   ticketHeader: boolean;
   busy: boolean;
+  refreshing?: boolean;
 }) {
   const points = result?.points?.map((n) => ({
     label: String(n).padStart(5, "0"),
@@ -62,15 +68,25 @@ export function BillingReview({
   }));
   return (
     <>
-      {result?.padronError ? (
-        <FieldError>Consulta al padrón: {result.padronError}</FieldError>
+      {result?.pendingPadron ? (
+        <SetupStatus title="Consultando el padrón de ARCA…">
+          Podés completar los datos y guardar sin esperar. Tus cambios se conservan aunque ARCA
+          responda más tarde.
+        </SetupStatus>
+      ) : !refreshing && result?.padronError ? (
+        <SetupStatus
+          waiting={false}
+          title={environment === "homologacion" ? "Padrón de homologación" : "Padrón de ARCA"}
+        >
+          {result.padronError}
+        </SetupStatus>
       ) : null}
       {result?.persona ? <RegistryDetails persona={result.persona} /> : null}
       <div className="grid gap-4 sm:grid-cols-2">
         {ticketHeader ? (
           <>
             <Field>
-              <FieldLabel htmlFor="businessName">Razón social</FieldLabel>
+              <FieldLabel htmlFor="businessName">Razón social (opcional)</FieldLabel>
               <Input
                 id="businessName"
                 value={fields.businessName}
@@ -79,7 +95,7 @@ export function BillingReview({
               />
             </Field>
             <Field>
-              <FieldLabel htmlFor="businessAddress">Domicilio fiscal</FieldLabel>
+              <FieldLabel htmlFor="businessAddress">Domicilio fiscal (opcional)</FieldLabel>
               <Input
                 id="businessAddress"
                 value={fields.businessAddress}
@@ -120,9 +136,9 @@ export function BillingReview({
           {result?.pointsError ? <FieldError>{result.pointsError}</FieldError> : null}
           {points?.length === 0 ? (
             <FieldError>
-              No hay puntos de venta habilitados para CAE. En ARCA, ingresá a «Administración de
-              puntos de venta y domicilios», habilitá uno para facturación electrónica por Web
-              Services y volvé a consultar.
+              {environment === "homologacion"
+                ? "Ninguno de los puntos de venta que devolvió homologación está habilitado para CAE. Revisá los puntos y volvé a consultar con «Actualizar desde ARCA»."
+                : "No hay puntos de venta habilitados para CAE. En ARCA, ingresá a «Administración de puntos de venta y domicilios», habilitá uno para facturación electrónica por Web Services y volvé a consultar."}
             </FieldError>
           ) : points ? (
             <>
@@ -153,14 +169,34 @@ export function BillingReview({
             </>
           ) : (
             <>
-              <Input
-                id="pointOfSale"
-                inputMode="numeric"
-                maxLength={5}
-                placeholder="Ej. 00003"
-                value={fields.pointOfSale}
-                onChange={(event) => update({ pointOfSale: event.target.value })}
-              />
+              <div className="flex gap-2">
+                <Input
+                  id="pointOfSale"
+                  inputMode="numeric"
+                  maxLength={5}
+                  placeholder={result?.manualTestPoint ? "Ej. 00001" : "Ej. 00003"}
+                  value={fields.pointOfSale}
+                  onChange={(event) => update({ pointOfSale: event.target.value })}
+                />
+                {environment === "homologacion" &&
+                result?.manualTestPoint &&
+                !fields.pointOfSale ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => update({ pointOfSale: "00001" })}
+                  >
+                    Usar 00001
+                  </Button>
+                ) : null}
+              </div>
+              {environment === "homologacion" && result?.manualTestPoint ? (
+                <FieldDescription>
+                  ARCA no devolvió puntos de venta en homologación. Ingresá tu punto de prueba o
+                  probá con 00001.
+                </FieldDescription>
+              ) : null}
             </>
           )}
         </Field>

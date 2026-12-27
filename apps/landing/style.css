@@ -316,6 +316,19 @@ address { font-style: normal; text-align: right; }
 .legal h2 { margin: 1.6em 0 .55em; font: 700 1.5rem/1.15 Inter, sans-serif; letter-spacing: -.04em; text-transform: none; }
 .legal p + p { margin-top: .9em; }
 
+.guide .eyebrow { margin-bottom: 1rem; color: var(--accent); font: .85rem var(--mono); text-transform: uppercase; }
+.guide h1 { font-size: clamp(42px, 6vw, 72px); }
+.guide h2 { scroll-margin-top: 1.5rem; }
+.guide ol { list-style: decimal; padding-left: 1.45rem; margin-bottom: 1.1rem; }
+.guide li + li { margin-top: .65rem; }
+.guide li::marker { font-weight: 700; color: var(--accent); }
+.guide code { font: .9em var(--mono); }
+.guide a { color: var(--accent); }
+.guide-note { padding: 1rem; border-left: 4px solid var(--accent); background: var(--cream); }
+.file-guide { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 1rem; margin-block: 1.5rem; padding-block: 1.2rem; border-block: 1px dashed; }
+.file-guide p + p { margin-top: 0; }
+.file-guide strong { display: block; margin-bottom: .3rem; }
+
 @media (max-width: 1100px) {
   .wrap { width: 90%; }
   .legal { max-width: 760px; }

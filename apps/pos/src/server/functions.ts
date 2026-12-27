@@ -207,6 +207,7 @@ const saveSettingsSchema = z.object({
   /** Optional on update: omit to keep the stored private key. */
   privateKeyPem: z.string().trim().min(1).optional(),
   privateKeyPassphrase: z.string().optional(),
+  enrollmentAlias: z.string().regex(/^arca[a-f0-9]{12}$/).optional(),
 });
 
 export const saveSettings = createServerFn({ method: "POST" })
@@ -219,6 +220,7 @@ export const saveSettings = createServerFn({ method: "POST" })
         client.mutation(api.config.saveConfig, {
           cuit: data.cuit,
           environment: data.environment,
+          enrollmentAlias: data.enrollmentAlias,
           pointOfSale: data.pointOfSale,
           issuerIvaCondition: data.issuerIvaCondition,
           facturaALeyenda: data.facturaALeyenda,

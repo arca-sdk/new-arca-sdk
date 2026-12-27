@@ -20,9 +20,10 @@ function encryptionKey(): Buffer {
  * stores the ciphertext, so reading the row — through the API or the
  * dashboard — reveals nothing without CONFIG_ENCRYPTION_KEY.
  */
-export function encrypt(plaintext: string): EncryptedValue {
+export function encrypt(plaintext: string, scope?: string): EncryptedValue {
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", encryptionKey(), iv);
+  if (scope) cipher.setAAD(Buffer.from(scope));
   const ciphertext = Buffer.concat([
     cipher.update(plaintext, "utf8"),
     cipher.final(),
@@ -40,12 +41,13 @@ export function encrypt(plaintext: string): EncryptedValue {
  * different key (GCM authentication failure), which is what a rotated
  * CONFIG_ENCRYPTION_KEY looks like.
  */
-export function decrypt(value: EncryptedValue): string {
+export function decrypt(value: EncryptedValue, scope?: string): string {
   const decipher = createDecipheriv(
     "aes-256-gcm",
     encryptionKey(),
     Buffer.from(value.iv, "base64"),
   );
+  if (scope) decipher.setAAD(Buffer.from(scope));
   decipher.setAuthTag(Buffer.from(value.authTag, "base64"));
 
   try {

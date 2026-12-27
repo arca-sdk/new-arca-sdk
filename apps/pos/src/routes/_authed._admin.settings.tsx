@@ -59,6 +59,7 @@ import {
   SelectValue,
 } from "@arca-sdk/ui/components/select";
 import { ArcaSettingsForm } from "@arca-sdk/settings/form";
+import type { HostedConnector } from "@arca-sdk/portal/bridge";
 import { PrinterSettingsCard } from "@arca-sdk/print/components/printer-settings";
 import { loadSettings, useSettings } from "#/lib/queries";
 import { checkService, lookupSettings, saveSettings } from "#/server/functions";
@@ -68,8 +69,25 @@ export const Route = createFileRoute("/_authed/_admin/settings")({
   component: SettingsPage,
 });
 
+// Keep the single-use POST out of the query cache and automatic mutation retries.
+const connectHosted: HostedConnector = async (command, signal) => {
+  const response = await fetch("/api/arca/connect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(command),
+    cache: "no-store",
+    credentials: "same-origin",
+    redirect: "error",
+    signal,
+  });
+  if (!response.headers.get("content-type")?.startsWith("application/json")) {
+    throw new Error("Conexión interrumpida.");
+  }
+  return response.json();
+};
+
 function SettingsPage() {
-  const { isAdmin } = Route.useRouteContext();
+  const { isAdmin, userId, orgId } = Route.useRouteContext();
   const settingsQuery = useSettings();
   const settings = settingsQuery.data;
 
@@ -89,8 +107,9 @@ function SettingsPage() {
           enforces it). */}
       {isAdmin ? (
         <ArcaSettingsForm
-          key={settings.configured ? "configured" : "empty"}
+          key={JSON.stringify([userId, orgId, settings.configured])}
           initial={settings}
+          hosted={connectHosted}
           lookup={lookupSettings}
           save={saveSettings}
           ticketHeader

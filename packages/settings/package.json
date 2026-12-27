@@ -13,9 +13,12 @@
   },
   "dependencies": {
     "@arca-sdk/core": "workspace:*",
+    "@arca-sdk/portal": "workspace:*",
     "@arca-sdk/ui": "workspace:*",
     "@tanstack/react-query": "catalog:",
+    "@tanstack/react-router": "catalog:",
     "effect": "catalog:",
+    "lucide-react": "catalog:",
     "zod": "catalog:"
   },
   "peerDependencies": {

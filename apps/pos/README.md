@@ -10,6 +10,28 @@ clave privada, cifrados con AES-256-GCM antes de llegar a Convex) y su
 historial de facturas. Los usuarios que pertenecen al negocio comparten esos
 datos; un usuario trabaja para un solo negocio (ver "Negocios").
 
+## Conexión con ARCA
+
+En Configuración, un administrador puede conectar su propio CUIT desde el
+navegador. La opción web envía la clave fiscal por HTTPS al servidor del POS
+para una sola sesión de Playwright. Para ingresar la clave únicamente en ARCA,
+usá el POS de escritorio o la [guía manual](../landing/guias/certificado-arca/index.html).
+
+- El endpoint `POST /api/arca/connect` exige el origen exacto que acepta
+  Clerk. En una vista previa con dominio propio, configurá `CLERK_APP_ORIGIN`.
+  No habilites registros de cuerpos HTTP, trazas de Playwright ni grabaciones.
+- El build de Vercel incluye Chromium y Playwright mediante
+  [nitro.config.ts](nitro.config.ts). El navegador tiene un límite de 180
+  segundos. Dejá margen para cerrar el proceso y responder a la aplicación.
+- Desplegá el esquema y las funciones de Convex junto con el POS. Se usan las
+  credenciales existentes de Clerk y `CONFIG_ENCRYPTION_KEY`. La configuración
+  anterior sigue activa hasta confirmar. Convex limita el ingreso a cuatro
+  intentos por 15 minutos por usuario, negocio y CUIT.
+- Si se interrumpe el pedido, elegí **Recuperar conexión** en el mismo negocio
+  y entorno. La reserva se libera en hasta cuatro minutos. La copia cifrada
+  vence en 24 horas. Si falta el certificado, revisá el alias en ARCA.
+  Descartar la solicitud no revoca permisos ni certificados.
+
 ## Flujo
 
 1. Iniciar sesión y, la primera vez, cargar credenciales en **Configuración**

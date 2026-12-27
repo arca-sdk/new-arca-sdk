@@ -36,9 +36,9 @@ jobs:
       # errors, such as a config the linter cannot load.
       - run: pnpm lint
 
-      # `check` only needs `^build`, which builds @arca-sdk/core (the only
-      # package with a build script). The apps' `vite build` is never triggered,
-      # so no Clerk/Convex env vars are required here.
+      # Build the SDK dependencies without needing app or ARCA credentials.
       - run: pnpm check
 
+      # Portal tests intercept all browser requests with synthetic responses.
+      - run: pnpm --filter @arca-sdk/portal exec playwright-core install --no-shell chromium
       - run: pnpm test

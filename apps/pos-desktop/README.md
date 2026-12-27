@@ -1,15 +1,18 @@
 # pos-desktop
 
-Versión de escritorio de `apps/pos`, que existe por una razón: **imprimir en
-impresoras de red**, algo que un navegador no puede hacer (no abre sockets).
-Es una ventana de Electron que muestra el POS desplegado
-(`https://pos.sur.uno`) y le agrega ese único puente nativo. No lleva una copia de la aplicación
-adentro, así que todo lo que sale a producción en la web llega a las cajas de
-escritorio en el mismo momento, con el mismo aviso de "Hay una versión nueva".
+Versión de escritorio de `apps/pos`. La ventana de Electron muestra el POS
+desplegado en `https://pos.sur.uno` y suma impresión en red y conexión local
+con ARCA. La ventana compartida vive en `packages/desktop`.
 
-La ventana en sí vive en `packages/desktop` (`@arca-sdk/desktop`), pensada para
-que `apps/restaurant` tenga su versión de escritorio con otro `main.ts` igual
-de corto que el de acá.
+## Conectar con ARCA
+
+En Configuración de ARCA, elegí el entorno y **Conectar con ARCA**.
+El [asistente local](../../packages/portal/README.md) abre una sesión temporal
+en Chromium, Chrome o Edge. Ingresá la clave fiscal únicamente en ARCA.
+Verificá el titular, los permisos y el destino de la clave privada antes de
+confirmar. El POS consulta los puntos de venta y pide confirmar el guardado.
+La conexión está disponible para administradores en la pantalla de configuración.
+La aprobación se hace fuera de la página remota.
 
 ## Por qué no empaqueta el POS
 
@@ -32,9 +35,8 @@ según **Configuración → Impresora de tickets** (se guarda por computadora):
 | Puerto serie | sí | sí | Web Serial |
 | Red (TCP 9100) | no | **sí** | `window.arcaDesktop.printTcp` → `node:net` en el proceso principal |
 
-El puente (`packages/desktop/src/bridge.ts`) es todo lo que la página puede
-pedirle al proceso principal, y está acotado a propósito, porque la página es
-contenido remoto: solo el frame principal del POS puede usarlo, solo hacia
+El puente de impresión (`packages/desktop/src/bridge.ts`) acepta pedidos
+del frame principal del POS. Los trabajos de red solo pueden dirigirse a
 IPs privadas (10/8, 172.16/12, 192.168/16, 169.254/16) y hasta 1 MB. Además
 la página no decide a qué impresora se imprime: la primera vez que aparece
 una IP y puerto, la ventana le pregunta al operador en un diálogo nativo (que
@@ -70,6 +72,7 @@ configuración, lo olvida.
 ## Desarrollo
 
 ```sh
+pnpm --filter @arca-sdk/portal... build
 pnpm --filter pos dev            # el POS local, en otra terminal
 pnpm --filter pos-desktop start  # abre http://localhost:<PORT de apps/pos/.env.local>
 POS_URL=https://pos.sur.uno pnpm --filter pos-desktop start
