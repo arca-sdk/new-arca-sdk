@@ -69,7 +69,7 @@ function ProductPage() {
 
   return (
     <div className="grid gap-8 md:grid-cols-2">
-      <ProductImage product={product} />
+      <ProductImage product={product} priority />
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
           <h1 className="text-2xl font-semibold tracking-tight">{product.name}</h1>

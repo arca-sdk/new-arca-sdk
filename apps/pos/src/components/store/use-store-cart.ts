@@ -86,17 +86,21 @@ export function useStoreCart(slug: string) {
     },
     [key],
   );
+  const add = useCallback(
+    (productId: string, quantity = 1) =>
+      update((current) => addToCart(current, productId, quantity)),
+    [update],
+  );
   return useMemo(
     () => ({
       lines,
-      add: (productId: string, quantity = 1) =>
-        update((current) => addToCart(current, productId, quantity)),
+      add,
       setQuantity: (productId: string, quantity: number) =>
         update((current) => setCartQuantity(current, productId, quantity)),
       remove: (productId: string) =>
         update((current) => removeFromCart(current, productId)),
       clear: () => update(() => []),
     }),
-    [lines, update],
+    [lines, add, update],
   );
 }
