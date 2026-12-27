@@ -29,6 +29,11 @@ export function TicketPreview({ ticket }: { ticket: ThermalTicket }) {
   );
 }
 
+/** A normal printer column is 12 dots wide. One ch follows the scaled paper. */
+function printerDots(dots: number) {
+  return `${dots / 12}ch`;
+}
+
 function PreviewLine({ line }: { line: TicketLine }) {
   switch (line.kind) {
     case "text":
@@ -51,24 +56,26 @@ function PreviewLine({ line }: { line: TicketLine }) {
     case "feed":
       return <div style={{ height: `${line.lines}lh` }} />;
     case "qr":
-      // An ARCA QR is roughly 72 modules across, at 12 printer dots per column.
+      // An ARCA QR is roughly 72 modules across.
       return (
         <QRCodeSVG
           value={line.data}
           title="Código QR de ARCA"
           level="M"
           boostLevel={false}
-          style={{ width: `${line.moduleSize * 6}ch` }}
+          style={{ width: printerDots(line.moduleSize * 72) }}
           className="mx-auto h-auto max-w-full"
         />
       );
     case "code128":
       return (
-        <div className="flex flex-col items-center">
+        <div className="flex flex-col items-center [@media(resolution<2dppx)]:[--min-module:2px]">
+          {/* Reserve two pixels per narrow bar on low-density displays when space permits.
+              The SVG scales both axes together if the paper is narrower. */}
           <BarcodeSvg
             value={line.digits}
-            moduleWidth={`${line.moduleWidth}px`}
-            height={`${line.height}px`}
+            moduleWidth={`max(${printerDots(line.moduleWidth)}, var(--min-module, 0px))`}
+            height={line.height / line.moduleWidth}
           />
           {line.digits}
         </div>

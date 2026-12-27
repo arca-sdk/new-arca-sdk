@@ -22,12 +22,15 @@ export function BarcodeSvg({
   moduleWidth = BAR_MODULE,
 }: {
   value: string;
-  height: string;
+  /** A label's fixed CSS height, or a number of modules for a scalable ticket. */
+  height: string | number;
   moduleWidth?: string;
 }) {
+  const barHeight = typeof height === "number" ? height : 10;
+  const fixedHeight = typeof height === "string" ? height : undefined;
   const modules = barcodeModules(value);
   if (!modules) {
-    return <div aria-hidden="true" className="w-full" style={{ height }} />;
+    return <div aria-hidden="true" className="w-full" style={{ height: fixedHeight }} />;
   }
   const quiet = quietZoneModules(barcodeFormat(value));
   const totalModules = quiet.left + modules.length + quiet.right;
@@ -41,24 +44,25 @@ export function BarcodeSvg({
   }
   return (
     <svg
-      viewBox={`0 0 ${totalModules} 10`}
-      preserveAspectRatio="none"
+      viewBox={`0 0 ${totalModules} ${barHeight}`}
+      preserveAspectRatio={fixedHeight ? "none" : undefined}
+      shapeRendering={fixedHeight ? undefined : "crispEdges"}
       className="max-w-full"
       style={{
         width: `calc(${totalModules} * ${moduleWidth})`,
-        height,
+        height: fixedHeight,
       }}
       role="img"
       aria-label={`Código de barras ${value}`}
     >
-      <rect x={0} y={0} width={totalModules} height={10} fill="white" />
+      <rect x={0} y={0} width={totalModules} height={barHeight} fill="white" />
       {bars.map((bar) => (
         <rect
           key={bar.x}
           x={bar.x}
           y={0}
           width={bar.width}
-          height={10}
+          height={barHeight}
           fill="currentColor"
         />
       ))}
