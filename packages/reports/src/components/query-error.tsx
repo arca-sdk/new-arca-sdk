@@ -13,18 +13,33 @@ export function QueryError({
   onRetry,
 }: {
   message: string;
-  error: unknown;
+  error?: unknown;
   describe?: (error: unknown) => string;
   onRetry: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3 text-sm">
-      <p className="text-destructive">
-        {message}: {describe(error)}
+      <p role="alert" className="text-destructive">
+        {message}{error === undefined ? null : `: ${describe(error)}`}
       </p>
       <Button variant="outline" size="sm" onClick={onRetry}>
         Reintentar
       </Button>
     </div>
   );
+}
+
+/** Render only while required data is missing. Keep raw service errors private. */
+export function QueryPending({
+  queries,
+  message,
+  loading = "Cargando…",
+}: {
+  queries: readonly { isError: boolean; refetch: () => unknown }[];
+  message: string;
+  loading?: string;
+}) {
+  const failed = queries.find((query) => query.isError);
+  if (!failed) return <p className="text-sm text-muted-foreground">{loading}</p>;
+  return <QueryError message={message} onRetry={() => void failed.refetch()} />;
 }

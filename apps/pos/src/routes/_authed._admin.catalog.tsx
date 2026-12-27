@@ -19,6 +19,7 @@ import { errorMessage, posErrorOf } from "#/lib/errors";
 import { parseLegacyCatalog, type LegacyCatalog } from "#/lib/legacy-catalog";
 import { formatMarginPercent, profitMarginOf } from "#/lib/margin.ts";
 import { netContentOf } from "#/lib/net-content.ts";
+import { QueryError, QueryPending } from "@arca-sdk/reports/components/query-error";
 import { useDebounced } from "#/lib/use-debounced.ts";
 import {
   ProductImageField,
@@ -481,23 +482,31 @@ function Catalog() {
   // product's promotion into one, so nothing renders until the list is
   // here: a form loaded against an empty list would show (and, on save,
   // store) "sin promoción" for a product that has one.
-  const { data: promotions } = useQuery(
+  const promotionsQuery = useQuery(
     convexQuery(api.promotions.listPromotions, {}),
   );
   // Likewise the layouts: they say which codes may be saved without a
   // price, so an editor opened before them would ask for one.
-  const { data: scaleTemplates } = useQuery(
+  const templatesQuery = useQuery(
     convexQuery(api.settings.getScaleTemplates, {}),
   );
   // The online store's fields show only for a business that has a store,
   // and the form must not grow them under the operator's hands.
-  const { data: store } = useQuery(convexQuery(api.store.getStore, {}));
+  const storeQuery = useQuery(convexQuery(api.store.getStore, {}));
+  const promotions = promotionsQuery.data;
+  const scaleTemplates = templatesQuery.data;
+  const store = storeQuery.data;
   if (
     promotions === undefined ||
     scaleTemplates === undefined ||
     store === undefined
   ) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return (
+      <QueryPending
+        queries={[promotionsQuery, templatesQuery, storeQuery]}
+        message="No se pudo cargar el catálogo."
+      />
+    );
   }
   const storeCatalog = store?.catalog;
   return (
@@ -919,6 +928,12 @@ function ProductForm({
                     : "Guardar"}
               </Button>
             </div>
+            {ready && lookup.isError && (
+              <QueryError
+                message="No se pudo consultar el código de barras."
+                onRetry={() => void lookup.refetch()}
+              />
+            )}
             {existing && (
               <>
                 <p className="text-sm text-muted-foreground">
@@ -1054,10 +1069,10 @@ function useProductList() {
     searching ? "skip" : {},
     { initialNumItems: PAGE_SIZE },
   );
-  const { data: hits } = useQuery(
+  const search = useQuery(
     convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
   );
-  return { filter, setFilter, term, searching, page, hits };
+  return { filter, setFilter, term, searching, page, search };
 }
 
 function ProductList({
@@ -1071,7 +1086,7 @@ function ProductList({
   scaleTemplates: ScaleTemplate[];
   storeCatalog: StoreCatalog;
 }) {
-  const { filter, setFilter, term, searching, page, hits } = list;
+  const { filter, setFilter, term, searching, page, search } = list;
   const remove = useMutation({
     mutationFn: useConvexMutation(api.products.removeProduct),
   });
@@ -1082,7 +1097,7 @@ function ProductList({
 
   // Undefined while the first page or a new search term is in flight. The
   // card (and the search input, with its focus) stays mounted meanwhile.
-  const visible = searching ? hits : page.results;
+  const visible = searching ? search.data : page.results;
   const loading = visible === undefined;
   const empty = !searching && page.status === "Exhausted" && page.results.length === 0;
 
@@ -1113,7 +1128,7 @@ function ProductList({
           </p>
         )}
         {loading ? (
-          <p className="text-sm text-muted-foreground">Cargando…</p>
+          <QueryPending queries={[search]} message="No se pudo buscar el producto." />
         ) : empty ? (
           <div className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">

@@ -95,6 +95,7 @@ import {
   type SheetPreset,
 } from "#/lib/labels.ts";
 import { netContentOf } from "#/lib/net-content.ts";
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { useDebounced } from "#/lib/use-debounced.ts";
 
 export const Route = createFileRoute("/_authed/_admin/labels")({
@@ -265,7 +266,7 @@ function LabelsPage() {
  */
 function Labels() {
   const convex = useConvex();
-  const { data: hasProducts } = useQuery(
+  const productsQuery = useQuery(
     convexQuery(api.products.hasProducts, {}),
   );
   const markPrinted = useMutation({
@@ -295,7 +296,7 @@ function Labels() {
   const loadingMore =
     !searching &&
     (page.status === "CanLoadMore" || page.status === "LoadingMore");
-  const { data: hits } = useQuery(
+  const search = useQuery(
     convexQuery(api.products.searchProducts, searching ? { term } : "skip"),
   );
   /** Why the last scan added no label: an unknown code, or a failed lookup. */
@@ -411,11 +412,12 @@ function Labels() {
   // products), so a pending list never reads as an empty one. The card
   // (and the search input, with its focus) stays mounted meanwhile.
   const visible = searching
-    ? hits
+    ? search.data
     : page.status === "LoadingFirstPage" ||
         (loadingMore && page.results.length === 0)
       ? undefined
       : page.results;
+  const hasProducts = productsQuery.data;
   const loading = hasProducts === undefined || visible === undefined;
 
   const unpicked = visible?.filter((product) => !copies.has(product._id)) ?? [];
@@ -842,7 +844,10 @@ function Labels() {
             </p>
           )}
           {loading ? (
-            <p className="text-sm text-muted-foreground">Cargando…</p>
+            <QueryPending
+              queries={[productsQuery, search]}
+              message="No se pudieron cargar las etiquetas."
+            />
           ) : !hasProducts ? (
             <p className="text-sm text-muted-foreground">
               Todavía no hay productos. Cargalos desde el catálogo.

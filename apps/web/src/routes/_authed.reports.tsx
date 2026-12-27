@@ -23,7 +23,7 @@ import { SalesCharts } from "@arca-sdk/reports/components/sales-charts";
 import { StatTile } from "@arca-sdk/reports/components/stat-tile";
 import { changeLabel } from "@arca-sdk/reports/lib/periods";
 import { validateReportSearch } from "@arca-sdk/reports/lib/search";
-import { settingsQueryOptions } from "#/lib/queries";
+import { useSettings } from "#/lib/queries";
 
 /**
  * The range lives in the URL (`/reports?from=2026-09-01&to=2026-09-30`) so
@@ -64,7 +64,7 @@ function asDailyTotals(row: Doc<"dailyTotals">): DailyTotals {
 
 function Report({ from, to }: { from: string; to: string }) {
   const previous = previousRange(from, to);
-  const settingsQuery = useQuery(settingsQueryOptions);
+  const settingsQuery = useSettings();
   const dailyQuery = useQuery(
     convexQuery(api.analytics.listDailyTotals, { fromDay: from, toDay: to }),
   );

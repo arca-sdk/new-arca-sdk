@@ -22,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from "@arca-sdk/ui/components/table";
+import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { useReceiptPage } from "@arca-sdk/reports/components/receipt-page";
 import { PrintTicketButton } from "@arca-sdk/print/components/print-ticket-button";
 import { businessInfo, type BusinessInfo } from "@arca-sdk/print/lib/receipt";
@@ -33,7 +34,7 @@ import {
   validateDaySearch,
   validateProductSearch,
 } from "@arca-sdk/reports/lib/search";
-import { settingsQueryOptions } from "#/lib/queries";
+import { useSettings } from "#/lib/queries";
 import {
   issuerFromSettings,
   mergeReceipts,
@@ -155,11 +156,11 @@ function useProductFilter(
 /** One day's tickets: the totals tiles and the list, both netted of returns. */
 function DayReceipts({ day, filter }: { day: string; filter: ProductFilter }) {
   const { from, to } = localDayRange(day);
-  const { data: settings } = useQuery(settingsQueryOptions);
-  const { data: invoiceRows } = useQuery(
+  const settingsQuery = useSettings();
+  const invoicesQuery = useQuery(
     convexQuery(api.invoices.listInvoices, { from, to }),
   );
-  const { data: saleRows } = useQuery(
+  const salesQuery = useQuery(
     convexQuery(api.sales.listSales, { from, to }),
   );
   // For the filter to read any label of a scale-sold article; until they
@@ -170,8 +171,16 @@ function DayReceipts({ day, filter }: { day: string; filter: ProductFilter }) {
 
   // Settings are waited for too: a ticket printed before they arrive would
   // go out without the business header.
+  const invoiceRows = invoicesQuery.data;
+  const saleRows = salesQuery.data;
+  const settings = settingsQuery.data;
   if (!invoiceRows || !saleRows || !settings) {
-    return <p className="text-sm text-muted-foreground">Cargando…</p>;
+    return (
+      <QueryPending
+        queries={[settingsQuery, invoicesQuery, salesQuery]}
+        message="No se pudieron cargar los comprobantes."
+      />
+    );
   }
   const truncated =
     invoiceRows.length > DAY_LIMIT || saleRows.length > DAY_LIMIT;

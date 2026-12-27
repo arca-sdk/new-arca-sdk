@@ -29,7 +29,7 @@ import {
   type InvoiceableOrder,
 } from "#/components/invoice-order-dialog";
 import { formatDateTime } from "#/lib/format";
-import { settingsQueryOptions } from "#/lib/queries";
+import { useSettings } from "#/lib/queries";
 
 export const Route = createFileRoute("/_authed/history")({
   beforeLoad: ({ context }) => {
@@ -64,7 +64,7 @@ function HistoryCard() {
   const { data: recent } = useQuery(
     convexQuery(api.orders.listRecentOrders, {}),
   );
-  const { data: settings } = useQuery(settingsQueryOptions);
+  const { data: settings } = useSettings();
   const [invoicing, setInvoicing] = useState<InvoiceableOrder | undefined>();
   // The comanda as the history has it now: a failed attempt can leave it
   // waiting on the factura that was asked for, which the dialog must then

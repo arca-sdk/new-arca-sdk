@@ -18,7 +18,7 @@ import { QueryError } from "@arca-sdk/reports/components/query-error";
 import { sumReceipts } from "@arca-sdk/reports/lib/receipts";
 import { validateDaySearch } from "@arca-sdk/reports/lib/search";
 import { ReceiptList } from "#/components/receipt-list";
-import { settingsQueryOptions } from "#/lib/queries";
+import { useSettings } from "#/lib/queries";
 import { mergeReceipts } from "#/lib/receipts";
 import type { InvoiceRow, SaleRow } from "#/lib/types";
 
@@ -60,7 +60,7 @@ function HistoryPage() {
 /** One day's receipts: the totals tiles and the list, both net of notas de crédito. */
 function DayReceipts({ day }: { day: string }) {
   const { from, to } = localDayRange(day);
-  const settingsQuery = useQuery(settingsQueryOptions);
+  const settingsQuery = useSettings();
   const invoicesQuery = useQuery(
     convexQuery(api.invoices.listInvoicesBetween, { from, to }),
   );

@@ -54,7 +54,7 @@ import {
 import { resolveScan, scanLookup } from "#/lib/barcodes.ts";
 import { requestErrorMessage } from "#/lib/connection.ts";
 import { formatMarginPercent } from "#/lib/margin.ts";
-import { settingsQueryOptions } from "#/lib/queries";
+import { useSettings } from "#/lib/queries";
 import { useDebounced } from "#/lib/use-debounced.ts";
 
 /**
@@ -105,7 +105,7 @@ function ReportsPage() {
 
 function Report({ from, to }: { from: string; to: string }) {
   const previous = previousRange(from, to);
-  const settingsQuery = useQuery(settingsQueryOptions);
+  const settingsQuery = useSettings();
   const dailyQuery = useQuery(
     convexQuery(api.analytics.listDailyTotals, { fromDay: from, toDay: to }),
   );
