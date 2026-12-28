@@ -1,8 +1,8 @@
 import { track } from "@arca-sdk/telemetry/posthog";
 import { useEffect, useRef, useState } from "react";
-import { createFileRoute, Link, useHydrated } from "@tanstack/react-router";
+import { createFileRoute, Link, useHydrated, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { convexQuery } from "@convex-dev/react-query";
+import { convexQuery, useConvexAction } from "@convex-dev/react-query";
 import { CheckCircle2, Clock, XCircle } from "lucide-react";
 import { formatCents, formatTimestamp } from "@arca-sdk/core/format";
 import { documentData } from "@arca-sdk/ui/lib/document-data";
@@ -12,18 +12,27 @@ import { api } from "../../convex/_generated/api";
 import { StoreFrame } from "#/components/store/store-frame";
 import { useStoreCart } from "#/components/store/use-store-cart";
 import { orderPreview } from "#/lib/buyer-order";
-import { pendingCheckoutKey } from "#/lib/store-cart";
-import { syncStoreOrder } from "#/server/store";
+import { checkoutTokenForCart, pendingCheckoutKey } from "#/lib/store-cart";
+import { isCheckoutId } from "#/lib/store-payments";
+import { ConvexError } from "convex/values";
 
-function orderSearch(search: Record<string, unknown>) {
-  return { token: typeof search.token === "string" ? search.token : "" };
+type Search = { token: string; pay?: true; order_id?: string };
+
+function orderSearch(search: Record<string, unknown>): Search {
+  return {
+    token: typeof search.token === "string" ? search.token : "",
+    ...(search.pay === true ? { pay: true } : {}),
+    ...(typeof search.order_id === "string" && isCheckoutId(search.order_id)
+      ? { order_id: search.order_id }
+      : {}),
+  };
 }
 
 /**
  * An order as its buyer follows it: where Mercado Pago sends them back,
  * and the link to keep. The order's secret travels in `token`; Mercado
- * Pago adds its own parameters, which the page ignores and asks its API
- * instead (see syncStoreOrder). Outside the store's layout (`$slug_`): the
+ * Pago adds an order_id, which only identifies a checkout to look up
+ * (storePayments.sync). Outside the store's layout (`$slug_`): the
  * order is found by its id and secret alone, so the link keeps working
  * after the store closes or changes its address.
  */
@@ -34,7 +43,11 @@ export const Route = createFileRoute("/store/$slug_/order/$orderId")({
     "Referrer-Policy": "no-referrer",
   }),
   head: () => ({
-    meta: [{ title: "Tu pedido" }, { name: "referrer", content: "no-referrer" }],
+    meta: [
+      { title: "Tu pedido" },
+      { name: "referrer", content: "no-referrer" },
+      { name: "robots", content: "noindex, nofollow" },
+    ],
   }),
   gcTime: 0,
   loader: async ({ context, location, params }) => {
@@ -84,7 +97,11 @@ function OrderDetails({
   const hydrated = useHydrated();
   const initial = Route.useLoaderData();
   const [preview] = useState(() => (hydrated ? null : initial));
-  const { clear } = useStoreCart(slug);
+  const { clear, lines } = useStoreCart(slug);
+  const navigate = useNavigate();
+  const { pay, order_id: checkoutId } = Route.useSearch();
+  const checkout = useConvexAction(api.storePayments.checkout);
+  const syncOrder = useConvexAction(api.storePayments.sync);
   const query = useQuery(
     convexQuery(
       api.storefront.order,
@@ -92,53 +109,64 @@ function OrderDetails({
     ),
   );
   const live = query.data;
-  const order = live
-    ? orderPreview(live)
-    : query.isPending && token
-      ? preview?.order
-      : null;
+  const order = live ? orderPreview(live) : query.isPending && token ? preview?.order : null;
   const sync = useMutation({
-    mutationFn: () => syncStoreOrder({ data: { orderId, token } }),
+    mutationFn: () => syncOrder({ orderId, token, checkoutId }),
+  });
+  const opening = useMutation({
+    mutationFn: () => checkout({ orderId, token }),
+    onSuccess: (url) => {
+      track("store_checkout_opened");
+      window.location.assign(url);
+    },
   });
 
-  // The webhook usually records the payment first, and the live query
-  // shows it; asking Mercado Pago from here covers a late or lost webhook
-  // (and localhost, where it never comes). An expired order is asked too:
-  // a payment approved before it expired may only be heard of now. A paid
-  // one is asked once per visit: a second payment of it, or a refund, may
-  // only be heard of here too.
-  const attempts = useRef(0);
-  const askedPaid = useRef(false);
-  const status = live?.status;
-  const { mutate: refreshPayment } = sync;
+  // Remove the one-shot request before redirecting. A reload or Back from
+  // Mercado Pago should show the order, without automatically paying again.
+  const started = useRef(false);
+  const { mutate: openCheckout } = opening;
   useEffect(() => {
-    if (status === "paid" && !askedPaid.current) {
-      askedPaid.current = true;
-      refreshPayment();
-    }
-    if (status !== "pending" && status !== "expired") return;
-    const run = () => {
-      if (attempts.current >= SYNC_ATTEMPTS) return;
-      attempts.current += 1;
-      refreshPayment();
-    };
-    run();
-    const timer = setInterval(run, SYNC_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [status, refreshPayment]);
+    if (!pay || !live || started.current) return;
+    started.current = true;
+    void navigate({
+      to: "/store/$slug/order/$orderId",
+      params: { slug, orderId },
+      search: { token },
+      replace: true,
+    }).then(() => {
+      if (live.canPay) openCheckout();
+    });
+  }, [pay, live, navigate, slug, orderId, token, openCheckout]);
 
-  // The cart that became this order empties once it is paid.
+  // A live query handles webhooks. Also check a returned or revisited
+  // checkout directly, with a bounded polling window for slow approvals.
+  const { mutate: refreshPayment } = sync;
+  const state = live?.state;
+  const hasCheckout = live?.hasCheckout;
   useEffect(() => {
-    if (status !== "paid") return;
+    if (pay || !hasCheckout || state === "refunded" || state === "charged_back") return;
+    refreshPayment();
+    if (state !== "unpaid" && state !== "processing" && state !== "refunding") return;
+    let remaining = SYNC_ATTEMPTS - 1;
+    const timer = setInterval(() => {
+      refreshPayment();
+      if (--remaining === 0) clearInterval(timer);
+    }, SYNC_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [pay, hasCheckout, state, checkoutId, refreshPayment]);
+
+  useEffect(() => {
+    if (state !== "paid") return;
     try {
-      if (window.localStorage.getItem(pendingCheckoutKey(slug)) === orderId) {
-        window.localStorage.removeItem(pendingCheckoutKey(slug));
+      const key = pendingCheckoutKey(slug);
+      if (checkoutTokenForCart(window.sessionStorage.getItem(key), lines) === token) {
+        window.sessionStorage.removeItem(key);
         clear();
       }
     } catch {
       // Without storage there is nothing to clear.
     }
-  }, [status, orderId, slug, clear]);
+  }, [state, token, slug, clear, lines]);
 
   if (query.isError && live === undefined) {
     return (
@@ -150,61 +178,73 @@ function OrderDetails({
   }
   if (order === undefined) {
     return (
-      <p className="py-12 text-center text-sm text-muted-foreground">
-        Cargando el pedido…
-      </p>
+      <p className="py-12 text-center text-sm text-muted-foreground">Cargando el pedido…</p>
     );
   }
   if (!order) {
     return (
       <div className="flex flex-col items-center gap-2 px-4 py-12 text-center">
         <h1 className="text-lg font-semibold">No encontramos el pedido</h1>
-        <p className="text-sm text-muted-foreground">
-          Revisá que el link esté completo.
-        </p>
+        <p className="text-sm text-muted-foreground">Revisá que el link esté completo.</p>
       </div>
     );
   }
 
   const storeSlug = order.store?.slug ?? slug;
   return (
-    <StoreFrame
-      slug={storeSlug}
-      name={order.store?.name ?? "Tu pedido"}
-      showCart={false}
-    >
+    <StoreFrame slug={storeSlug} name={order.store?.name ?? "Tu pedido"} showCart={false}>
       <div className="mx-auto flex w-full max-w-xl flex-col gap-6">
         <OrderStatus order={order} />
-        {live && (live.status === "pending" || live.status === "expired") && (
-          <div className="flex flex-wrap gap-2">
-            {live.checkoutUrl && (
-              <a
-                href={live.checkoutUrl}
-                onClick={() => track("store_checkout_opened")}
-                className={buttonVariants({ size: "lg" })}
-              >
-                {order.paymentStatus === "rejected" || order.paymentStatus === "cancelled"
-                  ? "Reintentar el pago"
-                  : "Pagar con Mercado Pago"}
-              </a>
-            )}
-            <Button
-              variant="outline"
-              size="lg"
-              disabled={sync.isPending}
-              onClick={() => {
-                attempts.current = 0;
-                refreshPayment();
-              }}
-            >
-              {sync.isPending ? "Consultando…" : "Ya pagué, actualizar"}
-            </Button>
-          </div>
+        {live?.canPay && (
+          <p className="text-sm text-muted-foreground">
+            Reservamos los productos hasta el {formatTimestamp(live.expiresAt)}.
+          </p>
         )}
-        {sync.isError && order.status !== "paid" && (
-          <p className="text-sm text-destructive">{(sync.error as Error).message}</p>
+        {live &&
+          (live.canPay ||
+            (live.hasCheckout &&
+              state !== "paid" &&
+              state !== "refunded" &&
+              state !== "charged_back")) && (
+            <div className="flex flex-wrap gap-2">
+              {live.canPay && (
+                <Button
+                  size="lg"
+                  disabled={pay || opening.isPending || sync.isPending}
+                  onClick={() => openCheckout()}
+                >
+                  {pay || opening.isPending
+                    ? "Abriendo Mercado Pago…"
+                    : state === "rejected"
+                      ? "Reintentar el pago"
+                      : "Pagar con Mercado Pago"}
+                </Button>
+              )}
+              {live.hasCheckout && (
+                <Button
+                  variant="outline"
+                  size="lg"
+                  disabled={sync.isPending || opening.isPending}
+                  onClick={() => refreshPayment()}
+                >
+                  {sync.isPending ? "Consultando…" : "Actualizar pago"}
+                </Button>
+              )}
+            </div>
+          )}
+        {opening.isError && live?.canPay && (
+          <p role="alert" className="text-sm text-destructive">
+            {opening.error instanceof ConvexError && typeof opening.error.data === "string"
+              ? opening.error.data
+              : "Tu pedido quedó guardado. No pudimos abrir Mercado Pago. Volvé a intentar en unos minutos."}
+          </p>
         )}
-        {live?.store?.checkoutNote && live.status === "paid" && (
+        {sync.isError && state !== "paid" && (
+          <p role="alert" className="text-sm text-destructive">
+            No pudimos consultar Mercado Pago. Volvé a consultar en unos minutos.
+          </p>
+        )}
+        {live?.store?.checkoutNote && state === "paid" && !live.pickedUp && (
           <p className="rounded-lg bg-muted p-3 text-sm whitespace-pre-line">
             {live.store.checkoutNote}
           </p>
@@ -248,58 +288,93 @@ function OrderDetails({
 }
 
 function OrderStatus({ order }: { order: ReturnType<typeof orderPreview> }) {
-  if (order.status === "paid") {
-    return (
-      <Headline
-        icon={<CheckCircle2 className="size-8 text-emerald-600" />}
-        title={`¡Gracias, ${order.firstName}! Tu pago fue aprobado.`}
-        text="La tienda ya tiene tu pedido."
-      />
-    );
+  const wait = <Clock className="size-8 text-muted-foreground" />;
+  const closed = <XCircle className="size-8 text-muted-foreground" />;
+  const ok = <CheckCircle2 className="size-8 text-primary" />;
+  switch (order.state) {
+    case "paid":
+      return order.pickedUp ? (
+        <Headline icon={ok} title="Pedido entregado" text="¡Gracias por tu compra!" />
+      ) : (
+        <Headline
+          icon={ok}
+          title={`¡Gracias, ${order.firstName}! Tu pago fue aprobado.`}
+          text="La tienda ya tiene tu pedido."
+        />
+      );
+    case "refunded":
+      return (
+        <Headline
+          icon={closed}
+          title="Te devolvimos el pago"
+          text="Consultá el detalle de la devolución en Mercado Pago."
+        />
+      );
+    case "charged_back":
+      return (
+        <Headline
+          icon={closed}
+          title="El pago tuvo un contracargo"
+          text="Comunicate con la tienda para revisar el pedido."
+        />
+      );
+    case "refunding":
+      return (
+        <Headline
+          icon={wait}
+          title="Devolución en curso"
+          text="Estamos esperando que Mercado Pago confirme la devolución."
+        />
+      );
+    case "review":
+      return (
+        <Headline
+          icon={wait}
+          title="Estamos revisando tu pago"
+          text="No vuelvas a pagar. Comunicate con la tienda antes de retirar el pedido."
+        />
+      );
+    case "processing":
+      return (
+        <Headline
+          icon={wait}
+          title="Tu pago está en proceso"
+          text="Mercado Pago nos avisa apenas se acredite. No vuelvas a pagar."
+        />
+      );
+    case "cancelled":
+      return (
+        <Headline
+          icon={closed}
+          title="Pedido cancelado"
+          text="Si tenés dudas, comunicate con la tienda."
+        />
+      );
+    case "expired":
+      return (
+        <Headline
+          icon={closed}
+          title="Venció la reserva"
+          text="Si ya pagaste, consultá el estado del pago antes de hacer otro pedido."
+        />
+      );
+    case "rejected":
+      return (
+        <Headline
+          icon={closed}
+          title="El pago no se aprobó"
+          text="Podés reintentarlo con otro medio de pago."
+        />
+      );
+    case "unpaid":
+      return (
+        <Headline
+          icon={wait}
+          title="Falta pagar el pedido"
+          text="Si ya pagaste, esperá unos segundos. Esta página se actualiza sola."
+        />
+      );
   }
-  if (order.status === "expired") {
-    return (
-      <Headline
-        icon={<XCircle className="size-8 text-muted-foreground" />}
-        title="El pedido venció sin pagarse"
-        text="Si todavía querés los productos, volvé a armar el carrito."
-      />
-    );
-  }
-  if (order.paymentStatus === "rejected" || order.paymentStatus === "cancelled") {
-    return (
-      <Headline
-        icon={<XCircle className="size-8 text-destructive" />}
-        title="El pago no se aprobó"
-        text="Podés reintentarlo con otro medio de pago."
-      />
-    );
-  }
-  if (order.paymentStatus === "approved") {
-    return (
-      <Headline
-        icon={<Clock className="size-8 text-amber-600" />}
-        title="Recibimos un pago que no coincide con el pedido"
-        text="La tienda lo va a revisar y se va a comunicar con vos."
-      />
-    );
-  }
-  if (order.paymentStatus) {
-    return (
-      <Headline
-        icon={<Clock className="size-8 text-amber-600" />}
-        title="Tu pago está en proceso"
-        text="Mercado Pago nos avisa apenas se acredite. Esta página se actualiza sola."
-      />
-    );
-  }
-  return (
-    <Headline
-      icon={<Clock className="size-8 text-muted-foreground" />}
-      title="Falta pagar el pedido"
-      text="Si ya pagaste, esperá unos segundos: esta página se actualiza sola."
-    />
-  );
 }
 
 function Headline({

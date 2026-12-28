@@ -138,113 +138,12 @@ export function storeCartTotals<P extends StorePricedProduct>(
 }
 
 /** How many units of a product the store may still sell; null when stock is not tracked. */
-export function availableUnits(stockQuantity: number | undefined): number | null {
-  return stockQuantity === undefined ? null : Math.max(0, stockQuantity);
+export function availableUnits(stockQuantity: number | undefined, reserved = 0): number | null {
+  return stockQuantity === undefined ? null : Math.max(0, stockQuantity - reserved);
 }
 
-/** How long an unpaid order waits for its payment before it expires. */
-export const STORE_ORDER_TTL_MS = 48 * 60 * 60 * 1000;
-
-/**
- * A payment of an order as stored (storePaymentValidator): what Mercado
- * Pago's API said about it, with `status` in Mercado Pago's words.
- */
-export interface StorePayment {
-  id: string;
-  status: string;
-  statusDetail?: string;
-  amountCents: number;
-  currency: string;
-  /** What was given back of it so far; absent → nothing. */
-  refundedCents?: number;
-}
-
-/** Whether a payment settles an order: approved, in pesos, for exactly its total. */
-export function paysOrder(payment: StorePayment, totalCents: number): boolean {
-  return (
-    payment.status === "approved" &&
-    payment.currency === "ARS" &&
-    payment.amountCents === totalCents
-  );
-}
-
-/** What an order holds of its payments (see storeOrders in convex/schema.ts). */
-export interface OrderPayments {
-  status: "pending" | "paid" | "expired";
-  totalCents: number;
-  payment?: StorePayment;
-  unmatchedPayments?: StorePayment[];
-}
-
-/** Whether a payment's money went back to the buyer: refunded, or taken back by a chargeback. */
-export function moneyReturned(status: string): boolean {
-  return status === "refunded" || status === "charged_back";
-}
-
-const WAITING_STATUSES = new Set(["pending", "in_process", "authorized"]);
-
-/**
- * Whether `next` is an older state of the payment `previous` already
- * recorded: two reads of Mercado Pago's API that committed out of order.
- * A refund or chargeback is final for the store, an approved payment does
- * not go back to waiting, and what was given back of it never shrinks (a
- * partial refund leaves it approved), so such a report is dropped.
- */
-function isStaleState(previous: StorePayment | undefined, next: StorePayment): boolean {
-  if (!previous || previous.id !== next.id) return false;
-  if (moneyReturned(previous.status)) return !moneyReturned(next.status);
-  // A refund or chargeback may be reported without its amount.
-  if (moneyReturned(next.status)) return false;
-  if ((next.refundedCents ?? 0) < (previous.refundedCents ?? 0)) return true;
-  return previous.status === "approved" && WAITING_STATUSES.has(next.status);
-}
-
-/**
- * What a payment Mercado Pago reports does to an order: "pay" when it
- * settles the order, "patch" with the fields to store, "ignore" when there
- * is nothing worth keeping.
- *
- * An approved payment that does not pay the order (a second one once it is
- * paid, or one for another amount) goes to `unmatchedPayments`, so the
- * business sees money it has to give back; later states of a payment
- * already there replace it. One reported already refunded or charged back
- * goes there too, so that its approval, if read earlier and saved later,
- * is recognized as older. While the order is unpaid, `payment` follows
- * the latest attempt, for the order pages; once paid, it stays the payment
- * that paid, and only its own later states (a refund) replace it. A
- * state older than the one recorded is ignored (see isStaleState).
- */
-export function paymentUpdate(
-  order: OrderPayments,
-  payment: StorePayment,
-):
-  | { kind: "pay" }
-  | { kind: "patch"; payment?: StorePayment; unmatchedPayments?: StorePayment[] }
-  | { kind: "ignore" } {
-  const unmatched = order.unmatchedPayments ?? [];
-  const index = unmatched.findIndex((entry) => entry.id === payment.id);
-  const recorded = index !== -1 ? unmatched[index] : order.payment;
-  if (isStaleState(recorded, payment)) return { kind: "ignore" };
-  if (index !== -1) {
-    return {
-      kind: "patch",
-      unmatchedPayments: unmatched.map((entry, at) => (at === index ? payment : entry)),
-      ...(order.payment?.id === payment.id ? { payment } : {}),
-    };
-  }
-  const tookMoney = payment.status === "approved" || moneyReturned(payment.status);
-  if (order.status === "paid") {
-    if (order.payment?.id === payment.id) return { kind: "patch", payment };
-    if (tookMoney) return { kind: "patch", unmatchedPayments: [...unmatched, payment] };
-    // Another attempt that took no money.
-    return { kind: "ignore" };
-  }
-  if (paysOrder(payment, order.totalCents)) return { kind: "pay" };
-  if (tookMoney) {
-    return { kind: "patch", payment, unmatchedPayments: [...unmatched, payment] };
-  }
-  return { kind: "patch", payment };
-}
+/** Both the reservation and its online checkout end after 30 minutes. */
+export const STORE_ORDER_TTL_MS = 30 * 60_000;
 
 /**
  * The lines of a sale with the units its earlier returns left, as a
@@ -276,30 +175,16 @@ export function centsLeftToReturn(
   );
 }
 
-/**
- * How long a refund asked for from the store page holds its order: longer
- * than the server takes to ask Mercado Pago and read the payment back.
- */
+/** Historical requests had a short hold. Scheduled refunds hold the sale
+ * until the result is known, even if a previous attempt lost its response. */
 export const REFUND_REQUEST_HOLD_MS = 60_000;
 
-/**
- * Whether a refund asked for from the store page may still be on its way
- * to Mercado Pago. Meanwhile another admin's refund of the same payment
- * and a return of the order's sale wait: either would act on what the
- * refund is about to change.
- */
 export function refundInFlight(
-  request: { requestedAt: number } | undefined,
+  request: { requestedAt: number; state?: string } | undefined,
   now: number,
 ): boolean {
-  return request !== undefined && now - request.requestedAt < REFUND_REQUEST_HOLD_MS;
-}
-
-/** Whether one of an order's unmatched payments still holds the buyer's money. */
-export function hasPaymentToReview(
-  unmatchedPayments: readonly StorePayment[] | undefined,
-): boolean {
-  return unmatchedPayments?.some((payment) => payment.status === "approved") ?? false;
+  if (!request || request.state === "failed") return false;
+  return request.state !== undefined || now - request.requestedAt < REFUND_REQUEST_HOLD_MS;
 }
 
 /**
@@ -389,12 +274,7 @@ export function orderPageUrl(
   return `${origin}${path}`;
 }
 
-/**
- * The webhook Mercado Pago notifies a store's payments to. `source_news`
- * asks for the signed Webhooks format only, not the legacy IPN one, which
- * carries no x-signature and is refused once the store has a webhook
- * secret.
- */
+/** Dashboard URL for this business's signed Order notifications. */
 export function webhookPath(storeId: string): string {
-  return `/api/mercadopago/webhook?store=${encodeURIComponent(storeId)}&source_news=webhooks`;
+  return `/webhooks/mercadopago?store=${encodeURIComponent(storeId)}`;
 }

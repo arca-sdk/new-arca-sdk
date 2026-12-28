@@ -82,7 +82,7 @@ describe("storefrontRewrite", () => {
   });
 
   it("keeps the API and explicit store paths on a store domain", () => {
-    expect(input("https://mitienda.com/api/mercadopago/webhook?store=1")).toBeUndefined();
+    expect(input("https://mitienda.com/api/product-images/upload")).toBeUndefined();
     expect(input("https://mitienda.com/version")).toBeUndefined();
     expect(input("https://mitienda.com/store/demo/order/1?token=t")).toBeUndefined();
   });

@@ -26,6 +26,7 @@ import type * as sales from "../sales.js";
 import type * as settings from "../settings.js";
 import type * as stock from "../stock.js";
 import type * as store from "../store.js";
+import type * as storePayments from "../storePayments.js";
 import type * as storeServer from "../storeServer.js";
 import type * as storefront from "../storefront.js";
 import type * as tickets from "../tickets.js";
@@ -55,6 +56,7 @@ declare const fullApi: ApiFromModules<{
   settings: typeof settings;
   stock: typeof stock;
   store: typeof store;
+  storePayments: typeof storePayments;
   storeServer: typeof storeServer;
   storefront: typeof storefront;
   tickets: typeof tickets;

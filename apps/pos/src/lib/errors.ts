@@ -27,6 +27,7 @@ const INVALID_PRODUCT_MESSAGES = {
   "net-content-invalid":
     "El contenido debe ser una cantidad entera mayor a cero.",
   "stock-not-integer": "El stock debe ser un número entero.",
+  "store-reservation": "Este producto tiene unidades reservadas en la tienda. Revisá los pedidos antes de eliminarlo o dejar de controlar su stock.",
   "store-without-price":
     "Un artículo sin precio se cobra con la etiqueta de la balanza: no se puede publicar en la tienda.",
   "store-description-too-long": `La descripción admite hasta ${PRODUCT_DESCRIPTION_MAX_LENGTH} caracteres.`,
@@ -44,6 +45,7 @@ export class InvalidProductError extends Schema.TaggedError<InvalidProductError>
       "iva-rate-unknown",
       "net-content-invalid",
       "stock-not-integer",
+      "store-reservation",
       "store-without-price",
       "store-description-too-long",
     ]),

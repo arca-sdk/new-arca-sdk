@@ -29,12 +29,10 @@ export const env = createEnv({
       ),
 
     /**
-     * Shared with the Convex deployment (set the same value there with
-     * `npx convex env set STORE_SERVER_SECRET …`): it authorizes the calls
-     * the online store makes without a signed-in user, placing an order and
-     * recording its payment (see convex/storeServer.ts). Generate one with
-     * `openssl rand -base64 32`. Optional so the register keeps working
-     * where the store is not set up; checkout fails without it.
+     * Set the same random value on the web server and Convex. The cart
+     * authorization and Mercado Pago encryption key are derived separately
+     * from it. Rotating it requires re-entering the store credentials.
+     * Optional for businesses using only the register.
      */
     STORE_SERVER_SECRET: z.string().min(32).optional(),
 

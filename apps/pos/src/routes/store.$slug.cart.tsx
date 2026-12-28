@@ -6,21 +6,15 @@ import { convexQuery } from "@convex-dev/react-query";
 import { Minus, Plus, Trash2 } from "lucide-react";
 import { formatCents } from "@arca-sdk/core/format";
 import { Button, buttonVariants } from "@arca-sdk/ui/components/button";
-import {
-  Field,
-  FieldDescription,
-  FieldGroup,
-  FieldLabel,
-} from "@arca-sdk/ui/components/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@arca-sdk/ui/components/field";
 import { Input } from "@arca-sdk/ui/components/input";
-import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import { api } from "../../convex/_generated/api";
 import type { StorefrontProduct } from "../../convex/store";
 import { QueryPending } from "@arca-sdk/reports/components/query-error";
 import { ProductImage } from "#/components/store/storefront-product";
 import { useStoreCart } from "#/components/store/use-store-cart";
-import { buyerProblem, normalizeBuyer, storeCartTotals } from "#/lib/store";
-import { pendingCheckoutKey } from "#/lib/store-cart";
+import { buyerProblem, normalizeBuyer, storeCartTotals, STORE_ORDER_TTL_MS } from "#/lib/store";
+import { checkoutTokenForCart, newCheckoutToken, pendingCheckoutKey } from "#/lib/store-cart";
 import { createStoreCheckout } from "#/server/store";
 
 /**
@@ -42,15 +36,10 @@ interface CartRow {
 function CartPage() {
   const { slug } = Route.useParams();
   const cart = useStoreCart(slug);
-  const { data: store } = useSuspenseQuery(
-    convexQuery(api.storefront.store, { slug }),
-  );
+  const { data: store } = useSuspenseQuery(convexQuery(api.storefront.store, { slug }));
   const productIds = cart.lines.map((line) => line.productId);
   const cartQuery = useQuery(
-    convexQuery(
-      api.storefront.cart,
-      productIds.length === 0 ? "skip" : { slug, productIds },
-    ),
+    convexQuery(api.storefront.cart, productIds.length === 0 ? "skip" : { slug, productIds }),
   );
 
   if (cart.lines.length === 0) {
@@ -86,8 +75,7 @@ function CartPage() {
     product: byId.get(line.productId),
   }));
   const sellable = rows.filter(
-    (row): row is CartRow & { product: StorefrontProduct } =>
-      row.product !== undefined,
+    (row): row is CartRow & { product: StorefrontProduct } => row.product !== undefined,
   );
   const totals = storeCartTotals(sellable);
   const lineTotals = new Map(
@@ -137,6 +125,7 @@ function CartPage() {
           <CheckoutForm
             slug={slug}
             lines={sellable.map(({ productId, quantity }) => ({ productId, quantity }))}
+            quotedTotalCents={totals.totalCents}
             checkoutNote={store.checkoutNote}
             blocked={problem}
           />
@@ -233,9 +222,7 @@ function CartLineRow({
           product?.available !== undefined &&
           row.quantity > product.available && (
             <p className="text-xs text-destructive">
-              {product.available === 0
-                ? "Se agotó."
-                : `Quedan ${product.available} unidades.`}
+              {product.available === 0 ? "Se agotó." : `Quedan ${product.available} unidades.`}
             </p>
           )}
       </div>
@@ -246,11 +233,13 @@ function CartLineRow({
 function CheckoutForm({
   slug,
   lines,
+  quotedTotalCents,
   checkoutNote,
   blocked,
 }: {
   slug: string;
   lines: { productId: string; quantity: number }[];
+  quotedTotalCents: number;
   checkoutNote: string | undefined;
   /** Why the cart cannot be ordered as it is, if it cannot. */
   blocked: string | undefined;
@@ -261,39 +250,63 @@ function CheckoutForm({
   const [touched, setTouched] = useState(false);
   const normalized = normalizeBuyer(buyer);
   const problem = buyerProblem(normalized);
-  // A plain retry (the answer got lost) places no second order.
-  const operation = useOperationId([JSON.stringify(lines), JSON.stringify(normalized)]);
-
+  const [attempt, setAttempt] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(pendingCheckoutKey(slug));
+    } catch {
+      return null;
+    }
+  });
+  const savedToken = checkoutTokenForCart(attempt, lines);
+  const resume = useQuery(
+    convexQuery(api.storefront.resume, savedToken ? { slug, token: savedToken } : "skip"),
+  );
+  const previous = resume.data;
+  const finished =
+    previous && ["expired", "cancelled", "refunded", "charged_back"].includes(previous.state);
+  const recovering = !!savedToken && resume.isPending;
   const checkout = useMutation({
-    mutationFn: () =>
-      createStoreCheckout({
-        data: {
-          slug,
-          operationId: operation.acquire(),
-          buyer: normalized,
-          items: lines,
-        },
-      }),
+    mutationFn: () => {
+      const token = savedToken && !finished ? savedToken : newCheckoutToken();
+      const record = JSON.stringify({ token, lines });
+      setAttempt(record);
+      try {
+        window.sessionStorage.setItem(pendingCheckoutKey(slug), record);
+      } catch {
+        // An in-memory retry still works when browser storage is unavailable.
+      }
+      return createStoreCheckout({
+        data: { slug, token, buyer: normalized, items: lines, quotedTotalCents },
+      });
+    },
     onSuccess: (result) => {
       track("store_order_placed");
-      // The cart empties once this order is paid (see the order page).
-      try {
-        window.localStorage.setItem(pendingCheckoutKey(slug), result.orderId);
-      } catch {
-        // Without storage the cart simply stays.
-      }
-      if (result.checkoutUrl) {
-        track("store_checkout_opened");
-        window.location.assign(result.checkoutUrl);
-        return;
-      }
+      // Replace the form in history. Back from Mercado Pago lands on this
+      // same order even if opening the provider fails.
       void navigate({
         to: "/store/$slug/order/$orderId",
         params: { slug, orderId: result.orderId },
-        search: { token: result.token },
+        search: { token: result.token, pay: true },
+        replace: true,
       });
     },
   });
+
+  if (savedToken && previous && !finished && !checkout.isPending) {
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="text-sm">Ya guardamos tu pedido. Consultalo antes de volver a pagar.</p>
+        <Link
+          to="/store/$slug/order/$orderId"
+          params={{ slug, orderId: previous.orderId }}
+          search={{ token: savedToken }}
+          className={buttonVariants({ size: "lg" })}
+        >
+          Ver mi pedido
+        </Link>
+      </div>
+    );
+  }
 
   function field(name: keyof typeof buyer, label: string, type: string, autoComplete: string) {
     return (
@@ -316,7 +329,8 @@ function CheckoutForm({
       onSubmit={(event) => {
         event.preventDefault();
         setTouched(true);
-        if (problem || blocked || checkout.isPending) return;
+        if (problem || blocked || recovering || checkout.isPending || checkout.isSuccess)
+          return;
         checkout.mutate();
       }}
     >
@@ -336,20 +350,24 @@ function CheckoutForm({
           <FieldDescription>Con código de área, por si hay que avisarte algo.</FieldDescription>
         </Field>
       </FieldGroup>
+      <p className="text-sm text-muted-foreground">
+        Te reservamos los productos por {STORE_ORDER_TTL_MS / 60_000} minutos al iniciar el
+        pago.
+      </p>
       {checkoutNote && (
         <p className="rounded-lg bg-muted p-3 text-sm whitespace-pre-line">{checkoutNote}</p>
       )}
       {blocked && <p className="text-sm text-destructive">{blocked}</p>}
-      {touched && problem && !blocked && (
-        <p className="text-sm text-destructive">{problem}</p>
-      )}
+      {touched && problem && !blocked && <p className="text-sm text-destructive">{problem}</p>}
       {checkout.isError && (
         <p className="text-sm text-destructive">{(checkout.error as Error).message}</p>
       )}
       <Button
         type="submit"
         size="lg"
-        disabled={checkout.isPending || checkout.isSuccess || blocked !== undefined}
+        disabled={
+          checkout.isPending || checkout.isSuccess || recovering || blocked !== undefined
+        }
       >
         {checkout.isPending || checkout.isSuccess
           ? "Abriendo Mercado Pago…"

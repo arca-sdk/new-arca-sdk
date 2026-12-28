@@ -237,17 +237,12 @@ export const storeCatalogValidator = v.union(
   v.literal("all"),
 );
 
-/**
- * An online order's lifecycle: "pending" from checkout until Mercado Pago
- * reports an approved payment for its total, then "paid"; "expired" when
- * nothing was paid within the order's lifetime (see storeServer.expireOrders).
- * A payment approved after that, a cash ticket paid late, still makes it
- * "paid": the money was taken.
- */
+/** The sale lifecycle. The buyer's payment status also reflects later refunds. */
 export const storeOrderStatusValidator = v.union(
   v.literal("pending"),
   v.literal("paid"),
   v.literal("expired"),
+  v.literal("cancelled"),
 );
 
 /** What the buyer types at checkout. There are no buyer accounts. */
@@ -257,20 +252,32 @@ export const storeBuyerValidator = v.object({
   phone: v.string(),
 });
 
-/**
- * The last payment Mercado Pago reported for an order, as fetched from its
- * API (never as the notification claimed it). `status` is Mercado Pago's
- * own ("approved", "pending", "in_process", "rejected", "refunded", …).
- */
-export const storePaymentValidator = v.object({
+/** Fields shared by historical payment records and Orders API checkouts. */
+const storePaymentFields = {
   id: v.string(),
   status: v.string(),
   statusDetail: v.optional(v.string()),
   amountCents: v.number(),
   currency: v.string(),
-  /** What was given back of it so far (a partial refund keeps it approved); absent → nothing. */
   refundedCents: v.optional(v.number()),
+};
+
+export const storeCheckoutValidator = v.object({
+  ...storePaymentFields,
+  fullChargeback: v.optional(v.boolean()),
+  paidCents: v.optional(v.number()),
+  updatedAt: v.number(),
 });
+
+export const storeOrderInput = {
+  slug: v.string(),
+  token: v.string(),
+  origin: v.string(),
+  clientKey: v.string(),
+  quotedTotalCents: v.number(),
+  buyer: storeBuyerValidator,
+  items: v.array(v.object({ productId: v.string(), quantity: v.number() })),
+};
 
 /**
  * The Mercado Pago account a store's access token collects into, as Mercado
@@ -278,6 +285,8 @@ export const storePaymentValidator = v.object({
  * is a test account, whose payments are simulated (see isTestAccount).
  */
 export const storeMercadoPagoAccountValidator = v.object({
+  /** Account verified by /users/me. Older Preferences settings have no id. */
+  id: v.optional(v.string()),
   nickname: v.optional(v.string()),
   test: v.boolean(),
 });
@@ -512,6 +521,8 @@ export default defineSchema({
      * Every change also appends a stockMovements row in the same mutation.
      */
     stockQuantity: v.optional(v.number()),
+    /** Held by pending online orders. Never part of the physical stock ledger. */
+    storeReserved: v.optional(v.number()),
     /**
      * When the product was removed from the catalog (ms since epoch); absent
      * → on sale. Rows are never physically deleted: the stock ledger points
@@ -873,7 +884,7 @@ export default defineSchema({
     rolledUpAt: v.optional(v.number()),
     /**
      * The online order this sale was recorded for once its payment was
-     * approved (see storeServer.recordPayment). Absent for a sale rung up
+     * approved (see storeServer.recordCheckout). Absent for a sale rung up
      * at the register.
      */
     storeOrderId: v.optional(v.id("storeOrders")),
@@ -982,12 +993,7 @@ export default defineSchema({
     catalog: storeCatalogValidator,
     /** Shown at checkout and on the order: how to pick the order up, hours. */
     checkoutNote: v.optional(v.string()),
-    /**
-     * The access token of the business's Mercado Pago application, which
-     * the payments are collected with. Ciphertext, like the ARCA key: only
-     * the TanStack Start server can read it. Absent → the store cannot
-     * take orders yet.
-     */
+    /** Sealed for this business by the POS server, read by Convex payment actions. */
     mercadoPagoAccessToken: v.optional(encryptedValidator),
     /**
      * Whose account the access token collects into, read from Mercado Pago
@@ -996,12 +1002,7 @@ export default defineSchema({
      * before it was recorded.
      */
     mercadoPagoAccount: v.optional(storeMercadoPagoAccountValidator),
-    /**
-     * The secret Mercado Pago signs webhook notifications with (Tus
-     * integraciones → Webhooks). When set, a notification without a valid
-     * signature is refused; either way the payment is fetched from Mercado
-     * Pago's API before anything is recorded.
-     */
+    /** Required before opening. Unsigned notifications never trigger a lookup. */
     mercadoPagoWebhookSecret: v.optional(encryptedValidator),
   })
     .index("by_org", ["orgId"])
@@ -1012,7 +1013,7 @@ export default defineSchema({
    * An order placed in a business's online store. The lines are priced on
    * the server from the catalog at checkout (promotions included), in the
    * shape a sale stores them, so the paid order becomes a sale as it is
-   * (see storeServer.recordPayment): stock, reports and a factura issued
+   * (see storeServer.recordCheckout): stock, reports and a factura issued
    * later all work as for a ticket rung up at the register.
    */
   storeOrders: defineTable({
@@ -1029,55 +1030,56 @@ export default defineSchema({
     items: v.array(invoiceItemValidator),
     /** Final amount in integer ARS cents. */
     totalCents: v.number(),
-    /**
-     * Client-generated idempotency key, one per checkout attempt: a retry
-     * after a lost response finds this order instead of placing another.
-     */
-    operationId: v.string(),
-    /** The Mercado Pago preference the buyer pays through, once created. */
-    preferenceId: v.optional(v.string()),
-    /** Where the buyer pays (the preference's init_point). */
+    /** Only present on orders placed before the migration to Orders. */
+    operationId: v.optional(v.string()),
+    /** Payments can only be read and refunded with the seller that took them. */
+    collectorId: v.optional(v.string()),
+    accountInUse: v.optional(v.literal(true)),
+    /** The buyer's original host is also used for retries on custom domains. */
+    origin: v.optional(v.string()),
+    /** Only tracked products are reserved, in the transaction that inserts the order. */
+    reservations: v.optional(v.array(v.object({
+      productId: v.id("products"),
+      quantity: v.number(),
+    }))),
+    /** New orders start with an empty list. History includes every checkout that moved money. */
+    checkouts: v.optional(v.array(storeCheckoutValidator)),
+    /** Reuse this exact request after a timeout. Cleared when a checkout is attached. */
+    opening: v.optional(v.object({
+      key: v.string(),
+      startedAt: v.number(),
+      storeName: v.string(),
+      returnUrl: v.string(),
+    })),
+    /** Only ever used for the latest checkout, after a fresh provider lookup. */
     checkoutUrl: v.optional(v.string()),
-    payment: v.optional(storePaymentValidator),
+    paidCheckoutId: v.optional(v.string()),
+    offlinePayment: v.optional(v.union(v.literal("cash"), v.literal("transfer"))),
+    handledBy: v.optional(v.string()),
+    pickedUpAt: v.optional(v.number()),
     paidAt: v.optional(v.number()),
-    /** The sale the order was recorded as when paid. */
     saleId: v.optional(v.id("sales")),
-    /**
-     * Approved payments of the order that did not pay it: a second one
-     * after it was paid (the buyer paid twice) or one for another amount
-     * than its total. Mercado Pago took that money, so the business has to
-     * look at it. Each keeps its latest state, so a refund shows. Oldest
-     * first; absent → none (see paymentUpdate in src/lib/store.ts).
-     */
-    unmatchedPayments: v.optional(v.array(storePaymentValidator)),
-    /**
-     * Set while one of unmatchedPayments is still approved: the store page
-     * lists these orders however old they are. Only ever stored as true,
-     * like products.labelPending, so by_org_review holds exactly them.
-     */
     paymentToReview: v.optional(v.literal(true)),
-    /**
-     * The refund of the paying payment that an admin last asked for from
-     * the store page, kept until Mercado Pago reports the payment given
-     * back: whether the units go back to stock is only known here (see
-     * store.requestRefund). One Mercado Pago refused is dropped; one whose
-     * outcome is unknown stays, for the notification that may still come.
-     * `operationId` tells one attempt from another, so an attempt only
-     * drops its own request.
-     */
-    refundRequest: v.optional(
-      v.object({
-        paymentId: v.string(),
-        operationId: v.string(),
-        restock: v.boolean(),
-        requestedAt: v.number(),
-        requestedBy: v.string(),
-      }),
-    ),
+    /** Previous test data remains readable after deploying the Orders schema. */
+    preferenceId: v.optional(v.string()),
+    payment: v.optional(v.object(storePaymentFields)),
+    unmatchedPayments: v.optional(v.array(v.object(storePaymentFields))),
+    /** The whole refund, including retries, keeps one key and one restocking decision. */
+    refundRequest: v.optional(v.object({
+      paymentId: v.string(),
+      operationId: v.string(),
+      restock: v.boolean(),
+      requestedAt: v.number(),
+      requestedBy: v.string(),
+      submitted: v.optional(v.literal(true)),
+      state: v.optional(v.union(
+        v.literal("queued"), v.literal("submitted"), v.literal("uncertain"), v.literal("failed"),
+      )),
+    })),
     /**
      * When Mercado Pago reported the paying payment refunded or charged
      * back, and the order's sale was given back (see
-     * storeServer.recordPayment). Absent while the money is the business's.
+     * storeServer.recordCheckout). Absent while the money is the business's.
      */
     refundedAt: v.optional(v.number()),
     /**
@@ -1088,7 +1090,8 @@ export default defineSchema({
     returnSaleId: v.optional(v.id("sales")),
   })
     .index("by_org_createdAt", ["orgId", "createdAt"])
-    .index("by_store_operation", ["storeId", "operationId"])
+    .index("by_store_active", ["storeId", "accountInUse"])
+    .index("by_store_token", ["storeId", "accessToken"])
     /** The expiry sweep: pending orders, oldest first. */
     .index("by_status_createdAt", ["status", "createdAt"])
     /** The orders with a payment for the business to review. */
@@ -1096,7 +1099,7 @@ export default defineSchema({
 
   /**
    * Fixed-window counters that cap how often one client may do something
-   * expensive (place an order: each creates a Mercado Pago preference).
+   * expensive (place an order and reserve its stock).
    * One row per key, reset when its window passes; the expiry sweep
    * deletes the stale ones.
    */
