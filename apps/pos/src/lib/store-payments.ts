@@ -3,7 +3,7 @@
  * Only an order-level result can settle it. Splits inside one checkout are
  * one payment here. Two paid checkouts are two separate charges.
  */
-export interface StoreCheckout {
+export interface StorePayment {
   id: string;
   status: string;
   statusDetail?: string;
@@ -11,6 +11,9 @@ export interface StoreCheckout {
   currency: string;
   paidCents?: number;
   refundedCents?: number;
+}
+
+export interface StoreCheckout extends StorePayment {
   updatedAt: number;
   fullChargeback?: boolean;
 }
@@ -55,12 +58,12 @@ export function moneyReturned(checkout: StoreCheckout): boolean {
   );
 }
 
-export function isPartial(checkout: StoreCheckout): boolean {
+export function isPartial(checkout: StorePayment): boolean {
   return checkout.statusDetail === "partially_refunded" || (checkout.refundedCents ?? 0) > 0;
 }
 
 /** A full refund is safe only on a processed checkout with no prior refund. */
-export function refundable(checkout: StoreCheckout): boolean {
+export function refundable(checkout: StorePayment): boolean {
   return (
     checkout.status === "processed" &&
     !isPartial(checkout) &&
@@ -68,7 +71,7 @@ export function refundable(checkout: StoreCheckout): boolean {
   );
 }
 
-export function paysOrder(checkout: StoreCheckout, totalCents: number): boolean {
+export function paysOrder(checkout: StorePayment, totalCents: number): boolean {
   return (
     refundable(checkout) &&
     checkout.currency === "ARS" &&
@@ -99,6 +102,12 @@ function underWay(status: string): boolean {
   return status === "processing" || status === "action_required";
 }
 
+function hasOpenCheckout(order: OrderPayments) {
+  return (
+    order.checkouts?.some(({ status }) => status === "created" || underWay(status)) ?? false
+  );
+}
+
 /** Includes unknown states, which must not silently enable another payment. */
 export function unmatchedCheckouts(order: OrderPayments): StoreCheckout[] {
   return (order.checkouts ?? []).filter(
@@ -114,6 +123,7 @@ export function unmatchedCheckouts(order: OrderPayments): StoreCheckout[] {
 export function hasPaymentToReview(order: OrderPayments): boolean {
   const paying = payingCheckout(order);
   return (
+    (order.status === "expired" && hasOpenCheckout(order)) ||
     unmatchedCheckouts(order).some((checkout) => !moneyReturned(checkout)) ||
     (!!paying && !moneyReturned(paying) && !paysOrder(paying, order.totalCents)) ||
     order.refundRequest?.state === "uncertain" ||
@@ -147,6 +157,7 @@ export function orderState(order: OrderPayments): StoreOrderState {
   const checkouts = order.checkouts;
   if (checkouts.some((checkout) => checkout.status === "charged_back")) return "charged_back";
   if (unmatchedCheckouts(order).some((checkout) => !moneyReturned(checkout))) return "review";
+  if (order.status === "expired" && hasOpenCheckout(order)) return "processing";
   if (checkouts.some((checkout) => underWay(checkout.status))) return "processing";
   if (checkouts.some((checkout) => checkout.status === "refunded")) return "refunded";
   if (order.status !== "pending") return order.status;
@@ -163,7 +174,7 @@ export function paymentFlags(order: OrderPayments) {
   const state = orderState(order);
   const busy =
     canPay(state) ||
-    order.checkouts?.some(({ status }) => status === "created" || underWay(status)) ||
+    hasOpenCheckout(order) ||
     state === "refunding" ||
     (!!order.refundRequest && order.refundRequest.state !== "failed") ||
     review;

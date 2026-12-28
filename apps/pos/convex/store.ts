@@ -358,16 +358,20 @@ async function orderRow(ctx: QueryCtx, order: Doc<"storeOrders">) {
     })),
     totalCents: order.totalCents,
     state,
-    payment: payingCheckout(order),
+    payment: order.checkouts ? payingCheckout(order) : order.payment,
     paidAt: order.paidAt,
     offlinePayment: order.offlinePayment,
     pickedUpAt: order.pickedUpAt,
-    unmatchedPayments: unmatchedCheckouts(order),
-    refund: order.refundRequest && {
-      paymentId: order.refundRequest.paymentId,
-      state: order.refundRequest.state,
-    },
+    unmatchedPayments: order.checkouts
+      ? unmatchedCheckouts(order)
+      : (order.unmatchedPayments ?? []),
+    refund: order.checkouts &&
+      order.refundRequest && {
+        paymentId: order.refundRequest.paymentId,
+        state: order.refundRequest.state,
+      },
     canClose: payable && sameAccount,
+    canPickUp: !!order.checkouts && state === "paid",
     canRefresh: sameAccount && !!order.checkouts?.length,
     otherAccount: !sameAccount && !!order.checkouts?.length,
     paymentLink:
@@ -501,7 +505,12 @@ export const resumeRefund = mutation({
     const orgId = await requireAdminOrgId(ctx);
     const order = await ctx.db.get(orderId);
     const request = order?.refundRequest;
-    if (!order || order.orgId !== orgId || !request || request.state !== "uncertain") {
+    if (
+      !order?.checkouts ||
+      order.orgId !== orgId ||
+      !request ||
+      request.state !== "uncertain"
+    ) {
       throw new ConvexError("No hay una devolución pendiente de confirmar.");
     }
     const refundRequest = {
@@ -523,7 +532,7 @@ export const setPickedUp = mutation({
   handler: async (ctx, { orderId, pickedUp }) => {
     const orgId = await requireOrgId(ctx);
     const order = await ctx.db.get(orderId);
-    if (!order || order.orgId !== orgId || orderState(order) !== "paid") {
+    if (!order?.checkouts || order.orgId !== orgId || orderState(order) !== "paid") {
       throw new ConvexError("El pedido no está pagado.");
     }
     await ctx.db.patch(orderId, {

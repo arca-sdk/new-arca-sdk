@@ -275,6 +275,24 @@ it("reuses a payable checkout, replaces a failed one and never reopens a paid on
   expect(provider.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
 });
 
+it("lets two tabs finish opening the same checkout only while it is still payable", async () => {
+  const { t, orderId, row, sync } = await setup();
+  const key = randomUUID();
+  const begin = (key: string) =>
+    t.mutation(internal.storeServer.beginCheckout, { orderId, key });
+  expect(await begin(key)).toMatchObject({ opening: { key } });
+  expect(await begin(randomUUID())).toMatchObject({ opening: { key } });
+  const attach = (url: string) =>
+    t.mutation(internal.storeServer.attachCheckout, { orderId, key, checkoutId, url });
+  expect(await attach(checkoutUrl)).toBe(checkoutUrl);
+  expect(await attach("different")).toBe(checkoutUrl);
+  expect((await row())?.checkouts).toHaveLength(1);
+  await sync("processing");
+  expect(await attach(checkoutUrl)).toBeNull();
+  await sync("processed");
+  expect(await attach(checkoutUrl)).toBeNull();
+});
+
 it("recovers creation failures on the same private order with the same POST body and key", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const { start, open, provider, read, stock } = await setup();
@@ -304,6 +322,48 @@ it("expires an abandoned reservation once and leaves the physical ledger untouch
   expect(await t.run((ctx) => ctx.db.query("stockMovements").collect())).toEqual([]);
 });
 
+it("holds the last unit until the expiry check discovers an on-time payment", async () => {
+  const { t, orderId, start, tick, provider, response, place, stock, read, sales } =
+    await setup();
+  await start();
+  provider.mockResolvedValueOnce(response("created"));
+  await tick(61_000);
+  const paid = response("processed");
+  provider
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(paid);
+  vi.setSystemTime(now + STORE_ORDER_TTL_MS + 1000);
+  await t.mutation(internal.storeServer.expire, { orderId });
+  expect((await stock())?.storeReserved).toBe(1);
+  await expect(place({ token: "3".repeat(64) })).rejects.toThrow("agotó");
+  await tick(10);
+  expect((await read())?.state).toBe("paid");
+  expect((await stock())?.storeReserved).toBeUndefined();
+  expect((await stock())?.stockQuantity).toBe(0);
+  expect(await sales()).toHaveLength(1);
+});
+
+it.each(["created", "processing", "action_required"])(
+  "holds stock while an expired %s checkout is unresolved and releases it once on closure",
+  async (status) => {
+    const { t, orderId, start, sync, stock, read, place, review } = await setup();
+    await start();
+    await sync(status);
+    vi.setSystemTime(now + STORE_ORDER_TTL_MS + 1000);
+    await t.mutation(internal.storeServer.expire, { orderId });
+    expect(await read()).toMatchObject({ state: "processing", canPay: false });
+    expect((await review()).page[0]).toMatchObject({ canRefresh: true, canClose: false });
+    expect((await stock())?.storeReserved).toBe(1);
+    await sync("canceled");
+    expect((await read())?.state).toBe("expired");
+    expect((await review()).page).toEqual([]);
+    expect((await stock())?.storeReserved).toBeUndefined();
+    await place({ token: "3".repeat(64) });
+    await sync("canceled");
+    expect((await stock())?.storeReserved).toBe(1);
+  },
+);
+
 it.each([true, false])(
   "rechecks inventory for late payment, replacement hold = %s",
   async (replaced) => {
@@ -311,6 +371,7 @@ it.each([true, false])(
     await start();
     vi.setSystemTime(now + STORE_ORDER_TTL_MS + 1);
     await t.mutation(internal.storeServer.expire, { orderId });
+    await sync("canceled");
     if (replaced) await place({ token: randomBytes(32).toString("hex") });
     await sync("processed");
     expect((await read())?.state).toBe(replaced ? "review" : "paid");
@@ -433,7 +494,7 @@ it("keeps partial refunds in review and declines a full refund, even after anoth
   expect(await sales()).toHaveLength(1);
 });
 
-it("serializes refund requests, retries with one idempotency key and restocks exactly once", async () => {
+it.each([423, 503])("retries a %i refund with one key and one restock", async (status) => {
   const {
     start,
     sync,
@@ -473,9 +534,10 @@ it("serializes refund requests, retries with one idempotency key and restocks ex
   ).rejects.toThrow("Tienda");
   provider
     .mockResolvedValueOnce(response("processed"))
-    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status }))
     .mockResolvedValueOnce(response("processed"));
   await tick(50);
+  expect((await row())?.refundRequest).toMatchObject({ state: "queued", restock: true });
   expect((await read())?.state).toBe("refunding");
   provider
     .mockResolvedValueOnce(response("processed"))
@@ -627,6 +689,38 @@ it("keeps checkout credentials out of the buyer and staff projections", async ()
   await sync("processing");
   expect((await orders()).page[0]?.paymentLink).toBeUndefined();
   expect(await admin.query(api.store.getStore)).not.toHaveProperty("mercadoPagoWebhookSecret");
+});
+
+it("shows historical Preferences refunds and extra charges without Orders controls", async () => {
+  const { t, orderId, admin, orders, refund } = await setup();
+  const payment = { id: "123", status: "approved", amountCents: 5000, currency: "ARS" };
+  const extra = { ...payment, id: "456" };
+  await t.run((ctx) =>
+    ctx.db.patch(orderId, {
+      checkouts: undefined,
+      collectorId: undefined,
+      status: "paid",
+      payment: { ...payment, refundedCents: 1000 },
+      unmatchedPayments: [extra],
+    }),
+  );
+  const order = (await orders()).page[0]!;
+  expect(order).toMatchObject({
+    state: "review",
+    payment: { ...payment, refundedCents: 1000 },
+    unmatchedPayments: [extra],
+    canClose: false,
+    canRefresh: false,
+  });
+  expect(order.paymentLink).toBeUndefined();
+  await expect(
+    admin.mutation(api.store.requestRefund, { ...refund, paymentId: extra.id }),
+  ).rejects.toThrow();
+  await t.run((ctx) => ctx.db.patch(orderId, { payment }));
+  expect((await orders()).page[0]).toMatchObject({ state: "paid", canPickUp: false });
+  await expect(
+    admin.mutation(api.store.setPickedUp, { orderId, pickedUp: true }),
+  ).rejects.toThrow();
 });
 
 it("preserves the order's custom host in the return URL and refuses an unrelated store domain", async () => {

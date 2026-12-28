@@ -27,7 +27,12 @@ import {
 } from "@arca-sdk/ui/components/alert-dialog";
 import { useOperationId } from "@arca-sdk/ui/lib/operation-id";
 import { api } from "../../../convex/_generated/api";
-import { isPartial, paysOrder, refundable } from "#/lib/store-payments";
+import {
+  isPartial,
+  paysOrder,
+  refundable,
+  type StorePayment as OrderPayment,
+} from "#/lib/store-payments";
 
 function message(error: unknown) {
   return error instanceof ConvexError && typeof error.data === "string"
@@ -36,7 +41,6 @@ function message(error: unknown) {
 }
 
 type OrderRow = FunctionReturnType<typeof api.store.listOrders>["page"][number];
-type OrderPayment = OrderRow["unmatchedPayments"][number];
 
 /** Whether a payment is the one that paid its order. */
 function isPayingPayment(order: OrderRow, payment: OrderPayment): boolean {
@@ -149,7 +153,7 @@ function unmatchedPaymentNote(order: OrderRow, payment: OrderPayment): string {
   if (isPartial(payment))
     return `Devolución parcial (${operation}). Revisá el cobro en Mercado Pago.`;
   if (payment.status !== "processed")
-    return `Revisá el cobro en Mercado Pago (${operation}, ${payment.status}).`;
+    return `Revisá el cobro de ${paymentAmount(payment)} en Mercado Pago (${operation}, ${payment.status}).`;
   if (order.status === "paid")
     return `Cobro adicional de ${paymentAmount(payment)} (${operation}). Revisá si corresponde devolverlo.`;
   if (order.status === "cancelled")
@@ -380,7 +384,7 @@ function OrderItem({ order, isAdmin }: { order: OrderRow; isAdmin: boolean }) {
   const resume = useMutation({ mutationFn: useConvexMutation(api.store.resumeRefund) });
   const pickup = useMutation({ mutationFn: useConvexMutation(api.store.setPickedUp) });
   const { payment, refund } = order;
-  const busy = order.otherAccount || (refund !== undefined && refund.state !== "failed");
+  const busy = !order.canRefresh || (refund !== undefined && refund.state !== "failed");
   const canRefundSale = payment && refundable(payment) && !order.saleGivenBack;
   const refunding =
     !busy &&
@@ -461,7 +465,7 @@ function OrderItem({ order, isAdmin }: { order: OrderRow; isAdmin: boolean }) {
             {refresh.isPending ? "Consultando…" : "Actualizar pago"}
           </Button>
         )}
-        {isAdmin && refund?.state === "uncertain" && (
+        {isAdmin && order.canRefresh && refund?.state === "uncertain" && (
           <Button
             size="sm"
             variant="outline"
@@ -471,7 +475,7 @@ function OrderItem({ order, isAdmin }: { order: OrderRow; isAdmin: boolean }) {
             Retomar devolución
           </Button>
         )}
-        {order.state === "paid" && (
+        {order.canPickUp && (
           <Button
             size="sm"
             variant="outline"

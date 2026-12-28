@@ -124,7 +124,7 @@ function CartPage() {
         {store?.acceptsOrders ? (
           <CheckoutForm
             slug={slug}
-            lines={sellable.map(({ productId, quantity }) => ({ productId, quantity }))}
+            lines={cart.lines}
             quotedTotalCents={totals.totalCents}
             checkoutNote={store.checkoutNote}
             blocked={problem}

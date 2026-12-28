@@ -32,6 +32,7 @@ import {
   newerCheckout,
   orderState,
   paysOrder,
+  type StoreCheckout,
 } from "../src/lib/store-payments";
 
 type Order = Doc<"storeOrders">;
@@ -234,6 +235,16 @@ function payable(order: Order) {
   );
 }
 
+/** Accept only the latest checkout, with the amount the buyer agreed to. */
+function reusableUrl(order: Order, checkedId: string | undefined) {
+  const last = order.checkouts?.at(-1);
+  if (!last || last.status !== "created" || last.id !== checkedId) return null;
+  if (last.currency !== "ARS" || last.amountCents !== order.totalCents) {
+    throw new ConvexError("El importe no coincide con el pedido. Comunicate con la tienda.");
+  }
+  return order.checkoutUrl ?? null;
+}
+
 /**
  * Re-read after the provider lookup, so an approval, cancellation, or
  * another tab attaching a new checkout while we waited wins. Requests
@@ -257,16 +268,9 @@ export const beginCheckout = internalMutation({
         "Ya no hay stock para este pedido. Antes de pagar, comunicate con la tienda.",
       );
     }
-    const last = order.checkouts.at(-1);
-    if (last?.status === "created") {
-      if (last.currency !== "ARS" || last.amountCents !== order.totalCents) {
-        throw new ConvexError(
-          "El importe no coincide con el pedido. Comunicate con la tienda.",
-        );
-      }
-      return last.id === args.checkedId && order.checkoutUrl
-        ? { kind: "reuse" as const, url: order.checkoutUrl }
-        : null;
+    if (order.checkouts.at(-1)?.status === "created") {
+      const url = reusableUrl(order, args.checkedId);
+      return url ? { kind: "reuse" as const, url } : null;
     }
     if (order.checkouts.length >= 20) {
       throw new ConvexError("Se agotaron los intentos de pago. Comunicate con la tienda.");
@@ -292,9 +296,11 @@ export const attachCheckout = internalMutation({
   handler: async (ctx, { orderId, key, checkoutId, url }) => {
     const order = await ctx.db.get(orderId);
     if (!order?.checkouts) return null;
-    // An idempotent POST can return again after an approval in another tab.
-    if (order.checkouts.some((entry) => entry.id === checkoutId)) return null;
     const store = await ctx.db.get(order.storeId);
+    // Racing POSTs share one provider key. Never revive a superseded or paid link.
+    if (order.checkouts.some((entry) => entry.id === checkoutId)) {
+      return store?.enabled && payable(order) ? reusableUrl(order, checkoutId) : null;
+    }
     const current = order.opening?.key === key;
     const usable = current && store?.enabled && payable(order);
     if (current) {
@@ -320,6 +326,10 @@ export const attachCheckout = internalMutation({
     return usable ? url : null;
   },
 });
+
+function closedWithoutSale(checkout: StoreCheckout) {
+  return endedUnpaid(checkout.status) || moneyReturned(checkout);
+}
 
 /** Stock movements describe physical sales and returns, never reservations. */
 async function release(ctx: MutationCtx, order: Order) {
@@ -507,7 +517,15 @@ export const recordCheckout = internalMutation({
         attempt: 0,
       });
     }
-    if (!paid && returned && !order.saleId && order.reservations) await release(ctx, order);
+    if (
+      !paid &&
+      !order.saleId &&
+      order.reservations &&
+      (order.status === "expired" || checkouts.some(moneyReturned)) &&
+      checkouts.every(closedWithoutSale)
+    ) {
+      await release(ctx, order);
+    }
     await ctx.db.patch(order._id, {
       checkouts,
       refundRequest,
@@ -627,14 +645,18 @@ export const checkRefund = internalMutation({
 
 async function expireOne(ctx: MutationCtx, order: Order) {
   if (order.status !== "pending" || order.createdAt + STORE_ORDER_TTL_MS > Date.now()) return;
-  await release(ctx, order);
+  // Stop new checkouts at the deadline. Keep the units until Mercado Pago
+  // confirms closure, since an on-time payment may still be in flight.
+  if (order.reservations && order.checkouts?.every(closedWithoutSale)) {
+    await release(ctx, order);
+  }
   await ctx.db.patch(order._id, {
     status: "expired",
     checkoutUrl: undefined,
     ...paymentFlags({ ...order, status: "expired" }),
   });
   const last = order.checkouts?.at(-1);
-  if (last && !endedUnpaid(last.status) && !moneyReturned(last)) {
+  if (last && !closedWithoutSale(last)) {
     await ctx.scheduler.runAfter(0, internal.storePayments.reconcile, {
       orderId: order._id,
       checkoutId: last.id,

@@ -687,8 +687,11 @@ solo se ofrece retiro. El negocio indica cómo y cuándo retirar el pedido.
   registrar un pago se comprueba la disponibilidad otra vez, sin usar las
   reservas de otros pedidos. Si la caja vendió la última unidad o un pago
   tardío llega sin stock, el cobro queda en **Cobros para revisar** para
-  devolverlo. La reserva se libera al pagar, al cancelar o al vencer. Solo
-  las ventas y devoluciones mueven el stock físico y su historial.
+  devolverlo. Al vencer el plazo se bloquean los nuevos intentos de pago.
+  Si quedó un checkout abierto, la tienda mantiene la reserva hasta confirmar
+  el resultado con Mercado Pago. Mientras tanto, el pedido figura en
+  **Cobros para revisar**. Solo las ventas y devoluciones mueven el stock
+  físico y su historial.
 - **Pago con Checkout Pro.** Usamos la
   [API de Orders](https://www.mercadopago.com.ar/developers/es/docs/checkout-pro-orders/create-order).
   El carrito guarda el token privado del pedido en la pestaña antes de

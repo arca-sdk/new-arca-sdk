@@ -23,7 +23,9 @@ export class MercadoPagoError extends Schema.TaggedError<MercadoPagoError>()(
   { status: Schema.Number, code: Schema.optional(Schema.String) },
 ) {
   get retryable() {
-    return this.status === 408 || this.status === 429 || this.status >= 500;
+    return (
+      this.status === 408 || this.status === 423 || this.status === 429 || this.status >= 500
+    );
   }
 
   override get message() {
