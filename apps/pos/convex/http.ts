@@ -1,5 +1,6 @@
 import { reportFailure, reportingErrors } from "@arca-sdk/telemetry/convex";
 import { httpRouter } from "convex/server";
+import { isCheckoutId } from "../src/lib/store-payments";
 import {
   isValidRebillSignature,
   readRebillNotification,
@@ -83,6 +84,29 @@ http.route({
     }
     await ctx.runMutation(internal.billing.receiveNotification, notification);
     return new Response(null, { status: 200 });
+  })),
+});
+
+/**
+ * The signed data.id in the query is the only checkout ID we use. Never
+ * accept a body claiming to have collected an amount or a payment status.
+ */
+http.route({
+  path: "/webhooks/mercadopago",
+  method: "POST",
+  handler: httpAction(reportingErrors("pos", "store.webhook", async (ctx, request) => {
+    const params = new URL(request.url).searchParams;
+    const storeId = params.get("store");
+    const id = params.get("data.id");
+    const type = params.get("type");
+    if (type && type !== "order") return new Response(null, { status: 200 });
+    if (!storeId || !id || !isCheckoutId(id)) return new Response(null, { status: 400 });
+    const signature = request.headers.get("x-signature");
+    if (!signature) return new Response(null, { status: 401 });
+    const status = await ctx.runAction(internal.storePayments.webhook, {
+      storeId, id, signature, requestId: request.headers.get("x-request-id") ?? "",
+    });
+    return new Response(null, { status });
   })),
 });
 

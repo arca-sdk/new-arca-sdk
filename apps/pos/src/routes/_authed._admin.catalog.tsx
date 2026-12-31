@@ -1288,6 +1288,11 @@ function ProductRow({
             {product.stockQuantity}
           </span>
         )}
+        {product.storeReserved !== undefined && (
+          <span className="block text-xs text-muted-foreground">
+            {product.storeReserved} en reserva
+          </span>
+        )}
       </TableCell>
       <TableCell className="text-right whitespace-normal wrap-anywhere">
         {applied.discount ? (

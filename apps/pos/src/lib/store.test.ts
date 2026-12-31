@@ -3,7 +3,6 @@ import {
   availableUnits,
   buyerProblem,
   centsLeftToReturn,
-  hasPaymentToReview,
   linesLeftToReturn,
   isImageOfProduct,
   isOwnProductImage,
@@ -11,7 +10,6 @@ import {
   normalizeBuyer,
   normalizeStoreSlug,
   orderPageUrl,
-  paymentUpdate,
   REFUND_REQUEST_HOLD_MS,
   refundInFlight,
   storeCartTotals,
@@ -62,9 +60,7 @@ describe("buyerProblem", () => {
     expect(buyerProblem({ ...buyer, name: "A" })).toMatch(/nombre/);
     expect(buyerProblem({ ...buyer, email: "ana@" })).toMatch(/email/);
     expect(buyerProblem({ ...buyer, phone: "1234" })).toMatch(/teléfono/);
-    expect(buyerProblem({ ...buyer, phone: "11 5555 1234 int. 2" })).toMatch(
-      /teléfono/,
-    );
+    expect(buyerProblem({ ...buyer, phone: "11 5555 1234 int. 2" })).toMatch(/teléfono/);
   });
 });
 
@@ -136,12 +132,12 @@ describe("isOwnProductImage", () => {
         pathname,
       }),
     ).toBe(false);
-    expect(
-      isOwnProductImage("org_1", { url: url.replace("https:", "http:"), pathname }),
-    ).toBe(false);
-    expect(
-      isOwnProductImage("org_1", { url, pathname: "products/org_1/other.webp" }),
-    ).toBe(false);
+    expect(isOwnProductImage("org_1", { url: url.replace("https:", "http:"), pathname })).toBe(
+      false,
+    );
+    expect(isOwnProductImage("org_1", { url, pathname: "products/org_1/other.webp" })).toBe(
+      false,
+    );
     expect(isOwnProductImage("org_1", { url: `${url}?x=1`, pathname })).toBe(false);
     expect(isOwnProductImage("org_1", { url: "not a url", pathname })).toBe(false);
   });
@@ -177,127 +173,10 @@ describe("isImageOfProduct", () => {
   });
 });
 
-describe("paymentUpdate", () => {
-  const approved = {
-    id: "p1",
-    status: "approved",
-    amountCents: 1_000,
-    currency: "ARS",
-  };
-  const pending = { status: "pending" as const, totalCents: 1_000 };
-
-  it("pays an unpaid order with an approved payment of its exact total in pesos", () => {
-    expect(paymentUpdate(pending, approved)).toEqual({ kind: "pay" });
-    expect(paymentUpdate({ ...pending, status: "expired" }, approved)).toEqual({ kind: "pay" });
-  });
-
-  it("keeps the latest attempt of an unpaid order", () => {
-    const rejected = { ...approved, status: "rejected" };
-    expect(paymentUpdate(pending, rejected)).toEqual({ kind: "patch", payment: rejected });
-  });
-
-  it("sets aside an approved payment for another amount or currency", () => {
-    const short = { ...approved, amountCents: 900 };
-    expect(paymentUpdate(pending, short)).toEqual({
-      kind: "patch",
-      payment: short,
-      unmatchedPayments: [short],
-    });
-    const dollars = { ...approved, id: "p2", currency: "USD" };
-    expect(paymentUpdate({ ...pending, unmatchedPayments: [short] }, dollars)).toEqual({
-      kind: "patch",
-      payment: dollars,
-      unmatchedPayments: [short, dollars],
-    });
-  });
-
-  it("sets aside a second approved payment of a paid order", () => {
-    const paid = { status: "paid" as const, totalCents: 1_000, payment: approved };
-    const second = { ...approved, id: "p2" };
-    expect(paymentUpdate(paid, second)).toEqual({
-      kind: "patch",
-      unmatchedPayments: [second],
-    });
-    expect(paymentUpdate(paid, { ...second, status: "rejected" })).toEqual({ kind: "ignore" });
-  });
-
-  it("follows the later states of the paying payment and of the ones set aside", () => {
-    const refunded = { ...approved, status: "refunded" };
-    const paid = { status: "paid" as const, totalCents: 1_000, payment: approved };
-    expect(paymentUpdate(paid, refunded)).toEqual({ kind: "patch", payment: refunded });
-
-    const second = { ...approved, id: "p2" };
-    const secondRefunded = { ...second, status: "refunded" };
-    expect(
-      paymentUpdate({ ...paid, unmatchedPayments: [second] }, secondRefunded),
-    ).toEqual({ kind: "patch", unmatchedPayments: [secondRefunded] });
-
-    const short = { ...approved, amountCents: 900 };
-    const shortRefunded = { ...short, status: "refunded" };
-    expect(
-      paymentUpdate({ ...pending, payment: short, unmatchedPayments: [short] }, shortRefunded),
-    ).toEqual({ kind: "patch", payment: shortRefunded, unmatchedPayments: [shortRefunded] });
-  });
-});
-
-describe("paymentUpdate with reads that arrive out of order", () => {
-  const approved = { id: "p1", status: "approved", amountCents: 1_000, currency: "ARS" };
-  const refunded = { ...approved, status: "refunded" };
-
-  it("never pays an order with an older read of a payment already refunded", () => {
-    expect(
-      paymentUpdate({ status: "pending", totalCents: 1_000, payment: refunded }, approved),
-    ).toEqual({ kind: "ignore" });
-  });
-
-  it("keeps a refund and an approval over older states of the same payment", () => {
-    const paid = { status: "paid" as const, totalCents: 1_000, payment: refunded };
-    expect(paymentUpdate(paid, approved)).toEqual({ kind: "ignore" });
-    expect(
-      paymentUpdate({ ...paid, payment: approved }, { ...approved, status: "in_process" }),
-    ).toEqual({ kind: "ignore" });
-    const second = { ...refunded, id: "p2" };
-    expect(
-      paymentUpdate({ ...paid, unmatchedPayments: [second] }, { ...second, status: "approved" }),
-    ).toEqual({ kind: "ignore" });
-    expect(
-      paymentUpdate({ ...paid, payment: refunded }, { ...approved, status: "charged_back" }),
-    ).toEqual({ kind: "patch", payment: { ...approved, status: "charged_back" } });
-  });
-
-  it("keeps a partial refund over an older read of the payment without it", () => {
-    const partly = { ...approved, refundedCents: 400 };
-    const paid = { status: "paid" as const, totalCents: 1_000, payment: partly };
-    expect(paymentUpdate(paid, approved)).toEqual({ kind: "ignore" });
-    expect(paymentUpdate(paid, { ...approved, refundedCents: 300 })).toEqual({ kind: "ignore" });
-    expect(paymentUpdate(paid, { ...approved, refundedCents: 700 })).toEqual({
-      kind: "patch",
-      payment: { ...approved, refundedCents: 700 },
-    });
-    // The full refund may come without its amount.
-    expect(paymentUpdate(paid, refunded)).toEqual({ kind: "patch", payment: refunded });
-  });
-
-  it("keeps a second payment seen refunded first, so its late approval changes nothing", () => {
-    const paid = { status: "paid" as const, totalCents: 1_000, payment: approved };
-    const second = { ...refunded, id: "p2" };
-    expect(paymentUpdate(paid, second)).toEqual({
-      kind: "patch",
-      unmatchedPayments: [second],
-    });
-    expect(
-      paymentUpdate({ ...paid, unmatchedPayments: [second] }, { ...second, status: "approved" }),
-    ).toEqual({ kind: "ignore" });
-  });
-});
-
-describe("hasPaymentToReview", () => {
-  it("is true while a set-aside payment is still approved", () => {
-    const payment = { id: "p1", status: "approved", amountCents: 1, currency: "ARS" };
-    expect(hasPaymentToReview([payment])).toBe(true);
-    expect(hasPaymentToReview([{ ...payment, status: "refunded" }])).toBe(false);
-    expect(hasPaymentToReview(undefined)).toBe(false);
-  });
+it("subtracts only held units, never exposing a negative availability", () => {
+  expect(availableUnits(9, 2)).toBe(7);
+  expect(availableUnits(1, 2)).toBe(0);
+  expect(availableUnits(undefined, 3)).toBeNull();
 });
 
 describe("linesLeftToReturn", () => {
@@ -335,7 +214,9 @@ describe("refundInFlight", () => {
   it("holds for a while after the refund was asked for", () => {
     const requestedAt = 1_000_000;
     expect(refundInFlight({ requestedAt }, requestedAt)).toBe(true);
-    expect(refundInFlight({ requestedAt }, requestedAt + REFUND_REQUEST_HOLD_MS - 1)).toBe(true);
+    expect(refundInFlight({ requestedAt }, requestedAt + REFUND_REQUEST_HOLD_MS - 1)).toBe(
+      true,
+    );
     expect(refundInFlight({ requestedAt }, requestedAt + REFUND_REQUEST_HOLD_MS)).toBe(false);
     expect(refundInFlight(undefined, requestedAt)).toBe(false);
   });

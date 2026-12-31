@@ -56,9 +56,8 @@ export function createConvexClient(token: string): ConvexHttpClient {
 }
 
 /**
- * A Convex client without a user, for the online store: its buyers have no
- * session, so what it does on their behalf goes through the functions that
- * take STORE_SERVER_SECRET instead (convex/storeServer.ts) or through the
+ * A Convex client without a user. The server authenticates cart submissions
+ * with the key derived from STORE_SERVER_SECRET. Other buyer reads use
  * public storefront queries.
  */
 export function createAnonymousConvexClient(): ConvexHttpClient {

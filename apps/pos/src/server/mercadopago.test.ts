@@ -3,16 +3,14 @@ import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { describe, expect, it, vi } from "vitest";
 import {
-  buenosAiresIso,
-  getPayment,
-  refundAndReconcile,
+  changeCheckout,
+  checkoutBody,
+  createCheckout,
+  getCheckout,
   runMercadoPago,
   isTestAccount,
   isValidWebhookSignature,
-  paymentsToRecord,
-  preferenceBody,
   statementDescriptor,
-  storePayment,
 } from "./mercadopago.ts";
 
 describe("isTestAccount", () => {
@@ -30,63 +28,54 @@ describe("isTestAccount", () => {
   });
 });
 
-describe("preferenceBody", () => {
-  const input = {
-    orderId: "order123",
-    storeName: "Almacén Don Pepe",
-    lines: [
-      { name: "Galletitas", quantity: 3, totalCents: 1_001 },
-      { name: "Yerba", quantity: 1, totalCents: 450_050 },
-    ],
-    buyer: { name: "Ana Pérez", email: "ana@example.com", phone: "+54 9 11 5555-1234" },
-    returnUrl: "https://pos.example/store/demo/order/order123?token=t",
-    notificationUrl: "https://pos.example/api/mercadopago/webhook?store=s1",
-    expiresAt: new Date("2026-10-09T15:00:00.000Z"),
-  };
+const input = {
+  orderId: "order123",
+  storeName: "Almacén Don Pepe",
+  lines: [
+    { name: "Galletitas", quantity: 3, totalCents: 1_001 },
+    { name: "Leche", quantity: 1, totalCents: 0 },
+    { name: "Yerba", quantity: 1, totalCents: 450_050 },
+  ],
+  buyer: { name: "Ana Pérez", email: "ana@example.com", phone: "+54 9 11 5555-1234" },
+  returnUrl: "https://pos.sur.uno/store/demo/order/order123?token=t",
+  durationMs: 29 * 60_000 + 55_000,
+};
 
-  it("charges each line as one item of its whole amount, adding up to the order", () => {
-    const body = preferenceBody(input);
-    expect(body.items).toEqual([
-      {
-        id: "1",
-        title: "Galletitas × 3",
-        quantity: 1,
-        unit_price: 10.01,
-        currency_id: "ARS",
+describe("checkoutBody", () => {
+  it("keeps promotion totals in exact cents and excludes delayed cash vouchers", () => {
+    expect(checkoutBody(input)).toStrictEqual({
+      type: "online",
+      processing_mode: "manual",
+      external_reference: "order123",
+      expiration_time: "PT29M",
+      total_amount: "4510.51",
+      items: [
+        { external_code: "1", title: "Galletitas × 3", quantity: 1, unit_price: "10.01" },
+        { external_code: "3", title: "Yerba", quantity: 1, unit_price: "4500.50" },
+      ],
+      payer: {
+        first_name: "Ana",
+        last_name: "Pérez",
+        email: input.buyer.email,
+        phone: { number: "5491155551234" },
       },
-      { id: "2", title: "Yerba", quantity: 1, unit_price: 4500.5, currency_id: "ARS" },
-    ]);
-    const cents = body.items.reduce((sum, item) => sum + Math.round(item.unit_price * 100), 0);
-    expect(cents).toBe(451_051);
-    expect(body.external_reference).toBe("order123");
-    expect(body.expiration_date_to).toBe("2026-10-09T12:00:00.000-03:00");
+      config: {
+        statement_descriptor: "Almacen Don P",
+        payment_method: { not_allowed_types: ["ticket"] },
+        online: {
+          success_url: input.returnUrl,
+          pending_url: input.returnUrl,
+          failure_url: input.returnUrl,
+          auto_return: "approved",
+        },
+      },
+    });
   });
 
-  it("sends the buyer's phone digits and the store's name for the card statement", () => {
-    const body = preferenceBody(input);
-    expect(body.payer).toEqual({
-      name: "Ana Pérez",
-      email: "ana@example.com",
-      phone: { number: "5491155551234" },
-    });
-    expect(body.statement_descriptor).toBe("Almacen Don P");
-    expect(preferenceBody({ ...input, storeName: "★★" })).not.toHaveProperty(
-      "statement_descriptor",
-    );
-  });
-
-  it("returns automatically and notifies only over HTTPS", () => {
-    expect(preferenceBody(input)).toMatchObject({
-      auto_return: "approved",
-      notification_url: input.notificationUrl,
-    });
-    const local = preferenceBody({
-      ...input,
-      returnUrl: "http://localhost:4001/store/demo/order/order123?token=t",
-      notificationUrl: undefined,
-    });
-    expect(local).not.toHaveProperty("auto_return");
-    expect(local).not.toHaveProperty("notification_url");
+  it("leaves auto-return out on localhost", () => {
+    expect(
+      checkoutBody({ ...input, returnUrl: "http://localhost:4001" }).config.online,
+    ).not.toHaveProperty("auto_return");
   });
 });
 
@@ -101,89 +90,6 @@ describe("statementDescriptor", () => {
   it("is undefined when the name has nothing printable", () => {
     expect(statementDescriptor("")).toBeUndefined();
     expect(statementDescriptor("★ ★")).toBeUndefined();
-  });
-});
-
-describe("buenosAiresIso", () => {
-  it("writes the instant in UTC−3", () => {
-    expect(buenosAiresIso(new Date("2026-01-01T02:30:00.000Z"))).toBe(
-      "2025-12-31T23:30:00.000-03:00",
-    );
-  });
-});
-
-describe("storePayment", () => {
-  it("keeps what was refunded of a payment, in cents", () => {
-    expect(
-      storePayment({
-        id: 987,
-        status: "approved",
-        status_detail: "partially_refunded",
-        transaction_amount: 4510.51,
-        transaction_amount_refunded: 1000.1,
-        currency_id: "ARS",
-      }),
-    ).toMatchObject({ amountCents: 451_051, refundedCents: 100_010 });
-  });
-
-  it("keeps the amount in exact cents", () => {
-    expect(
-      storePayment({
-        id: 987,
-        status: "approved",
-        status_detail: "accredited",
-        transaction_amount: 4510.51,
-        currency_id: "ARS",
-      }),
-    ).toEqual({
-      id: "987",
-      status: "approved",
-      statusDetail: "accredited",
-      amountCents: 451_051,
-      currency: "ARS",
-    });
-  });
-});
-
-describe("paymentsToRecord", () => {
-  const rejected = {
-    id: 1,
-    status: "rejected",
-    transaction_amount: 10,
-    currency_id: "ARS",
-    date_created: "2026-10-07T10:00:00.000-03:00",
-  };
-  const pending = {
-    ...rejected,
-    id: 2,
-    status: "in_process",
-    date_created: "2026-10-07T11:00:00.000-03:00",
-  };
-  const approved = {
-    ...rejected,
-    id: 3,
-    status: "approved",
-    date_created: "2026-10-07T09:00:00.000-03:00",
-  };
-  const approvedAgain = { ...approved, id: 4, date_created: "2026-10-07T12:00:00.000-03:00" };
-
-  it("keeps every payment that took money, oldest first", () => {
-    const refunded = {
-      ...approved,
-      id: 5,
-      status: "refunded",
-      date_created: "2026-10-07T08:00:00.000-03:00",
-    };
-    expect(
-      paymentsToRecord([approvedAgain, rejected, pending, approved, refunded]).map(
-        (payment) => payment.id,
-      ),
-    ).toEqual([5, 3, 4]);
-  });
-
-  it("keeps only the latest attempt when none is approved", () => {
-    expect(paymentsToRecord([rejected, pending]).map((payment) => payment.id)).toEqual([2]);
-    expect(paymentsToRecord([])).toEqual([]);
   });
 });
 
@@ -234,12 +140,16 @@ describe("isValidWebhookSignature", () => {
 });
 
 describe("Mercado Pago HTTP client", () => {
+  const id = "ORDTST01KS5AJ6HTK2HRQ3XJ3C2JCKP9";
   const paid = {
-    id: 987,
-    status: "approved",
-    transaction_amount: 10.5,
-    currency_id: "ARS",
+    id,
+    status: "processed",
+    status_detail: "accredited",
+    total_amount: "10.50",
+    total_paid_amount: "10.50",
+    currency: "ARS",
     external_reference: "order1",
+    last_updated_date: "2026-12-17T01:58:51.498000245Z",
   };
 
   function responses(...replies: Response[]) {
@@ -255,7 +165,7 @@ describe("Mercado Pago HTTP client", () => {
     try {
       const fetch = vi.fn<typeof globalThis.fetch>(() => new Promise<Response>(() => {}));
       const result = runMercadoPago(
-        getPayment("secret", "987").pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+        getCheckout("secret", id).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
       );
       const rejected = expect(result).rejects.toMatchObject({ _tag: "TimeoutError" });
       await vi.advanceTimersByTimeAsync(14_999);
@@ -269,72 +179,103 @@ describe("Mercado Pago HTTP client", () => {
     }
   });
 
-  it("accepts only a decoded payment, and maps just a 404 to a missing payment", async () => {
-    const fetch = responses(
-      Response.json({ ...paid, extra: "private" }),
-      Response.json({ ...paid, transaction_amount: "10.5" }),
-      new Response(null, { status: 404 }),
-      new Response("private content", { status: 401 }),
-    );
-    const read = () =>
-      runMercadoPago(
-        getPayment("secret", "987").pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
-      );
-    await expect(read()).resolves.toEqual(paid);
-    await expect(read()).rejects.toMatchObject({ _tag: "InvalidMercadoPagoResponse" });
-    await expect(read()).resolves.toBeNull();
-    await expect(read()).rejects.toMatchObject({ _tag: "MercadoPagoError", status: 401 });
-  });
-
-  function refund(fetch: typeof globalThis.fetch) {
-    const record = vi.fn(async () => {});
-    const dropRequest = vi.fn(async () => {});
-    const result = runMercadoPago(
-      refundAndReconcile("secret", "987", "refund-987-abc", { record, dropRequest }).pipe(
+  it("opens an order with a stable idempotency key and decodes its checkout URL", async () => {
+    const url = "https://www.mercadopago.com.ar/checkout/v1/redirect?order_id=" + id;
+    const fetch = responses(Response.json({ id, checkout_url: url }));
+    const result = await runMercadoPago(
+      createCheckout("secret", input, "attempt").pipe(
         Effect.provideService(FetchHttpClient.Fetch, fetch),
       ),
     );
-    return { record, dropRequest, result };
-  }
-
-  it("retries only the read and reconciles a refund whose first answer was lost", async () => {
-    const refunded = { ...paid, status: "refunded" };
-    const fetch = responses(
-      new Response(null, { status: 502 }),
-      new Response(null, { status: 503 }),
-      Response.json(refunded),
-    );
-    const { record, dropRequest, result } = refund(fetch);
-    await expect(result).resolves.toEqual({ status: "refunded" });
-    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET", "GET"]);
-    const headers = new Headers(fetch.mock.calls[0]?.[1]?.headers);
-    expect(headers.get("x-idempotency-key")).toBe("refund-987-abc");
-    expect(headers.get("authorization")).toBe("Bearer secret");
-    expect(record).toHaveBeenCalledWith("order1", refunded);
-    expect(dropRequest).not.toHaveBeenCalled();
+    expect(result).toEqual({ id, url });
+    const [endpoint, request] = fetch.mock.calls[0]!;
+    expect(String(endpoint)).toBe("https://api.mercadopago.com/v1/orders");
+    expect(request?.method).toBe("POST");
+    expect(new Headers(request?.headers).get("x-idempotency-key")).toBe("attempt");
   });
 
-  it.each([400, 500])(
-    "drops the refund request only on a definitive refusal (%i)",
-    async (status) => {
-      const { record, dropRequest, result } = refund(
-        responses(new Response(null, { status }), Response.json(paid)),
+  it.each([
+    { id: "invalid", checkout_url: "https://example.org" },
+    { id, checkout_url: "javascript:alert(1)" },
+    { id, checkout_url: "" },
+    { id, init_point: "https://example.org" },
+  ])("rejects an unusable checkout %j", async (raw) => {
+    const result = runMercadoPago(
+      createCheckout("secret", input, "attempt").pipe(
+        Effect.provideService(FetchHttpClient.Fetch, responses(Response.json(raw))),
+      ),
+    );
+    await expect(result).rejects.toMatchObject({ _tag: "InvalidMercadoPagoResponse" });
+  });
+
+  it("reads a single aggregate result for a split payment, with provider time", async () => {
+    const fetch = responses(
+      Response.json({
+        ...paid,
+        transactions: { payments: [{ amount: "4.00" }, { amount: "6.50" }] },
+      }),
+    );
+    const result = await runMercadoPago(
+      getCheckout("secret", id).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+    );
+    expect(result).toMatchObject({
+      reference: "order1",
+      checkout: {
+        id,
+        status: "processed",
+        statusDetail: "accredited",
+        currency: "ARS",
+        amountCents: 1050,
+        paidCents: 1050,
+        updatedAt: Date.parse("2026-12-17T01:58:51.498Z"),
+      },
+    });
+    expect(String(fetch.mock.calls[0]![0])).toBe(`https://api.mercadopago.com/v1/orders/${id}`);
+  });
+
+  it.each([
+    { id: id + "X" },
+    { total_amount: "10.501" },
+    { total_amount: "1e1" },
+    { total_amount: "NaN" },
+    { total_paid_amount: "100.001" },
+    { total_refunded_amount: "-3" },
+  ])("rejects invalid or mismatched order data %j", async (invalid) => {
+    const result = runMercadoPago(
+      getCheckout("secret", id).pipe(
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          responses(Response.json({ ...paid, ...invalid })),
+        ),
+      ),
+    );
+    await expect(result).rejects.toMatchObject({ _tag: "InvalidMercadoPagoResponse" });
+  });
+
+  it.each(["refund", "cancel"] as const)(
+    "sends a bodyless %s and accepts an already completed operation",
+    async (operation) => {
+      const code = operation === "refund" ? "order_already_refunded" : "order_already_canceled";
+      const fetch = responses(
+        new Response(null, { status: 204 }),
+        Response.json({ errors: [{ code }] }, { status: 409 }),
+        Response.json({ errors: [{ code: "other" }] }, { status: 429 }),
       );
-      await expect(result).rejects.toMatchObject({ _tag: "MercadoPagoError", status });
-      expect(record).toHaveBeenCalledWith("order1", paid);
-      expect(dropRequest).toHaveBeenCalledTimes(status === 400 ? 1 : 0);
+      const send = () =>
+        runMercadoPago(
+          changeCheckout("secret", id, operation, "key").pipe(
+            Effect.provideService(FetchHttpClient.Fetch, fetch),
+          ),
+        );
+      await send();
+      await send();
+      await expect(send()).rejects.toMatchObject({ status: 429, retryable: true });
+      for (const [url, init] of fetch.mock.calls) {
+        expect(String(url)).toBe(`https://api.mercadopago.com/v1/orders/${id}/${operation}`);
+        expect(init?.method).toBe("POST");
+        expect(init?.body).toBeUndefined();
+        expect(new Headers(init?.headers).get("x-idempotency-key")).toBe("key");
+      }
     },
   );
-
-  it("keeps an unconfirmed refund if the payment cannot be read back", async () => {
-    const { record, dropRequest, result } = refund(
-      responses(Response.json({ id: 111 }), new Response("invalid"), new Response("invalid")),
-    );
-    await expect(result).rejects.toMatchObject({
-      _tag: "InvalidMercadoPagoResponse",
-      operation: "payment",
-    });
-    expect(record).not.toHaveBeenCalled();
-    expect(dropRequest).not.toHaveBeenCalled();
-  });
 });

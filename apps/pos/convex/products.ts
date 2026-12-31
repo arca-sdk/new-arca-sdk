@@ -102,6 +102,7 @@ type ProductFields = Omit<
   | "orgId"
   | "barcode"
   | "stockQuantity"
+  | "storeReserved"
   | "deletedAt"
   | "labelChangedAt"
   | "labelPending"
@@ -786,6 +787,9 @@ export const upsertProduct = mutation({
           reason: "stock-not-integer",
         });
       }
+      if (current?.storeReserved && args.stockQuantity === null) {
+        return yield* new InvalidProductError({ reason: "store-reservation" });
+      }
       const storeListing = args.storeListing && {
         published: args.storeListing.published,
         description: args.storeListing.description?.trim(),
@@ -1075,6 +1079,9 @@ export const removeProduct = mutation({
       const product = yield* Effect.promise(() => ctx.db.get(args.id));
       if (!product || product.orgId !== orgId) return yield* new ProductNotFoundError({});
       if (product.deletedAt !== undefined) return;
+      if (product.storeReserved) {
+        return yield* new InvalidProductError({ reason: "store-reservation" });
+      }
       const catalogVersion = yield* bumpCatalogVersion(ctx, orgId);
       yield* Effect.promise(() => ctx.db.patch(args.id, { deletedAt: Date.now(), catalogVersion }));
     }),

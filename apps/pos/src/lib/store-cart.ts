@@ -79,9 +79,7 @@ export function setCartQuantity(
 ): StoreCartLine[] {
   if (quantity < 1) return removeFromCart(lines, productId);
   return lines.map((line) =>
-    line.productId === productId
-      ? { productId, quantity: clampQuantity(quantity) }
-      : line,
+    line.productId === productId ? { productId, quantity: clampQuantity(quantity) } : line,
   );
 }
 
@@ -103,10 +101,37 @@ export function cartStorageKey(slug: string): string {
 }
 
 /**
- * Where the browser remembers the order it last sent to pay, so the order
- * page empties the cart once that order is paid, and only then: a buyer
- * who comes back from Mercado Pago without paying still has the cart.
+ * The private order token stays in this tab only. Save it before submitting:
+ * if the response gets lost, the cart can still find its own reservation.
  */
 export function pendingCheckoutKey(slug: string): string {
   return `store-checkout:${slug}`;
+}
+
+export function checkoutTokenForCart(raw: string | null, lines: readonly StoreCartLine[]) {
+  if (!raw) return null;
+  try {
+    const saved = JSON.parse(raw) as { token?: string; lines?: StoreCartLine[] };
+    if (
+      typeof saved.token !== "string" ||
+      !/^[a-f0-9]{64}$/.test(saved.token) ||
+      !Array.isArray(saved.lines) ||
+      lines.length !== saved.lines.length
+    )
+      return null;
+    return lines.every(
+      ({ productId, quantity }, i) =>
+        saved.lines?.[i]?.productId === productId && saved.lines?.[i]?.quantity === quantity,
+    )
+      ? saved.token
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function newCheckoutToken(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 }

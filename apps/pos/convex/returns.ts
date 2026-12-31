@@ -260,7 +260,10 @@ export const recordSaleReturn = mutation({
     const order = ticket.row.storeOrderId
       ? await ctx.db.get(ticket.row.storeOrderId)
       : null;
-    if (refundInFlight(order?.refundRequest, Date.now())) {
+    if (
+      order?.paidCheckoutId === order?.refundRequest?.paymentId &&
+      refundInFlight(order?.refundRequest, Date.now())
+    ) {
       // The refund gives the whole payment back: a devolución recorded now
       // would pay these units back a second time.
       throw new ConvexError(

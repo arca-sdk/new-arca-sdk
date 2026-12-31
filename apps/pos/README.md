@@ -658,95 +658,93 @@ discriminación queda solo en el ticket.
 
 ## Tienda online
 
-Cada negocio puede abrir una tienda en `/store/<dirección>`, dentro de esta
-misma aplicación: los compradores recorren el catálogo, buscan, arman el
-carrito y pagan con Mercado Pago (Checkout Pro). No hay cuentas de
-comprador: el checkout pide nombre, email y teléfono, y Mercado Pago es quien
-identifica al que paga. El envío todavía no existe; el texto para el
-comprador de la configuración dice cómo se retira el pedido.
+Cada negocio puede abrir una tienda en `/store/<dirección>`. Los compradores
+recorren el catálogo, buscan, arman el carrito y pagan con Mercado Pago sin
+crear una cuenta. El formulario pide nombre, email y teléfono. Por ahora
+solo se ofrece retiro. El negocio indica cómo y cuándo retirar el pedido.
 
-- **Del lado del negocio**, **Tienda** (`/online-store`): un administrador
-  elige la dirección, si la tienda está abierta, si muestra solo los
-  productos publicados o todo el catálogo con precio, el texto para el
-  comprador y el access token de Mercado Pago de la cuenta que cobra
-  (cifrado como la clave de ARCA; se prueba contra Mercado Pago al
-  guardarlo). Todos los cajeros ven los pedidos, en vivo. En **Catálogo**,
-  cuando el negocio tiene tienda, el formulario de carga suma "Publicado en
-  la tienda" y una imagen, que se sube al guardar (el producto ya existe y
-  su id nombra el archivo); el lápiz de la fila además edita la descripción
-  y cambia o quita la imagen al instante. La lista marca con una miniatura
-  los productos con imagen y con "En la tienda" los publicados (si la
-  tienda muestra solo esos). Sin tienda, nada de esto aparece. Un artículo
-  de balanza sin precio no se puede publicar.
-- **Precios**: el carrito y el servidor precian igual que la caja
-  (`storeCartTotals` en `src/lib/store.ts`, sobre `@arca-sdk/core/invoice`):
-  las promociones se aplican y las unidades de una misma promo se suman
-  entre productos. No hay descuento global online. El navegador nunca manda
-  precios: `storeServer.createOrder` vuelve a leer cada producto, rechaza lo
-  que ya no está publicado o no tiene stock y guarda las líneas con lo que
-  cobra cada una.
-- **Pago**: el pedido nace "pendiente" y se crea la preferencia de
-  Checkout Pro con el token del negocio, con el id del pedido como
-  `external_reference` y como clave de idempotencia. La preferencia lleva el
-  teléfono del comprador y el nombre de la tienda para el resumen de la
-  tarjeta (`statement_descriptor`: sin acentos ni símbolos y cortado a los 13
-  caracteres que acepta Mercado Pago). Nada se reserva: el
-  stock se mueve recién con el pago aprobado, así que dos compradores que
-  pagan la última unidad a la vez la dejan en negativo, como una sobreventa
-  en la caja; el negocio lo ve en el catálogo y resuelve con el comprador. El webhook
-  (`/api/mercadopago/webhook?store=<id>`) y la página del pedido, cuando el
-  comprador vuelve, consultan el pago a la API de Mercado Pago y se lo pasan
-  a `storeServer.recordPayment`; lo que diga la notificación nunca se toma
-  por bueno. Si el negocio cargó la clave secreta de webhooks, se rechaza
-  toda notificación sin una firma `x-signature` válida (la URL pide solo el
-  formato Webhooks, que viene firmado, y no el IPN viejo). Un pago aprobado, en
-  pesos y por el total exacto, marca el pedido como pagado y lo registra como
-  **venta sin factura** (`paymentMethod: "other"`, con `storeOrderId`), en la
-  misma transacción: descuenta stock, suma en Informes, aparece en Últimos
-  tickets y se puede facturar después como cualquier venta. Una
-  notificación repetida no registra nada dos veces. Un pago aprobado que no
-  paga el pedido (un segundo pago de un pedido ya pagado, o uno por otro
-  monto) queda aparte en `unmatchedPayments` con su último estado, y la
-  página de la Tienda lista esos pedidos en **Cobros para revisar**, por
-  viejos que sean y de a páginas, hasta que el cobro se devuelve. La página
-  del pedido, cuando consulta a Mercado Pago, registra todos los pagos
-  aprobados que encuentra, no solo uno, y consulta también una vez al abrir
-  un pedido ya pagado, por si hubo un segundo pago cuyo aviso se perdió. Los
-  pedidos sin pagar vencen a las 48 h (cron
-  horario de `storeServer.expireOrders`); un pago que llega después igual se
-  registra.
-- **Devoluciones**: un administrador devuelve desde la Tienda el pago de un
-  pedido pagado ("Devolver el pago") o un cobro para revisar ("Devolver").
-  `refundStorePayment` verifica en Convex quién lo pide y que el pago sea
-  del pedido (`store.requestRefund`), le pide a Mercado Pago la devolución
-  total con una clave de idempotencia por intento, vuelve a leer el pago y
-  lo registra como el webhook. Cuando Mercado Pago informa devuelto o con
-  contracargo el pago que pagó el pedido (desde la Tienda, desde su propio
-  panel o por un contracargo), `storeServer.recordPayment` registra una
-  **devolución** de todo lo que le queda a la venta, con el mismo código que
-  las devoluciones de la caja: sale de Informes y, solo si el administrador
-  lo pidió al devolver desde la Tienda, los productos vuelven al stock (si
-  Mercado Pago rechaza la devolución, el pedido lo olvida; si falla de otra
-  forma lo recuerda, porque todavía puede concretarse). Mientras ese pedido
-  está en curso, alrededor de un minuto, otro administrador no puede pedir
-  devolver el mismo pago ni la caja registrar una devolución de esa venta.
-  Si a la venta solo le quedan unidades que no se cobraron (las gratis de
-  una promoción), no se registra devolución. Si la venta ya
-  tiene factura, o todavía espera la respuesta de ARCA, la Tienda avisa que
-  falta la nota de crédito o la devolución en Comprobantes. Si parte de la
-  venta ya se devolvió desde Comprobantes, la Tienda no ofrece devolver el
-  pago entero: lo que falte se devuelve desde Mercado Pago. Una devolución
-  parcial hecha en Mercado Pago solo se muestra.
-- **Seguridad**: los compradores no tienen sesión de Clerk, así que lo que
-  el servidor hace por ellos en Convex (crear el pedido, leer el token
-  cifrado, registrar el pago) pasa por `convex/storeServer.ts`, cuyas
-  funciones exigen `STORE_SERVER_SECRET`, compartido entre este servidor y el
-  deployment de Convex. El link del pedido lleva un secreto propio
-  (`token`); sin él la página no muestra nada. La página del pedido está
-  fuera del layout de la tienda, así que el link sigue andando si la tienda
-  cierra o cambia de dirección. Crear pedidos tiene un límite por IP y por
-  tienda. Las rutas de la tienda no cargan Clerk (ver `__root.tsx`), lo que
-  deja la puerta abierta a dominios propios por negocio más adelante.
+- **Configuración.** En **Tienda** (`/online-store`), un administrador
+  elige el nombre, la dirección, el dominio opcional, las instrucciones de
+  retiro y los productos que se muestran. Puede publicar todo el catálogo
+  con precio o solo los productos que marque. También configura la cuenta
+  de Mercado Pago y abre o cierra la tienda. Todos los cajeros ven los
+  pedidos en vivo.
+- **Catálogo.** Si hay una tienda, el formulario de carga suma la opción
+  «Publicado en la tienda» y una imagen. Al guardar se sube la imagen
+  con el identificador del producto. Desde el lápiz de la fila se pueden
+  editar la descripción y la imagen. Los artículos de balanza sin precio
+  no se pueden publicar.
+- **Precios.** El carrito y el servidor calculan el total como en la caja
+  (`storeCartTotals` en `src/lib/store.ts`). Las unidades de una misma
+  promoción se suman entre productos. No hay descuento global online.
+  `storeServer.createOrder` vuelve a leer cada producto, rechaza los que
+  ya no están publicados o no tienen stock y guarda el importe de cada
+  línea. El total que manda el navegador solo se usa para detectar cambios.
+- **Reserva de stock.** El servidor comprueba el total que vio el comprador
+  y reserva durante 30 minutos las unidades con stock controlado. La tienda
+  muestra el stock físico menos las reservas. En el Catálogo se ve cuántas
+  unidades están reservadas. La caja conserva su política de stock. Al
+  registrar un pago se comprueba la disponibilidad otra vez, sin usar las
+  reservas de otros pedidos. Si la caja vendió la última unidad o un pago
+  tardío llega sin stock, el cobro queda en **Cobros para revisar** para
+  devolverlo. Al vencer el plazo se bloquean los nuevos intentos de pago.
+  Si quedó un checkout abierto, la tienda mantiene la reserva hasta confirmar
+  el resultado con Mercado Pago. Mientras tanto, el pedido figura en
+  **Cobros para revisar**. Solo las ventas y devoluciones mueven el stock
+  físico y su historial.
+- **Pago con Checkout Pro.** Usamos la
+  [API de Orders](https://www.mercadopago.com.ar/developers/es/docs/checkout-pro-orders/create-order).
+  El carrito guarda el token privado del pedido en la pestaña antes de
+  enviarlo. Si se pierde la respuesta, el carrito puede recuperar el pedido
+  con ese token. La página del pedido reemplaza el formulario en el historial
+  y desde ahí abre Mercado Pago. Si falla la apertura, se puede reintentar
+  sin repetir la reserva. La URL de pago nunca se entrega desde una consulta
+  pública. Cada reintento verifica el checkout anterior en Mercado Pago y
+  solo abre otro si terminó sin cobrar. La vigencia se limita al tiempo de
+  la reserva y se excluyen los cupones de pago en efectivo diferido.
+- **Confirmación.** El webhook firmado, el regreso del comprador y los
+  controles programados en Convex consultan `GET /v1/orders/{id}`. Se
+  verifica el negocio, el checkout emitido y el pedido indicado por
+  `external_reference`. Solo se registra la venta cuando Mercado Pago
+  confirma la orden completa en pesos por el total exacto, aunque el
+  comprador haya usado dos medios de pago. Nunca se suman cobros de
+  checkouts independientes. Un pago en proceso, una devolución parcial o
+  un monto que no coincide bloquean otro intento de pago.
+- **Venta.** `storeServer.recordCheckout` registra una sola venta sin
+  factura con `storeOrderId` y medio de pago `other` en la misma transacción
+  que descuenta stock y actualiza Informes. El ticket se puede facturar
+  después desde Comprobantes. Un segundo cobro va a **Cobros para revisar**.
+  Los pedidos sin pagar vencen a los 30 minutos. Cada pedido tiene una
+  tarea de vencimiento y un control horario cubre interrupciones.
+- **Pedidos.** Desde **Tienda** se pueden copiar o compartir por WhatsApp
+  los enlaces de los pedidos pendientes, actualizar un pago y marcar un
+  pedido pagado como entregado. WhatsApp abre el mensaje para que el operador
+  elija el contacto y lo envíe. El enlace privado permite ver el pedido
+  sin iniciar sesión. Compartilo solo con el comprador. Un administrador
+  puede cancelar un pedido sin pagar o registrar efectivo o transferencia
+  ya recibidos. Primero se cierra el checkout en Mercado Pago. Si el
+  comprador pagó mientras tanto, se conserva ese pago y no se registra
+  otro ticket.
+- **Devoluciones.** Un administrador puede devolver el pago completo o
+  un cobro adicional desde la lista. Convex registra la solicitud y la
+  ejecuta en segundo plano con una clave de idempotencia por intento.
+  Si se pierde la respuesta, consulta el pago antes de reintentar. Una
+  vez aceptada la solicitud, solo vuelve a consultar su estado. Si no
+  llega la confirmación, **Retomar devolución** sigue la misma solicitud.
+  El pedido muestra el resultado al comprador. El reembolso completo de
+  la venta registra una devolución del saldo restante y ajusta Informes.
+  Solo se repone stock si el administrador lo pidió. Un contracargo
+  requiere revisión salvo que todas las transacciones confirmen el débito
+  total. Los cobros adicionales no afectan el ticket original. Una
+  devolución parcial o una venta ya devuelta en parte se revisan en
+  Mercado Pago y Comprobantes. Si ya hay factura, corresponde emitir una
+  nota de crédito desde Comprobantes.
+- **Credenciales.** El servidor web valida la cuenta contra `/users/me`
+  y cifra las credenciales por negocio y propósito antes de enviarlas
+  a Convex. El servidor y las acciones de Convex usan `STORE_SERVER_SECRET`
+  para derivar claves separadas para la autorización del carrito y para
+  el cifrado de Mercado Pago. La clave de ARCA queda solo en el servidor
+  web. La creación de reservas tiene un límite por IP y tienda.
 - **Imágenes**: van a Vercel Blob directo desde el navegador, achicadas a
   1200 px en WebP, con un token que emite `/api/product-images/upload` solo
   para un usuario del negocio y bajo `products/<orgId>/`. Al reemplazar una
@@ -768,23 +766,21 @@ sirve pos.sur.uno la sirve en la raíz de ese dominio, sin `/store/<dirección>`
    o un `CNAME` al valor propio del proyecto para un subdominio. Vercel emite
    el certificado HTTPS al verificarlo.
 
-Cómo funciona (`src/lib/storefront-host.ts`): el host decide qué app es el
-pedido. Los del POS son `POS_HOSTNAMES` (pos.sur.uno), las URLs de Vercel
-(`*.vercel.app`), las de Tailscale (`*.ts.net`, para entrar al servidor de
-desarrollo desde otro dispositivo) y localhost; cualquier otro es el dominio
-de una tienda. Ahí
-el router lee `/product/x` como `/store/<dominio>/product/x` (opción
-`rewrite` de TanStack Router) y escribe los links sin el prefijo; Convex
-busca la tienda por dirección o por dominio (`storeByAddress`: una dirección
-nunca tiene puntos y un dominio siempre). `/api/…` y `/version` no se
-reescriben, así que el webhook de Mercado Pago llega igual, y en ese dominio
-Clerk no corre. Las rutas del POS no existen ahí: `mitienda.com/catalog` es
-un 404 de la tienda. `/store/<dirección>` en pos.sur.uno sigue andando (no
-redirige: serviría mal mientras el dominio no esté listo en Vercel, y el
-carrito guardado ahí no pasa a otro dominio), pero cada página declara como
-canónica su versión en el dominio. Si el POS suma otro dominio de
-producción, hay que agregarlo a `POS_HOSTNAMES`, o se lo tomaría por el de
-una tienda.
+El host determina si se sirve el POS o el dominio de una tienda
+(`src/lib/storefront-host.ts`). El POS usa los hosts de `POS_HOSTNAMES`
+(pos.sur.uno), las URLs de Vercel (`*.vercel.app`), las de Tailscale
+(`*.ts.net`) y localhost. Si el POS suma un dominio de producción, agregalo
+a `POS_HOSTNAMES`.
+
+En el dominio de una tienda, el router lee `/product/x` como
+`/store/<dominio>/product/x` y escribe los enlaces sin el prefijo.
+Convex busca la tienda por dirección o por dominio. No se reescriben
+`/api/…` ni `/version`. El webhook de Mercado Pago llega directo a
+Convex. Clerk y las rutas internas del POS quedan fuera de este dominio.
+
+La dirección `/store/<dirección>` en pos.sur.uno sigue funcionando aunque
+el dominio propio todavía no esté listo. El carrito se guarda por separado
+en cada dominio y los productos declaran como canónica la URL propia.
 
 El link de un pedido hecho en el dominio (al que vuelve Mercado Pago) es
 `mitienda.com/order/<id>?token=…`, y la página del pedido no depende de la
@@ -795,16 +791,39 @@ Para probarlo en local, cargar el dominio `tienda.localhost` y abrir
 `http://tienda.localhost:<PORT>/`: los navegadores resuelven `*.localhost` a
 la máquina y Vite acepta esos hosts.
 
-Para probar pagos de punta a punta hacen falta credenciales de prueba de
-Mercado Pago. En localhost el webhook no llega (Mercado Pago no puede
-alcanzarlo); la página del pedido consulta el pago sola al volver.
+### Configurar Mercado Pago
 
-Las credenciales de prueba empiezan con `APP_USR-`, igual que las de
-producción (`TEST-` es el formato viejo), así que el prefijo no las
-distingue. Al guardar el access token, el POS le pide a Mercado Pago la
-cuenta (`/users/me`) y la registra como de prueba si tiene la etiqueta
-`test_user` (`isTestAccount`). La página **Tienda** lo muestra al lado del
-token, y avisa cuando la tienda abierta cobra con una cuenta de prueba.
+1. Configurá el mismo `STORE_SERVER_SECRET` en el servidor web y en
+   Convex (ver Setup). Usá un valor aleatorio diferente por ambiente.
+   Cambiarlo requiere volver a cargar las credenciales de cada negocio.
+2. Guardá la tienda **cerrada** en `/online-store`. El formulario muestra
+   la URL de esta tienda en Convex,
+   `https://<deployment>.convex.site/webhooks/mercadopago?store=<id>`.
+3. En Mercado Pago, en **Tus integraciones → Webhooks**, elegí el ambiente
+   de la cuenta, pegá esa URL y seleccioná **Order (Mercado Pago)**. Guardá
+   la configuración y copiá la clave secreta que se genera.
+   [Instrucciones de Mercado Pago](https://www.mercadopago.com.ar/developers/es/docs/checkout-pro-orders/notifications).
+4. En **Tienda**, cargá el access token de la cuenta argentina que cobra y
+   la clave secreta del webhook. Abrí la tienda. La cuenta se marca como de
+   prueba según la etiqueta `test_user` que devuelve Mercado Pago o el
+   prefijo antiguo `TEST-`. El prefijo `APP_USR-` puede aparecer en ambos
+   ambientes.
+5. Probá con un negocio y credenciales de prueba separados de los reales.
+   Las ventas de prueba también afectan el inventario y los informes de
+   ese negocio. Usá el email del comprador de prueba. Verificá un rechazo,
+   un reintento, una aprobación, la recepción del webhook y que se registre
+   un solo ticket. Con Convex local, Mercado Pago no puede enviar el
+   webhook a localhost. El regreso del comprador y las tareas programadas
+   siguen consultando la orden.
+
+**Cambio desde Preferencias.** Al actualizar, volvé a cargar el token y
+la clave de webhooks para habilitar la tienda con Orders. La antigua ruta
+`/api/mercadopago/webhook` y las preferencias anteriores ya no procesan
+pagos. Los comprobantes históricos se conservan. Si quedaron pruebas con
+preferencias abiertas, revisalas en Mercado Pago antes del cambio.
+Para cambiar de cuenta, resolvé primero los pedidos pendientes, los cobros
+en revisión y las devoluciones en curso. Los cobros de otra cuenta se
+consultan y devuelven desde la cuenta que los recibió.
 
 ## Setup
 
@@ -818,7 +837,8 @@ token, y avisa cuando la tienda abierta cobra con una cuenta de prueba.
 4. En Clerk, activar **Organizations** (ver "Negocios").
 5. Tienda online (opcional): generar un secreto (`openssl rand -base64 32`)
    y cargarlo igual en `.env.local` y en el deployment
-   (`npx convex env set STORE_SERVER_SECRET …`). Para las imágenes, conectar
+   (`npx convex env set STORE_SERVER_SECRET …`). Seguí los pasos para
+   [configurar Mercado Pago](#configurar-mercado-pago). Para las imágenes, conectar
    un Blob store de Vercel al proyecto, que define `BLOB_READ_WRITE_TOKEN`
    (en local, copiarlo a `.env.local`).
 

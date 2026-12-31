@@ -69,8 +69,8 @@ export function storefrontHostKey(hostname: string): string {
 }
 
 /**
- * Paths that keep their meaning on a store's domain: the API (the Mercado
- * Pago webhook), the version probe, and `/store/…` itself, so a link to
+ * API paths, the version probe and `/store/…` keep their meaning on a
+ * custom domain, so a link to
  * `/store/<address>/order/<id>` (what Mercado Pago returns to, for an order
  * placed before the store had a domain) still opens. Server functions and
  * static files never reach the router.

@@ -3,14 +3,15 @@ import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { requireAdminOrgId, requireOrg, requireOrgId } from "./auth";
 import { returnableInvoice, returnableSale } from "./returns";
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/server";
 import {
   encryptedValidator,
   productImageValidator,
   storeCatalogValidator,
   storeMercadoPagoAccountValidator,
 } from "./schema";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { netContentOf } from "../src/lib/net-content";
 import { withPromotion } from "../src/lib/promotions";
 import {
@@ -20,12 +21,31 @@ import {
   isOwnProductImage,
   isValidStoreSlug,
   centsLeftToReturn,
-  refundInFlight,
+  orderPageUrl,
+  STORE_ORDER_TTL_MS,
+  webhookPath,
 } from "../src/lib/store";
 import {
-  isValidStoreDomain,
-  normalizeStoreDomain,
-} from "../src/lib/storefront-host";
+  canPay,
+  paymentFlags,
+  orderState,
+  payingCheckout,
+  refundable,
+  unmatchedCheckouts,
+} from "../src/lib/store-payments";
+import { isValidStoreDomain, normalizeStoreDomain } from "../src/lib/storefront-host";
+
+declare const process: { env: Record<string, string | undefined> };
+
+/** Old Preferences credentials must be re-entered for Orders. */
+export function paymentsReady(store: Doc<"stores">) {
+  return (
+    !!store.mercadoPagoAccount?.id &&
+    !!store.mercadoPagoAccessToken &&
+    !!store.mercadoPagoWebhookSecret &&
+    !!process.env.STORE_SERVER_SECRET
+  );
+}
 
 /*
  * The online store as its business manages it: the store's settings, the
@@ -93,10 +113,7 @@ export function isListed(store: Doc<"stores">, product: Doc<"products">) {
  * only what a buyer sees, with the discount its promotion gives today.
  * `available` is null when the business does not track its stock.
  */
-export function storefrontProduct(
-  product: Doc<"products">,
-  promotions: readonly Promotion[],
-) {
+export function storefrontProduct(product: Doc<"products">, promotions: readonly Promotion[]) {
   const priced = withPromotion(product, promotions);
   return {
     _id: product._id,
@@ -106,7 +123,7 @@ export function storefrontProduct(
     promotionId: priced.promotionId,
     imageUrl: product.image?.url,
     netContent: netContentOf(product),
-    available: availableUnits(product.stockQuantity),
+    available: availableUnits(product.stockQuantity, product.storeReserved),
   };
 }
 
@@ -128,15 +145,25 @@ export const getStore = query({
       slug: store.slug,
       name: store.name,
       domain: store.domain,
-      enabled: store.enabled,
+      enabled: store.enabled && paymentsReady(store),
       catalog: store.catalog,
       checkoutNote: store.checkoutNote,
-      hasMercadoPago: store.mercadoPagoAccessToken !== undefined,
-      mercadoPagoAccount: store.mercadoPagoAccount,
-      hasWebhookSecret: store.mercadoPagoWebhookSecret !== undefined,
+      hasMercadoPago: !!store.mercadoPagoAccount?.id && !!store.mercadoPagoAccessToken,
+      mercadoPagoAccount: store.mercadoPagoAccount?.id ? store.mercadoPagoAccount : undefined,
+      hasWebhookSecret: !!store.mercadoPagoWebhookSecret && !needsNewCredentials(store),
+      webhookUrl: process.env.CONVEX_SITE_URL
+        ? process.env.CONVEX_SITE_URL + webhookPath(store._id)
+        : undefined,
     };
   },
 });
+
+function needsNewCredentials(store: Doc<"stores">) {
+  return (
+    (!!store.mercadoPagoAccessToken || !!store.mercadoPagoWebhookSecret) &&
+    !store.mercadoPagoAccount?.id
+  );
+}
 
 /**
  * Creates or updates the caller's store. Admins only: the Mercado Pago
@@ -202,21 +229,47 @@ export const saveStore = mutation({
         throw new ConvexError("Ese dominio ya lo usa otra tienda.");
       }
     }
-    const accessToken =
-      args.mercadoPagoAccessToken ?? existing?.mercadoPagoAccessToken;
-    if (args.enabled && accessToken === undefined) {
-      throw new ConvexError(
-        "Cargá el access token de Mercado Pago para abrir la tienda: sin él no puede cobrar.",
-      );
-    }
-    const mercadoPagoAccount =
-      args.mercadoPagoAccessToken !== undefined
-        ? args.mercadoPagoAccount
-        : existing?.mercadoPagoAccount;
+    const previous = existing && !needsNewCredentials(existing) ? existing : undefined;
+    const accessToken = args.mercadoPagoAccessToken ?? previous?.mercadoPagoAccessToken;
+    const mercadoPagoAccount = args.mercadoPagoAccessToken
+      ? args.mercadoPagoAccount
+      : previous?.mercadoPagoAccount;
+    const changingAccount =
+      previous?.mercadoPagoAccount?.id &&
+      previous.mercadoPagoAccount.id !== mercadoPagoAccount?.id;
     const webhookSecret =
       args.mercadoPagoWebhookSecret === undefined
-        ? existing?.mercadoPagoWebhookSecret
+        ? changingAccount
+          ? undefined
+          : previous?.mercadoPagoWebhookSecret
         : (args.mercadoPagoWebhookSecret ?? undefined);
+    if (webhookSecret && !mercadoPagoAccount?.id) {
+      throw new ConvexError("Cargá el access token junto con la clave de webhooks.");
+    }
+    if (args.enabled && (!accessToken || !mercadoPagoAccount?.id || !webhookSecret)) {
+      throw new ConvexError(
+        "Para abrir la tienda, cargá el access token y la clave secreta del webhook de Mercado Pago.",
+      );
+    }
+    if (args.enabled && !process.env.STORE_SERVER_SECRET) {
+      throw new ConvexError("Falta configurar STORE_SERVER_SECRET en Convex.");
+    }
+    if (
+      previous &&
+      (changingAccount || (previous.mercadoPagoWebhookSecret && !webhookSecret))
+    ) {
+      const active = await ctx.db
+        .query("storeOrders")
+        .withIndex("by_store_active", (q) =>
+          q.eq("storeId", previous._id).eq("accountInUse", true),
+        )
+        .first();
+      if (active) {
+        throw new ConvexError(
+          "Hay pedidos pendientes, cobros para revisar o devoluciones en curso. Resolvelos antes de cambiar de cuenta.",
+        );
+      }
+    }
 
     const row = {
       orgId,
@@ -237,9 +290,6 @@ export const saveStore = mutation({
     return await ctx.db.insert("stores", row);
   },
 });
-
-/** Most orders the store page lists, newest first. */
-export const RECENT_ORDERS_LIMIT = 50;
 
 /**
  * What an order's sale was given back so far, outside the refund of its
@@ -269,7 +319,8 @@ async function saleStanding(
     ? await returnableInvoice(ctx, order.orgId, sale.invoiceId!)
     : await returnableSale(ctx, order.orgId, sale._id);
   // A factura without its lines cannot be told apart: it still asks for its nota.
-  if (!ticket) return { givenBack: false, missing: refunded && invoiced ? "credit_note" : undefined };
+  if (!ticket)
+    return { givenBack: false, missing: refunded && invoiced ? "credit_note" : undefined };
   const givenBack = ticket.returned.some((units) => units > 0);
   // Units that were charged nothing are not a return to record.
   const left = centsLeftToReturn(ticket.items, ticket.returned) > 0;
@@ -289,6 +340,12 @@ async function orderRow(ctx: QueryCtx, order: Doc<"storeOrders">) {
   const sale = order.saleId ? await ctx.db.get(order.saleId) : null;
   const saleReturn = order.returnSaleId ? await ctx.db.get(order.returnSaleId) : null;
   const standing = await saleStanding(ctx, order, sale);
+  const state = orderState(order);
+  const payable =
+    !!order.checkouts && canPay(state) && order.createdAt + STORE_ORDER_TTL_MS > Date.now();
+  const store = await ctx.db.get(order.storeId);
+  const sameAccount =
+    !!order.collectorId && order.collectorId === store?.mercadoPagoAccount?.id;
   return {
     _id: order._id,
     createdAt: order.createdAt,
@@ -300,9 +357,27 @@ async function orderRow(ctx: QueryCtx, order: Doc<"storeOrders">) {
       totalCents: item.totalCents ?? item.unitPriceCents * item.quantity,
     })),
     totalCents: order.totalCents,
-    payment: order.payment,
+    state,
+    payment: order.checkouts ? payingCheckout(order) : order.payment,
     paidAt: order.paidAt,
-    unmatchedPayments: order.unmatchedPayments ?? [],
+    offlinePayment: order.offlinePayment,
+    pickedUpAt: order.pickedUpAt,
+    unmatchedPayments: order.checkouts
+      ? unmatchedCheckouts(order)
+      : (order.unmatchedPayments ?? []),
+    refund: order.checkouts &&
+      order.refundRequest && {
+        paymentId: order.refundRequest.paymentId,
+        state: order.refundRequest.state,
+      },
+    canClose: payable && sameAccount,
+    canPickUp: !!order.checkouts && state === "paid",
+    canRefresh: sameAccount && !!order.checkouts?.length,
+    otherAccount: !sameAccount && !!order.checkouts?.length,
+    paymentLink:
+      payable && sameAccount && store?.enabled && order.origin
+        ? orderPageUrl(order.origin, store.slug, order._id, order.accessToken)
+        : undefined,
     saleInvoiced:
       sale !== null && (sale.invoiceId !== undefined || sale.pendingInvoice !== undefined),
     saleGivenBack: standing.givenBack,
@@ -315,26 +390,21 @@ async function orderRow(ctx: QueryCtx, order: Doc<"storeOrders">) {
   };
 }
 
-/** The caller's latest online orders, for the store page. Live, so a paid order shows up at once. */
+/** All orders stay reachable, including older ones needing pickup or a refund. */
 export const listOrders = query({
-  args: {},
-  handler: async (ctx) => {
+  args: { paginationOpts: paginationOptsValidator },
+  handler: async (ctx, args) => {
     const orgId = await requireOrgId(ctx);
-    const orders = await ctx.db
+    const page = await ctx.db
       .query("storeOrders")
       .withIndex("by_org_createdAt", (q) => q.eq("orgId", orgId))
       .order("desc")
-      .take(RECENT_ORDERS_LIMIT);
-    return await Promise.all(orders.map((order) => orderRow(ctx, order)));
+      .paginate(args.paginationOpts);
+    return { ...page, page: await Promise.all(page.page.map((order) => orderRow(ctx, order))) };
   },
 });
 
-/**
- * The caller's orders with a payment that did not pay them still approved
- * (see storeOrders.unmatchedPayments), however old: Mercado Pago holds
- * money the business has to look at, so the store page puts them first.
- * Oldest first and in pages, so none is left out however many there are.
- */
+/** Review every unresolved charge, however old. */
 export const listOrdersToReview = query({
   args: { paginationOpts: paginationOptsValidator },
   handler: async (ctx, args) => {
@@ -350,18 +420,28 @@ export const listOrdersToReview = query({
   },
 });
 
-/**
- * What the TanStack server checks before it asks Mercado Pago to give a
- * payment of an online order back (see refundStorePayment): that the
- * caller is an admin, since the money leaves the business's account, and
- * that the payment is the order's and still approved, either the one that
- * paid it or an unmatched one. For the paying one it remembers whether the
- * units go back to stock, for when Mercado Pago reports the refund (see
- * storeServer.recordPayment). Returns the store whose token refunds it.
- */
+async function queueRefund(
+  ctx: MutationCtx,
+  orderId: Id<"storeOrders">,
+  { operationId, requestedAt }: { operationId: string; requestedAt: number },
+) {
+  await ctx.scheduler.runAfter(0, internal.storePayments.sendRefund, {
+    orderId,
+    operationId,
+    attempt: 0,
+  });
+  // A scheduled action may terminate before persisting its next retry.
+  await ctx.scheduler.runAfter(45 * 60_000, internal.storeServer.checkRefund, {
+    orderId,
+    operationId,
+    requestedAt,
+  });
+}
+
+/** A request and its first scheduled attempt commit together, even if the tab closes. */
 export const requestRefund = mutation({
   args: {
-    orderId: v.string(),
+    orderId: v.id("storeOrders"),
     paymentId: v.string(),
     restock: v.boolean(),
     operationId: v.string(),
@@ -371,69 +451,93 @@ export const requestRefund = mutation({
     if (session.role !== "admin") {
       throw new ConvexError("Solo un administrador del negocio puede devolver pagos.");
     }
-    const id = ctx.db.normalizeId("storeOrders", args.orderId);
-    const order = id ? await ctx.db.get(id) : null;
-    if (!order || order.orgId !== session.orgId) {
+    const order = await ctx.db.get(args.orderId);
+    if (!order || order.orgId !== session.orgId)
       throw new ConvexError("El pedido ya no existe.");
+    const store = await ctx.db.get(order.storeId);
+    if (!order.collectorId || order.collectorId !== store?.mercadoPagoAccount?.id) {
+      throw new ConvexError("Este pedido se cobró con otra cuenta de Mercado Pago.");
     }
-    const paying =
-      order.status === "paid" && order.payment?.id === args.paymentId
-        ? order.payment
-        : undefined;
-    const payment =
-      paying ?? order.unmatchedPayments?.find((entry) => entry.id === args.paymentId);
-    if (!payment) throw new ConvexError("Ese pago no es de este pedido.");
-    if (payment.status !== "approved") {
-      throw new ConvexError("Ese pago ya no está aprobado: no queda nada para devolver.");
+    const held = order.refundRequest;
+    if (held && held.state !== "failed") {
+      if (held.paymentId === args.paymentId && held.operationId === args.operationId) return;
+      throw new ConvexError(
+        "Ya hay una devolución en curso. Consultá el pago antes de volver a intentar.",
+      );
     }
-    if (paying) {
-      const held = order.refundRequest;
-      if (
-        held?.paymentId === payment.id &&
-        held.requestedBy !== session.userId &&
-        refundInFlight(held, Date.now())
-      ) {
-        // Their choice about the stock would be swapped for this one.
-        throw new ConvexError(
-          "Otra persona está devolviendo este pago. Esperá un momento y fijate cómo quedó.",
-        );
-      }
-      const sale = order.saleId ? await ctx.db.get(order.saleId) : null;
-      if ((await saleStanding(ctx, order, sale)).givenBack) {
-        // A full refund would pay back again what the register already did.
-        throw new ConvexError(
-          "Parte de la venta ya se devolvió desde Comprobantes. Devolvé lo que falte desde Mercado Pago.",
-        );
-      }
-      await ctx.db.patch(order._id, {
-        refundRequest: {
-          paymentId: payment.id,
-          operationId: args.operationId,
-          restock: args.restock,
-          requestedAt: Date.now(),
-          requestedBy: session.userId,
-        },
-      });
+    if (!/^[a-f0-9-]{36}$/i.test(args.operationId)) throw new ConvexError("Intento inválido.");
+    const payment = order.checkouts?.find((entry) => entry.id === args.paymentId);
+    if (!payment || !refundable(payment)) {
+      throw new ConvexError(
+        "Ese cobro no admite una devolución total. Revisalo en Mercado Pago.",
+      );
     }
-    return { storeId: order.storeId };
+    const paying = order.paidCheckoutId === payment.id;
+    const sale = paying && order.saleId ? await ctx.db.get(order.saleId) : null;
+    if (sale && (await saleStanding(ctx, order, sale)).givenBack) {
+      throw new ConvexError(
+        "Parte de la venta ya se devolvió desde Comprobantes. Devolvé lo que falte desde Mercado Pago.",
+      );
+    }
+    const refundRequest = {
+      paymentId: payment.id,
+      operationId: args.operationId,
+      restock: !!sale && !sale.invoiceId && !sale.pendingInvoice && args.restock,
+      requestedAt: Date.now(),
+      requestedBy: session.userId,
+      state: "queued" as const,
+    };
+    await ctx.db.patch(order._id, {
+      refundRequest,
+      ...paymentFlags({ ...order, refundRequest }),
+    });
+    await queueRefund(ctx, order._id, refundRequest);
   },
 });
 
 /**
- * Forgets the refund an admin asked for when Mercado Pago refused it, so
- * its choice about the stock is not applied to a later refund made from
- * Mercado Pago (see refundStorePayment). Only the attempt that asked for
- * it drops it: a newer attempt's request is not this one's to forget.
+ * A lost refund response never authorizes a new refund or a different stock
+ * decision. Resume the same request. A known acceptance is read-only.
  */
-export const dropRefundRequest = mutation({
-  args: { orderId: v.string(), operationId: v.string() },
-  handler: async (ctx, args) => {
+export const resumeRefund = mutation({
+  args: { orderId: v.id("storeOrders") },
+  handler: async (ctx, { orderId }) => {
     const orgId = await requireAdminOrgId(ctx);
-    const id = ctx.db.normalizeId("storeOrders", args.orderId);
-    const order = id ? await ctx.db.get(id) : null;
-    if (order?.orgId === orgId && order.refundRequest?.operationId === args.operationId) {
-      await ctx.db.patch(order._id, { refundRequest: undefined });
+    const order = await ctx.db.get(orderId);
+    const request = order?.refundRequest;
+    if (
+      !order?.checkouts ||
+      order.orgId !== orgId ||
+      !request ||
+      request.state !== "uncertain"
+    ) {
+      throw new ConvexError("No hay una devolución pendiente de confirmar.");
     }
+    const refundRequest = {
+      ...request,
+      requestedAt: Date.now(),
+      state: request.submitted ? ("submitted" as const) : ("queued" as const),
+    };
+    await ctx.db.patch(orderId, {
+      refundRequest,
+      ...paymentFlags({ ...order, refundRequest }),
+    });
+    await queueRefund(ctx, orderId, refundRequest);
+  },
+});
+
+/** A member can hand over a paid order only while the payment still stands. */
+export const setPickedUp = mutation({
+  args: { orderId: v.id("storeOrders"), pickedUp: v.boolean() },
+  handler: async (ctx, { orderId, pickedUp }) => {
+    const orgId = await requireOrgId(ctx);
+    const order = await ctx.db.get(orderId);
+    if (!order?.checkouts || order.orgId !== orgId || orderState(order) !== "paid") {
+      throw new ConvexError("El pedido no está pagado.");
+    }
+    await ctx.db.patch(orderId, {
+      pickedUpAt: pickedUp ? (order.pickedUpAt ?? Date.now()) : undefined,
+    });
   },
 });
 

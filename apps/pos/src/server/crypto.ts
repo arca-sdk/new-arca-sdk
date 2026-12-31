@@ -1,15 +1,7 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { env } from "#/env";
+import { seal, unseal, type EncryptedValue } from "./sealed-value";
 
-/** AES-256-GCM ciphertext, as stored in Convex. */
-export interface EncryptedValue {
-  ciphertext: string;
-  iv: string;
-  authTag: string;
-}
-
-/** GCM's standard nonce size. */
-const IV_BYTES = 12;
+export type { EncryptedValue };
 
 function encryptionKey(): Buffer {
   return Buffer.from(env.CONFIG_ENCRYPTION_KEY, "base64");
@@ -21,19 +13,7 @@ function encryptionKey(): Buffer {
  * dashboard — reveals nothing without CONFIG_ENCRYPTION_KEY.
  */
 export function encrypt(plaintext: string, scope?: string): EncryptedValue {
-  const iv = randomBytes(IV_BYTES);
-  const cipher = createCipheriv("aes-256-gcm", encryptionKey(), iv);
-  if (scope) cipher.setAAD(Buffer.from(scope));
-  const ciphertext = Buffer.concat([
-    cipher.update(plaintext, "utf8"),
-    cipher.final(),
-  ]);
-
-  return {
-    ciphertext: ciphertext.toString("base64"),
-    iv: iv.toString("base64"),
-    authTag: cipher.getAuthTag().toString("base64"),
-  };
+  return seal(encryptionKey(), plaintext, scope);
 }
 
 /**
@@ -42,19 +22,8 @@ export function encrypt(plaintext: string, scope?: string): EncryptedValue {
  * CONFIG_ENCRYPTION_KEY looks like.
  */
 export function decrypt(value: EncryptedValue, scope?: string): string {
-  const decipher = createDecipheriv(
-    "aes-256-gcm",
-    encryptionKey(),
-    Buffer.from(value.iv, "base64"),
-  );
-  if (scope) decipher.setAAD(Buffer.from(scope));
-  decipher.setAuthTag(Buffer.from(value.authTag, "base64"));
-
   try {
-    return Buffer.concat([
-      decipher.update(Buffer.from(value.ciphertext, "base64")),
-      decipher.final(),
-    ]).toString("utf8");
+    return unseal(encryptionKey(), value, scope);
   } catch (error) {
     throw new Error(
       "No se pudo descifrar el certificado o la clave privada. Si cambió CONFIG_ENCRYPTION_KEY, volvé a cargarlos en Configuración.",

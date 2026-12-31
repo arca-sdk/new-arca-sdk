@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   addToCart,
+  checkoutTokenForCart,
+  newCheckoutToken,
   cartUnits,
   parseStoredCart,
   removeFromCart,
@@ -42,9 +44,7 @@ describe("setCartQuantity", () => {
       { productId: "a", quantity: 5 },
       { productId: "b", quantity: 1 },
     ]);
-    expect(setCartQuantity(lines, "a", 0)).toEqual([
-      { productId: "b", quantity: 1 },
-    ]);
+    expect(setCartQuantity(lines, "a", 0)).toEqual([{ productId: "b", quantity: 1 }]);
     expect(removeFromCart(lines, "b")).toEqual([{ productId: "a", quantity: 1 }]);
   });
 });
@@ -66,4 +66,16 @@ describe("parseStoredCart", () => {
     expect(parseStoredCart('{"productId":"a"}')).toEqual([]);
     expect(parseStoredCart(null)).toEqual([]);
   });
+});
+
+it("recovers only the submitted cart and leaves later cross-tab edits alone", () => {
+  const lines = [{ productId: "one", quantity: 1 }];
+  const token = newCheckoutToken();
+  const raw = JSON.stringify({ token, lines });
+  expect(token).toMatch(/^[a-f0-9]{64}$/);
+  expect(newCheckoutToken()).not.toBe(token);
+  expect(checkoutTokenForCart(raw, lines)).toBe(token);
+  expect(checkoutTokenForCart(raw, addToCart(lines, "one", 1))).toBeNull();
+  expect(checkoutTokenForCart(raw, addToCart(lines, "two", 1))).toBeNull();
+  expect(checkoutTokenForCart("broken", lines)).toBeNull();
 });
