@@ -439,9 +439,13 @@ que ARCA pudo haber autorizado.
 
 ## Informes
 
-**Informes** muestra, para un período (hoy, ayer, 7 o 30 días, este mes, el
-anterior, el año, o dos fechas a mano; el rango va en la URL,
-`/reports?from=2026-09-01&to=2026-09-30`): ventas cobradas (facturado y sin
+En **Informes** podés usar los atajos (hoy, ayer, 7 o 30 días, este mes, el
+anterior o este año) o ingresar dos fechas a mano. Con **Elegir mes** cambiás
+de año con las flechas y tocás un mes para ver el período completo. El mes
+en curso llega hasta hoy. El rango queda en la URL, por ejemplo
+`/reports?from=2026-09-01&to=2026-09-30`.
+
+Para ese período se muestran las ventas cobradas (facturado y sin
 factura), tickets, ticket promedio, unidades y descuentos, cada uno con la
 variación contra el período anterior de igual duración; las ventas por día
 (por mes si el rango pasa los tres meses), por hora y por día de la semana;
