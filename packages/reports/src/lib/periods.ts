@@ -20,6 +20,16 @@ export interface ReportRange {
   to: string;
 }
 
+/** A calendar month (YYYY-MM), up to today. Future months have no report yet. */
+export function reportMonthRange(
+  month: string,
+  today: string,
+): ReportRange | undefined {
+  const { first, last } = monthDayRange(month);
+  if (first > today) return undefined;
+  return { from: first, to: last < today ? last : today };
+}
+
 /** The ranges offered with one click, labelled, for the browser's `today`. */
 export function reportPresets(
   today: string,

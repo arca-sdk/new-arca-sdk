@@ -193,7 +193,8 @@ another day shows it and stops offering a second nota.
 sales (invoiced and without invoice), tickets and the average ticket, each
 against the previous period of the same length; sales by day (by month past
 three months), by hour and by weekday; and, for a single day, a **cierre de
-caja** for the thermal printer.
+caja** for the thermal printer. Use **Elegir mes** to switch years with the
+arrows and select a calendar month. The current month runs through today.
 
 The reports don't read the receipts one by one: a Convex query can't scan
 more than a few thousand documents. Every approved factura, nota de crédito

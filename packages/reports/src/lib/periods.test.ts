@@ -4,11 +4,30 @@ import {
   defaultReportRange,
   MAX_REPORT_RANGE_DAYS,
   percentChange,
+  reportMonthRange,
   reportPresets,
   reportRangeProblem,
   salesOverTime,
 } from "./periods.ts";
 import { isoDatesBetween, shiftIsoDate } from "@arca-sdk/core/format";
+
+describe("reportMonthRange", () => {
+  it.each([
+    ["2023-02", "2023-02-28"],
+    ["2024-02", "2024-02-29"],
+    ["2025-04", "2025-04-30"],
+    ["2025-12", "2025-12-31"],
+  ])("selects the full calendar month for %s", (month, to) => {
+    expect(reportMonthRange(month, "2026-01-10")).toEqual({ from: `${month}-01`, to });
+  });
+
+  it("matches the month-to-date default and leaves future months unavailable", () => {
+    const today = "2026-03-10";
+    expect(reportMonthRange("2026-03", today)).toEqual(defaultReportRange(today));
+    expect(reportMonthRange("2026-04", today)).toBeUndefined();
+    expect(reportMonthRange("2027-01", today)).toBeUndefined();
+  });
+});
 
 describe("reportPresets", () => {
   it("offers today, yesterday, rolling windows, the months and the year", () => {
